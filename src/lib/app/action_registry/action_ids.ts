@@ -269,6 +269,7 @@ export const ACTION_IDS = {
   git_refresh_status: "git.refresh_status",
   git_commit_all: "git.commit_all",
   git_open_history: "git.open_history",
+  git_open_history_at_commit: "git.open_history_at_commit",
   git_load_more_history: "git.load_more_history",
   git_close_history: "git.close_history",
   git_restore_version: "git.restore_version",

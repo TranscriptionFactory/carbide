@@ -249,6 +249,19 @@ export function register_git_actions(input: ActionRegistrationInput) {
   });
 
   registry.register({
+    id: ACTION_IDS.git_open_history_at_commit,
+    label: "Open Version History at Commit",
+    execute: async (payload: unknown) => {
+      const commit = parse_commit_selection_payload(payload);
+      if (!commit.hash) {
+        return;
+      }
+      await registry.execute(ACTION_IDS.git_open_history);
+      await registry.execute(ACTION_IDS.git_select_commit, commit);
+    },
+  });
+
+  registry.register({
     id: ACTION_IDS.git_load_more_history,
     label: "Load More Version History",
     execute: async () => {

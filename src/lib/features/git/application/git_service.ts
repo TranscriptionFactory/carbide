@@ -54,6 +54,7 @@ export type GitCheckpointResult =
 
 export class GitService {
   private op_chain: Promise<void> = Promise.resolve();
+  private timeline_request = 0;
 
   constructor(
     private readonly git_port: GitPort,
@@ -355,6 +356,30 @@ export class GitService {
       this.op_store.fail("git.history", msg);
     } finally {
       this.git_store.set_loading_history(false);
+    }
+  }
+
+  async load_timeline(note_path: string, limit: number) {
+    const request = ++this.timeline_request;
+    const vault_path = this.get_vault_path();
+    this.git_store.set_loading_timeline(true);
+    try {
+      const commits = await with_timeout(
+        this.git_port.log(vault_path, note_path, limit),
+        15_000,
+        "git log",
+      );
+      if (request === this.timeline_request) {
+        this.git_store.set_timeline(commits, note_path);
+      }
+    } catch (err) {
+      if (request === this.timeline_request) {
+        this.git_store.set_error(error_message(err));
+      }
+    } finally {
+      if (request === this.timeline_request) {
+        this.git_store.set_loading_timeline(false);
+      }
     }
   }
 

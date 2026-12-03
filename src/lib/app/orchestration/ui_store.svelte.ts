@@ -280,6 +280,8 @@ export class UIStore {
   );
 
   sidebar_open = $state(true);
+  explorer_open_editors_expanded = $state(false);
+  explorer_timeline_expanded = $state(false);
   sidebar_pane_size = $state(25);
   zen_mode = $state(false);
   outline_docked_open = $state(true);

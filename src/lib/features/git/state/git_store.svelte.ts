@@ -32,6 +32,10 @@ export class GitStore {
   selected_file_content = $state<string | null>(null);
   is_loading_diff = $state(false);
 
+  timeline = $state<GitCommit[]>([]);
+  timeline_note_path = $state<string | null>(null);
+  is_loading_timeline = $state(false);
+
   changed_files = $state<GitFileStatus[]>([]);
   staged_paths = $state(new SvelteSet<string>());
 
@@ -247,9 +251,25 @@ export class GitStore {
     this.is_loading_diff = false;
   }
 
+  set_timeline(commits: GitCommit[], note_path: string) {
+    this.timeline = commits;
+    this.timeline_note_path = note_path;
+  }
+
+  set_loading_timeline(loading: boolean) {
+    this.is_loading_timeline = loading;
+  }
+
+  clear_timeline() {
+    this.timeline = [];
+    this.timeline_note_path = null;
+    this.is_loading_timeline = false;
+  }
+
   invalidate_history_cache() {
     this.history_cache.clear();
     this.clear_history();
+    this.clear_timeline();
   }
 
   reset() {

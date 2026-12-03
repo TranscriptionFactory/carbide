@@ -12,6 +12,7 @@ import { create_tab_persist_reactor } from "$lib/reactors/tab_persist.reactor.sv
 import { create_secondary_note_load_reactor } from "$lib/reactors/secondary_note_load.reactor.svelte";
 import { create_git_autocommit_reactor } from "$lib/reactors/git_autocommit.reactor.svelte";
 import { create_git_auto_fetch_reactor } from "$lib/reactors/git_auto_fetch.reactor.svelte";
+import { create_git_timeline_reactor } from "$lib/reactors/git_timeline.reactor.svelte";
 import { create_recent_commands_persist_reactor } from "$lib/reactors/recent_commands_persist.reactor.svelte";
 import { create_pane_size_persist_reactor } from "$lib/reactors/pane_size_persist.reactor.svelte";
 import { create_find_in_file_reactor } from "$lib/reactors/find_in_file.reactor.svelte";
@@ -319,6 +320,12 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
       context.git_service,
     ),
     create_git_auto_fetch_reactor(
+      context.git_store,
+      context.ui_store,
+      context.git_service,
+    ),
+    create_git_timeline_reactor(
+      context.editor_store,
       context.git_store,
       context.ui_store,
       context.git_service,

@@ -6,6 +6,8 @@
     is_external_file_drag,
     resolve_entry_target,
   } from "$lib/features/folder";
+  import { OpenEditorsSection } from "$lib/features/tab";
+  import { TimelineSection } from "$lib/features/git";
   import { BasesRailSection } from "$lib/features/bases";
   import { TypesRailSection, build_type_sections } from "$lib/features/types";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
@@ -282,8 +284,10 @@
     />
   </div>
 {:else}
+  <OpenEditorsSection />
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="flex-1 min-h-0" data-vim-nav-region="file_tree" tabindex="-1">
     <SidebarFileTree nodes={flat_nodes} />
   </div>
+  <TimelineSection />
 {/if}
