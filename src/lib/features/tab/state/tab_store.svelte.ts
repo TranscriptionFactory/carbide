@@ -63,7 +63,7 @@ function is_same_navigation_entry(
 export class TabStore {
   tabs = $state<Tab[]>([]);
   #active_tab_id = $state<TabId | null>(null);
-  navigation_history = $state<NavigationHistory<NavigationEntry>>(
+  navigation_history = $state.raw<NavigationHistory<NavigationEntry>>(
     empty_navigation_history(),
   );
   active_pane = $state<Pane>("primary");
