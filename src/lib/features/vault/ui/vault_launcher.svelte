@@ -117,6 +117,7 @@
       return;
     }
     if (event.key === "Enter") {
+      if (event.isComposing) return;
       event.preventDefault();
       open_selected_vault();
       return;
@@ -240,6 +241,12 @@
             <kbd class="VaultLauncher__kbd">↵</kbd>
             open
           </span>
+          {#if vault_query !== ""}
+            <span class="VaultLauncher__hint">
+              <kbd class="VaultLauncher__kbd">esc</kbd>
+              clear
+            </span>
+          {/if}
           <span class="VaultLauncher__hint-count">
             {recent_vaults.length}
             {recent_vaults.length === 1 ? "vault" : "vaults"}

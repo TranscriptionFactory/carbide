@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { submit_keydown } from "$lib/shared/utils/keyboard";
   import * as Dialog from "$lib/components/ui/dialog";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
@@ -81,10 +82,25 @@
       });
     }
   });
+
+  const is_unchanged = $derived(new_name.trim() === current_name);
+
+  function can_submit(): boolean {
+    if (!is_confirming) return false;
+    return is_unchanged || is_input_valid();
+  }
+
+  function submit() {
+    if (is_unchanged) on_cancel();
+    else on_confirm();
+  }
 </script>
 
 <Dialog.Root {open} onOpenChange={handle_open_change}>
-  <Dialog.Content class="max-w-md">
+  <Dialog.Content
+    class="max-w-md"
+    onkeydown={submit_keydown(submit, can_submit)}
+  >
     <Dialog.Header>
       <Dialog.Title>{is_error ? "Rename Failed" : "Rename Folder"}</Dialog.Title
       >
@@ -112,12 +128,6 @@
           type="text"
           value={new_name}
           oninput={handle_input}
-          onkeydown={(e: KeyboardEvent) => {
-            if (e.key === "Enter" && is_input_valid() && !is_renaming) {
-              e.preventDefault();
-              on_confirm();
-            }
-          }}
           disabled={is_renaming}
           placeholder="folder-name"
         />

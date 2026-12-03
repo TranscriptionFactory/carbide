@@ -181,11 +181,14 @@ describe("omnibar sort direction control", () => {
       sort_mode: "name",
       on_toggle_sort_order,
     });
-    target
-      .querySelector("input")
-      ?.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Tab", bubbles: true }),
-      );
+    target.querySelector("input")?.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "f",
+        code: "KeyF",
+        altKey: true,
+        bubbles: true,
+      }),
+    );
     flushSync();
 
     const toggle = target.querySelector<HTMLButtonElement>(
@@ -208,7 +211,12 @@ describe("omnibar document type chips", () => {
       const on_toggle_file_type_filter = vi.fn();
       const { target } = render_omnibar({ on_toggle_file_type_filter });
       document.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "Tab", bubbles: true }),
+        new KeyboardEvent("keydown", {
+          key: "f",
+          code: "KeyF",
+          altKey: true,
+          bubbles: true,
+        }),
       );
       flushSync();
       const chip = [

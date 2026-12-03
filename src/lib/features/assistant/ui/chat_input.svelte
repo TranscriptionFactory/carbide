@@ -8,7 +8,7 @@
   import DslSuggestDropdown from "$lib/components/ui/dsl_suggest_dropdown.svelte";
   import ChatScopeBar from "$lib/features/assistant/ui/chat_scope_bar.svelte";
   import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
-  import { is_plain_enter } from "$lib/shared/utils/keyboard";
+  import { is_mod_enter, is_plain_enter } from "$lib/shared/utils/keyboard";
   import { filter_folder_paths } from "$lib/shared/utils/filter_folder_paths";
   import type { TagInfo } from "$lib/features/tags";
   import type { SavedViewInfo } from "$lib/features/bases";
@@ -291,7 +291,7 @@
 
   function on_keydown(event: KeyboardEvent) {
     if (suggest.keydown(event)) return;
-    if (is_plain_enter(event)) {
+    if (is_plain_enter(event) || is_mod_enter(event)) {
       event.preventDefault();
       submit();
     }

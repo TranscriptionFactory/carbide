@@ -20,6 +20,8 @@
   function cancel(): void {
     void services.document.resolve_pending_trust(null, "safe");
   }
+
+  let cancel_button = $state<HTMLElement | null>(null);
 </script>
 
 <Dialog.Root
@@ -28,7 +30,13 @@
     if (!value) cancel();
   }}
 >
-  <Dialog.Content class="max-w-md">
+  <Dialog.Content
+    class="max-w-md"
+    onOpenAutoFocus={(event: Event) => {
+      event.preventDefault();
+      cancel_button?.focus();
+    }}
+  >
     <Dialog.Header>
       <Dialog.Title>Allow Live HTML?</Dialog.Title>
       <Dialog.Description>
@@ -83,7 +91,9 @@
       </div>
     {/if}
     <Dialog.Footer>
-      <Button variant="outline" onclick={cancel}>Cancel</Button>
+      <Button bind:ref={cancel_button} variant="outline" onclick={cancel}>
+        Cancel
+      </Button>
       {#if request?.folder_path}
         <Button variant="secondary" onclick={() => grant("folder")}>
           Trust folder

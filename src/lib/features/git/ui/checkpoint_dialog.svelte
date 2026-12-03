@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { submit_keydown } from "$lib/shared/utils/keyboard";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
@@ -21,11 +22,8 @@
     on_cancel,
   }: Props = $props();
 
-  function handle_keydown(e: KeyboardEvent) {
-    if (e.key === "Enter" && description.trim() && !is_loading) {
-      e.preventDefault();
-      on_confirm();
-    }
+  function can_submit(): boolean {
+    return description.trim().length > 0 && !is_loading;
   }
 </script>
 
@@ -35,7 +33,10 @@
     if (!value && !is_loading) on_cancel();
   }}
 >
-  <Dialog.Content class="max-w-md">
+  <Dialog.Content
+    class="max-w-md"
+    onkeydown={submit_keydown(on_confirm, can_submit)}
+  >
     <Dialog.Header>
       <Dialog.Title>Create Checkpoint</Dialog.Title>
       <Dialog.Description>
@@ -50,7 +51,6 @@
         oninput={(e: Event) => {
           on_update_description((e.target as HTMLInputElement).value);
         }}
-        onkeydown={handle_keydown}
         disabled={is_loading}
         autofocus
       />
@@ -60,7 +60,7 @@
       <Button variant="outline" onclick={on_cancel} disabled={is_loading}>
         Cancel
       </Button>
-      <Button onclick={on_confirm} disabled={is_loading || !description.trim()}>
+      <Button onclick={on_confirm} disabled={!can_submit()}>
         {#if is_loading}
           Creating...
         {:else}

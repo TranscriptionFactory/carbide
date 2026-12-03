@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { submit_keydown } from "$lib/shared/utils/keyboard";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
@@ -26,15 +27,6 @@
   function can_submit() {
     return url.trim().length > 0 && !is_loading;
   }
-
-  function handle_keydown(event: KeyboardEvent) {
-    if (event.key !== "Enter" || !can_submit()) {
-      return;
-    }
-
-    event.preventDefault();
-    on_confirm();
-  }
 </script>
 
 <Dialog.Root
@@ -43,7 +35,10 @@
     if (!value && !is_loading) on_cancel();
   }}
 >
-  <Dialog.Content class="max-w-md">
+  <Dialog.Content
+    class="max-w-md"
+    onkeydown={submit_keydown(on_confirm, can_submit)}
+  >
     <Dialog.Header>
       <Dialog.Title>Add Git Remote</Dialog.Title>
       <Dialog.Description>
@@ -60,7 +55,6 @@
         oninput={(event: Event & { currentTarget: HTMLInputElement }) => {
           on_update_url(event.currentTarget.value);
         }}
-        onkeydown={handle_keydown}
         disabled={is_loading}
         autofocus
       />

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { Input } from "$lib/components/ui/input";
   import SparklesIcon from "@lucide/svelte/icons/sparkles";
+  import { is_mac } from "$lib/features/window";
   import OmnibarModeSegment from "$lib/features/search/ui/omnibar_mode_segment.svelte";
   import type { OmnibarAskView } from "$lib/features/search/types/omnibar_ask";
 
@@ -47,7 +48,7 @@
       on_dismiss();
       return;
     }
-    if (event.key !== "Enter") return;
+    if (event.key !== "Enter" || event.isComposing) return;
 
     event.preventDefault();
     event.stopPropagation();
@@ -124,7 +125,7 @@
     {#if has_answer}
       <span><kbd>↵</kbd> Continue in chat</span>
       {#if can_insert}
-        <span><kbd>⌘↵</kbd> Insert at cursor</span>
+        <span><kbd>{is_mac() ? "⌘↵" : "Ctrl+↵"}</kbd> Insert at cursor</span>
       {/if}
     {:else}
       <span><kbd>↵</kbd> Ask</span>

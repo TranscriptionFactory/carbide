@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ListKeyHints from "$lib/components/ui/list_key_hints.svelte";
   import type { Vault } from "$lib/shared/types/vault";
   import type { VaultId } from "$lib/shared/types/ids";
   import type { VaultGitInfo } from "$lib/features/vault/state/vault_store.svelte";
@@ -129,6 +130,7 @@
       return;
     }
     if (event.key === "Enter") {
+      if (event.isComposing) return;
       event.preventDefault();
       const vault = filtered_vaults[selected_vault_index];
       if (vault) handle_select(vault);
@@ -220,6 +222,8 @@
         <div class="VaultSwitcher__empty">No vaults match your search</div>
       {/if}
     </div>
+
+    <ListKeyHints />
 
     <Separator />
 

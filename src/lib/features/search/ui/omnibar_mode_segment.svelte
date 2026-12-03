@@ -1,5 +1,10 @@
 <script lang="ts">
   import SparklesIcon from "@lucide/svelte/icons/sparkles";
+  import { is_mac } from "$lib/features/window";
+  import {
+    OMNIBAR_MODE_KEY,
+    omnibar_key_label,
+  } from "$lib/features/search/ui/omnibar_keys";
 
   type Props = {
     ask_mode: boolean;
@@ -7,13 +12,15 @@
   };
 
   let { ask_mode, on_mode_change }: Props = $props();
+
+  const mode_key_label = omnibar_key_label(OMNIBAR_MODE_KEY, is_mac());
 </script>
 
 <div
   class="OmnibarModeSegment"
   role="group"
   aria-label="Omnibar mode"
-  title="Switch Search / Ask (⇧Tab)"
+  title="Switch Search / Ask ({mode_key_label})"
 >
   <button
     type="button"
@@ -35,7 +42,9 @@
     <SparklesIcon />
     Ask
   </button>
-  <span class="OmnibarModeSegment__hint" aria-hidden="true">⇧Tab</span>
+  <span class="OmnibarModeSegment__hint" aria-hidden="true"
+    >{mode_key_label}</span
+  >
 </div>
 
 <style>

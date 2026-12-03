@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { submit_keydown } from "$lib/shared/utils/keyboard";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
@@ -42,7 +43,10 @@
     if (!value) on_cancel();
   }}
 >
-  <Dialog.Content class="max-w-md">
+  <Dialog.Content
+    class="max-w-md"
+    onkeydown={submit_keydown(on_confirm, () => is_valid)}
+  >
     <Dialog.Header>
       <Dialog.Title>New Canvas</Dialog.Title>
       <Dialog.Description>
@@ -61,12 +65,6 @@
           value={canvas_name}
           oninput={(e: Event & { currentTarget: HTMLInputElement }) => {
             on_name_change(e.currentTarget.value);
-          }}
-          onkeydown={(e: KeyboardEvent) => {
-            if (e.key === "Enter" && is_valid) {
-              e.preventDefault();
-              on_confirm();
-            }
           }}
           placeholder="e.g., architecture-diagram"
           class="flex-1 rounded-r-none"

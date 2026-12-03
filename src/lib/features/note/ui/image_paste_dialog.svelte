@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { submit_keydown } from "$lib/shared/utils/keyboard";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
@@ -67,6 +68,10 @@
   function is_valid(): boolean {
     return filename.trim().length > 0;
   }
+
+  function can_submit(): boolean {
+    return is_valid() && !is_saving && !error;
+  }
 </script>
 
 <Dialog.Root
@@ -75,7 +80,10 @@
     if (!value && !is_saving) on_cancel();
   }}
 >
-  <Dialog.Content class="max-w-md">
+  <Dialog.Content
+    class="max-w-md"
+    onkeydown={submit_keydown(on_confirm, can_submit)}
+  >
     <Dialog.Header>
       <Dialog.Title>{error ? "Save Failed" : "Save Image"}</Dialog.Title>
       <Dialog.Description>
@@ -115,12 +123,6 @@
           }}
           oninput={(e: Event & { currentTarget: HTMLInputElement }) => {
             on_update_filename(e.currentTarget.value);
-          }}
-          onkeydown={(e: KeyboardEvent) => {
-            if (e.key === "Enter" && is_valid() && !is_saving) {
-              e.preventDefault();
-              on_confirm();
-            }
           }}
           placeholder="e.g., image-1234567890.png"
           disabled={is_saving}

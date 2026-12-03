@@ -1,16 +1,11 @@
 <script lang="ts">
   import { untrack } from "svelte";
-  import { longest_common_prefix } from "$lib/shared/utils/longest_common_prefix";
-  import {
-    filter_folder_paths,
-    normalize_folder_query,
-  } from "$lib/shared/utils/filter_folder_paths";
+  import { filter_folder_paths } from "$lib/shared/utils/filter_folder_paths";
 
   type Props = {
     value: string;
     folder_paths: string[];
     on_change: (path: string) => void;
-    on_shift_enter?: () => void;
     disabled?: boolean;
     placeholder?: string;
   };
@@ -19,14 +14,14 @@
     value,
     folder_paths,
     on_change,
-    on_shift_enter,
     disabled = false,
     placeholder = "Folder path...",
   }: Props = $props();
 
   let query = $state("");
   let show_dropdown = $state(false);
-  let selected_index = $state(0);
+  const NO_HIGHLIGHT = -1;
+  let selected_index = $state(NO_HIGHLIGHT);
   let skip_next_blur = $state(false);
   let dropdown_element = $state<HTMLElement>();
 
@@ -55,70 +50,75 @@
   function commit(path: string) {
     const clean = path.replace(/\/+$/, "");
     const current_clean = query.replace(/\/+$/, "");
-    const has_children = folder_paths.some((p) => p.startsWith(clean + "/"));
+    const drill_down = has_children(clean) && clean !== current_clean;
 
     on_change(clean);
 
-    if (has_children && clean !== current_clean) {
-      query = clean + "/";
-      show_dropdown = true;
-      skip_next_blur = true;
-      selected_index = 0;
-    } else {
-      query = clean;
-      show_dropdown = false;
-      selected_index = 0;
-    }
+    query = drill_down ? clean + "/" : clean;
+    show_dropdown = drill_down;
+    skip_next_blur = drill_down;
+    selected_index = NO_HIGHLIGHT;
+  }
+
+  const list_open = $derived(show_dropdown && filtered.length > 0);
+  const highlighted = $derived(
+    list_open ? filtered[selected_index] : undefined,
+  );
+
+  function has_children(path: string): boolean {
+    const clean = path.replace(/\/+$/, "");
+    return folder_paths.some((p) => p.startsWith(clean + "/"));
+  }
+
+  function flush_typed_path() {
+    const clean = query.replace(/\/+$/, "");
+    if (clean !== value) on_change(clean);
+  }
+
+  function move_highlight(delta: number) {
+    const next = selected_index + delta;
+    selected_index = Math.max(0, Math.min(next, filtered.length - 1));
   }
 
   function on_keydown(e: KeyboardEvent) {
-    if (e.key === "Enter" && e.shiftKey) {
-      e.preventDefault();
-      on_shift_enter?.();
+    if (e.isComposing) return;
+
+    if (e.key === "Enter") {
+      if (e.shiftKey || e.altKey) return;
+      if (highlighted !== undefined && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        commit(highlighted);
+        return;
+      }
+      show_dropdown = false;
+      flush_typed_path();
       return;
     }
 
-    if (!show_dropdown && e.key !== "Tab") return;
-
-    if (e.key === "ArrowDown") {
+    if (e.key === "Escape") {
+      if (!list_open) return;
       e.preventDefault();
-      selected_index = Math.min(selected_index + 1, filtered.length - 1);
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      selected_index = Math.max(selected_index - 1, 0);
-    } else if (e.key === "Enter") {
-      if (show_dropdown && filtered.length > 0) {
-        e.preventDefault();
-        commit(filtered[selected_index] ?? "");
-      }
-    } else if (e.key === "ArrowRight") {
-      if (filtered.length === 0) return;
-      const target = filtered[selected_index];
-      if (!target) return;
-      const clean = target.replace(/\/+$/, "");
-      const has_children = folder_paths.some((p) => p.startsWith(clean + "/"));
-      if (!has_children) return;
-      e.preventDefault();
-      commit(target);
-    } else if (e.key === "Tab" && !e.shiftKey) {
-      if (filtered.length === 0) return;
-      e.preventDefault();
-      if (filtered.length === 1) {
-        commit(filtered[0] ?? "");
-        return;
-      }
-      const lc_paths = filtered.map((p) => p.toLowerCase());
-      const prefix_lc = longest_common_prefix(lc_paths);
-      const q_lc = normalize_folder_query(query);
-      if (prefix_lc.length > q_lc.length) {
-        const completion = (filtered[0] ?? "").slice(0, prefix_lc.length);
-        query = completion;
-        show_dropdown = true;
-        selected_index = 0;
-      }
-    } else if (e.key === "Escape") {
-      e.preventDefault();
+      e.stopPropagation();
       show_dropdown = false;
+      return;
+    }
+
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (filtered.length === 0) return;
+      e.preventDefault();
+      show_dropdown = true;
+      move_highlight(e.key === "ArrowDown" ? 1 : -1);
+      return;
+    }
+
+    if (highlighted === undefined) return;
+
+    if (e.key === "ArrowRight" && has_children(highlighted)) {
+      e.preventDefault();
+      commit(highlighted);
+    } else if (e.key === "Tab" && !e.shiftKey) {
+      e.preventDefault();
+      commit(highlighted);
     }
   }
 
@@ -130,6 +130,7 @@
 
   function on_focus() {
     show_dropdown = true;
+    selected_index = NO_HIGHLIGHT;
   }
 
   function on_blur() {
@@ -139,10 +140,7 @@
         return;
       }
       show_dropdown = false;
-      const clean = query.replace(/\/+$/, "");
-      if (clean !== value) {
-        on_change(clean);
-      }
+      flush_typed_path();
     }, 150);
   }
 </script>
@@ -162,7 +160,7 @@
     />
     <span class="FolderSuggest__suffix">/</span>
   </div>
-  {#if show_dropdown && filtered.length > 0}
+  {#if list_open}
     <div bind:this={dropdown_element} class="FolderSuggest__dropdown">
       {#each filtered as folder, i (folder)}
         <button
