@@ -29,6 +29,7 @@ import type { NoteMeta } from "$lib/shared/types/note";
 import type { EditorService } from "$lib/features/editor/application/editor_service";
 import type { AssetsPort } from "$lib/features/note/ports";
 import { toast } from "$lib/shared/ui/toast";
+import { is_path_same_or_descendant } from "$lib/shared/utils/path";
 import { create_test_vault } from "../helpers/test_fixtures";
 import {
   create_mock_index_port,
@@ -172,10 +173,8 @@ type NotesPortMock = ReturnType<typeof create_mock_notes_port>;
 function attach_disk(notes_port: NotesPortMock, paths: string[]) {
   const disk = new Map(paths.map((path) => [path, "on disk"]));
   const trashed = new Map<string, Map<string, string>>();
-  const is_inside = (path: string, root: string) =>
-    path === root || path.startsWith(`${root}/`);
   const move_to_trash = (trash_id: string, root: string) => {
-    const moved = new Map([...disk].filter(([path]) => is_inside(path, root)));
+    const moved = new Map([...disk].filter(([path]) => is_path_same_or_descendant(path, root)));
     for (const path of moved.keys()) disk.delete(path);
     trashed.set(trash_id, moved);
   };

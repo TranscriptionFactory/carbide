@@ -5,7 +5,10 @@ import type {
   FolderContents,
   FolderStats,
 } from "$lib/shared/types/filetree";
-import { paths_equal_ignore_case } from "$lib/shared/utils/path";
+import {
+  is_path_same_or_descendant,
+  paths_equal_ignore_case,
+} from "$lib/shared/utils/path";
 import type { ClosedTabsSnapshot } from "$lib/features/tab";
 
 function normalized_note_path(path: NotePath): NotePath {
@@ -59,10 +62,6 @@ export type DeletedItem = {
   removed: RemovedSubtree;
   closed_tabs: ClosedTabsSnapshot | null;
 };
-
-function is_under_path(candidate: string, path: string): boolean {
-  return candidate === path || candidate.startsWith(`${path}/`);
-}
 
 function merge_by_path<T extends { path: string }>(
   current: T[],
@@ -313,13 +312,13 @@ export class NotesStore {
 
   capture_subtree(path: string): RemovedSubtree {
     return {
-      notes: this.notes.filter((note) => is_under_path(note.path, path)),
-      files: this.files.filter((file) => is_under_path(file.path, path)),
+      notes: this.notes.filter((note) => is_path_same_or_descendant(note.path, path)),
+      files: this.files.filter((file) => is_path_same_or_descendant(file.path, path)),
       folder_paths: this.folder_paths.filter((folder_path) =>
-        is_under_path(folder_path, path),
+        is_path_same_or_descendant(folder_path, path),
       ),
       starred_paths: this.starred_paths.filter((starred_path) =>
-        is_under_path(starred_path, path),
+        is_path_same_or_descendant(starred_path, path),
       ),
     };
   }

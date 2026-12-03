@@ -13,6 +13,16 @@ export function normalize_path_key(path: string): string {
   return path.toLowerCase();
 }
 
+export function is_path_same_or_descendant(
+  path: string,
+  parent: string,
+): boolean {
+  if (!parent) {
+    return false;
+  }
+  return path === parent || path.startsWith(`${parent}/`);
+}
+
 export function paths_equal_ignore_case(a: string, b: string): boolean {
   return normalize_path_key(a) === normalize_path_key(b);
 }

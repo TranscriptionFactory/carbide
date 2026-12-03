@@ -1,5 +1,6 @@
 import type { NoteMeta } from "$lib/shared/types/note";
 import type { FileMeta, MoveItem } from "$lib/shared/types/filetree";
+import { is_path_same_or_descendant } from "$lib/shared/utils/path";
 
 export type FileTreeNode = {
   name: string;
@@ -162,16 +163,6 @@ export function move_destination_path(
     return leaf;
   }
   return `${target_folder}/${leaf}`;
-}
-
-export function is_path_same_or_descendant(
-  path: string,
-  parent: string,
-): boolean {
-  if (!parent) {
-    return false;
-  }
-  return path === parent || path.startsWith(`${parent}/`);
 }
 
 export function is_valid_drop_target(

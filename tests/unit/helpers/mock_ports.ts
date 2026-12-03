@@ -16,6 +16,7 @@ import type { WatcherPort } from "$lib/features/watcher";
 import type { VaultFsEvent } from "$lib/features/watcher";
 import type { Vault } from "$lib/shared/types/vault";
 import type { NoteMeta } from "$lib/shared/types/note";
+import { is_path_same_or_descendant } from "$lib/shared/utils/path";
 import type {
   FolderContents,
   MoveItem,
@@ -418,11 +419,10 @@ export function create_mock_notes_port(): NotesPort & {
     },
     delete_folder(vault_id: VaultId, folder_path: string) {
       mock._calls.delete_folder.push({ vault_id, folder_path });
-      const prefix = folder_path + "/";
       const current_folders = mock._mock_folders.get(vault_id) || [];
       const current_notes = mock._mock_notes.get(vault_id) || [];
       const is_inside = (path: string) =>
-        path === folder_path || path.startsWith(prefix);
+        is_path_same_or_descendant(path, folder_path);
       mock._mock_folders.set(
         vault_id,
         current_folders.filter((path) => !is_inside(path)),

@@ -10,6 +10,8 @@ import type {
 } from "$lib/features/tab/types/tab";
 import type { OpenNoteState } from "$lib/shared/types/editor";
 import {
+  is_path_same_or_descendant,
+  normalize_path_key,
   note_name_from_path,
   paths_equal_ignore_case,
 } from "$lib/shared/utils/path";
@@ -43,10 +45,12 @@ function tab_file_path(tab: Tab): string | null {
 }
 
 function is_tab_under_path(tab: Tab, path: string): boolean {
-  const tab_path = tab_file_path(tab)?.toLowerCase();
-  if (tab_path === undefined) return false;
-  const lower_path = path.toLowerCase();
-  return tab_path === lower_path || tab_path.startsWith(`${lower_path}/`);
+  const tab_path = tab_file_path(tab);
+  if (tab_path === null) return false;
+  return is_path_same_or_descendant(
+    normalize_path_key(tab_path),
+    normalize_path_key(path),
+  );
 }
 
 function is_same_navigation_entry(
