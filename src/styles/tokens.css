@@ -345,7 +345,7 @@
 
     /* ----- Tier 3: Affordance flags (defaults) -----
      Themes flip these to reshape components without editing component code. */
-    --statusbar-shape: "bar"; /* "bar" | "transparent" | "segments" | "floating-pill" | "hover-pill" */
+    --statusbar-shape: "bar"; /* "bar" | "transparent" | "segments" */
     --statusbar-divider: color-mix(
       in oklch,
       var(--statusbar-fg) 20%,
@@ -364,9 +364,6 @@
 
     /* Chrome surface defaults — themes/presets override; defaults keep any
      theme × layout-preset combination valid (theme→layout severed). */
-    --chrome-glass: var(--glass);
-    --chrome-idle-opacity: 1;
-    --statusbar-idle-opacity: 1;
 
     --heading-prefix-h1: ""; /* themes can set "# ", etc. */
     --heading-prefix-h2: "";

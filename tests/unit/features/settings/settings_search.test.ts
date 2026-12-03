@@ -41,7 +41,6 @@ describe("settings search finds a setting wherever it lives", () => {
     ["citation", "reference_citation_style", "Links & Search ▸ References"],
     ["rebuild embeddings", "rebuild_embeddings", "Links & Search ▸ Embeddings"],
     ["epub", "document_epub_flow", "Files & Documents ▸ EPUB reader"],
-    ["layout", "layout_preset", "Appearance ▸ Layout"],
     ["unattended", "unattended_runs_enabled", "AI ▸ Agent"],
     ["memory folder", "memory_folder", "AI ▸ Agent"],
     [

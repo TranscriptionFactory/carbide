@@ -30,7 +30,7 @@ export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
   {
     id: "appearance",
     label: "Appearance",
-    sections: ["Theme", "Layout", "Sidebar", "File tree"],
+    sections: ["Theme", "Sidebar", "File tree"],
     entries: APPEARANCE_SETTINGS,
   },
   {

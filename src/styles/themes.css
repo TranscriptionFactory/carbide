@@ -215,14 +215,10 @@
 }
 
 /* ============== Spotlight ================================== */
-/* Identity: floating auto-fading glass pill chrome. Values here;
-   the consuming mode CSS lives in layout_presets.css + component flags. */
+/* Identity: large radius, glass chrome blur. */
 [data-theme="spotlight"] {
   --radius: 1rem;
   --chrome-blur: 16px;
-  --chrome-glass: color-mix(in oklch, var(--card) 80%, transparent);
-  --chrome-idle-opacity: 0.35;
-  --statusbar-idle-opacity: 0.4;
 }
 [data-theme="spotlight"][data-color-scheme="light"] {
   --background: oklch(0.98 0 0);
@@ -314,7 +310,6 @@
 /* ============== Theater ==================================== */
 [data-theme="theater"] {
   --radius: 0.75rem;
-  --chrome-glass: color-mix(in oklch, var(--card) 95%, transparent);
   --chrome-blur: 24px;
 }
 [data-theme="theater"][data-color-scheme="light"] {
