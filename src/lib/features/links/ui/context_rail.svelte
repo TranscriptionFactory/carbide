@@ -82,6 +82,11 @@
     z-index: 2;
   }
 
+  :global([data-panel-style="floating"]) .ContextRail__icons {
+    background-color: transparent;
+    box-shadow: none;
+  }
+
   .ContextRail__icon-btn {
     display: flex;
     align-items: center;

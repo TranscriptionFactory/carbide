@@ -96,6 +96,8 @@ const EVERY_SETTING_KEY: Record<keyof EditorSettings, true> = {
   graph_group_mode: true,
   graph_group_order: true,
   outline_mode: true,
+  panel_style: true,
+  tab_style: true,
   editor_toolbar_visibility: true,
   show_inline_frontmatter: true,
   file_tree_style: true,

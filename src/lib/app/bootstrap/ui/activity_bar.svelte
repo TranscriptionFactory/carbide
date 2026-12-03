@@ -77,6 +77,11 @@
     box-shadow: inset -1px 0 0 var(--sidebar-border);
   }
 
+  :global([data-panel-style="floating"]) .ActivityBar {
+    background-color: transparent;
+    box-shadow: none;
+  }
+
   .ActivityBar__section {
     display: flex;
     flex-direction: column;

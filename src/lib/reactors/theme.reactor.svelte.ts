@@ -1,4 +1,5 @@
 import {
+  apply_chrome_style,
   apply_theme,
   resolve_effective_source_shiki_theme,
 } from "$lib/shared/utils/apply_theme";
@@ -21,6 +22,13 @@ export function create_theme_reactor(
         ui_store.active_theme,
       );
       void theme_service.apply_source_shiki_theme(source_theme);
+    });
+
+    $effect(() => {
+      apply_chrome_style(
+        ui_store.editor_settings.panel_style,
+        ui_store.editor_settings.tab_style,
+      );
     });
 
     if (typeof window !== "undefined") {

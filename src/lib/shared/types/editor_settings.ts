@@ -62,6 +62,8 @@ export type TerminalCursorStyle = "block" | "underline" | "bar";
 export type DailyNoteSubfolderFormat = "none" | "year" | "year_month";
 export type PanelSide = "left" | "right";
 export type OutlineMode = "rail" | "docked";
+export type PanelStyle = "floating" | "flush";
+export type TabStyle = "connected" | "pill";
 export type ToolbarVisibility = "always_show" | "always_hide";
 export type BlockDragHandleMode = "off" | "on_hover" | "always";
 export type FileTreeStyle =
@@ -278,6 +280,8 @@ export type EditorSettings = {
   graph_group_mode: GraphGroupMode;
   graph_group_order: GraphOrderMode;
   outline_mode: OutlineMode;
+  panel_style: PanelStyle;
+  tab_style: TabStyle;
   editor_toolbar_visibility: ToolbarVisibility;
   show_inline_frontmatter: boolean;
   file_tree_style: FileTreeStyle;
@@ -419,6 +423,8 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   graph_group_mode: "folder",
   graph_group_order: "name",
   outline_mode: "docked",
+  panel_style: "floating",
+  tab_style: "connected",
   editor_toolbar_visibility: "always_show",
   show_inline_frontmatter: true,
   file_tree_style: "airy_minimal",
@@ -645,6 +651,8 @@ export const GLOBAL_ONLY_SETTING_KEYS: readonly (keyof EditorSettings)[] = [
   "graph_group_mode",
   "graph_group_order",
   "outline_mode",
+  "panel_style",
+  "tab_style",
   "editor_toolbar_visibility",
   "show_inline_frontmatter",
   "file_tree_style",

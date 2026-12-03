@@ -8,6 +8,21 @@
     <script>
       (function () {
         try {
+          var chrome = JSON.parse(
+            localStorage.getItem("carbide_chrome_style_cache") || "{}",
+          );
+          document.documentElement.setAttribute(
+            "data-panel-style",
+            chrome.panel_style === "flush" ? "flush" : "floating",
+          );
+          document.documentElement.setAttribute(
+            "data-tab-style",
+            chrome.tab_style === "pill" ? "pill" : "connected",
+          );
+        } catch (e) {}
+      })();
+      (function () {
+        try {
           var raw = localStorage.getItem("carbide_active_theme_cache");
           if (!raw) return;
           var cache = JSON.parse(raw);

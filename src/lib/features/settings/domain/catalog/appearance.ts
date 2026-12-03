@@ -8,12 +8,24 @@ import {
   type FileTreeBlurbPosition,
   type FileTreeStyle,
   type OutlineMode,
+  type PanelStyle,
+  type TabStyle,
 } from "$lib/shared/types/editor_settings";
 import type { SettingOption } from "$lib/features/settings/domain/settings_schema";
 
 const OUTLINE_MODE_OPTIONS: SettingOption<OutlineMode>[] = [
   { value: "rail", label: "Sidebar" },
   { value: "docked", label: "Docked" },
+];
+
+const PANEL_STYLE_OPTIONS: SettingOption<PanelStyle>[] = [
+  { value: "floating", label: "Floating" },
+  { value: "flush", label: "Flush" },
+];
+
+const TAB_STYLE_OPTIONS: SettingOption<TabStyle>[] = [
+  { value: "connected", label: "Connected" },
+  { value: "pill", label: "Pill" },
 ];
 
 const FILE_TREE_STYLE_OPTIONS: SettingOption<FileTreeStyle>[] = [
@@ -46,6 +58,23 @@ export const APPEARANCE_SETTINGS: SettingEntry[] = [
       "font",
       "scheme",
     ],
+  }),
+  select("panel_style", {
+    section: "Theme",
+    label: "Panel Style",
+    description:
+      "Draw side bars, editor, and bottom panel as separated cards, or flush against each other with borders",
+    keywords: ["panel", "layout", "floating", "flush", "card", "gap", "radius"],
+    options: PANEL_STYLE_OPTIONS,
+    width: "w-28",
+  }),
+  select("tab_style", {
+    section: "Theme",
+    label: "Tab Style",
+    description: "Tabs joined to the editor, or separate rounded pill buttons",
+    keywords: ["tab", "tabs", "connected", "pill", "rounded", "appearance"],
+    options: TAB_STYLE_OPTIONS,
+    width: "w-28",
   }),
   slot("sidebar_views", {
     key: "sidebar_views_config",

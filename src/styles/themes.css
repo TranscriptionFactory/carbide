@@ -406,8 +406,7 @@
   --chrome-blur: 20px;
   --workspace-grain-size: 4px;
   --activity-bar-bg: var(--glass-strong);
-  --statusbar-bg: var(--glass-strong);
-  --statusbar-fg: var(--foreground);
+  --window-bg: var(--glass-strong);
   --tabbar-bg: var(--glass);
 }
 [data-theme="obsidian"][data-color-scheme="light"] {

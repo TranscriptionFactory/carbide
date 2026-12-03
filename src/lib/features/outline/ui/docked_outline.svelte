@@ -24,4 +24,8 @@
     background-color: var(--background);
     border-inline-start: 1px solid var(--border);
   }
+
+  :global([data-panel-style="floating"]) .DockedOutline {
+    border-inline-start: 0;
+  }
 </style>

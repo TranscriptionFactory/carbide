@@ -39,6 +39,7 @@
     --radius-sm: calc(var(--radius) - 2px); /* 4px */
     --radius-md: var(--radius); /* 6px */
     --radius-lg: calc(var(--radius) + 2px); /* 8px */
+    --panel-radius: var(--radius-lg);
     --radius-xl: calc(var(--radius) + 6px); /* 12px */
     --radius-full: 9999px;
 
@@ -333,8 +334,9 @@
     --tab-border: var(--border);
 
     /* Tier 3: Status bar */
-    --statusbar-bg: var(--interactive);
-    --statusbar-fg: oklch(1 0 0);
+    --window-bg: oklch(0.945 0.008 83);
+    --statusbar-bg: var(--window-bg);
+    --statusbar-fg: var(--foreground-secondary);
 
     /* Tier 3: Scrollbar */
     --scrollbar-thumb: oklch(0.89 0.008 80);
@@ -512,8 +514,9 @@
     --tab-inactive-fg: var(--foreground-tertiary);
     --tab-border: var(--border);
 
-    --statusbar-bg: var(--interactive);
-    --statusbar-fg: oklch(0.115 0.008 68);
+    --window-bg: oklch(0.105 0.008 68);
+    --statusbar-bg: var(--window-bg);
+    --statusbar-fg: var(--foreground-secondary);
 
     /* Scrollbar dark */
     --scrollbar-thumb: oklch(0.265 0.008 68);

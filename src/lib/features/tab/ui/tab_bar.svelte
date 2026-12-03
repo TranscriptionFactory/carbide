@@ -798,4 +798,26 @@
   :global([data-tab-indicator="none"]) .TabBar__tab--active::after {
     display: none;
   }
+
+  :global([data-tab-style="pill"]) .TabBar {
+    align-items: center;
+    gap: var(--space-0-5);
+    padding-inline: var(--space-1-5);
+    box-shadow: none;
+  }
+
+  :global([data-tab-style="pill"]) .TabBar__tab {
+    height: calc(var(--size-tabbar) - var(--space-2));
+    border-inline-end: 0;
+    border-radius: var(--radius-md);
+  }
+
+  :global([data-tab-style="pill"]) .TabBar__tab--active {
+    background-color: var(--muted);
+    border-bottom: 0;
+  }
+
+  :global([data-tab-style="pill"]) .TabBar__tab--active::after {
+    display: none;
+  }
 </style>

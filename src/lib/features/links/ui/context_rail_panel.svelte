@@ -41,4 +41,8 @@
     overflow-y: auto;
     padding-block-start: var(--space-2);
   }
+
+  :global([data-panel-style="floating"]) .ContextRailPanel {
+    box-shadow: none;
+  }
 </style>
