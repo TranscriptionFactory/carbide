@@ -7,16 +7,10 @@ import {
 import {
   type FileTreeBlurbPosition,
   type FileTreeStyle,
-  type OutlineMode,
   type PanelStyle,
   type TabStyle,
 } from "$lib/shared/types/editor_settings";
 import type { SettingOption } from "$lib/features/settings/domain/settings_schema";
-
-const OUTLINE_MODE_OPTIONS: SettingOption<OutlineMode>[] = [
-  { value: "rail", label: "Sidebar" },
-  { value: "docked", label: "Docked" },
-];
 
 const PANEL_STYLE_OPTIONS: SettingOption<PanelStyle>[] = [
   { value: "floating", label: "Floating" },
@@ -90,23 +84,6 @@ export const APPEARANCE_SETTINGS: SettingEntry[] = [
       "hide",
       "show",
     ],
-  }),
-  select("outline_mode", {
-    section: "Sidebar",
-    label: "Outline Position",
-    description:
-      "Show outline as a floating panel over the editor, in the sidebar rail, or docked as a resizable pane",
-    keywords: [
-      "outline",
-      "position",
-      "sidebar",
-      "rail",
-      "panel",
-      "docked",
-      "pane",
-    ],
-    options: OUTLINE_MODE_OPTIONS,
-    width: "w-28",
   }),
   select("file_tree_style", {
     section: "File tree",

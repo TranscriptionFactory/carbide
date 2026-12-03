@@ -806,6 +806,7 @@ export class VaultService {
     const raw = settings as unknown as Record<string, unknown>;
 
     delete raw["layout_preset"];
+    delete raw["outline_mode"];
 
     const ai = migrate_ai_settings(raw);
     if (ai) {

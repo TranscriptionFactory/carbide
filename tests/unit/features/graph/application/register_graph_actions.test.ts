@@ -106,7 +106,7 @@ describe("register_graph_actions", () => {
     expect(mock_ui_store.is_location_open(graph_location())).toBe(true);
   });
 
-  it("closes with preserve_context_rail keeping sidebar view", async () => {
+  it("closes and hides the graph when it lives apart from the explorer", async () => {
     register_graph_actions(input);
     const calls = vi.mocked(mock_registry.register).mock.calls;
     const close_call = calls.find(
@@ -116,10 +116,16 @@ describe("register_graph_actions", () => {
       ? (close_call[0] as { execute: (args: unknown) => Promise<void> })
       : null;
 
+    mock_ui_store.editor_settings = {
+      ...mock_ui_store.editor_settings,
+      view_locations: { graph: "panel" },
+    };
     mock_ui_store.show_view("graph");
-    await close_action?.execute({ preserve_context_rail: true });
+    await close_action?.execute(undefined);
     expect(vi.mocked(mock_graph_service.close_panel)).toHaveBeenCalled();
-    expect(active_graph_location_view()).toBe("graph");
+    expect(mock_ui_store.active_view("panel")).toBe("graph");
+    expect(mock_ui_store.is_location_open("panel")).toBe(false);
+    expect(mock_ui_store.active_view("primary")).toBe("explorer");
   });
 
   it("closes and resets sidebar to explorer by default", async () => {

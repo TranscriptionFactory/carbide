@@ -26,16 +26,16 @@
   import { VimNavStatusIndicator } from "$lib/features/vim_nav";
   import type { NavContext } from "$lib/features/vim_nav";
   import {
-    BOTTOM_PANEL_TABS,
-    type BottomPanelTab,
+    PANEL_DEFAULT_VIEWS,
+    type WorkbenchViewId,
   } from "$lib/app/workbench/workbench_location";
-  import { BOTTOM_PANEL_TAB_META } from "$lib/app/orchestration/bottom_panel_tabs";
+  import { WORKBENCH_VIEW_META } from "$lib/app/workbench/workbench_views";
   // STT removed — archived on archive/stt-main
   // import { SttStatusIndicator } from "$lib/features/stt";
 
-  const PANEL_TABS = BOTTOM_PANEL_TABS.map((id) => ({
+  const PANEL_TABS = PANEL_DEFAULT_VIEWS.map((id) => ({
     id,
-    ...BOTTOM_PANEL_TAB_META[id],
+    ...WORKBENCH_VIEW_META[id],
   }));
 
   interface Props {
@@ -100,8 +100,8 @@
     on_vim_nav_cheatsheet: () => void;
     html_trust_level: TrustLevel | null;
     on_html_trust_click: () => void;
-    active_panel_tab: BottomPanelTab | null;
-    on_panel_tab_click: (tab: BottomPanelTab) => void;
+    active_panel_tab: WorkbenchViewId | null;
+    on_panel_tab_click: (tab: WorkbenchViewId) => void;
     color_scheme: "light" | "dark";
     on_theme_toggle: () => void;
     assistant_runs: RunRecord[];

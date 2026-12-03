@@ -115,7 +115,7 @@ describe("register_hotkey_actions", () => {
       const payload = {
         action_id: "ui.toggle_sidebar",
         current_key: null,
-        label: "Toggle Sidebar",
+        label: "Toggle Primary Side Bar",
       };
 
       await registry.execute(ACTION_IDS.hotkey_open_editor, payload);
@@ -250,7 +250,7 @@ describe("register_hotkey_actions", () => {
       const { registry, stores, services } = create_harness();
       services.hotkey.detect_conflict.mockReturnValue({
         existing_action_id: "ui.toggle_sidebar",
-        existing_label: "Toggle Sidebar",
+        existing_label: "Toggle Primary Side Bar",
       });
 
       stores.ui.hotkey_recorder = {
@@ -270,7 +270,7 @@ describe("register_hotkey_actions", () => {
 
       expect(stores.ui.hotkey_recorder.conflict).toEqual({
         existing_action_id: "ui.toggle_sidebar",
-        existing_label: "Toggle Sidebar",
+        existing_label: "Toggle Primary Side Bar",
       });
       expect(stores.ui.hotkey_recorder.pending_key).toBe("CmdOrCtrl+B");
       expect(stores.ui.hotkey_recorder.error).toBeNull();
@@ -281,7 +281,7 @@ describe("register_hotkey_actions", () => {
       const { registry, stores, services } = create_harness();
       services.hotkey.detect_conflict.mockReturnValue({
         existing_action_id: "ui.toggle_sidebar",
-        existing_label: "Toggle Sidebar",
+        existing_label: "Toggle Primary Side Bar",
       });
 
       stores.ui.hotkey_recorder = {

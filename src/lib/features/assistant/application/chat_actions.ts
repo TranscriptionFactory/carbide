@@ -167,7 +167,7 @@ export function register_chat_actions(
         assistant_kernel,
         stores.ui.editor_settings,
       );
-      stores.ui.show_view("rag");
+      stores.ui.show_view("assistant");
     },
   });
 

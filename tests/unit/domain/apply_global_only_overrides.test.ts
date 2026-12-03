@@ -114,4 +114,36 @@ describe("apply_global_only_overrides", () => {
       include_title: false,
     });
   });
+
+  it("loads stored view locations, dropping invalid locations and keeping unknown ids", async () => {
+    const base = { ...DEFAULT_EDITOR_SETTINGS };
+    const get_setting = (key: string) =>
+      Promise.resolve(
+        key === "view_locations"
+          ? {
+              assistant: "panel",
+              terminal: "left",
+              "acme:panel": "secondary",
+              links: 3,
+            }
+          : null,
+      );
+
+    const result = await apply_global_only_overrides(base, get_setting);
+
+    expect(result.view_locations).toEqual({
+      assistant: "panel",
+      "acme:panel": "secondary",
+    });
+  });
+
+  it("falls back to no view locations for a stored array", async () => {
+    const base = { ...DEFAULT_EDITOR_SETTINGS };
+    const get_setting = (key: string) =>
+      Promise.resolve(key === "view_locations" ? ["panel"] : null);
+
+    const result = await apply_global_only_overrides(base, get_setting);
+
+    expect(result.view_locations).toEqual({});
+  });
 });

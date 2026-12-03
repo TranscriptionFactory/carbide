@@ -34,7 +34,7 @@ describe("pane size persistence", () => {
   it("round-trips every pane size through the settings service across a restart", async () => {
     const { service } = make_service();
     const before = new UIStore();
-    const sizes = [17, 23, 29, 31, 37];
+    const sizes = [17, 23, 31, 37];
     expect(PANE_SIZE_FIELDS.length).toBe(sizes.length);
 
     PANE_SIZE_FIELDS.forEach((field, index) =>

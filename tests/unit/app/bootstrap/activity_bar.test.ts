@@ -41,6 +41,8 @@ function render_activity_bar(overrides?: {
         make_view("search", "Search", Search),
       ],
       on_open_view: overrides?.on_open_view ?? vi.fn(),
+      on_move_view: vi.fn(),
+      on_reset_view_locations: vi.fn(),
       on_open_help: overrides?.on_open_help ?? vi.fn(),
       on_open_settings: overrides?.on_open_settings ?? vi.fn(),
     },

@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
-import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
+import { ACTION_IDS, type ActionId } from "$lib/app/action_registry/action_ids";
 import { register_ui_actions } from "$lib/app/orchestration/ui_actions";
 import { SIDEBAR_VIEWS } from "$lib/app/sidebar_views";
+import type { WorkbenchLocation } from "$lib/app/workbench/workbench_location";
 import { UIStore } from "$lib/app/orchestration/ui_store.svelte";
 import { VaultStore } from "$lib/features/vault/state/vault_store.svelte";
 import { NotesStore } from "$lib/features/note/state/note_store.svelte";
@@ -17,6 +18,7 @@ import { GraphStore } from "$lib/features/graph";
 import { OutlineStore } from "$lib/features/outline";
 import { ParsedNoteCache } from "$lib/features/note/state/parsed_note_cache.svelte";
 import { ReferenceStore } from "$lib/features/reference/state/reference_store.svelte";
+import type { EditorSettings } from "$lib/shared/types/editor_settings";
 
 function create_ui_stores() {
   return {
@@ -35,6 +37,49 @@ function create_ui_stores() {
     parsed_note_cache: new ParsedNoteCache(),
     reference: new ReferenceStore(),
   };
+}
+
+type Stores = ReturnType<typeof create_ui_stores>;
+
+function register(
+  stores: Stores,
+  options: {
+    registry?: ActionRegistry;
+    saved?: EditorSettings[];
+    refresh_dashboard_stats?: () => Promise<{ status: "skipped" }>;
+  } = {},
+) {
+  const registry = options.registry ?? new ActionRegistry();
+  register_ui_actions({
+    registry,
+    stores,
+    services: {
+      reference: {},
+      vault: {
+        refresh_dashboard_stats:
+          options.refresh_dashboard_stats ??
+          (async () => await Promise.resolve({ status: "skipped" as const })),
+      },
+      settings: {
+        save_settings: async (settings: EditorSettings) => {
+          options.saved?.push(settings);
+          return await Promise.resolve({ status: "success" as const });
+        },
+      },
+      shell: { open_url: async () => {}, open_path: async () => {} },
+    } as never,
+    default_mount_config: {
+      reset_app_state: true,
+      bootstrap_default_vault_path: null,
+    },
+  });
+  return registry;
+}
+
+function register_spy(registry: ActionRegistry, id: ActionId) {
+  const spy = vi.fn();
+  registry.register({ id, label: id, execute: spy });
+  return spy;
 }
 
 describe("register_ui_actions", () => {
@@ -71,33 +116,19 @@ describe("register_ui_actions", () => {
     expect(stores.ui.vault_dashboard.open).toBe(false);
   });
 
-  it("accepts dashboard sidebar view", async () => {
-    const registry = new ActionRegistry();
+  it("shows a primary view and refreshes the dashboard", async () => {
     let refresh_called = 0;
     const stores = create_ui_stores();
-
-    register_ui_actions({
-      registry,
-      stores,
-      services: {
-        reference: {},
-        vault: {
-          refresh_dashboard_stats: async () => {
-            refresh_called += 1;
-            return await Promise.resolve({ status: "skipped" as const });
-          },
-        },
-        shell: { open_url: async () => {}, open_path: async () => {} },
-      } as never,
-      default_mount_config: {
-        reset_app_state: true,
-        bootstrap_default_vault_path: null,
+    const registry = register(stores, {
+      refresh_dashboard_stats: async () => {
+        refresh_called += 1;
+        return await Promise.resolve({ status: "skipped" as const });
       },
     });
 
-    expect(stores.ui.sidebar_view).toBe("explorer");
+    expect(stores.ui.active_view("primary")).toBe("explorer");
     await registry.execute(ACTION_IDS.ui_set_sidebar_view, "dashboard");
-    expect(stores.ui.sidebar_view).toBe("dashboard");
+    expect(stores.ui.active_view("primary")).toBe("dashboard");
     expect(refresh_called).toBe(1);
   });
 
@@ -129,321 +160,345 @@ describe("register_ui_actions", () => {
     expect(stores.ui.zen_mode).toBe(false);
   });
 
-  it("closes the graph when toggling the context rail", async () => {
-    const registry = new ActionRegistry();
+  it("toggles the secondary side bar without touching the graph", async () => {
     const stores = create_ui_stores();
-
+    const registry = new ActionRegistry();
+    const close_graph = register_spy(registry, ACTION_IDS.graph_close);
+    register(stores, { registry });
     stores.graph.set_panel_open(true);
-    stores.ui.set_context_rail_tab("metadata");
-
-    const close_graph = vi.fn().mockImplementation(() => {
-      stores.graph.clear();
-      stores.ui.set_location_open("secondary", false);
-    });
-
-    registry.register({
-      id: ACTION_IDS.graph_close,
-      label: "Close Graph",
-      execute: close_graph,
-    });
-
-    register_ui_actions({
-      registry,
-      stores,
-      services: {
-        reference: {},
-        vault: {
-          refresh_dashboard_stats: async () =>
-            await Promise.resolve({ status: "skipped" as const }),
-        },
-        shell: { open_url: async () => {}, open_path: async () => {} },
-      } as never,
-      default_mount_config: {
-        reset_app_state: true,
-        bootstrap_default_vault_path: null,
-      },
-    });
 
     await registry.execute(ACTION_IDS.ui_toggle_context_rail);
-
-    expect(close_graph).toHaveBeenCalledTimes(1);
-    expect(stores.graph.panel_open).toBe(false);
-    expect(stores.ui.context_rail_open).toBe(false);
+    expect(stores.ui.is_location_open("secondary")).toBe(false);
+    await registry.execute(ACTION_IDS.ui_toggle_context_rail);
+    expect(stores.ui.is_location_open("secondary")).toBe(true);
+    expect(close_graph).not.toHaveBeenCalled();
+    expect(stores.graph.panel_open).toBe(true);
   });
 
-  it("toggles context rail outline when outline_mode is rail", async () => {
-    const registry = new ActionRegistry();
+  it("toggles the primary side bar", async () => {
+    const stores = create_ui_stores();
+    const registry = register(stores);
+
+    await registry.execute(ACTION_IDS.ui_toggle_sidebar);
+    expect(stores.ui.is_location_open("primary")).toBe(false);
+    await registry.execute(ACTION_IDS.ui_toggle_sidebar);
+    expect(stores.ui.is_location_open("primary")).toBe(true);
+  });
+
+  it.each<[string, WorkbenchLocation]>([
+    ["default location", "secondary"],
+    ["moved location", "panel"],
+  ])("toggles the outline view in its %s", async (_, location) => {
     const stores = create_ui_stores();
     stores.ui.set_editor_settings({
       ...stores.ui.editor_settings,
-      outline_mode: "rail",
+      view_locations: location === "secondary" ? {} : { outline: location },
     });
-
-    register_ui_actions({
-      registry,
-      stores,
-      services: {
-        reference: {},
-        vault: {
-          refresh_dashboard_stats: async () =>
-            await Promise.resolve({ status: "skipped" as const }),
-        },
-        shell: { open_url: async () => {}, open_path: async () => {} },
-      } as never,
-      default_mount_config: {
-        reset_app_state: true,
-        bootstrap_default_vault_path: null,
-      },
-    });
+    stores.ui.set_location_open("secondary", false);
+    const registry = register(stores);
 
     await registry.execute(ACTION_IDS.ui_toggle_outline_panel);
-    expect(stores.ui.context_rail_open).toBe(true);
-    expect(stores.ui.context_rail_tab).toBe("outline");
+    expect(stores.ui.is_location_open(location)).toBe(true);
+    expect(stores.ui.active_view(location)).toBe("outline");
 
     await registry.execute(ACTION_IDS.ui_toggle_outline_panel);
-    expect(stores.ui.context_rail_open).toBe(false);
+    expect(stores.ui.is_location_open(location)).toBe(false);
   });
 
-  it("toggles the docked outline pane when outline_mode is docked", async () => {
-    const registry = new ActionRegistry();
+  it("toggles panel views from the status bar", async () => {
     const stores = create_ui_stores();
-    stores.ui.set_editor_settings({
-      ...stores.ui.editor_settings,
-      outline_mode: "docked",
-    });
-
-    register_ui_actions({
-      registry,
-      stores,
-      services: {
-        reference: {},
-        vault: {
-          refresh_dashboard_stats: async () =>
-            await Promise.resolve({ status: "skipped" as const }),
-        },
-        shell: { open_url: async () => {}, open_path: async () => {} },
-      } as never,
-      default_mount_config: {
-        reset_app_state: true,
-        bootstrap_default_vault_path: null,
-      },
-    });
-
-    expect(stores.ui.outline_docked_open).toBe(true);
-
-    await registry.execute(ACTION_IDS.ui_toggle_outline_panel);
-    expect(stores.ui.outline_docked_open).toBe(false);
-    expect(stores.ui.context_rail_open).toBe(false);
-
-    await registry.execute(ACTION_IDS.ui_toggle_outline_panel);
-    expect(stores.ui.outline_docked_open).toBe(true);
-  });
-
-  it("toggles bottom panel tabs from the status bar", async () => {
-    const registry = new ActionRegistry();
-    const stores = create_ui_stores();
-
-    register_ui_actions({
-      registry,
-      stores,
-      services: {
-        reference: {},
-        vault: {
-          refresh_dashboard_stats: async () =>
-            await Promise.resolve({ status: "skipped" as const }),
-        },
-        shell: { open_url: async () => {}, open_path: async () => {} },
-      } as never,
-      default_mount_config: {
-        reset_app_state: true,
-        bootstrap_default_vault_path: null,
-      },
-    });
-
-    expect(stores.ui.bottom_panel_open).toBe(false);
+    const registry = register(stores);
 
     await registry.execute(ACTION_IDS.ui_toggle_bottom_panel_tab, "problems");
-    expect(stores.ui.bottom_panel_open).toBe(true);
-    expect(stores.ui.bottom_panel_tab).toBe("problems");
+    expect(stores.ui.is_view_visible("problems")).toBe(true);
 
-    await registry.execute(ACTION_IDS.ui_toggle_bottom_panel_tab, "assistant");
-    expect(stores.ui.bottom_panel_open).toBe(true);
-    expect(stores.ui.bottom_panel_tab).toBe("assistant");
+    await registry.execute(ACTION_IDS.ui_toggle_bottom_panel_tab, "query");
+    expect(stores.ui.active_view("panel")).toBe("query");
 
-    await registry.execute(ACTION_IDS.ui_toggle_bottom_panel_tab, "assistant");
-    expect(stores.ui.bottom_panel_open).toBe(false);
-    expect(stores.ui.bottom_panel_tab).toBe("assistant");
+    await registry.execute(ACTION_IDS.ui_toggle_bottom_panel_tab, "query");
+    expect(stores.ui.is_location_open("panel")).toBe(false);
   });
 
   it("delegates terminal tab toggles to the terminal action", async () => {
-    const registry = new ActionRegistry();
     const stores = create_ui_stores();
-
-    const terminal_toggle = vi.fn();
-    registry.register({
-      id: ACTION_IDS.terminal_toggle,
-      label: "Toggle Terminal",
-      execute: terminal_toggle,
-    });
-
-    register_ui_actions({
-      registry,
-      stores,
-      services: {
-        reference: {},
-        vault: {
-          refresh_dashboard_stats: async () =>
-            await Promise.resolve({ status: "skipped" as const }),
-        },
-        shell: { open_url: async () => {}, open_path: async () => {} },
-      } as never,
-      default_mount_config: {
-        reset_app_state: true,
-        bootstrap_default_vault_path: null,
-      },
-    });
+    const registry = new ActionRegistry();
+    const terminal_toggle = register_spy(registry, ACTION_IDS.terminal_toggle);
+    register(stores, { registry });
 
     await registry.execute(ACTION_IDS.ui_toggle_bottom_panel_tab, "terminal");
     expect(terminal_toggle).toHaveBeenCalledTimes(1);
-    expect(stores.ui.bottom_panel_open).toBe(false);
+    expect(stores.ui.is_location_open("panel")).toBe(false);
   });
 
-  it("ignores unknown bottom panel tabs", async () => {
-    const registry = new ActionRegistry();
+  it("ignores invalid panel tab arguments", async () => {
     const stores = create_ui_stores();
+    const registry = register(stores);
 
-    register_ui_actions({
-      registry,
-      stores,
-      services: {
-        reference: {},
-        vault: {
-          refresh_dashboard_stats: async () =>
-            await Promise.resolve({ status: "skipped" as const }),
-        },
-        shell: { open_url: async () => {}, open_path: async () => {} },
-      } as never,
-      default_mount_config: {
-        reset_app_state: true,
-        bootstrap_default_vault_path: null,
-      },
-    });
-
-    await registry.execute(ACTION_IDS.ui_toggle_bottom_panel_tab, "bogus");
     await registry.execute(ACTION_IDS.ui_toggle_bottom_panel_tab, undefined);
-    expect(stores.ui.bottom_panel_open).toBe(false);
-    expect(stores.ui.bottom_panel_tab).toBe("terminal");
+    await registry.execute(ACTION_IDS.ui_toggle_bottom_panel_tab, "");
+    expect(stores.ui.is_location_open("panel")).toBe(false);
+    expect(stores.ui.active_view("panel")).toBe("terminal");
   });
 
-  it("switches from graph to outline by closing graph first", async () => {
-    const registry = new ActionRegistry();
-    const stores = create_ui_stores();
-    stores.ui.set_editor_settings({
-      ...stores.ui.editor_settings,
-      outline_mode: "rail",
+  describe("view open hooks", () => {
+    it.each<[string, ActionId]>([
+      ["assistant", ACTION_IDS.assistant_open_panel],
+      ["terminal", ACTION_IDS.terminal_open],
+    ])("showing %s runs its own open action", async (view_id, hook) => {
+      const stores = create_ui_stores();
+      const registry = new ActionRegistry();
+      const spy = register_spy(registry, hook);
+      register(stores, { registry });
+
+      await registry.execute(ACTION_IDS.ui_set_sidebar_view, view_id);
+      expect(spy).toHaveBeenCalledTimes(1);
     });
 
-    stores.graph.set_panel_open(true);
-    stores.ui.set_context_rail_tab("metadata");
+    it("showing daily notes only shows the view", async () => {
+      const stores = create_ui_stores();
+      const registry = new ActionRegistry();
+      const open_today = register_spy(
+        registry,
+        ACTION_IDS.daily_notes_open_today,
+      );
+      register(stores, { registry });
 
-    const close_graph = vi.fn();
-
-    registry.register({
-      id: ACTION_IDS.graph_close,
-      label: "Close Graph",
-      execute: close_graph,
+      await registry.execute(ACTION_IDS.ui_set_sidebar_view, "daily_notes");
+      expect(open_today).not.toHaveBeenCalled();
+      expect(stores.ui.is_view_visible("daily_notes")).toBe(true);
     });
 
-    register_ui_actions({
-      registry,
-      stores,
-      services: {
-        reference: {},
-        vault: {
-          refresh_dashboard_stats: async () =>
-            await Promise.resolve({ status: "skipped" as const }),
-        },
-        shell: { open_url: async () => {}, open_path: async () => {} },
-      } as never,
-      default_mount_config: {
-        reset_app_state: true,
-        bootstrap_default_vault_path: null,
-      },
+    it("opening a location runs its active view's open action", async () => {
+      const stores = create_ui_stores();
+      const registry = new ActionRegistry();
+      const open_panel = register_spy(
+        registry,
+        ACTION_IDS.assistant_open_panel,
+      );
+      register(stores, { registry });
+      stores.ui.set_active_view("secondary", "assistant");
+      stores.ui.set_location_open("secondary", false);
+
+      await registry.execute(ACTION_IDS.ui_toggle_context_rail);
+      expect(open_panel).toHaveBeenCalledTimes(1);
     });
 
-    await registry.execute(ACTION_IDS.ui_toggle_outline_panel);
+    it("never runs an open action for the default active view at startup", () => {
+      const stores = create_ui_stores();
+      const registry = new ActionRegistry();
+      const open_panel = register_spy(
+        registry,
+        ACTION_IDS.assistant_open_panel,
+      );
+      register(stores, { registry });
 
-    expect(close_graph).toHaveBeenCalledWith({ preserve_context_rail: true });
-    expect(stores.ui.context_rail_open).toBe(true);
-    expect(stores.ui.context_rail_tab).toBe("outline");
+      expect(stores.ui.active_view("secondary")).toBe("outline");
+      expect(open_panel).not.toHaveBeenCalled();
+    });
+
+    it("closing a location whose active view is the terminal runs terminal_close", async () => {
+      const stores = create_ui_stores();
+      const registry = new ActionRegistry();
+      const terminal_close = register_spy(registry, ACTION_IDS.terminal_close);
+      register(stores, { registry });
+      stores.ui.show_view("terminal");
+
+      await registry.execute(ACTION_IDS.ui_close_location, "panel");
+      expect(terminal_close).toHaveBeenCalledTimes(1);
+    });
+
+    it("closing a location without a close hook just closes it", async () => {
+      const stores = create_ui_stores();
+      const registry = register(stores);
+      stores.ui.show_view("problems");
+
+      await registry.execute(ACTION_IDS.ui_close_location, "panel");
+      expect(stores.ui.is_location_open("panel")).toBe(false);
+    });
   });
 
-  describe("tasks panel", () => {
-    function register(stores: ReturnType<typeof create_ui_stores>) {
+  describe("moving views", () => {
+    it("moves a view, opens its new location and persists the choice", async () => {
+      const stores = create_ui_stores();
+      const saved: EditorSettings[] = [];
+      const registry = register(stores, { saved });
+      stores.ui.set_location_open("secondary", false);
+
+      await registry.execute(ACTION_IDS.ui_move_view, {
+        view_id: "links",
+        location: "panel",
+      });
+
+      expect(stores.ui.view_location("links")).toBe("panel");
+      expect(stores.ui.is_view_visible("links")).toBe(true);
+      expect(stores.ui.is_location_open("secondary")).toBe(false);
+      expect(saved.at(-1)?.view_locations).toEqual({ links: "panel" });
+    });
+
+    it("survives a simulated restart", async () => {
+      const saved: EditorSettings[] = [];
+      const registry = register(create_ui_stores(), { saved });
+      await registry.execute(ACTION_IDS.ui_move_view, {
+        view_id: "explorer",
+        location: "secondary",
+      });
+
+      const restarted = create_ui_stores();
+      const last = saved.at(-1);
+      if (!last) throw new Error("move_view saved no settings");
+      restarted.ui.set_editor_settings(last);
+
+      expect(restarted.ui.view_location("explorer")).toBe("secondary");
+      expect(restarted.ui.view_location("assistant")).toBe("secondary");
+    });
+
+    it("runs the moved view's open hook in its new location", async () => {
+      const stores = create_ui_stores();
+      const registry = new ActionRegistry();
+      const terminal_open = register_spy(registry, ACTION_IDS.terminal_open);
+      register(stores, { registry });
+
+      await registry.execute(ACTION_IDS.ui_move_view, {
+        view_id: "terminal",
+        location: "secondary",
+      });
+
+      expect(stores.ui.view_location("terminal")).toBe("secondary");
+      expect(terminal_open).toHaveBeenCalledTimes(1);
+    });
+
+    it("stores nothing for a view moved back to its default location", async () => {
+      const stores = create_ui_stores();
+      const saved: EditorSettings[] = [];
+      const registry = register(stores, { saved });
+
+      await registry.execute(ACTION_IDS.ui_move_view, {
+        view_id: "outline",
+        location: "primary",
+      });
+      await registry.execute(ACTION_IDS.ui_move_view, {
+        view_id: "outline",
+        location: "secondary",
+      });
+
+      expect(saved.at(-1)?.view_locations).toEqual({});
+    });
+
+    it("un-hides a hidden view moved into the primary side bar", async () => {
+      const stores = create_ui_stores();
+      const registry = register(stores);
+      stores.ui.set_editor_settings({
+        ...stores.ui.editor_settings,
+        view_locations: { dashboard: "panel" },
+      });
+
+      await registry.execute(ACTION_IDS.ui_move_view, {
+        view_id: "dashboard",
+        location: "primary",
+      });
+
+      expect(
+        stores.ui.editor_settings.sidebar_views_config.find(
+          (entry) => entry.id === "dashboard",
+        )?.visible,
+      ).toBe(true);
+    });
+
+    it("does not show the view when saving the move fails", async () => {
+      const stores = create_ui_stores();
       const registry = new ActionRegistry();
       register_ui_actions({
         registry,
         stores,
         services: {
-          reference: {},
           vault: {
-            refresh_dashboard_stats: async () =>
-              await Promise.resolve({ status: "skipped" as const }),
+            refresh_dashboard_stats: () =>
+              Promise.resolve({ status: "skipped" }),
           },
-          shell: { open_url: async () => {}, open_path: async () => {} },
+          settings: {
+            save_settings: () =>
+              Promise.resolve({ status: "error", error: "disk" }),
+          },
         } as never,
         default_mount_config: {
           reset_app_state: true,
           bootstrap_default_vault_path: null,
         },
       });
-      return registry;
-    }
 
-    it("opens the tasks sidebar view and leaves the context rail untouched", async () => {
-      const stores = create_ui_stores();
-      const registry = register(stores);
-      stores.ui.set_context_rail_tab("links");
+      await registry.execute(ACTION_IDS.ui_move_view, {
+        view_id: "links",
+        location: "panel",
+      });
 
-      await registry.execute(ACTION_IDS.ui_toggle_tasks_panel);
-
-      expect(stores.ui.sidebar_view).toBe(SIDEBAR_VIEWS.tasks);
-      expect(stores.ui.sidebar_open).toBe(true);
-      expect(stores.ui.context_rail_open).toBe(true);
-      expect(stores.ui.context_rail_tab).toBe("links");
+      expect(stores.ui.view_location("links")).toBe("secondary");
+      expect(stores.ui.is_location_open("panel")).toBe(false);
     });
 
-    it("closes the sidebar when the tasks view is already showing", async () => {
+    it("ignores a move to the current location or an invalid payload", async () => {
+      const stores = create_ui_stores();
+      const saved: EditorSettings[] = [];
+      const registry = register(stores, { saved });
+
+      await registry.execute(ACTION_IDS.ui_move_view, {
+        view_id: "terminal",
+        location: "panel",
+      });
+      await registry.execute(ACTION_IDS.ui_move_view, {
+        view_id: "terminal",
+        location: "left",
+      });
+      await registry.execute(ACTION_IDS.ui_move_view, "terminal");
+
+      expect(saved).toEqual([]);
+    });
+
+    it("reset restores every default location", async () => {
+      const stores = create_ui_stores();
+      const registry = register(stores);
+      await registry.execute(ACTION_IDS.ui_move_view, {
+        view_id: "links",
+        location: "primary",
+      });
+
+      await registry.execute(ACTION_IDS.ui_reset_view_locations);
+
+      expect(stores.ui.editor_settings.view_locations).toEqual({});
+      expect(stores.ui.view_location("links")).toBe("secondary");
+    });
+  });
+
+  describe("tasks panel", () => {
+    it("opens the tasks view and leaves the secondary side bar untouched", async () => {
+      const stores = create_ui_stores();
+      const registry = register(stores);
+      stores.ui.show_view("links");
+
+      await registry.execute(ACTION_IDS.ui_toggle_tasks_panel);
+
+      expect(stores.ui.is_view_visible(SIDEBAR_VIEWS.tasks)).toBe(true);
+      expect(stores.ui.is_view_visible("links")).toBe(true);
+    });
+
+    it("closes the primary side bar when the tasks view is already showing", async () => {
       const stores = create_ui_stores();
       const registry = register(stores);
 
       await registry.execute(ACTION_IDS.ui_toggle_tasks_panel);
       await registry.execute(ACTION_IDS.ui_toggle_tasks_panel);
 
-      expect(stores.ui.sidebar_open).toBe(false);
-      expect(stores.ui.sidebar_view).toBe(SIDEBAR_VIEWS.tasks);
+      expect(stores.ui.is_location_open("primary")).toBe(false);
+      expect(stores.ui.active_view("primary")).toBe(SIDEBAR_VIEWS.tasks);
     });
 
-    it("reopens the tasks view when another sidebar view is showing", async () => {
-      const stores = create_ui_stores();
-      const registry = register(stores);
-      stores.ui.show_view(SIDEBAR_VIEWS.explorer);
-
-      await registry.execute(ACTION_IDS.ui_toggle_tasks_panel);
-
-      expect(stores.ui.sidebar_view).toBe(SIDEBAR_VIEWS.tasks);
-      expect(stores.ui.sidebar_open).toBe(true);
-    });
-
-    it("routes the task view-mode actions to the sidebar", async () => {
+    it("routes the task view-mode actions to the tasks view", async () => {
       const stores = create_ui_stores();
       const registry = register(stores);
 
       await registry.execute(ACTION_IDS.ui_show_tasks_kanban);
 
       expect(stores.task.viewMode).toBe("kanban");
-      expect(stores.ui.sidebar_view).toBe(SIDEBAR_VIEWS.tasks);
-      expect(stores.ui.context_rail_open).toBe(false);
+      expect(stores.ui.is_view_visible(SIDEBAR_VIEWS.tasks)).toBe(true);
     });
   });
 });

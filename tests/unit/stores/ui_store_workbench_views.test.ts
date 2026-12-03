@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { UIStore } from "$lib/app/orchestration/ui_store.svelte";
-import type { WorkbenchLocation } from "$lib/app/workbench/workbench_location";
-import type { OutlineMode } from "$lib/shared/types/editor_settings";
+import type {
+  ViewLocations,
+  WorkbenchLocation,
+} from "$lib/app/workbench/workbench_location";
 
-function ui_with_outline_mode(outline_mode: OutlineMode): UIStore {
+function ui_with_locations(view_locations: ViewLocations): UIStore {
   const ui = new UIStore();
-  ui.editor_settings = { ...ui.editor_settings, outline_mode };
+  ui.editor_settings = { ...ui.editor_settings, view_locations };
   return ui;
 }
 
@@ -14,15 +16,17 @@ function layout(ui: UIStore) {
     primary: [ui.is_location_open("primary"), ui.active_view("primary")],
     secondary: [ui.is_location_open("secondary"), ui.active_view("secondary")],
     panel: [ui.is_location_open("panel"), ui.active_view("panel")],
-    docked_outline: ui.outline_docked_open,
   };
 }
 
-describe("view_location", () => {
+describe("view_location defaults", () => {
   it.each<[string, WorkbenchLocation]>([
     ["explorer", "primary"],
     ["graph", "primary"],
     ["tasks", "primary"],
+    ["canvases", "primary"],
+    ["acme:panel", "primary"],
+    ["assistant", "secondary"],
     ["links", "secondary"],
     ["outline", "secondary"],
     ["metadata", "secondary"],
@@ -31,244 +35,96 @@ describe("view_location", () => {
     ["problems", "panel"],
     ["lsp_results", "panel"],
     ["query", "panel"],
-    ["assistant", "panel"],
     ["trust", "panel"],
-  ])("puts %s in %s", (id, location) => {
+  ])("%s defaults to %s", (id, location) => {
     expect(new UIStore().view_location(id)).toBe(location);
-  });
-
-  it("puts plugin sidebar views in primary", () => {
-    expect(new UIStore().view_location("my_plugin:panel")).toBe("primary");
   });
 });
 
-describe("locations", () => {
-  it("reports each location's open state and active view from the hosts", () => {
-    const ui = new UIStore();
-    ui.sidebar_open = false;
-    ui.sidebar_view = "tags";
-    ui.context_rail_open = true;
-    ui.context_rail_tab = "related";
-    ui.bottom_panel_open = true;
-    ui.bottom_panel_tab = "query";
+describe("view_location overrides", () => {
+  it("reads the stored location of a moved view", () => {
+    const ui = ui_with_locations({ assistant: "panel", explorer: "secondary" });
+    expect(ui.view_location("assistant")).toBe("panel");
+    expect(ui.view_location("explorer")).toBe("secondary");
+    expect(ui.view_location("links")).toBe("secondary");
+  });
 
-    expect(layout(ui)).toMatchObject({
-      primary: [false, "tags"],
-      secondary: [true, "related"],
-      panel: [true, "query"],
+  it("falls back to the default for an invalid stored location", () => {
+    const ui = ui_with_locations({
+      terminal: "left" as WorkbenchLocation,
+    });
+    expect(ui.view_location("terminal")).toBe("panel");
+  });
+});
+
+describe("initial layout", () => {
+  it("opens primary on explorer and secondary on outline, panel closed", () => {
+    expect(layout(new UIStore())).toEqual({
+      primary: [true, "explorer"],
+      secondary: [true, "outline"],
+      panel: [false, "terminal"],
     });
   });
 
-  it.each<WorkbenchLocation>(["primary", "secondary", "panel"])(
-    "toggles %s open and closed without changing its active view",
-    (location) => {
-      const ui = new UIStore();
-      const active = ui.active_view(location);
-      const initially_open = ui.is_location_open(location);
-
-      ui.toggle_location(location);
-      expect(ui.is_location_open(location)).toBe(!initially_open);
-      ui.toggle_location(location);
-      expect(ui.is_location_open(location)).toBe(initially_open);
-      expect(ui.active_view(location)).toBe(active);
-    },
-  );
-
-  it("closes the docked outline when the secondary location opens", () => {
+  it("reset_for_new_vault restores the secondary side bar default", () => {
     const ui = new UIStore();
-    ui.outline_docked_open = true;
-
-    ui.set_location_open("secondary", true);
-
-    expect(layout(ui)).toMatchObject({
-      secondary: [true, "links"],
-      docked_outline: false,
-    });
-  });
-
-  it("leaves the docked outline alone when the secondary location closes", () => {
-    const ui = new UIStore();
-    ui.outline_docked_open = true;
-
+    ui.show_view("links");
     ui.set_location_open("secondary", false);
-
-    expect(ui.outline_docked_open).toBe(true);
+    ui.reset_for_new_vault();
+    expect(layout(ui).secondary).toEqual([true, "outline"]);
   });
 });
 
 describe("show_view / hide_view / toggle_view", () => {
-  it.each([
-    ["graph", "primary"],
-    ["metadata", "secondary"],
-    ["problems", "panel"],
-  ] as const)("show_view(%s) opens %s on that view", (id, location) => {
-    const ui = new UIStore();
-    ui.set_location_open(location, false);
-
-    ui.show_view(id);
-
-    expect(ui.is_location_open(location)).toBe(true);
-    expect(ui.active_view(location)).toBe(id);
-    expect(ui.is_view_visible(id)).toBe(true);
-  });
-
-  it("shows a plugin view in the primary location", () => {
-    const ui = new UIStore();
-
-    ui.show_view("my_plugin:panel");
-
-    expect(layout(ui).primary).toEqual([true, "my_plugin:panel"]);
-  });
-
-  it("does not count the active view of a closed location as visible", () => {
-    const ui = new UIStore();
-    ui.bottom_panel_tab = "terminal";
-    ui.bottom_panel_open = false;
-
-    expect(ui.is_view_visible("terminal")).toBe(false);
-  });
-
-  it("does not count an inactive view of an open location as visible", () => {
+  it("show_view activates the view and opens its location only", () => {
     const ui = new UIStore();
     ui.show_view("problems");
-
-    expect(ui.is_view_visible("terminal")).toBe(false);
-  });
-
-  it("hide_view closes the location when the view is active", () => {
-    const ui = new UIStore();
-    ui.show_view("query");
-
-    ui.hide_view("query");
-
-    expect(layout(ui).panel).toEqual([false, "query"]);
-  });
-
-  it("hide_view leaves the location open when another view is active", () => {
-    const ui = new UIStore();
-    ui.show_view("problems");
-
-    ui.hide_view("terminal");
-
-    expect(layout(ui).panel).toEqual([true, "problems"]);
-  });
-
-  it("toggle_view shows a hidden view, then hides it", () => {
-    const ui = new UIStore();
-    ui.show_view("explorer");
-
-    ui.toggle_view("tags");
-    expect(layout(ui).primary).toEqual([true, "tags"]);
-
-    ui.toggle_view("tags");
-    expect(layout(ui).primary).toEqual([false, "tags"]);
-  });
-
-  it("toggle_view switches an open location to another view without closing it", () => {
-    const ui = new UIStore();
-    ui.show_view("links");
-
-    ui.toggle_view("related");
-
-    expect(layout(ui).secondary).toEqual([true, "related"]);
-  });
-
-  it("shows a secondary view by closing the docked outline", () => {
-    const ui = new UIStore();
-    ui.outline_docked_open = true;
-
-    ui.show_view("links");
-
-    expect(layout(ui)).toMatchObject({
-      secondary: [true, "links"],
-      docked_outline: false,
+    expect(layout(ui)).toEqual({
+      primary: [true, "explorer"],
+      secondary: [true, "outline"],
+      panel: [true, "problems"],
     });
   });
-});
 
-describe("outline under outline_mode", () => {
-  it("docked: show_view opens the docked pane and closes the rail", () => {
-    const ui = ui_with_outline_mode("docked");
-    ui.outline_docked_open = false;
+  it("show_view follows a moved view to its new location", () => {
+    const ui = ui_with_locations({ terminal: "secondary" });
+    ui.show_view("terminal");
+    expect(layout(ui).secondary).toEqual([true, "terminal"]);
+    expect(layout(ui).panel).toEqual([false, "terminal"]);
+    expect(ui.is_view_visible("terminal")).toBe(true);
+  });
+
+  it("hide_view closes the location only when the view is active", () => {
+    const ui = new UIStore();
     ui.show_view("links");
+    ui.hide_view("outline");
+    expect(layout(ui).secondary).toEqual([true, "links"]);
+    ui.hide_view("links");
+    expect(layout(ui).secondary).toEqual([false, "links"]);
+  });
 
-    ui.show_view("outline");
-
-    expect(layout(ui)).toMatchObject({
-      secondary: [false, "links"],
-      docked_outline: true,
-    });
+  it("toggle_view flips visibility of a view wherever it lives", () => {
+    const ui = ui_with_locations({ outline: "primary" });
+    ui.toggle_view("outline");
     expect(ui.is_view_visible("outline")).toBe(true);
+    expect(layout(ui).primary).toEqual([true, "outline"]);
+    ui.toggle_view("outline");
+    expect(ui.is_view_visible("outline")).toBe(false);
+    expect(layout(ui).primary).toEqual([false, "outline"]);
   });
 
-  it("docked: visibility follows the docked pane, not the rail tab", () => {
-    const ui = ui_with_outline_mode("docked");
-    ui.context_rail_open = true;
-    ui.context_rail_tab = "outline";
-    ui.outline_docked_open = false;
-
+  it("is_view_visible is false for an active view in a closed location", () => {
+    const ui = new UIStore();
+    ui.set_location_open("secondary", false);
     expect(ui.is_view_visible("outline")).toBe(false);
   });
 
-  it("docked: toggle_view flips the docked pane and leaves a closed rail closed", () => {
-    const ui = ui_with_outline_mode("docked");
-    ui.outline_docked_open = true;
-
-    ui.toggle_view("outline");
-    expect(layout(ui)).toMatchObject({
-      secondary: [false, "links"],
-      docked_outline: false,
-    });
-
-    ui.toggle_view("outline");
-    expect(ui.outline_docked_open).toBe(true);
-  });
-
-  it("rail: show_view opens the rail on the outline tab", () => {
-    const ui = ui_with_outline_mode("rail");
-
-    ui.show_view("outline");
-
-    expect(layout(ui)).toMatchObject({
-      secondary: [true, "outline"],
-      docked_outline: false,
-    });
-  });
-
-  it("rail: toggle_view closes the rail when the outline tab is showing", () => {
-    const ui = ui_with_outline_mode("rail");
-    ui.show_view("outline");
-
-    ui.toggle_view("outline");
-
-    expect(layout(ui).secondary).toEqual([false, "outline"]);
-  });
-});
-
-describe("set_active_view", () => {
-  it.each([
-    ["primary", "graph"],
-    ["secondary", "related"],
-    ["panel", "trust"],
-  ] as const)(
-    "changes the active %s view without opening the location",
-    (location, id) => {
-      const ui = new UIStore();
-      ui.set_location_open(location, false);
-
-      ui.set_active_view(location, id);
-
-      expect(ui.active_view(location)).toBe(id);
-      expect(ui.is_location_open(location)).toBe(false);
-    },
-  );
-
-  it("keeps an open location open", () => {
+  it("toggle_location leaves the active view in place", () => {
     const ui = new UIStore();
-    ui.show_view("graph");
-
-    ui.set_active_view("primary", "explorer");
-
-    expect(layout(ui).primary).toEqual([true, "explorer"]);
+    ui.show_view("tags");
+    ui.toggle_location("primary");
+    expect(layout(ui).primary).toEqual([false, "tags"]);
+    ui.toggle_location("primary");
+    expect(layout(ui).primary).toEqual([true, "tags"]);
   });
 });

@@ -3,14 +3,12 @@
   import * as Tooltip from "$lib/components/ui/tooltip/index.js";
   import { Button } from "$lib/components/ui/button";
   import { VaultSwitcherDropdown } from "$lib/features/vault";
-  import SidebarExplorerView from "$lib/app/bootstrap/ui/sidebar_explorer_view.svelte";
-  import {
-    SIDEBAR_PANEL_COMPONENTS,
-    TITLED_VIEWS,
-  } from "$lib/app/bootstrap/ui/workspace_sidebar_views";
+  import { VAULT_HEADER_VIEWS } from "$lib/app/bootstrap/ui/workbench_view_components";
+  import WorkbenchViewStack from "$lib/app/bootstrap/ui/workbench_view_stack.svelte";
+  import ViewLocationMenu from "$lib/app/bootstrap/ui/view_location_menu.svelte";
+  import type { WorkbenchViewDef } from "$lib/app/workbench/workbench_views";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
-  import { SvelteSet } from "svelte/reactivity";
-  import { ACTION_IDS, SIDEBAR_VIEWS, sidebar_view_meta } from "$lib/app";
+  import { ACTION_IDS, SIDEBAR_VIEWS } from "$lib/app";
   import {
     FilePlus,
     FolderPlus,
@@ -19,15 +17,14 @@
     AppWindow,
   } from "@lucide/svelte";
 
+  type Props = { views: WorkbenchViewDef[] };
+
+  let { views }: Props = $props();
+
   const { stores, action_registry } = use_app_context();
 
   const is_vault_mode = $derived(stores.vault.is_vault_mode);
-
-  const opened_sidebar_views = new SvelteSet<string>();
-
-  $effect(() => {
-    opened_sidebar_views.add(stores.ui.sidebar_view);
-  });
+  const active_view = $derived(stores.ui.active_view("primary"));
 
   type HeaderAction = {
     icon: typeof FilePlus;
@@ -94,7 +91,7 @@
   ];
 
   const sidebar_header_actions = $derived.by(() => {
-    const view = stores.ui.sidebar_view;
+    const view = active_view;
     if (is_vault_mode && view === SIDEBAR_VIEWS.starred)
       return starred_header_actions;
     if (is_vault_mode && view === SIDEBAR_VIEWS.dashboard)
@@ -103,66 +100,80 @@
   });
 
   const header_title = $derived.by(() => {
-    const view = stores.ui.sidebar_view;
-    if (TITLED_VIEWS.has(view)) {
-      return sidebar_view_meta(view, stores.plugin.sidebar_views)?.label ?? "";
-    }
-    const plugin_view = stores.plugin.sidebar_views.find((v) => v.id === view);
-    return plugin_view ? plugin_view.label : null;
+    if (active_view === null || VAULT_HEADER_VIEWS.has(active_view))
+      return null;
+    return views.find((view) => view.id === active_view)?.label ?? null;
   });
 </script>
 
 <Sidebar.Root collapsible="none" class="w-full">
   <Sidebar.Header class="p-0">
     <div class="SidebarHeader">
-      <div class="SidebarHeader__top">
-        {#if header_title !== null}
-          <span class="SidebarHeader__title">{header_title}</span>
-        {:else}
-          <VaultSwitcherDropdown
-            recent_vaults={stores.vault.recent_vaults}
-            pinned_vault_ids={stores.vault.pinned_vault_ids}
-            current_vault_id={stores.vault.vault?.id ?? null}
-            current_vault_name={stores.vault.vault?.name ?? ""}
-            bind:open={stores.ui.vault_switcher_open}
-            git_cache={stores.vault.vault_git_cache}
-            on_select_vault={(id) => {
-              void action_registry.execute(ACTION_IDS.vault_select, id);
-            }}
-            on_choose_vault={() => {
-              void action_registry.execute(ACTION_IDS.vault_choose);
-            }}
-            on_manage_vaults={() => {
-              void action_registry.execute(ACTION_IDS.vault_request_change);
-            }}
-            on_toggle_pin={(id) => {
-              void action_registry.execute(ACTION_IDS.vault_toggle_pin, id);
-            }}
-            on_remove_vault={(id) => {
-              void action_registry.execute(
-                ACTION_IDS.vault_remove_from_registry,
-                id,
-              );
-            }}
-            on_reveal_vault={(path) => {
-              void action_registry.execute(ACTION_IDS.shell_open_url, path);
-            }}
-            on_dropdown_opened={() => {
-              void action_registry.execute(
-                ACTION_IDS.vault_fetch_git_info_for_list,
-              );
-            }}
-            on_select_folder={() => {
-              void action_registry.execute(ACTION_IDS.ui_select_folder, "");
-            }}
-            on_promote_to_vault={!is_vault_mode
-              ? () => {
-                  void action_registry.execute(ACTION_IDS.vault_promote);
-                }
-              : undefined}
-          />
-        {/if}
-      </div>
+      {#snippet header_top(props: Record<string, unknown>)}
+        <div {...props} class="SidebarHeader__top">
+          {#if header_title !== null}
+            <span class="SidebarHeader__title">{header_title}</span>
+          {:else}
+            <VaultSwitcherDropdown
+              recent_vaults={stores.vault.recent_vaults}
+              pinned_vault_ids={stores.vault.pinned_vault_ids}
+              current_vault_id={stores.vault.vault?.id ?? null}
+              current_vault_name={stores.vault.vault?.name ?? ""}
+              bind:open={stores.ui.vault_switcher_open}
+              git_cache={stores.vault.vault_git_cache}
+              on_select_vault={(id) => {
+                void action_registry.execute(ACTION_IDS.vault_select, id);
+              }}
+              on_choose_vault={() => {
+                void action_registry.execute(ACTION_IDS.vault_choose);
+              }}
+              on_manage_vaults={() => {
+                void action_registry.execute(ACTION_IDS.vault_request_change);
+              }}
+              on_toggle_pin={(id) => {
+                void action_registry.execute(ACTION_IDS.vault_toggle_pin, id);
+              }}
+              on_remove_vault={(id) => {
+                void action_registry.execute(
+                  ACTION_IDS.vault_remove_from_registry,
+                  id,
+                );
+              }}
+              on_reveal_vault={(path) => {
+                void action_registry.execute(ACTION_IDS.shell_open_url, path);
+              }}
+              on_dropdown_opened={() => {
+                void action_registry.execute(
+                  ACTION_IDS.vault_fetch_git_info_for_list,
+                );
+              }}
+              on_select_folder={() => {
+                void action_registry.execute(ACTION_IDS.ui_select_folder, "");
+              }}
+              on_promote_to_vault={!is_vault_mode
+                ? () => {
+                    void action_registry.execute(ACTION_IDS.vault_promote);
+                  }
+                : undefined}
+            />
+          {/if}
+        </div>
+      {/snippet}
+      {#if active_view !== null}
+        <ViewLocationMenu
+          current_location="primary"
+          on_move={(location) =>
+            void action_registry.execute(ACTION_IDS.ui_move_view, {
+              view_id: active_view,
+              location,
+            })}
+          on_reset={() =>
+            void action_registry.execute(ACTION_IDS.ui_reset_view_locations)}
+          trigger={header_top}
+        />
+      {:else}
+        {@render header_top({})}
+      {/if}
       <div class="SidebarHeader__actions">
         {#each sidebar_header_actions as action (action.label)}
           <Tooltip.Root>
@@ -188,44 +199,7 @@
   </Sidebar.Header>
 
   <Sidebar.Content class="overflow-hidden">
-    {#if is_vault_mode && SIDEBAR_PANEL_COMPONENTS[stores.ui.sidebar_view]}
-      {@const Panel = SIDEBAR_PANEL_COMPONENTS[stores.ui.sidebar_view]}
-      <Sidebar.Group class="h-full">
-        <Sidebar.GroupContent class="h-full">
-          <Panel />
-        </Sidebar.GroupContent>
-      </Sidebar.Group>
-    {/if}
-
-    <!-- Plugin panels are lazy-mounted then kept alive (hidden, not unmounted)
-         so drafts, scroll, and local state survive view switches. -->
-    {#each stores.plugin.sidebar_views as view (view.id)}
-      {#if is_vault_mode && opened_sidebar_views.has(view.id)}
-        <Sidebar.Group
-          class="h-full"
-          hidden={stores.ui.sidebar_view !== view.id}
-        >
-          <Sidebar.GroupContent class="h-full">
-            {#if view.panel_props}
-              <view.panel {...view.panel_props} />
-            {:else}
-              <view.panel />
-            {/if}
-          </Sidebar.GroupContent>
-        </Sidebar.Group>
-      {/if}
-    {/each}
-
-    <!-- The explorer group is hidden, never unmounted: tree scroll and
-         expansion DOM state must survive view switches. -->
-    <Sidebar.Group
-      class="h-full"
-      hidden={stores.ui.sidebar_view !== SIDEBAR_VIEWS.explorer}
-    >
-      <Sidebar.GroupContent class="h-full flex flex-col min-h-0">
-        <SidebarExplorerView />
-      </Sidebar.GroupContent>
-    </Sidebar.Group>
+    <WorkbenchViewStack {views} {active_view} view_class="p-2" />
   </Sidebar.Content>
 
   <Sidebar.Rail />

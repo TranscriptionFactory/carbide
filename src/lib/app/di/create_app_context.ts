@@ -58,7 +58,6 @@ import {
   AssistantChatService,
   AssistantKernelService,
   AssistantSessionService,
-  ChatPanel,
   DocumentEditService,
   ProposalApplyService,
   ProposalPersistenceService,
@@ -146,13 +145,7 @@ import {
 import { PluginManager } from "$lib/features/plugin";
 import { CanvasPanel } from "$lib/features/canvas";
 import { mount_reactors } from "$lib/reactors";
-import {
-  Blocks,
-  PencilRuler,
-  BookMarked,
-  Database,
-  MessagesSquare,
-} from "@lucide/svelte";
+import { Blocks, PencilRuler, BookMarked, Database } from "@lucide/svelte";
 import { create_workspace_reconcile } from "$lib/app/orchestration/workspace_reconcile";
 import { as_markdown_text, as_note_path } from "$lib/shared/types/ids";
 import { is_linked_note_path } from "$lib/shared/types/note";
@@ -243,14 +236,6 @@ export function create_app_context(input: {
     icon: Database,
     keywords: ["bases", "database", "table", "properties", "query"],
     panel: BasesPanel,
-  });
-
-  plugin_service.register_sidebar_view({
-    id: "rag",
-    label: "Chat",
-    icon: MessagesSquare,
-    keywords: ["chat", "rag", "ai", "assistant", "ask"],
-    panel: ChatPanel,
   });
 
   const search_service = new SearchService(

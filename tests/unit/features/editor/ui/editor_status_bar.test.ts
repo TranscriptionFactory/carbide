@@ -412,7 +412,7 @@ describe("editor_status_bar.svelte", () => {
 
     expect(
       document.querySelectorAll('[data-testid^="status-panel-tab-"]'),
-    ).toHaveLength(6);
+    ).toHaveLength(5);
     expect(
       document.querySelectorAll(
         '[data-testid^="status-panel-tab-"][aria-pressed="true"]',

@@ -52,6 +52,15 @@ export function register_terminal_actions(
   });
 
   registry.register({
+    id: ACTION_IDS.terminal_open,
+    label: "Open Terminal",
+    execute: () => {
+      ui_store.show_view("terminal");
+      terminal_store.open();
+    },
+  });
+
+  registry.register({
     id: ACTION_IDS.terminal_close,
     label: "Close Terminal",
     execute: () => {

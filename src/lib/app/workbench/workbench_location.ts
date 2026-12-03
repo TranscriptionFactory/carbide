@@ -1,37 +1,64 @@
 import type { SidebarView } from "$lib/app/sidebar_views";
+import {
+  is_workbench_location,
+  type ViewLocations,
+  type WorkbenchLocation,
+} from "$lib/shared/types/editor_settings";
 
-export type WorkbenchLocation = "primary" | "secondary" | "panel";
+export {
+  WORKBENCH_LOCATIONS,
+  is_workbench_location,
+  coerce_view_locations,
+  type ViewLocations,
+  type WorkbenchLocation,
+} from "$lib/shared/types/editor_settings";
 
-export const CONTEXT_RAIL_TABS = [
+export const SECONDARY_DEFAULT_VIEWS = [
+  "assistant",
   "links",
   "outline",
   "metadata",
   "related",
 ] as const;
-export type ContextRailTab = (typeof CONTEXT_RAIL_TABS)[number];
 
-export const BOTTOM_PANEL_TABS = [
+export const PANEL_DEFAULT_VIEWS = [
   "terminal",
   "problems",
   "lsp_results",
   "query",
-  "assistant",
   "trust",
 ] as const;
-export type BottomPanelTab = (typeof BOTTOM_PANEL_TABS)[number];
 
-export type WorkbenchViewId = SidebarView | ContextRailTab | BottomPanelTab;
+export type WorkbenchViewId = SidebarView;
 
-function is_context_rail_tab(id: string): id is ContextRailTab {
-  return (CONTEXT_RAIL_TABS as readonly string[]).includes(id);
-}
-
-function is_bottom_panel_tab(id: string): id is BottomPanelTab {
-  return (BOTTOM_PANEL_TABS as readonly string[]).includes(id);
-}
+export const WORKBENCH_LOCATION_LABELS: Record<WorkbenchLocation, string> = {
+  primary: "Primary Side Bar",
+  secondary: "Secondary Side Bar",
+  panel: "Panel",
+};
 
 export function default_view_location(id: WorkbenchViewId): WorkbenchLocation {
-  if (is_context_rail_tab(id)) return "secondary";
-  if (is_bottom_panel_tab(id)) return "panel";
+  if ((SECONDARY_DEFAULT_VIEWS as readonly string[]).includes(id))
+    return "secondary";
+  if ((PANEL_DEFAULT_VIEWS as readonly string[]).includes(id)) return "panel";
   return "primary";
+}
+
+export function resolve_view_location(
+  id: WorkbenchViewId,
+  overrides: ViewLocations | undefined,
+): WorkbenchLocation {
+  const stored = overrides?.[id];
+  return is_workbench_location(stored) ? stored : default_view_location(id);
+}
+
+export function with_view_location(
+  overrides: ViewLocations,
+  id: WorkbenchViewId,
+  location: WorkbenchLocation,
+): ViewLocations {
+  const { [id]: _previous, ...rest } = overrides;
+  return location === default_view_location(id)
+    ? rest
+    : { ...rest, [id]: location };
 }

@@ -34,6 +34,8 @@ function render_activity_bar(on_open_view: (id: string) => void) {
         make_view("search", "Search"),
       ],
       on_open_view,
+      on_move_view: vi.fn(),
+      on_reset_view_locations: vi.fn(),
       on_open_help: vi.fn(),
       on_open_settings: vi.fn(),
     },

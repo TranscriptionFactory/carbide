@@ -96,7 +96,6 @@ const EVERY_SETTING_KEY: Record<keyof EditorSettings, true> = {
   graph_force_charge_max_distance: true,
   graph_group_mode: true,
   graph_group_order: true,
-  outline_mode: true,
   panel_style: true,
   tab_style: true,
   editor_toolbar_visibility: true,
@@ -140,6 +139,7 @@ const EVERY_SETTING_KEY: Record<keyof EditorSettings, true> = {
   daily_note_subfolder_format: true,
   memory_folder: true,
   sidebar_views_config: true,
+  view_locations: true,
 };
 
 const EXTERNALLY_EDITED_SETTING_KEYS: readonly (keyof EditorSettings)[] = [
@@ -150,6 +150,7 @@ const EXTERNALLY_EDITED_SETTING_KEYS: readonly (keyof EditorSettings)[] = [
   "recents_period",
   "recents_show_non_markdown",
   "recents_sort",
+  "view_locations",
 ];
 
 const ALL_KEYS = Object.keys(EVERY_SETTING_KEY) as (keyof EditorSettings)[];

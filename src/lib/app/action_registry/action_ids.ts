@@ -134,6 +134,9 @@ export const ACTION_IDS = {
   ui_select_folder: "ui.select_folder",
   ui_set_sidebar_view: "ui.set_sidebar_view",
   ui_toggle_context_rail: "ui.toggle_context_rail",
+  ui_move_view: "ui.move_view",
+  ui_reset_view_locations: "ui.reset_view_locations",
+  ui_close_location: "ui.close_location",
   ui_toggle_outline_panel: "ui.toggle_outline_panel",
   ui_toggle_tasks_panel: "ui.toggle_tasks_panel",
   ui_show_tasks_list: "ui.show_tasks_list",
@@ -326,6 +329,7 @@ export const ACTION_IDS = {
   hotkey_reset_single: "hotkey.reset_single",
 
   terminal_toggle: "terminal.toggle",
+  terminal_open: "terminal.open",
   terminal_close: "terminal.close",
   terminal_new_session: "terminal.new_session",
   terminal_activate_session: "terminal.activate_session",

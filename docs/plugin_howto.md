@@ -98,7 +98,7 @@ Declare all permissions your plugin needs in `manifest.json`. Users must approve
 | `editor:modify`     | Modify editor content (`editor.set_value`, `editor.replace_selection`)        |
 | `commands:register` | Add commands to the command palette                                           |
 | `ui:statusbar`      | Add/update status bar items                                                   |
-| `ui:panel`          | Add sidebar panels                                                            |
+| `ui:panel`          | Add side bar views (primary side bar by default; users can move them)         |
 | `ui:ribbon`         | Add ribbon icons                                                              |
 | `events:subscribe`  | Receive vault/editor event notifications                                      |
 | `metadata:read`     | Query bases, list properties, get backlinks, get note stats                   |
@@ -350,7 +350,9 @@ await rpc.send("ui.add_statusbar_item", {
 await rpc.send("ui.update_statusbar_item", "my-item", "Updated text");
 await rpc.send("ui.remove_statusbar_item", "my-item");
 
-// Sidebar panel (ui:panel)
+// Side bar view (ui:panel). It opens in the primary side bar with an
+// activity bar icon. Users can move it to the secondary side bar or the panel
+// from its header's context menu; the plugin does not choose the location.
 await rpc.send("ui.add_sidebar_panel", {
   id: "my-panel",
   label: "My Panel",

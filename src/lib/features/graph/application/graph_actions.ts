@@ -15,21 +15,6 @@ import {
   type GraphOrderMode,
 } from "$lib/shared/types/editor_settings";
 
-type GraphCloseOptions = {
-  preserve_context_rail?: boolean;
-};
-
-function parse_close_options(input: unknown): GraphCloseOptions {
-  if (!input || typeof input !== "object") {
-    return {};
-  }
-
-  const value = input as Partial<GraphCloseOptions>;
-  return {
-    preserve_context_rail: value.preserve_context_rail === true,
-  };
-}
-
 function as_group_mode(value: unknown): GraphGroupMode | undefined {
   return GRAPH_GROUP_MODE_OPTIONS.find((o) => o.value === value)?.value;
 }
@@ -56,16 +41,17 @@ export function register_graph_actions(
 
   function replace_graph_view_with_explorer() {
     const location = stores.ui.view_location(SIDEBAR_VIEWS.graph);
-    if (stores.ui.active_view(location) === SIDEBAR_VIEWS.graph) {
+    if (stores.ui.active_view(location) !== SIDEBAR_VIEWS.graph) return;
+    if (stores.ui.view_location(SIDEBAR_VIEWS.explorer) === location) {
       stores.ui.set_active_view(location, SIDEBAR_VIEWS.explorer);
+    } else {
+      stores.ui.hide_view(SIDEBAR_VIEWS.graph);
     }
   }
 
-  function close_graph(options: GraphCloseOptions = {}) {
+  function close_graph() {
     graph_service.close_panel();
-    if (!options.preserve_context_rail) {
-      replace_graph_view_with_explorer();
-    }
+    replace_graph_view_with_explorer();
   }
 
   registry.register({
@@ -89,8 +75,8 @@ export function register_graph_actions(
   registry.register({
     id: ACTION_IDS.graph_close,
     label: "Close Graph Panel",
-    execute: (options: unknown) => {
-      close_graph(parse_close_options(options));
+    execute: () => {
+      close_graph();
     },
   });
 

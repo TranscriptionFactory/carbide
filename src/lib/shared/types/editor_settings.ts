@@ -61,7 +61,8 @@ export type TerminalFontWeight =
 export type TerminalCursorStyle = "block" | "underline" | "bar";
 export type DailyNoteSubfolderFormat = "none" | "year" | "year_month";
 export type PanelSide = "left" | "right";
-export type OutlineMode = "rail" | "docked";
+export type WorkbenchLocation = "primary" | "secondary" | "panel";
+export type ViewLocations = Record<string, WorkbenchLocation>;
 export type PanelStyle = "floating" | "flush";
 export type TabStyle = "connected" | "pill";
 export type ToolbarVisibility = "always_show" | "always_hide";
@@ -84,6 +85,28 @@ export type RecentsPeriod =
   | "week"
   | "month"
   | `custom:${string}`;
+
+export const WORKBENCH_LOCATIONS: readonly WorkbenchLocation[] = [
+  "primary",
+  "secondary",
+  "panel",
+];
+
+export function is_workbench_location(
+  value: unknown,
+): value is WorkbenchLocation {
+  return (WORKBENCH_LOCATIONS as readonly unknown[]).includes(value);
+}
+
+export function coerce_view_locations(value: unknown): ViewLocations {
+  if (typeof value !== "object" || value === null || Array.isArray(value))
+    return {};
+  const result: ViewLocations = {};
+  for (const [id, location] of Object.entries(value)) {
+    if (is_workbench_location(location)) result[id] = location;
+  }
+  return result;
+}
 
 /* A stored period can name a preset an older build had and this one does not
    ("quarter"): the `typeof` check in apply_global_only_overrides cannot see
@@ -280,7 +303,6 @@ export type EditorSettings = {
   graph_force_charge_max_distance: number;
   graph_group_mode: GraphGroupMode;
   graph_group_order: GraphOrderMode;
-  outline_mode: OutlineMode;
   panel_style: PanelStyle;
   tab_style: TabStyle;
   editor_toolbar_visibility: ToolbarVisibility;
@@ -336,6 +358,7 @@ export type EditorSettings = {
   daily_note_subfolder_format: DailyNoteSubfolderFormat;
   memory_folder: string;
   sidebar_views_config: { id: string; visible: boolean }[];
+  view_locations: ViewLocations;
 };
 
 export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
@@ -424,7 +447,6 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   graph_force_charge_max_distance: 500,
   graph_group_mode: "folder",
   graph_group_order: "name",
-  outline_mode: "docked",
   panel_style: "floating",
   tab_style: "connected",
   editor_toolbar_visibility: "always_show",
@@ -490,6 +512,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
     { id: "graph", visible: true },
     { id: "source_control", visible: true },
   ],
+  view_locations: {},
 };
 
 export const SETTINGS_KEY = "editor" as const;
@@ -653,8 +676,8 @@ export const GLOBAL_ONLY_SETTING_KEYS: readonly (keyof EditorSettings)[] = [
   "graph_force_charge_max_distance",
   "graph_group_mode",
   "graph_group_order",
-  "outline_mode",
   "panel_style",
+  "view_locations",
   "tab_style",
   "editor_toolbar_visibility",
   "show_inline_frontmatter",
@@ -707,6 +730,7 @@ const GLOBAL_ONLY_VALUE_SANITIZERS: Partial<
 > = {
   recents_period: coerce_recents_period,
   pdf_export: coerce_pdf_export_options,
+  view_locations: coerce_view_locations,
 };
 
 export function omit_global_only_keys(

@@ -688,13 +688,12 @@ describe("register_chat_actions", () => {
     );
   });
 
-  it("open: selects the rag sidebar view and seeds the provider", async () => {
+  it("open: shows the assistant view and seeds the provider", async () => {
     const { registry, stores, chat_store } = create_harness();
 
     await registry.execute(ACTION_IDS.rag_open);
 
-    expect(stores.ui.sidebar_view).toBe("rag");
-    expect(stores.ui.sidebar_open).toBe(true);
+    expect(stores.ui.is_view_visible("assistant")).toBe(true);
     expect(chat_store.provider_id).toBe(PROVIDER_ID);
   });
 

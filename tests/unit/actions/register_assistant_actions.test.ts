@@ -655,13 +655,13 @@ describe("assistant.open_panel (pin 5)", () => {
     return { registry, chat_store, stores, resolve_provider, attach };
   }
 
-  it("opens the bottom panel on the assistant tab and resolves a provider", async () => {
+  it("shows the assistant view in its location and resolves a provider", async () => {
     const h = create_panel_harness();
 
     await h.registry.execute(ACTION_IDS.assistant_open_panel);
 
-    expect(h.stores.ui.bottom_panel_tab).toBe("assistant");
-    expect(h.stores.ui.bottom_panel_open).toBe(true);
+    expect(h.stores.ui.is_view_visible("assistant")).toBe(true);
+    expect(h.stores.ui.active_view("secondary")).toBe("assistant");
     expect(h.resolve_provider).toHaveBeenCalled();
     expect(h.chat_store.provider_id).toBe("ollama");
   });
