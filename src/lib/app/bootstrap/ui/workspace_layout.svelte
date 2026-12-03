@@ -207,6 +207,7 @@
             <Resizable.PaneGroup direction="horizontal" class="flex-1 min-w-0">
               {#if show_sidebar}
                 <Resizable.Pane
+                  class="WorkspaceLayout__card"
                   defaultSize={stores.ui.sidebar_pane_size}
                   minSize={15}
                   maxSize={40}
@@ -224,6 +225,7 @@
                     class="flex-1 min-h-0"
                   >
                     <Resizable.Pane
+                      class="WorkspaceLayout__card"
                       defaultSize={bottom_panel_open
                         ? 100 - stores.ui.bottom_panel_pane_size
                         : 100}
@@ -390,6 +392,7 @@
                     {#if bottom_panel_open}
                       <Resizable.Handle />
                       <Resizable.Pane
+                        class="WorkspaceLayout__card"
                         defaultSize={stores.ui.bottom_panel_pane_size}
                         minSize={10}
                         maxSize={80}
@@ -406,6 +409,7 @@
               {#if outline_docked}
                 <Resizable.Handle />
                 <Resizable.Pane
+                  class="WorkspaceLayout__card"
                   defaultSize={stores.ui.outline_pane_size}
                   minSize={outline_min_size}
                   maxSize={40}
@@ -418,6 +422,7 @@
               {#if show_context_rail_panel}
                 <Resizable.Handle />
                 <Resizable.Pane
+                  class="WorkspaceLayout__card"
                   defaultSize={stores.ui.context_rail_pane_size}
                   minSize={rail_min_size}
                   maxSize={45}
@@ -634,6 +639,39 @@
   :global(.StarredGroupLabel__icon) {
     width: var(--size-icon-xs);
     height: var(--size-icon-xs);
+  }
+
+  :global([data-panel-style="floating"]) .WorkspaceLayout {
+    background-color: var(--window-bg);
+  }
+
+  :global([data-panel-style="floating"]) .WorkspaceLayout__panes {
+    gap: var(--space-1-5);
+    padding: 0 0 var(--space-1-5) var(--space-1-5);
+  }
+
+  :global([data-panel-style="floating"]) .WorkspaceLayout__pane-group {
+    padding-inline-end: 0;
+  }
+
+  :global([data-panel-style="floating"] .WorkspaceLayout__card) {
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--panel-radius);
+    background-color: var(--background);
+  }
+
+  :global([data-panel-style="floating"] [data-slot="resizable-handle"]) {
+    width: var(--space-1-5);
+    background-color: transparent;
+  }
+
+  :global(
+    [data-panel-style="floating"]
+      [data-slot="resizable-handle"][data-direction="vertical"]
+  ) {
+    width: 100%;
+    height: var(--space-1-5);
   }
 
   .WorkspaceLayout__context-rail {

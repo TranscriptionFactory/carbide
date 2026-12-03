@@ -707,11 +707,11 @@
     align-items: center;
     gap: var(--space-1);
     max-width: 14rem;
+    padding-inline: var(--space-2);
     border-radius: var(--radius-sm);
-    opacity: 0.7;
-    transition:
-      opacity var(--duration-fast) var(--ease-default),
-      color var(--duration-fast) var(--ease-default);
+    background-color: var(--interactive);
+    color: var(--primary-foreground);
+    transition: opacity var(--duration-fast) var(--ease-default);
   }
 
   .StatusBar__vault-action > span {
@@ -721,7 +721,7 @@
   }
 
   .StatusBar__vault-action:hover:not(:disabled) {
-    opacity: 1;
+    background-color: var(--interactive-hover);
   }
 
   .StatusBar__vault-action:focus-visible {

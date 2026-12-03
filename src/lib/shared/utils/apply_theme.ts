@@ -5,6 +5,7 @@ import {
 } from "$lib/shared/utils/palette_generator";
 import { resolve_font_stack } from "$lib/shared/utils/theme_helpers";
 import { apply_affordances } from "$lib/shared/utils/apply_affordances";
+import type { PanelStyle, TabStyle } from "$lib/shared/types/editor_settings";
 
 const SPACING_MAP: Record<string, string> = {
   extra_compact: "0.75rem",
@@ -28,6 +29,7 @@ const BOLD_WEIGHT_MAP: Record<string, string> = {
 
 const THEME_CACHE_KEY = "carbide_active_theme_cache";
 const THEME_CACHE_VERSION = 2;
+const CHROME_STYLE_CACHE_KEY = "carbide_chrome_style_cache";
 
 function apply_optional(
   entries: [string, string][],
@@ -213,6 +215,26 @@ function cache_theme_for_fouc(
       cache.color_scheme_preference = color_scheme_preference;
     }
     localStorage.setItem(THEME_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // localStorage may be unavailable
+  }
+}
+
+export function apply_chrome_style(
+  panel_style: PanelStyle,
+  tab_style: TabStyle,
+): void {
+  if (typeof document === "undefined") return;
+
+  const root = document.documentElement;
+  root.setAttribute("data-panel-style", panel_style);
+  root.setAttribute("data-tab-style", tab_style);
+
+  try {
+    localStorage.setItem(
+      CHROME_STYLE_CACHE_KEY,
+      JSON.stringify({ panel_style, tab_style }),
+    );
   } catch {
     // localStorage may be unavailable
   }
