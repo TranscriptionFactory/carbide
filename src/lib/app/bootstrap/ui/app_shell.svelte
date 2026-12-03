@@ -7,7 +7,9 @@
     MacosDragStrip,
     is_mac,
     is_tauri,
+    should_use_custom_window_chrome,
   } from "$lib/features/window";
+  import TitleBarControls from "$lib/app/bootstrap/ui/title_bar_controls.svelte";
   import { VaultLauncher } from "$lib/features/vault";
   import { use_keyboard_shortcuts } from "$lib/hooks/use_keyboard_shortcuts.svelte";
   import { use_external_links } from "$lib/hooks/use_external_links.svelte";
@@ -33,6 +35,13 @@
 
   const is_mac_desktop = is_tauri() && is_mac();
   const show_mac_drag_strip = is_mac_desktop;
+
+  const show_custom_title_bar = should_use_custom_window_chrome();
+
+  $effect(() => {
+    document.body.classList.toggle("custom-title-bar", show_custom_title_bar);
+    return () => document.body.classList.remove("custom-title-bar");
+  });
 
   $effect(() => {
     document.body.classList.toggle("macos-drag-strip", show_mac_drag_strip);
@@ -100,10 +109,14 @@
   });
 </script>
 
-<CustomTitleBar />
+<CustomTitleBar>
+  {#if has_vault}<TitleBarControls />{/if}
+</CustomTitleBar>
 
 {#if show_mac_drag_strip}
-  <MacosDragStrip />
+  <MacosDragStrip>
+    {#if has_vault}<TitleBarControls />{/if}
+  </MacosDragStrip>
 {/if}
 
 {#if !has_vault}
