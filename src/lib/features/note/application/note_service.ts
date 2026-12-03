@@ -1004,7 +1004,6 @@ export class NoteService {
       return;
     }
     session.editor_store.set_markdown(flushed.note_id, flushed.markdown);
-    this.sync_split_view_session(session);
   }
 
   // Runs the formatter on the snapshot about to be written and pushes the
@@ -1059,7 +1058,6 @@ export class NoteService {
 
     session.editor_store.set_markdown(open_note.meta.id, formatted);
     session.editor_service.sync_visual_from_markdown(formatted);
-    this.sync_split_view_session(session);
     this.format_on_save.on_applied?.(path, formatted);
   }
 
@@ -1220,7 +1218,6 @@ export class NoteService {
     this.on_file_written?.(open_note.meta.path, { mtime_ms: new_mtime });
     session.editor_store.mark_clean(open_note.meta.id, new_mtime);
     this.propagate_mtime_to_other_pane(session, open_note.meta.id, new_mtime);
-    this.sync_split_view_session(session);
   }
 
   private propagate_mtime_to_other_pane(
@@ -1317,7 +1314,6 @@ export class NoteService {
       session.editor_service.rename_buffer(old_path, target_path);
       session.editor_store.update_open_note_path(target_path);
       session.editor_store.mark_clean(target_path, created_meta.mtime_ms);
-      this.sync_split_view_session(session);
       this.notes_store.add_recent_note(created_meta);
       return;
     } catch (error) {
@@ -1342,7 +1338,6 @@ export class NoteService {
     session.editor_service.rename_buffer(old_path, target_path);
     session.editor_store.update_open_note_path(target_path);
     session.editor_store.mark_clean(target_path, new_mtime);
-    this.sync_split_view_session(session);
     this.notes_store.add_recent_note(written.meta);
   }
 
@@ -1458,10 +1453,6 @@ export class NoteService {
     }
 
     return this.resolve_save_session("primary");
-  }
-
-  private sync_split_view_session(_session: SaveSession): void {
-    // With Yjs, both editors share the same Y.Doc — no manual sync needed
   }
 
   async invalidate_asset_cache(vault_id: VaultId, asset_path: string) {

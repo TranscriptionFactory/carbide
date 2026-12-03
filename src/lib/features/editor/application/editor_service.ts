@@ -503,6 +503,39 @@ export class EditorService {
     return this.session.apply_markdown_diff(markdown);
   }
 
+  is_document_shared(): boolean {
+    return this.session?.is_document_shared?.() ?? false;
+  }
+
+  flush_shared_document() {
+    this.session?.flush_shared_document?.();
+  }
+
+  private has_source_surface(): boolean {
+    return (
+      (this.editor_store.editor_mode === "source" ||
+        this.editor_store.split_view) &&
+      this.editor_store.source_pending_flush !== null
+    );
+  }
+
+  private flush_pending_source_edit() {
+    if (!this.has_source_surface()) return;
+    if (!this.editor_store.source_pending_flush?.()) return;
+    this.sync_visual_with_store_markdown();
+  }
+
+  private catch_up_visual_with_source() {
+    if (!this.has_source_surface()) return;
+    this.editor_store.source_pending_flush?.();
+    this.sync_visual_with_store_markdown();
+  }
+
+  private sync_visual_with_store_markdown() {
+    const open_note = this.editor_store.open_note;
+    if (open_note) this.sync_visual_from_markdown_diff(open_note.markdown);
+  }
+
   flush(): EditorFlushResult | null {
     if (!this.active_note) return null;
 
@@ -1835,6 +1868,14 @@ export class EditorService {
       native_link_hover_enabled: this.native_link_hover_enabled,
       native_wiki_suggest_enabled: this.native_wiki_suggest_enabled,
       native_link_click_enabled: this.native_link_click_enabled,
+      source_surface: {
+        flush_pending: () => {
+          this.flush_pending_source_edit();
+        },
+        catch_up: () => {
+          this.catch_up_visual_with_source();
+        },
+      },
     });
 
     if (!this.is_generation_current(generation)) {

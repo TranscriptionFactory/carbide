@@ -3,6 +3,7 @@ import {
   Plugin,
   PluginKey,
   TextSelection,
+  type Transaction,
 } from "prosemirror-state";
 import { EditorView } from "prosemirror-view";
 import { Slice, Fragment } from "prosemirror-model";
@@ -141,6 +142,12 @@ import type { AmbientNotice } from "$lib/features/assistant";
 import { update_prosemirror_ambient_anchors } from "./ambient_anchor_plugin";
 import { normalize_source_in_place } from "./source_in_place_plugin";
 import { PRESENTATION_ONLY_META } from "$lib/features/editor/domain/presentation_only_meta";
+import { mark_remote_replay } from "$lib/features/editor/domain/remote_replay_meta";
+import {
+  create_note_document_hub,
+  type NoteDocumentMember,
+  type NoteDocumentSnapshot,
+} from "./note_document_hub";
 
 const log = create_logger("prosemirror_adapter");
 
@@ -487,6 +494,7 @@ export function create_prosemirror_editor_port(args?: {
   const run_base_query = args?.run_base_query;
   const subscribe_to_changes = args?.subscribe_to_changes;
   const note_embed_args = args?.note_embed;
+  const document_hub = create_note_document_hub();
 
   return {
     start_session: (config) => {
@@ -688,13 +696,129 @@ export function create_prosemirror_editor_port(args?: {
         );
       }
 
+      base_plugins.push(
+        new Plugin({
+          props: {
+            handleDOMEvents: {
+              focus: () => {
+                flush_shared_document();
+                return false;
+              },
+            },
+          },
+        }),
+      );
+
+      const document_member: NoteDocumentMember = {
+        get_state: () => require_view().state,
+        get_snapshot: () => ({
+          doc: require_view().state.doc,
+          markdown: get_current_markdown(),
+          saved_markdown,
+          is_dirty: current_is_dirty,
+        }),
+        apply_remote: apply_remote_transaction,
+        resync: resync_from_live_doc,
+        adopt_baseline: adopt_shared_baseline,
+        flush_pending: () => {
+          config.source_surface?.flush_pending();
+          if (pending_doc !== null) serialize_scheduler.flush();
+        },
+        catch_up: () => config.source_surface?.catch_up(),
+      };
+
+      function require_view(): EditorView {
+        if (!view) throw new Error(`${current_note_path}: editor view is gone`);
+        return view;
+      }
+
+      function apply_remote_transaction(tr: Transaction): boolean {
+        if (!view) return true;
+        const result = view.state.applyTransaction(tr);
+        view.updateState(result.state);
+        const [root, ...appended] = result.transactions;
+        return root === tr && appended.every((t) => !t.docChanged);
+      }
+
+      function resync_from_live_doc(doc: ProseNode) {
+        if (!view) return;
+        const replacement = compute_doc_diff_replacement(view.state.doc, doc);
+        if (!replacement) return;
+        const tr = view.state.tr.replace(
+          replacement.from,
+          replacement.to,
+          replacement.slice,
+        );
+        view.updateState(view.state.apply(mark_remote_replay(tr)));
+      }
+
+      function adopt_shared_baseline(saved: string) {
+        if (!view) return;
+        saved_markdown = normalize_markdown(saved);
+        const now_dirty = get_current_markdown() !== saved_markdown;
+        if (!now_dirty) dispatch_mark_clean(view);
+        if (now_dirty !== current_is_dirty) {
+          current_is_dirty = now_dirty;
+          on_dirty_state_change(now_dirty);
+        }
+      }
+
+      function share_doc_changes(transactions: readonly Transaction[]) {
+        const [first] = transactions;
+        if (!first || !transactions.some((t) => t.docChanged)) return;
+        if (!document_hub.has_peers(current_note_path, document_member)) return;
+        document_hub.broadcast_steps(current_note_path, document_member, {
+          steps: transactions.flatMap((t) => t.steps),
+          before_size: first.before.content.size,
+        });
+      }
+
+      function flush_shared_document() {
+        if (!document_hub.has_peers(current_note_path, document_member)) return;
+        document_hub.flush_pending(current_note_path);
+      }
+
+      // A cached state for a note that stays open elsewhere goes stale with
+      // the next remote edit; returning to the note adopts the live doc.
+      function evict_stale_cache_entry() {
+        if (document_hub.has_peers(current_note_path, document_member)) {
+          buffer_map.delete(current_note_path);
+        }
+      }
+
+      // A same-path reload rebuilds the state detached, so its rebuild
+      // dispatches never reach peers holding the old doc; peers then take
+      // the reloaded doc whole.
+      function push_reload_to_peers(v: EditorView) {
+        document_hub.resync_peers(
+          current_note_path,
+          document_member,
+          v.state.doc,
+        );
+        document_hub.broadcast_baseline(
+          current_note_path,
+          document_member,
+          saved_markdown,
+        );
+      }
+
+      function adopt_live_snapshot(live: NoteDocumentSnapshot) {
+        current_markdown = live.markdown;
+        saved_markdown = live.saved_markdown;
+        current_is_dirty = live.is_dirty;
+        is_large_note = is_large_markdown(current_markdown);
+      }
+
       // --- Create editor state ---
+
+      const live_at_start = document_hub.live_snapshot(note_path);
+      if (live_at_start) adopt_live_snapshot(live_at_start);
 
       let parsed_doc: ProseNode;
       try {
-        parsed_doc = parse_markdown(
-          prepare_markdown_for_editor(current_markdown),
-        );
+        parsed_doc =
+          live_at_start?.doc ??
+          parse_markdown(prepare_markdown_for_editor(current_markdown));
       } catch {
         parsed_doc =
           schema.topNodeType.createAndFill() ??
@@ -728,8 +852,10 @@ export function create_prosemirror_editor_port(args?: {
         dispatchTransaction: (tr) => {
           if (!view) return;
           try {
-            const new_state = view.state.apply(tr);
+            const { state: new_state, transactions } =
+              view.state.applyTransaction(tr);
             view.updateState(new_state);
+            share_doc_changes(transactions);
           } catch (error: unknown) {
             log.error("Transaction dispatch failed", { error });
           }
@@ -828,9 +954,16 @@ export function create_prosemirror_editor_port(args?: {
         });
       }
 
-      saved_markdown = current_markdown;
-      current_is_dirty = false;
-      doc_at_save = view?.state.doc ?? null;
+      if (live_at_start) {
+        doc_at_save = current_is_dirty ? null : view.state.doc;
+        on_markdown_change(current_markdown);
+        if (current_is_dirty) on_dirty_state_change(true);
+      } else {
+        saved_markdown = current_markdown;
+        current_is_dirty = false;
+        doc_at_save = view.state.doc;
+      }
+      document_hub.attach(current_note_path, document_member);
 
       save_current_buffer();
       emit_outline_headings();
@@ -851,6 +984,11 @@ export function create_prosemirror_editor_port(args?: {
           current_is_dirty = false;
           on_dirty_state_change(false);
         }
+        document_hub.broadcast_baseline(
+          current_note_path,
+          document_member,
+          saved_markdown,
+        );
       }
 
       // --- Session handle ---
@@ -859,6 +997,7 @@ export function create_prosemirror_editor_port(args?: {
         destroy() {
           if (!view) return;
           if (pending_doc !== null) serialize_scheduler.flush();
+          document_hub.detach(current_note_path, document_member);
           const dying_view = view;
           view = null;
           serialize_scheduler.dispose();
@@ -1057,6 +1196,11 @@ export function create_prosemirror_editor_port(args?: {
           if (!is_same_path || should_reuse_cache) {
             save_current_buffer();
           }
+          if (!is_same_path) evict_stale_cache_entry();
+          document_hub.detach(current_note_path, document_member);
+          const live = is_same_path
+            ? null
+            : document_hub.live_snapshot(next_config.note_path);
 
           // Everything below is programmatic and the tail emits the
           // authoritative markdown + dirty state itself. The updateState
@@ -1076,16 +1220,26 @@ export function create_prosemirror_editor_port(args?: {
                 ? v.state.selection
                 : null;
 
-            const raw_saved_entry = should_reuse_cache
-              ? buffer_map.get(next_config.note_path)
-              : null;
+            const raw_saved_entry =
+              should_reuse_cache && !live
+                ? buffer_map.get(next_config.note_path)
+                : null;
             const saved_entry =
               raw_saved_entry &&
               raw_saved_entry.markdown ===
                 normalize_markdown(next_config.initial_markdown)
                 ? raw_saved_entry
                 : null;
-            if (saved_entry) {
+            if (live) {
+              v.updateState(
+                EditorState.create({
+                  schema: v.state.schema,
+                  doc: live.doc,
+                  plugins: base_plugins,
+                }),
+              );
+              adopt_live_snapshot(live);
+            } else if (saved_entry) {
               v.updateState(saved_entry.state);
               current_markdown = saved_entry.markdown;
               sync_runtime_dirty_from_buffer(saved_entry);
@@ -1149,7 +1303,9 @@ export function create_prosemirror_editor_port(args?: {
 
             dispatch_editor_context_update(v);
 
-            if (
+            if (live) {
+              if (!is_large_note) dispatch_full_scan(v);
+            } else if (
               (restore_policy === "fresh" || !saved_entry) &&
               !is_large_note
             ) {
@@ -1172,6 +1328,8 @@ export function create_prosemirror_editor_port(args?: {
             current_note_path,
             get_buffer_entry_from_view_state(v.state),
           );
+          if (is_same_path) push_reload_to_peers(v);
+          document_hub.attach(current_note_path, document_member);
 
           on_markdown_change(current_markdown);
           on_dirty_state_change(current_is_dirty);
@@ -1190,6 +1348,7 @@ export function create_prosemirror_editor_port(args?: {
           }
 
           if (current_note_path !== old_note_path) return;
+          document_hub.rename(old_note_path, new_note_path, document_member);
           current_note_path = new_note_path;
           assembled.on_note_path_change(current_note_path);
 
@@ -1201,9 +1360,14 @@ export function create_prosemirror_editor_port(args?: {
             );
           });
         },
+        is_document_shared() {
+          return document_hub.has_peers(current_note_path, document_member);
+        },
+        flush_shared_document,
         close_buffer(note_path_to_close: string) {
           buffer_map.delete(note_path_to_close);
           if (current_note_path === note_path_to_close) {
+            document_hub.detach(current_note_path, document_member);
             current_note_path = "";
           }
         },

@@ -7,7 +7,10 @@
   import type { OutlineHeading } from "$lib/features/outline";
   import { extract_headings_from_markdown } from "$lib/features/editor/domain/extract_headings";
   import { IdleTaskScheduler } from "$lib/features/editor/domain/idle_task_scheduler";
-  import { sync_source_editor_markdown } from "$lib/features/editor/domain/source_editor_sync";
+  import {
+    compute_text_change,
+    sync_source_editor_markdown,
+  } from "$lib/features/editor/domain/source_editor_sync";
   import {
     build_source_editor_background_theme_spec,
     build_source_editor_base_theme_spec,
@@ -20,6 +23,7 @@
 
   import type { NoteId } from "$lib/shared/types/ids";
   import type { EditorView } from "@codemirror/view";
+  import type { Annotation } from "@codemirror/state";
   import type { Diagnostic } from "$lib/features/diagnostics";
 
   interface Props {
@@ -59,6 +63,7 @@
   let last_applied_markdown: string | null = null;
   let dispatching_from_store = false;
   let store_timer: ReturnType<typeof setTimeout> | null = null;
+  let remote_change_annotations: readonly Annotation<unknown>[] = [];
   const outline_scheduler = new IdleTaskScheduler();
   let destroyed = false;
   let mounted_markdown_change: ((markdown: string) => void) | null = null;
@@ -104,6 +109,14 @@
       on_markdown_change(get_content());
       store_timer = null;
     }, 50);
+  }
+
+  function flush_pending_store_sync(): boolean {
+    if (store_timer === null) return false;
+    clearTimeout(store_timer);
+    store_timer = null;
+    on_markdown_change(get_content());
+    return true;
   }
 
   function queue_outline_sync(content: string) {
@@ -189,12 +202,15 @@
     }
 
     last_applied_markdown = next_state.applied_markdown;
-    const doc = view.state.doc;
-    dispatching_from_store = true;
-    view.dispatch({
-      changes: { from: 0, to: doc.length, insert: next_state.content },
-    });
-    dispatching_from_store = false;
+    const change = compute_text_change(current_content, next_state.content);
+    if (change) {
+      dispatching_from_store = true;
+      view.dispatch({
+        changes: change,
+        annotations: remote_change_annotations,
+      });
+      dispatching_from_store = false;
+    }
 
     if (is_note_switch) {
       restore_cursor_and_scroll();
@@ -263,6 +279,16 @@
         },
       );
 
+      remote_change_annotations = [
+        cm_state_mod.Transaction.addToHistory.of(false),
+      ];
+      const flush_shared_on_focus = EV.domEventHandlers({
+        focus: () => {
+          void action_registry.execute(ACTION_IDS.editor_flush_shared_document);
+          return false;
+        },
+      });
+
       const { keymap: cm_keymap } = cm_view_mod;
       const { indentWithTab } = await import("@codemirror/commands");
 
@@ -272,6 +298,7 @@
         ...lint_ext.create_lint_extensions(),
         cm_keymap.of([indentWithTab]),
         update_listener,
+        flush_shared_on_focus,
         EV.lineWrapping,
         EV.theme(build_source_editor_base_theme_spec()),
       ];
@@ -361,6 +388,7 @@
 
       stores.editor.set_source_content_getter(get_content);
       stores.editor.set_source_view_getter(() => view ?? null);
+      stores.editor.set_source_pending_flush(flush_pending_store_sync);
     };
 
     void init();
@@ -394,6 +422,7 @@
 
     stores.editor.clear_source_content_getter();
     stores.editor.clear_source_view_getter();
+    stores.editor.clear_source_pending_flush();
 
     const note_changed = stores.editor.open_note?.meta.id !== mounted_note_id;
     if (!note_changed) {

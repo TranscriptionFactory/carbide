@@ -117,6 +117,9 @@ function create_harness(options: HarnessOptions = {}) {
     editor: {
       mount: vi.fn().mockResolvedValue(undefined),
       unmount: vi.fn(),
+      is_document_shared: vi.fn(() => false),
+      sync_visual_from_markdown_diff: vi.fn(),
+      flush_shared_document: vi.fn(),
     },
     reference: {} as any,
   };
@@ -302,6 +305,60 @@ describe("register_app_actions", () => {
     await registry.execute(ACTION_IDS.app_editor_unmount);
 
     expect(services.editor.unmount).toHaveBeenCalledTimes(1);
+  });
+
+  describe("sync visual from store", () => {
+    function open_in_source_mode(
+      stores: ReturnType<typeof create_harness>["stores"],
+    ) {
+      const note = create_app_note();
+      stores.editor.set_open_note(note);
+      stores.editor.set_editor_mode("source");
+      return note;
+    }
+
+    it("syncs the visual doc in source mode when the note is open in another pane", async () => {
+      const { registry, stores, services } = create_harness();
+      const note = open_in_source_mode(stores);
+      services.editor.is_document_shared.mockReturnValue(true);
+
+      await registry.execute(ACTION_IDS.editor_sync_visual_from_store);
+
+      expect(
+        services.editor.sync_visual_from_markdown_diff,
+      ).toHaveBeenCalledWith(note.markdown);
+    });
+
+    it("does no sync work in source mode when the note is open in one pane only", async () => {
+      const { registry, stores, services } = create_harness();
+      open_in_source_mode(stores);
+
+      await registry.execute(ACTION_IDS.editor_sync_visual_from_store);
+
+      expect(
+        services.editor.sync_visual_from_markdown_diff,
+      ).not.toHaveBeenCalled();
+    });
+
+    it("keeps syncing in the in-pane split whether or not the note is shared", async () => {
+      const { registry, stores, services } = create_harness();
+      const note = open_in_source_mode(stores);
+      stores.editor.set_split_view(true);
+
+      await registry.execute(ACTION_IDS.editor_sync_visual_from_store);
+
+      expect(
+        services.editor.sync_visual_from_markdown_diff,
+      ).toHaveBeenCalledWith(note.markdown);
+    });
+  });
+
+  it("flushes the shared note document through the editor service", async () => {
+    const { registry, services } = create_harness();
+
+    await registry.execute(ACTION_IDS.editor_flush_shared_document);
+
+    expect(services.editor.flush_shared_document).toHaveBeenCalledTimes(1);
   });
 
   it("shows desktop-only info toast when checking updates outside tauri", async () => {

@@ -70,7 +70,7 @@
   );
 
   $effect(() => {
-    if (!split_view || !open_note) return;
+    if (!(split_view || editor_mode === "source") || !open_note) return;
     open_note.markdown;
     void action_registry.execute(ACTION_IDS.editor_sync_visual_from_store);
   });

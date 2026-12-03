@@ -593,7 +593,21 @@ export function register_app_actions(input: ActionRegistrationInput) {
     execute: () => {
       const open_note = input.stores.editor.open_note;
       if (!open_note) return;
+      if (
+        !input.stores.editor.split_view &&
+        !services.editor.is_document_shared()
+      ) {
+        return;
+      }
       services.editor.sync_visual_from_markdown_diff(open_note.markdown);
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.editor_flush_shared_document,
+    label: "Flush Shared Note Document",
+    execute: () => {
+      services.editor.flush_shared_document();
     },
   });
 

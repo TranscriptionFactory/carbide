@@ -160,6 +160,8 @@ export type EditorSession = {
   batch_delete?: (positions: Set<number>) => void;
   get_block_selection?: () => Set<number>;
   clear_block_selection?: () => void;
+  is_document_shared?: () => boolean;
+  flush_shared_document?: () => void;
 };
 
 export type EditorEventHandlers = {
@@ -300,6 +302,13 @@ export type EditorEventHandlers = {
   }) => void;
 };
 
+// The source editor that may own the live text while this session's
+// ProseMirror doc trails it (source mode, in-pane split).
+export type SourceSurfaceSync = {
+  flush_pending: () => void;
+  catch_up: () => void;
+};
+
 export type EditorSessionConfig = {
   root: HTMLElement;
   initial_markdown: string;
@@ -311,6 +320,7 @@ export type EditorSessionConfig = {
   native_link_hover_enabled?: boolean;
   native_wiki_suggest_enabled?: boolean;
   native_link_click_enabled?: boolean;
+  source_surface?: SourceSurfaceSync;
 };
 
 export interface EditorPort {

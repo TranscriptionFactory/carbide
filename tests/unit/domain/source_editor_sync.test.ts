@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { sync_source_editor_markdown } from "$lib/features/editor/domain/source_editor_sync";
+import {
+  compute_text_change,
+  sync_source_editor_markdown,
+} from "$lib/features/editor/domain/source_editor_sync";
 
 describe("sync_source_editor_markdown", () => {
   it("initializes the local buffer from the external markdown", () => {
@@ -107,5 +110,31 @@ describe("sync_source_editor_markdown", () => {
       next_markdown: "note B",
     });
     expect(no_op.content).toBe("note B");
+  });
+});
+
+describe("compute_text_change", () => {
+  it.each([
+    ["equal text", "abc", "abc", null],
+    ["insert in the middle", "abcd", "abXcd", { from: 2, to: 2, insert: "X" }],
+    ["delete at the end", "abcd", "ab", { from: 2, to: 4, insert: "" }],
+    ["replace at the start", "abcd", "Zbcd", { from: 0, to: 1, insert: "Z" }],
+    ["repeated characters", "aaa", "aaaa", { from: 3, to: 3, insert: "a" }],
+    ["full replacement", "abc", "xyz", { from: 0, to: 3, insert: "xyz" }],
+  ])("%s", (_label, current, next, expected) => {
+    expect(compute_text_change(current, next)).toEqual(expected);
+  });
+
+  it.each([
+    ["abcdef", "abXYef"],
+    ["", "new"],
+    ["old", ""],
+    ["line one\nline two\n", "line one\nline 2\nthree\n"],
+  ])("applying the change to %j yields %j", (current, next) => {
+    const change = compute_text_change(current, next);
+    if (!change) throw new Error("expected a change");
+    expect(
+      current.slice(0, change.from) + change.insert + current.slice(change.to),
+    ).toBe(next);
   });
 });
