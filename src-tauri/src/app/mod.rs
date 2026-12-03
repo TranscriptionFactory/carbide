@@ -316,6 +316,8 @@ pub fn run() {
             features::notes::service::rename_folder,
             features::notes::service::move_items,
             features::notes::service::delete_folder,
+            features::notes::service::restore_trashed_entry,
+            features::notes::service::purge_expired_trash,
             features::notes::service::list_folder_contents,
             features::notes::proposal_mutations::prepare_proposal_rename,
             features::notes::proposal_mutations::apply_proposal_mutations,

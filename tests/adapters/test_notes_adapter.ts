@@ -1,4 +1,9 @@
-import type { NotesPort, FolderStats } from "$lib/features/note";
+import type {
+  NotesPort,
+  FolderStats,
+  RestoredEntry,
+  TrashedEntry,
+} from "$lib/features/note";
 import {
   as_markdown_text,
   as_note_path,
@@ -188,8 +193,23 @@ export function create_test_notes_adapter(): NotesPort {
       return Promise.resolve();
     },
 
-    delete_note(_vault_id: VaultId, _note_id: NoteId): Promise<void> {
-      return Promise.resolve();
+    delete_note(_vault_id: VaultId, note_id: NoteId): Promise<TrashedEntry> {
+      return Promise.resolve({ trash_id: `trash:${note_id}` });
+    },
+
+    restore_trashed_entry(
+      _vault_id: VaultId,
+      trash_id: string,
+    ): Promise<RestoredEntry> {
+      return Promise.reject(
+        new Error(
+          `cannot restore ${trash_id}: the test adapter keeps no trash`,
+        ),
+      );
+    },
+
+    purge_expired_trash(_vault_id: VaultId): Promise<number> {
+      return Promise.resolve(0);
     },
 
     async list_folder_contents(
@@ -287,7 +307,10 @@ export function create_test_notes_adapter(): NotesPort {
       return Promise.resolve();
     },
 
-    delete_folder(_vault_id: VaultId, folder_path: string): Promise<void> {
+    delete_folder(
+      _vault_id: VaultId,
+      folder_path: string,
+    ): Promise<TrashedEntry> {
       const prefix = folder_path + "/";
 
       for (const folder of created_folders) {
@@ -295,7 +318,7 @@ export function create_test_notes_adapter(): NotesPort {
           created_folders.delete(folder);
         }
       }
-      return Promise.resolve();
+      return Promise.resolve({ trash_id: `trash:${folder_path}` });
     },
 
     async get_folder_stats(

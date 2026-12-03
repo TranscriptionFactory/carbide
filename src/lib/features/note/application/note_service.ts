@@ -11,7 +11,10 @@ import {
 } from "$lib/shared/types/ids";
 import type { NoteDoc, NoteMeta } from "$lib/shared/types/note";
 import type { VaultStore } from "$lib/features/vault";
-import type { NotesStore } from "$lib/features/note/state/note_store.svelte";
+import type {
+  DeletedItem,
+  NotesStore,
+} from "$lib/features/note/state/note_store.svelte";
 import {
   normalize_markdown_line_breaks,
   type EditorStore,
@@ -19,7 +22,8 @@ import {
 import type { OpStore } from "$lib/app";
 import type { AssetsPort } from "$lib/features/note/ports";
 import type {
-  NoteDeleteResult,
+  DeletedItemRestoreResult,
+  TrashDeleteResult,
   NoteOpenResult,
   NoteRenameResult,
   NoteSaveResult,
@@ -269,6 +273,25 @@ export class NoteService {
       return;
     }
     await operation();
+  }
+
+  // Index writes queue behind the single DB writer (FTS, links, embeddings), so
+  // a save or delete that awaits one holds its UI for seconds. The next
+  // mtime-diff sync repairs a failed write.
+  private run_index_update_in_background(
+    label: string,
+    operation: () => Promise<void>,
+  ): void {
+    void this.run_index_update(operation).catch((error: unknown) => {
+      log.warn(`${label} failed`, { error: error_message(error) });
+    });
+  }
+
+  private index_note_in_background(vault_id: VaultId, note_id: NoteId): void {
+    this.run_index_update_in_background(
+      `Index update for ${String(note_id)}`,
+      () => this.index_port.upsert_note(vault_id, note_id),
+    );
   }
 
   private start_operation(operation_key: string): void {
@@ -604,7 +627,7 @@ export class NoteService {
     this.notes_store.remove_recent_note(as_note_path(path));
   }
 
-  async delete_note(note: NoteMeta): Promise<NoteDeleteResult> {
+  async delete_note(note: NoteMeta): Promise<TrashDeleteResult> {
     const vault_id = this.get_active_vault_id();
     if (!vault_id) {
       return { status: "skipped" };
@@ -614,12 +637,14 @@ export class NoteService {
 
     try {
       this.on_file_written?.(note.path, { kind: "removal" });
-      await this.notes_port.delete_note(vault_id, note.id);
-      await this.run_index_update(() =>
-        this.index_port.remove_note(vault_id, note.id),
+      const trashed = await this.notes_port.delete_note(vault_id, note.id);
+      this.run_index_update_in_background(
+        `Index removal for ${String(note.id)}`,
+        () => this.index_port.remove_note(vault_id, note.id),
       );
 
       const is_open_note = this.editor_store.open_note?.meta.id === note.id;
+      const removed = this.notes_store.capture_subtree(note.path);
       this.notes_store.remove_note(note.id);
       this.notes_store.remove_recent_note(note.id);
 
@@ -628,7 +653,7 @@ export class NoteService {
       }
 
       this.succeed_operation("note.delete");
-      return { status: "deleted" };
+      return { status: "deleted", trash_id: trashed.trash_id, removed };
     } catch (error) {
       const message = this.fail_operation(
         "note.delete",
@@ -639,6 +664,55 @@ export class NoteService {
         status: "failed",
         error: message,
       };
+    }
+  }
+
+  async restore_deleted_item(
+    item: DeletedItem,
+  ): Promise<DeletedItemRestoreResult> {
+    const vault_id = this.get_active_vault_id();
+    if (!vault_id) {
+      return { status: "skipped" };
+    }
+
+    this.start_operation("note.restore");
+
+    try {
+      const restored = await this.notes_port.restore_trashed_entry(
+        vault_id,
+        item.trash_id,
+      );
+      this.notes_store.restore_subtree(item.removed);
+      if (restored.is_dir) {
+        this.notes_store.add_folder_path(restored.path);
+      }
+      this.run_index_update_in_background(
+        `Index update for restored ${restored.path}`,
+        () =>
+          this.index_port.sync_index_paths(vault_id, restored.note_paths, []),
+      );
+      this.succeed_operation("note.restore");
+      return { status: "restored" };
+    } catch (error) {
+      const message = this.fail_operation(
+        "note.restore",
+        "Restore deleted item failed",
+        error,
+      );
+      return { status: "failed", error: message };
+    }
+  }
+
+  async purge_expired_trash(): Promise<void> {
+    const vault_id = this.get_active_vault_id();
+    if (!vault_id) return;
+    try {
+      const purged = await this.notes_port.purge_expired_trash(vault_id);
+      if (purged > 0) {
+        log.info("Purged expired trash entries", { purged });
+      }
+    } catch (error) {
+      log.warn("Trash purge failed", { error: error_message(error) });
     }
   }
 
@@ -1168,10 +1242,6 @@ export class NoteService {
     this.op_store.reset("asset.write");
   }
 
-  reset_delete_operation() {
-    this.op_store.reset("note.delete");
-  }
-
   reset_rename_operation() {
     this.op_store.reset("note.rename");
   }
@@ -1219,12 +1289,10 @@ export class NoteService {
         target_path,
         open_note.markdown,
       );
-      await this.run_index_update(() =>
-        this.index_port.upsert_note(vault_id, created_meta.id),
-      );
       this.on_file_written?.(target_path, {
         mtime_ms: created_meta.mtime_ms,
       });
+      this.index_note_in_background(vault_id, created_meta.id);
       this.notes_store.add_note(created_meta);
       session.editor_service.rename_buffer(old_path, target_path);
       session.editor_store.update_open_note_path(target_path);
@@ -1248,9 +1316,7 @@ export class NoteService {
       open_note.markdown,
     );
     this.on_file_written?.(target_path, { mtime_ms: new_mtime });
-    await this.run_index_update(() =>
-      this.index_port.upsert_note(vault_id, target_path),
-    );
+    this.index_note_in_background(vault_id, target_path);
     const written = await this.notes_port.read_note(vault_id, target_path);
     this.notes_store.add_note(written.meta);
     session.editor_service.rename_buffer(old_path, target_path);

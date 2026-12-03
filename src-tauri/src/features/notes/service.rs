@@ -1,5 +1,6 @@
 use crate::features::search::db as search_db;
 use crate::features::search::service as search_service;
+use super::trash::{self, RestoredEntry, TrashedEntry};
 use crate::shared::buffer::BufferManager;
 use crate::shared::constants;
 use crate::shared::io_utils;
@@ -1475,19 +1476,39 @@ pub struct FolderStats {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn delete_note(args: NoteDeleteArgs, app: AppHandle) -> Result<(), String> {
-    crate::shared::blocking::blocking("delete_note", move || delete_note_inner(args, app)).await
+pub async fn delete_note(args: NoteDeleteArgs, app: AppHandle) -> Result<TrashedEntry, String> {
+    crate::shared::blocking::blocking("delete_note", move || trash_note_inner(args, app)).await
 }
 
 pub fn delete_note_inner(args: NoteDeleteArgs, app: AppHandle) -> Result<(), String> {
+    trash_note_inner(args, app).map(|_| ())
+}
+
+fn vault_and_trash_roots(app: &AppHandle, vault_id: &str) -> Result<(PathBuf, PathBuf), String> {
+    let store = storage::load_store(app)?;
+    let entry = store
+        .vaults
+        .iter()
+        .find(|entry| entry.vault.id == vault_id)
+        .ok_or("vault not found")?;
+    let vault_root = PathBuf::from(&entry.vault.path);
+    let home = app.path().home_dir().map_err(|e| e.to_string())?;
+    let trash_root = trash::trash_root(&entry.vault.mode, &vault_root, &home, vault_id);
+    Ok((vault_root, trash_root))
+}
+
+pub fn trash_note_inner(args: NoteDeleteArgs, app: AppHandle) -> Result<TrashedEntry, String> {
     log::info!(
         "Deleting note vault_id={} note_id={}",
         args.vault_id,
         args.note_id
     );
-    let root = storage::vault_path(&app, &args.vault_id)?;
+    let (root, trash_root) = vault_and_trash_roots(&app, &args.vault_id)?;
     let abs = safe_vault_abs(&root, &args.note_id)?;
-    std::fs::remove_file(&abs).map_err(|e| e.to_string())?;
+    if abs.is_dir() {
+        return Err(format!("cannot delete {}: path is a directory", args.note_id));
+    }
+    let trashed = trash::move_to_trash(&trash_root, &abs, &args.note_id, storage::now_ms())?;
     invalidate_note_parent_folder_cache(&args.vault_id, &args.note_id);
     emit_metadata_changed(
         &app,
@@ -1496,7 +1517,7 @@ pub fn delete_note_inner(args: NoteDeleteArgs, app: AppHandle) -> Result<(), Str
             path: args.note_id,
         },
     );
-    Ok(())
+    Ok(trashed)
 }
 
 #[tauri::command]
@@ -1931,17 +1952,17 @@ pub struct FolderDeleteArgs {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn delete_folder(args: FolderDeleteArgs, app: AppHandle) -> Result<(), String> {
+pub async fn delete_folder(args: FolderDeleteArgs, app: AppHandle) -> Result<TrashedEntry, String> {
     crate::shared::blocking::blocking("delete_folder", move || delete_folder_inner(args, app)).await
 }
 
-pub fn delete_folder_inner(args: FolderDeleteArgs, app: AppHandle) -> Result<(), String> {
+pub fn delete_folder_inner(args: FolderDeleteArgs, app: AppHandle) -> Result<TrashedEntry, String> {
     log::debug!(
         "Deleting folder vault_id={} folder_path={}",
         args.vault_id,
         args.folder_path
     );
-    let root = storage::vault_path(&app, &args.vault_id)?;
+    let (root, trash_root) = vault_and_trash_roots(&app, &args.vault_id)?;
     if args.folder_path.is_empty() {
         return Err("cannot delete vault root".to_string());
     }
@@ -1950,9 +1971,48 @@ pub fn delete_folder_inner(args: FolderDeleteArgs, app: AppHandle) -> Result<(),
         return Err("path is not a directory".to_string());
     }
 
-    std::fs::remove_dir_all(&abs).map_err(|e| e.to_string())?;
+    let trashed =
+        trash::move_to_trash(&trash_root, &abs, &args.folder_path, storage::now_ms())?;
     invalidate_folder_parent_cache(&args.vault_id, &args.folder_path);
-    Ok(())
+    Ok(trashed)
+}
+
+#[derive(Debug, Deserialize, Type)]
+pub struct TrashRestoreArgs {
+    pub vault_id: String,
+    pub trash_id: String,
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn restore_trashed_entry(
+    args: TrashRestoreArgs,
+    app: AppHandle,
+) -> Result<RestoredEntry, String> {
+    crate::shared::blocking::blocking("restore_trashed_entry", move || {
+        restore_trashed_entry_inner(args, app)
+    })
+    .await
+}
+
+pub fn restore_trashed_entry_inner(
+    args: TrashRestoreArgs,
+    app: AppHandle,
+) -> Result<RestoredEntry, String> {
+    let (root, trash_root) = vault_and_trash_roots(&app, &args.vault_id)?;
+    let restored = trash::restore_from_trash(&trash_root, &root, &args.trash_id)?;
+    invalidate_folder_parent_cache(&args.vault_id, &restored.path);
+    Ok(restored)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn purge_expired_trash(app: AppHandle, vault_id: String) -> Result<usize, String> {
+    crate::shared::blocking::blocking("purge_expired_trash", move || {
+        let (_, trash_root) = vault_and_trash_roots(&app, &vault_id)?;
+        trash::purge_expired(&trash_root, storage::now_ms())
+    })
+    .await
 }
 
 #[tauri::command]

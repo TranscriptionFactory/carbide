@@ -45,6 +45,7 @@ import { create_update_check_reactor } from "$lib/reactors/update_check.reactor.
 import { create_metadata_sync_reactor } from "$lib/reactors/metadata_sync.reactor.svelte";
 import { create_plugin_lifecycle_reactor } from "$lib/reactors/plugin_lifecycle.reactor.svelte";
 import { create_reference_library_load_reactor } from "$lib/reactors/reference_library_load.reactor.svelte";
+import { create_trash_purge_reactor } from "$lib/reactors/trash_purge.reactor.svelte";
 import { create_linked_source_tree_reactor } from "$lib/reactors/linked_source_tree.reactor.svelte";
 import { create_plugin_note_indexed_reactor } from "$lib/reactors/plugin_note_indexed.reactor.svelte";
 import { create_plugin_metadata_events_reactor } from "$lib/reactors/plugin_metadata_events.reactor.svelte";
@@ -405,6 +406,7 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
       context.vault_store,
       context.reference_service,
     ),
+    create_trash_purge_reactor(context.vault_store, context.note_service),
     create_linked_source_tree_reactor(
       context.vault_store,
       context.reference_store,

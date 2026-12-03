@@ -105,7 +105,6 @@ function create_tab_actions_harness() {
       list_all_folders: vi.fn().mockResolvedValue([]),
       reset_save_operation: vi.fn(),
       reset_asset_write_operation: vi.fn(),
-      reset_delete_operation: vi.fn(),
       reset_rename_operation: vi.fn(),
     },
     folder: {},

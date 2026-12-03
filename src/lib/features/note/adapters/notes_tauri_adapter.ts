@@ -170,7 +170,7 @@ export function create_notes_tauri_adapter(): NotesPort {
         vault_id,
         note_id,
       });
-      unwrap_result(result);
+      return unwrap_result(result);
     },
     async list_folder_contents(
       vault_id: VaultId,
@@ -216,7 +216,19 @@ export function create_notes_tauri_adapter(): NotesPort {
         vault_id,
         folder_path,
       });
-      unwrap_result(result);
+      return unwrap_result(result);
+    },
+    async restore_trashed_entry(vault_id: VaultId, trash_id: string) {
+      assert_tauri();
+      const result = await commands.restoreTrashedEntry({
+        vault_id,
+        trash_id,
+      });
+      return unwrap_result(result);
+    },
+    async purge_expired_trash(vault_id: VaultId) {
+      assert_tauri();
+      return unwrap_result(await commands.purgeExpiredTrash(vault_id));
     },
     async get_folder_stats(
       vault_id: VaultId,

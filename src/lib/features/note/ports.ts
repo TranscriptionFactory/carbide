@@ -17,6 +17,16 @@ import type {
 export type { FolderStats } from "$lib/shared/types/filetree";
 import type { PastedImagePayload } from "$lib/shared/types/editor";
 
+export type TrashedEntry = {
+  trash_id: string;
+};
+
+export type RestoredEntry = {
+  path: string;
+  is_dir: boolean;
+  note_paths: string[];
+};
+
 export type WriteImageAssetInput = {
   note_path: NotePath;
   image: PastedImagePayload;
@@ -84,13 +94,18 @@ export interface NotesPort {
     folder_name: string,
   ): Promise<void>;
   rename_note(vault_id: VaultId, from: NotePath, to: NotePath): Promise<void>;
-  delete_note(vault_id: VaultId, note_id: NoteId): Promise<void>;
+  delete_note(vault_id: VaultId, note_id: NoteId): Promise<TrashedEntry>;
   rename_folder(
     vault_id: VaultId,
     from_path: string,
     to_path: string,
   ): Promise<void>;
-  delete_folder(vault_id: VaultId, folder_path: string): Promise<void>;
+  delete_folder(vault_id: VaultId, folder_path: string): Promise<TrashedEntry>;
+  restore_trashed_entry(
+    vault_id: VaultId,
+    trash_id: string,
+  ): Promise<RestoredEntry>;
+  purge_expired_trash(vault_id: VaultId): Promise<number>;
   list_folder_contents(
     vault_id: VaultId,
     folder_path: string,
