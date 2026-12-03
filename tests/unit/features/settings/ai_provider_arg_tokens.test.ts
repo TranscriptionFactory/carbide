@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { SETTINGS_REGISTRY } from "$lib/features/settings/domain/settings_catalog";
+import { SETTINGS_CATALOG } from "$lib/features/settings/domain/settings_catalog";
 import { SearchService } from "$lib/features/search/application/search_service";
 import { VaultStore } from "$lib/features/vault/state/vault_store.svelte";
 import { OpStore } from "$lib/app/orchestration/op_store.svelte";
@@ -11,7 +11,7 @@ const ARGS_PLACEHOLDER = "{model} or -p {prompt} or {output_file}";
 
 const DIALOG = readFileSync(
   new URL(
-    "../../../../src/lib/features/settings/ui/settings_dialog.svelte",
+    "../../../../src/lib/features/settings/ui/slots/ai_providers_slot.svelte",
     import.meta.url,
   ),
   "utf-8",
@@ -24,7 +24,7 @@ const DOC = readFileSync(
 
 const collapse = (text: string) => text.replace(/\s+/g, " ");
 
-const providers_entry = SETTINGS_REGISTRY.find(
+const providers_entry = SETTINGS_CATALOG.find(
   (entry) => entry.key === "ai_providers",
 );
 
@@ -64,9 +64,9 @@ describe("AI Providers settings entry", () => {
 
 describe("Providers section in the settings dialog", () => {
   it("renders the same token guidance as the settings search entry", () => {
-    expect(collapse(DIALOG)).toContain(
-      collapse(`Args accept {"{model}"}, {"{prompt}"} and {"{output_file}"};
-        omit {"{prompt}"} and Carbide sends the prompt on stdin instead.`),
+    expect(collapse(DIALOG)).toContain("{setting.description}");
+    expect(providers_entry?.description).toContain(
+      "Args accept {model}, {prompt} and {output_file}; omit {prompt} and Carbide sends the prompt on stdin instead.",
     );
   });
 

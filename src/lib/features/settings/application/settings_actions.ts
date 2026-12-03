@@ -1,4 +1,10 @@
 import { toast } from "$lib/shared/ui/toast";
+import { toast_error } from "$lib/shared/ui/error_toast";
+import {
+  find_setting,
+  is_settings_group_id,
+  resolve_settings_category,
+} from "$lib/features/settings/domain/settings_catalog";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import { reconcile_workspace } from "$lib/app/orchestration/workspace_reconcile";
@@ -11,7 +17,7 @@ import type {
 export function register_settings_actions(input: ActionRegistrationInput) {
   const { registry, stores, services } = input;
   let settings_open_revision = 0;
-  let last_active_category: SettingsCategory = "theme";
+  let last_active_category: SettingsCategory = "general";
 
   function arrays_equal(a: string[], b: string[]) {
     if (a.length !== b.length) {
@@ -24,10 +30,22 @@ export function register_settings_actions(input: ActionRegistrationInput) {
     return JSON.stringify(a) === JSON.stringify(b);
   }
 
-  function parse_settings_category(value: unknown): SettingsCategory {
-    return (
-      typeof value === "string" ? value : last_active_category
-    ) as SettingsCategory;
+  function resolve_open_target(value: unknown): {
+    category: SettingsCategory;
+    focus_setting_id: string | null;
+  } {
+    if (typeof value !== "string") {
+      return { category: last_active_category, focus_setting_id: null };
+    }
+    if (is_settings_group_id(value)) {
+      return { category: value, focus_setting_id: null };
+    }
+    const setting = find_setting(value);
+    if (setting) return { category: setting.group, focus_setting_id: value };
+    return {
+      category: resolve_settings_category(value) ?? last_active_category,
+      focus_setting_id: null,
+    };
   }
 
   function build_hotkey_draft(overrides: typeof stores.ui.hotkey_overrides) {
@@ -43,7 +61,7 @@ export function register_settings_actions(input: ActionRegistrationInput) {
   }
 
   function set_settings_dialog_open(
-    category: SettingsCategory,
+    target: { category: SettingsCategory; focus_setting_id: string | null },
     settings_snapshot: EditorSettings,
   ) {
     const { draft_overrides, draft_config } = build_hotkey_draft(
@@ -56,7 +74,8 @@ export function register_settings_actions(input: ActionRegistrationInput) {
       git_remote_url: stores.git.remote_url ?? "",
       persisted_git_remote_url: stores.git.remote_url ?? "",
       has_unsaved_changes: false,
-      active_category: category,
+      active_category: target.category,
+      focus_setting_id: target.focus_setting_id,
       hotkey_draft_overrides: draft_overrides,
       hotkey_draft_config: draft_config,
       all_folder_paths: [],
@@ -102,10 +121,10 @@ export function register_settings_actions(input: ActionRegistrationInput) {
     id: ACTION_IDS.settings_open,
     label: "Open Settings",
     execute: async (arg: unknown) => {
-      const category = parse_settings_category(arg);
+      const target = resolve_open_target(arg);
       const open_revision = ++settings_open_revision;
       const settings_snapshot = { ...stores.ui.editor_settings };
-      set_settings_dialog_open(category, settings_snapshot);
+      set_settings_dialog_open(target, settings_snapshot);
 
       const result = await services.settings.load_settings(
         stores.ui.editor_settings,
@@ -251,8 +270,9 @@ export function register_settings_actions(input: ActionRegistrationInput) {
               persisted_git_remote_url: next_remote_url,
             };
           } else {
-            toast.error(
-              remote_result.error ?? "Failed to update the git remote URL",
+            toast_error(
+              "Could not update the Git remote URL",
+              remote_result.error ?? "The remote URL was not accepted",
             );
           }
         }

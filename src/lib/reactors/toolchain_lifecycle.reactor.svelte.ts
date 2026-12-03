@@ -8,7 +8,7 @@ export function create_toolchain_lifecycle_reactor(
   const stop = $effect.root(() => {
     $effect(() => {
       const { open, active_category } = ui_store.settings_dialog;
-      if (open && active_category === "toolchain") {
+      if (open && active_category === "tools") {
         void toolchain_service.load();
       }
     });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SETTINGS_REGISTRY } from "$lib/features/settings/domain/settings_catalog";
+import { SETTINGS_CATALOG } from "$lib/features/settings/domain/settings_catalog";
 
 const INLINE_AI_KEYS = [
   "ai_vault_context_enabled",
@@ -15,7 +15,7 @@ const CHAT_RETRIEVAL_KEYS = [
 ] as const;
 
 function entry(key: string) {
-  return SETTINGS_REGISTRY.find((definition) => definition.key === key);
+  return SETTINGS_CATALOG.find((definition) => definition.key === key);
 }
 
 describe("inline-AI vault context settings are findable and scoped", () => {
@@ -27,7 +27,7 @@ describe("inline-AI vault context settings are findable and scoped", () => {
   });
 
   it.each(INLINE_AI_KEYS)("files %s under AI", (key) => {
-    expect(entry(key)?.category).toBe("AI");
+    expect(entry(key)?.group).toBe("ai");
   });
 
   // The three sub-settings route through the same helper on both consuming
@@ -52,7 +52,7 @@ describe("inline-AI vault context settings are findable and scoped", () => {
     const description = entry("ai_vault_context_enabled")?.description ?? "";
 
     expect(description).toMatch(/generates a note description/i);
-    expect(description).toMatch(/Inline AI Vault Context/);
+    expect(description).toMatch(/Vault Context for Inline AI/);
     expect(description).toMatch(/vault chat reads neither/i);
   });
 
@@ -63,9 +63,9 @@ describe("inline-AI vault context settings are findable and scoped", () => {
     const semantic = entry("semantic_similarity_threshold")?.label;
 
     expect(ai).toBe("Max Context Distance");
-    expect(semantic).toBe("Min Semantic Similarity");
+    expect(semantic).toBe("Suggestion Minimum Similarity");
     expect(
-      SETTINGS_REGISTRY.filter((definition) => definition.label === ai),
+      SETTINGS_CATALOG.filter((definition) => definition.label === ai),
     ).toHaveLength(1);
   });
 

@@ -417,10 +417,7 @@ async function confirm_item(input: ActionRegistrationInput, item: OmnibarItem) {
       break;
     case "setting":
       close_omnibar(input);
-      await registry.execute(
-        ACTION_IDS.settings_open,
-        item.setting.category.toLowerCase(),
-      );
+      await registry.execute(ACTION_IDS.settings_open, item.setting.key);
       break;
     case "folder":
       close_omnibar(input);

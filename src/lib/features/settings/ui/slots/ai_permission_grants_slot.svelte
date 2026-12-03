@@ -1,0 +1,80 @@
+<script lang="ts">
+  import { toast_error } from "$lib/shared/ui/error_toast";
+  import { Button } from "$lib/components/ui/button";
+  import type { AssistantPermissionPort } from "$lib/features/assistant";
+  import type { SettingEntry } from "$lib/features/settings/domain/settings_schema";
+  import type { Grant } from "$lib/generated/bindings";
+
+  type Props = {
+    setting: SettingEntry;
+    permissions: AssistantPermissionPort;
+  };
+
+  let { setting, permissions }: Props = $props();
+
+  let permission_grants = $state<Grant[]>([]);
+  let permission_grants_loaded = $state(false);
+
+  async function load_permission_grants() {
+    try {
+      permission_grants = await permissions.grants();
+    } catch (e) {
+      toast_error("Could not load agent permission grants", e);
+    }
+    permission_grants_loaded = true;
+  }
+
+  async function revoke_permission_grant(grant: Grant) {
+    try {
+      await permissions.revoke(grant.id);
+    } catch (e) {
+      toast_error("Could not revoke the permission grant", e);
+      return;
+    }
+    await load_permission_grants();
+  }
+</script>
+
+<div class="space-y-2">
+  <div class="flex items-center justify-between">
+    <div class="SettingsDialog__label-group">
+      <span class="SettingsDialog__label">{setting.label}</span>
+      <span class="SettingsDialog__description">{setting.description}</span>
+    </div>
+    <Button
+      variant="outline"
+      size="sm"
+      onclick={() => void load_permission_grants()}
+    >
+      {permission_grants_loaded ? "Refresh" : "Load"}
+    </Button>
+  </div>
+  {#if permission_grants_loaded}
+    {#if permission_grants.length === 0}
+      <p class="text-xs text-muted-foreground">No standing grants.</p>
+    {:else}
+      <div class="flex flex-col gap-1">
+        {#each permission_grants as grant (grant.id)}
+          <div
+            class="flex items-center justify-between gap-2 rounded-md border px-2 py-1 text-xs"
+          >
+            <span class="truncate">
+              <span class="font-medium">{grant.agent_id}</span>
+              · {grant.tool_name} ({grant.kind}){grant.path_prefix
+                ? ` under ${grant.path_prefix}`
+                : ""}
+            </span>
+            <Button
+              variant="ghost"
+              size="sm"
+              class="h-6 text-destructive"
+              onclick={() => void revoke_permission_grant(grant)}
+            >
+              Revoke
+            </Button>
+          </div>
+        {/each}
+      </div>
+    {/if}
+  {/if}
+</div>

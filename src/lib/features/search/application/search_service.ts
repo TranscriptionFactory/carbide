@@ -5,7 +5,6 @@ import type {
 import type { VaultStore } from "$lib/features/vault";
 import type { OpStore } from "$lib/app";
 import type { CommandDefinition } from "$lib/features/search/types/command_palette";
-import type { SettingDefinition } from "$lib/features/settings";
 import type { CommandContext } from "$lib/features/search/types/command_context";
 import type {
   InFileMatch,
@@ -29,7 +28,10 @@ import {
   COMMANDS_REGISTRY,
   sidebar_view_commands,
 } from "$lib/features/search/domain/search_commands";
-import { SETTINGS_REGISTRY } from "$lib/features/settings";
+import {
+  search_settings_catalog,
+  setting_location,
+} from "$lib/features/settings";
 import { error_message } from "$lib/shared/utils/error_message";
 import { create_logger } from "$lib/shared/utils/logger";
 import { fuzzy_score_fields } from "$lib/shared/utils/fuzzy_score";
@@ -91,15 +93,6 @@ function score_command(query: string, command: CommandDefinition): number {
   const fields = [command.label, ...command.keywords, command.description];
   if (command.id.includes(":")) fields.push("plugin");
   return fuzzy_score_fields(query, fields);
-}
-
-function score_setting(query: string, setting: SettingDefinition): number {
-  return fuzzy_score_fields(query, [
-    setting.label,
-    ...setting.keywords,
-    setting.description,
-    setting.category,
-  ]);
 }
 
 function merge_wiki_suggestions(input: {
@@ -586,16 +579,17 @@ export class SearchService {
   }
 
   search_settings(query: string): OmnibarItem[] {
-    const q = query.trim();
-    if (!q) return [];
-
-    return SETTINGS_REGISTRY.map((setting) => ({
+    return search_settings_catalog(query).map(({ setting, score }) => ({
       kind: "setting" as const,
-      setting,
-      score: score_setting(q, setting),
-    }))
-      .filter((item) => item.score > 0)
-      .sort((a, b) => b.score - a.score);
+      setting: {
+        key: setting.id,
+        label: setting.label,
+        description: setting.description,
+        category: setting_location(setting),
+        keywords: setting.keywords,
+      },
+      score,
+    }));
   }
 
   search_within_file(text: string, query: string): InFileMatch[] {

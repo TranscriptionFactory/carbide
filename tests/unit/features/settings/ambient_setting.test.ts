@@ -4,7 +4,7 @@ import {
   GLOBAL_ONLY_SETTING_KEYS,
   omit_global_only_keys,
 } from "$lib/shared/types/editor_settings";
-import { SETTINGS_REGISTRY } from "$lib/features/settings/domain/settings_catalog";
+import { SETTINGS_CATALOG } from "$lib/features/settings/domain/settings_catalog";
 
 const KEY = "ambient_notices_enabled";
 
@@ -42,17 +42,17 @@ describe("ambient notices opt-in", () => {
   // G4 — C1's retention setting is missing from the registry and is therefore
   // invisible to settings search. Not propagating that omission.
   it("is discoverable through settings search", () => {
-    const entry = SETTINGS_REGISTRY.find((setting) => setting.key === KEY);
+    const entry = SETTINGS_CATALOG.find((setting) => setting.key === KEY);
 
     expect(entry).toBeDefined();
     expect(entry?.label).toBeTruthy();
     expect(entry?.description).toBeTruthy();
-    expect(entry?.category).toBeTruthy();
+    expect(entry?.group).toBeTruthy();
     expect(entry?.keywords.length).toBeGreaterThan(0);
   });
 
   it("is searchable by the words a user would type", () => {
-    const entry = SETTINGS_REGISTRY.find((setting) => setting.key === KEY);
+    const entry = SETTINGS_CATALOG.find((setting) => setting.key === KEY);
 
     expect(entry?.keywords).toContain("ambient");
     expect(entry?.keywords).toContain("notices");
@@ -77,25 +77,28 @@ describe("ambient missing-link settings", () => {
     expect(GLOBAL_ONLY_SETTING_KEYS).not.toContain(key);
   });
 
-  it.each(MISSING_LINK_KEYS)("%s is discoverable under AI", (key) => {
-    const entry = SETTINGS_REGISTRY.find((setting) => setting.key === key);
+  it.each(MISSING_LINK_KEYS)(
+    "%s is discoverable under Links & Search",
+    (key) => {
+      const entry = SETTINGS_CATALOG.find((setting) => setting.key === key);
 
-    expect(entry?.category).toBe("AI");
-    expect(entry?.keywords).toContain("missing");
-    expect(entry?.keywords).toContain("link");
-  });
+      expect(entry?.group).toBe("links");
+      expect(entry?.keywords).toContain("missing");
+      expect(entry?.keywords).toContain("link");
+    },
+  );
 
   // The score is a similarity, the opposite polarity of the inline-AI
   // "Max Context Distance"; the label must say so and must not be mistaken
   // for either existing threshold.
   it("labels the score as a similarity distinct from both existing thresholds", () => {
-    const entry = SETTINGS_REGISTRY.find(
+    const entry = SETTINGS_CATALOG.find(
       (setting) => setting.key === "ambient_missing_link_min_score",
     );
 
     expect(entry?.label).toMatch(/similarity/i);
     expect(entry?.description).toMatch(/higher keeps fewer/i);
     expect(entry?.label).not.toBe("Max Context Distance");
-    expect(entry?.label).not.toBe("Min Semantic Similarity");
+    expect(entry?.label).not.toBe("Suggestion Minimum Similarity");
   });
 });

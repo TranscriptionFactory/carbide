@@ -263,6 +263,54 @@ describe("register_settings_actions", () => {
     expect(stores.ui.settings_dialog.active_category).toBe("terminal");
   });
 
+  it("opens on a setting's group and asks the dialog to reveal that setting", async () => {
+    const { registry, stores } = create_harness();
+
+    await registry.execute(ACTION_IDS.settings_open, "autosave_delay_ms");
+
+    expect(stores.ui.settings_dialog.open).toBe(true);
+    expect(stores.ui.settings_dialog.active_category).toBe("general");
+    expect(stores.ui.settings_dialog.focus_setting_id).toBe(
+      "autosave_delay_ms",
+    );
+  });
+
+  it.each([
+    ["toolchain", "tools"],
+    ["sidebar", "appearance"],
+    ["editor", "editor"],
+  ] as const)(
+    "opens the %s category on the %s group without revealing a row",
+    async (category, group) => {
+      const { registry, stores } = create_harness();
+
+      await registry.execute(ACTION_IDS.settings_open, category);
+
+      expect(stores.ui.settings_dialog.active_category).toBe(group);
+      expect(stores.ui.settings_dialog.focus_setting_id).toBeNull();
+    },
+  );
+
+  it("reveals the shortcut list for the legacy hotkeys category", async () => {
+    const { registry, stores } = create_harness();
+
+    await registry.execute(ACTION_IDS.settings_open, "hotkeys");
+
+    expect(stores.ui.settings_dialog.active_category).toBe("keyboard");
+    expect(stores.ui.settings_dialog.focus_setting_id).toBe("hotkeys");
+  });
+
+  it("does not reveal a stale setting when settings are re-opened plainly", async () => {
+    const { registry, stores } = create_harness();
+
+    await registry.execute(ACTION_IDS.settings_open, "autosave_delay_ms");
+    await registry.execute(ACTION_IDS.settings_close);
+    await registry.execute(ACTION_IDS.settings_open);
+
+    expect(stores.ui.settings_dialog.focus_setting_id).toBeNull();
+    expect(stores.ui.settings_dialog.active_category).toBe("general");
+  });
+
   it("triggers tree refresh when show_hidden_files changes", async () => {
     const workspace_reconcile = vi.fn().mockResolvedValue(undefined);
     const { registry, stores } = create_harness({ workspace_reconcile });

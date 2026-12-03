@@ -23,7 +23,7 @@ describe("toolchain lifecycle reactor", () => {
     flushSync();
     expect(load).not.toHaveBeenCalled();
 
-    ui.settings_dialog.active_category = "toolchain";
+    ui.settings_dialog.active_category = "tools";
     flushSync();
     expect(load).toHaveBeenCalledTimes(1);
     stop();
@@ -35,7 +35,7 @@ describe("toolchain lifecycle reactor", () => {
     const stop = create_toolchain_lifecycle_reactor(ui, service);
 
     ui.settings_dialog.open = true;
-    ui.settings_dialog.active_category = "toolchain";
+    ui.settings_dialog.active_category = "tools";
     flushSync();
     ui.settings_dialog.open = false;
     flushSync();

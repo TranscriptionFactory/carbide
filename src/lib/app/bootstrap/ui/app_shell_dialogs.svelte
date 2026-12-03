@@ -233,7 +233,7 @@
   $effect(() => {
     const is_open = stores.ui.settings_dialog.open;
     const category = stores.ui.settings_dialog.active_category;
-    if (is_open && category === "storage") {
+    if (is_open && (category === "tools" || category === "links")) {
       void fetch_storage_stats();
     }
   });
@@ -528,6 +528,7 @@
   git_enabled={stores.git.enabled}
   git_remote_url={stores.ui.settings_dialog.git_remote_url}
   active_category={stores.ui.settings_dialog.active_category}
+  focus_setting_id={stores.ui.settings_dialog.focus_setting_id}
   is_saving={stores.op.is_pending("settings.save")}
   has_unsaved_changes={settings_has_unsaved_changes}
   error={settings_error}
