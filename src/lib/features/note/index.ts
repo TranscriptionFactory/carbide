@@ -24,6 +24,8 @@ export type {
   AssetsPort,
   FolderStats,
   NotesPort,
+  RestoredEntry,
+  TrashedEntry,
   WriteImageAssetInput,
 } from "$lib/features/note/ports";
 export { create_notes_tauri_adapter } from "$lib/features/note/adapters/notes_tauri_adapter";
@@ -36,6 +38,11 @@ export { default as SaveNoteDialog } from "$lib/features/note/ui/save_note_dialo
 export { default as ImagePasteDialog } from "$lib/features/note/ui/image_paste_dialog.svelte";
 export type { NoteMeta, NoteDoc } from "$lib/shared/types/note";
 export type {
+  DeletedItem,
+  RemovedSubtree,
+} from "$lib/features/note/state/note_store.svelte";
+export type {
   NoteOpenResult,
   NoteSaveResult,
+  TrashDeleteResult,
 } from "$lib/features/note/types/note_service_result";

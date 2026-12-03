@@ -1,6 +1,10 @@
 export { register_folder_actions } from "$lib/features/folder/application/folder_actions";
 export { FolderService } from "$lib/features/folder/application/folder_service";
 export {
+  delete_with_undo,
+  undo_deleted_item,
+} from "$lib/features/folder/application/deleted_item_undo";
+export {
   clear_folder_filetree_state,
   set_load_state,
   set_pagination,
@@ -26,7 +30,6 @@ export { flatten_filetree } from "$lib/features/folder/domain/flatten_filetree";
 export { resolve_entry_target } from "$lib/features/folder/domain/drilldown";
 export { derive_starred_tree } from "$lib/features/folder/domain/derive_starred_tree";
 export { default as CreateFolderDialog } from "$lib/features/folder/ui/create_folder_dialog.svelte";
-export { default as DeleteFolderDialog } from "$lib/features/folder/ui/delete_folder_dialog.svelte";
 export { default as RenameFolderDialog } from "$lib/features/folder/ui/rename_folder_dialog.svelte";
 export { default as FiletreeMoveConflictDialog } from "$lib/features/folder/ui/filetree_move_conflict_dialog.svelte";
 export { default as VirtualFileTree } from "$lib/features/folder/ui/virtual_file_tree.svelte";

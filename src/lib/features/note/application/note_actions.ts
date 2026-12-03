@@ -5,13 +5,16 @@ import {
   ensure_tab_capacity,
   try_open_tab,
 } from "$lib/features/tab";
-import { clear_folder_filetree_state } from "$lib/features/folder";
+import {
+  clear_folder_filetree_state,
+  delete_with_undo,
+  undo_deleted_item,
+} from "$lib/features/folder";
 import { detect_file_type } from "$lib/features/document";
 import {
   build_default_attachment_name,
   build_full_path,
   build_note_path_from_name,
-  close_delete_dialog,
   close_image_paste_dialog,
   close_rename_dialog,
   close_save_dialog,
@@ -856,50 +859,24 @@ export function register_note_actions(input: ActionRegistrationInput) {
     registry.register({
       id: ACTION_IDS.note_request_delete,
       label: "Request Delete Note",
-      execute: (note: unknown) => {
-        stores.ui.delete_note_dialog = {
-          open: true,
-          note: note as NoteMeta,
-        };
-        services.note.reset_delete_operation();
+      execute: async (note_input: unknown) => {
+        const note = note_input as NoteMeta;
+        await delete_with_undo(
+          input,
+          { path: note.path, label: note.title || note.name },
+          () => services.note.delete_note(note),
+        );
       },
     });
 
     registry.register({
-      id: ACTION_IDS.note_confirm_delete,
-      label: "Confirm Delete Note",
-      execute: async () => {
-        const note = stores.ui.delete_note_dialog.note;
-        if (!note) {
-          return;
-        }
-
-        const tab = stores.tab.find_tab_by_path(note.path);
-        if (tab) {
-          stores.tab.close_tab(tab.id);
-        }
-
-        const result = await services.note.delete_note(note);
-        if (result.status !== "deleted") {
-          return;
-        }
-
-        clear_parent_folder_filetree(note.path);
-        close_delete_dialog(input);
-
-        const active_tab = stores.tab.active_tab;
-        if (active_tab && active_tab.kind === "note") {
-          await services.note.open_note(active_tab.note_path, false);
-        }
-      },
-    });
-
-    registry.register({
-      id: ACTION_IDS.note_cancel_delete,
-      label: "Cancel Delete Note",
-      execute: () => {
-        close_delete_dialog(input);
-        services.note.reset_delete_operation();
+      id: ACTION_IDS.note_undo_delete,
+      label: "Undo Delete",
+      execute: async (trash_id: unknown) => {
+        await undo_deleted_item(
+          input,
+          typeof trash_id === "string" ? trash_id : undefined,
+        );
       },
     });
   }

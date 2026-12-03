@@ -1,11 +1,14 @@
-import type { NotesPort, NotesStore } from "$lib/features/note";
+import type {
+  NotesPort,
+  NotesStore,
+  TrashDeleteResult,
+} from "$lib/features/note";
 import type { WorkspaceIndexPort } from "$lib/features/search";
 import type { VaultStore } from "$lib/features/vault";
 import type { EditorStore } from "$lib/features/editor";
 import type { OpStore } from "$lib/app";
 import type { TabStore } from "$lib/features/tab";
 import type {
-  FolderDeleteStatsResult,
   FolderLoadResult,
   FolderMoveResult,
   FolderMutationResult,
@@ -294,41 +297,7 @@ export class FolderService {
     }
   }
 
-  async load_delete_stats(
-    folder_path: string,
-  ): Promise<FolderDeleteStatsResult> {
-    const vault_id = this.get_active_vault_id();
-    if (!vault_id) {
-      return { status: "skipped" };
-    }
-
-    this.start_operation("folder.delete_stats");
-
-    try {
-      const stats = await this.notes_port.get_folder_stats(
-        vault_id,
-        folder_path,
-      );
-      this.succeed_operation("folder.delete_stats");
-      return {
-        status: "ready",
-        affected_note_count: stats.note_count,
-        affected_folder_count: stats.folder_count,
-      };
-    } catch (error) {
-      const message = this.fail_operation(
-        "folder.delete_stats",
-        "Load folder delete stats failed",
-        error,
-      );
-      return {
-        status: "failed",
-        error: message,
-      };
-    }
-  }
-
-  async delete_folder(folder_path: string): Promise<FolderMutationResult> {
+  async delete_folder(folder_path: string): Promise<TrashDeleteResult> {
     const vault_id = this.get_active_vault_id();
     if (!vault_id || !folder_path) {
       return { status: "skipped" };
@@ -342,9 +311,13 @@ export class FolderService {
         this.editor_store.open_note?.meta.path.startsWith(folder_prefix) ??
         false;
 
-      await this.notes_port.delete_folder(vault_id, folder_path);
+      const trashed = await this.notes_port.delete_folder(
+        vault_id,
+        folder_path,
+      );
       await this.index_port.remove_notes_by_prefix(vault_id, folder_prefix);
 
+      const removed = this.notes_store.capture_subtree(folder_path);
       this.notes_store.remove_folder(folder_path);
       this.notes_store.remove_recent_notes_by_prefix(folder_prefix);
 
@@ -353,7 +326,7 @@ export class FolderService {
       }
 
       this.succeed_operation("folder.delete");
-      return { status: "success" };
+      return { status: "deleted", trash_id: trashed.trash_id, removed };
     } catch (error) {
       const message = this.fail_operation(
         "folder.delete",
@@ -527,14 +500,6 @@ export class FolderService {
 
   reset_create_operation() {
     this.op_store.reset("folder.create");
-  }
-
-  reset_delete_stats_operation() {
-    this.op_store.reset("folder.delete_stats");
-  }
-
-  reset_delete_operation() {
-    this.op_store.reset("folder.delete");
   }
 
   reset_rename_operation() {

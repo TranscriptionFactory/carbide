@@ -6,6 +6,7 @@ import type {
   FolderStats,
 } from "$lib/shared/types/filetree";
 import { paths_equal_ignore_case } from "$lib/shared/utils/path";
+import type { ClosedTabsSnapshot } from "$lib/features/tab";
 
 function normalized_note_path(path: NotePath): NotePath {
   if (path.endsWith(".md")) return path;
@@ -42,8 +43,41 @@ function normalize_recent_notes(notes: NoteMeta[]): NoteMeta[] {
   return normalized;
 }
 
+const DELETED_ITEMS_LIMIT = 20;
+
+export type RemovedSubtree = {
+  notes: NoteMeta[];
+  files: FileMeta[];
+  folder_paths: string[];
+  starred_paths: string[];
+};
+
+export type DeletedItem = {
+  trash_id: string;
+  path: string;
+  label: string;
+  removed: RemovedSubtree;
+  closed_tabs: ClosedTabsSnapshot | null;
+};
+
+function is_under_path(candidate: string, path: string): boolean {
+  return candidate === path || candidate.startsWith(`${path}/`);
+}
+
+function merge_by_path<T extends { path: string }>(
+  current: T[],
+  restored: T[],
+): T[] {
+  const known = new Set(current.map((entry) => entry.path));
+  return [
+    ...current,
+    ...restored.filter((entry) => !known.has(entry.path)),
+  ].sort((a, b) => a.path.localeCompare(b.path));
+}
+
 export class NotesStore {
   notes = $state<NoteMeta[]>([]);
+  deleted_items = $state.raw<DeletedItem[]>([]);
   folder_paths = $state<string[]>([]);
   files = $state<FileMeta[]>([]);
   recent_notes = $state<NoteMeta[]>([]);
@@ -277,6 +311,43 @@ export class NotesStore {
     this.remove_starred_paths_by_prefix(path);
   }
 
+  capture_subtree(path: string): RemovedSubtree {
+    return {
+      notes: this.notes.filter((note) => is_under_path(note.path, path)),
+      files: this.files.filter((file) => is_under_path(file.path, path)),
+      folder_paths: this.folder_paths.filter((folder_path) =>
+        is_under_path(folder_path, path),
+      ),
+      starred_paths: this.starred_paths.filter((starred_path) =>
+        is_under_path(starred_path, path),
+      ),
+    };
+  }
+
+  restore_subtree(removed: RemovedSubtree) {
+    this.notes = merge_by_path(this.notes, removed.notes);
+    this.files = merge_by_path(this.files, removed.files);
+    this.folder_paths = [
+      ...new Set([...this.folder_paths, ...removed.folder_paths]),
+    ].sort((a, b) => a.localeCompare(b));
+    this.set_starred_paths([...this.starred_paths, ...removed.starred_paths]);
+  }
+
+  push_deleted_item(item: DeletedItem) {
+    this.deleted_items = [...this.deleted_items, item].slice(
+      -DELETED_ITEMS_LIMIT,
+    );
+  }
+
+  take_deleted_item(trash_id?: string): DeletedItem | null {
+    const item = trash_id
+      ? this.deleted_items.find((entry) => entry.trash_id === trash_id)
+      : this.deleted_items.at(-1);
+    if (!item) return null;
+    this.deleted_items = this.deleted_items.filter((entry) => entry !== item);
+    return item;
+  }
+
   rename_folder(old_path: string, new_path: string) {
     const old_prefix = `${old_path}/`;
     const new_prefix = `${new_path}/`;
@@ -452,6 +523,7 @@ export class NotesStore {
     this.recent_notes = [];
     this.starred_paths = [];
     this.note_access_history = new Map();
+    this.deleted_items = [];
     this.clear_dashboard_stats();
   }
 }

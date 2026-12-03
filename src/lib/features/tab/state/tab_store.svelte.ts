@@ -19,6 +19,28 @@ function conflict_path_key(note_path: NotePath): string {
   return note_path.toLowerCase();
 }
 
+export type ClosedTabsSnapshot = {
+  tabs: Tab[];
+  active_tab_id: TabId | null;
+  active_pane: Pane;
+  mru_order: TabId[];
+  remaining_tab_ids: TabId[];
+  remaining_active_tab_id: TabId | null;
+};
+
+function tab_file_path(tab: Tab): string | null {
+  if (tab.kind === "note") return tab.note_path;
+  if (tab.kind === "document") return tab.file_path;
+  return null;
+}
+
+function is_tab_under_path(tab: Tab, path: string): boolean {
+  const tab_path = tab_file_path(tab)?.toLowerCase();
+  if (tab_path === undefined) return false;
+  const lower_path = path.toLowerCase();
+  return tab_path === lower_path || tab_path.startsWith(`${lower_path}/`);
+}
+
 export class TabStore {
   tabs = $state<Tab[]>([]);
   active_tab_id = $state<TabId | null>(null);
@@ -603,6 +625,45 @@ export class TabStore {
     const tab = this.find_tab_by_path(note_path);
     if (!tab) return this.active_tab_id;
     return this.close_tab(tab.id);
+  }
+
+  close_tabs_under_path(path: string): ClosedTabsSnapshot | null {
+    const closing = this.tabs.filter((tab) => is_tab_under_path(tab, path));
+    if (closing.length === 0) return null;
+
+    const before = {
+      tabs: this.tabs,
+      active_tab_id: this.active_tab_id,
+      active_pane: this.active_pane,
+      mru_order: this.mru_order,
+    };
+    for (const tab of closing) {
+      this.close_tab(tab.id);
+    }
+    return {
+      ...before,
+      remaining_tab_ids: this.tabs.map((tab) => tab.id),
+      remaining_active_tab_id: this.active_tab_id,
+    };
+  }
+
+  // Restores only onto the exact tab set the close left behind: once the user
+  // has opened, closed or switched tabs, reopening would override their choice.
+  restore_closed_tabs(snapshot: ClosedTabsSnapshot): boolean {
+    const is_unchanged =
+      this.active_tab_id === snapshot.remaining_active_tab_id &&
+      this.tabs.length === snapshot.remaining_tab_ids.length &&
+      this.tabs.every((tab, i) => tab.id === snapshot.remaining_tab_ids[i]);
+    if (!is_unchanged) return false;
+
+    const current = new Map(this.tabs.map((tab) => [tab.id, tab]));
+    this.tabs = snapshot.tabs.map(
+      (tab) => current.get(tab.id) ?? { ...tab, is_dirty: false },
+    );
+    this.active_tab_id = snapshot.active_tab_id;
+    this.active_pane = snapshot.active_pane;
+    this.mru_order = snapshot.mru_order;
+    return true;
   }
 
   reorder_tab(from_index: number, to_index: number) {

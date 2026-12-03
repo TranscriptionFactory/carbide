@@ -23,6 +23,8 @@ mod clip_figure_snapshots;
 
 #[path = "../../tests/notes_listing_index_meta.rs"]
 mod notes_listing_index_meta;
+#[path = "../../tests/notes_trash.rs"]
+mod notes_trash;
 
 #[path = "../../tests/plugin_protocol.rs"]
 mod plugin_protocol;
@@ -160,6 +162,8 @@ mod specta_export {
                 crate::features::notes::service::rename_folder,
                 crate::features::notes::service::move_items,
                 crate::features::notes::service::delete_folder,
+                crate::features::notes::service::restore_trashed_entry,
+                crate::features::notes::service::purge_expired_trash,
                 crate::features::notes::service::list_folder_contents,
                 crate::features::notes::proposal_mutations::prepare_proposal_rename,
                 crate::features::notes::proposal_mutations::apply_proposal_mutations,

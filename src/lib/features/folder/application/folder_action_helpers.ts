@@ -8,16 +8,6 @@ export function close_create_dialog(input: ActionRegistrationInput) {
   };
 }
 
-export function close_delete_dialog(input: ActionRegistrationInput) {
-  input.stores.ui.delete_folder_dialog = {
-    open: false,
-    folder_path: null,
-    affected_note_count: 0,
-    affected_folder_count: 0,
-    status: "idle",
-  };
-}
-
 export function close_rename_dialog(input: ActionRegistrationInput) {
   input.stores.ui.rename_folder_dialog = {
     open: false,

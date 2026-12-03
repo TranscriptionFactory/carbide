@@ -1,4 +1,5 @@
 import type { NotePath } from "$lib/shared/types/ids";
+import type { RemovedSubtree } from "$lib/features/note/state/note_store.svelte";
 
 export type NoteOpenResult =
   | {
@@ -16,9 +17,11 @@ export type NoteOpenResult =
       error: string;
     };
 
-export type NoteDeleteResult =
+export type TrashDeleteResult =
   | {
       status: "deleted";
+      trash_id: string;
+      removed: RemovedSubtree;
     }
   | {
       status: "skipped";
@@ -50,6 +53,18 @@ export type NoteSaveResult =
     }
   | {
       status: "conflict";
+    }
+  | {
+      status: "skipped";
+    }
+  | {
+      status: "failed";
+      error: string;
+    };
+
+export type DeletedItemRestoreResult =
+  | {
+      status: "restored";
     }
   | {
       status: "skipped";

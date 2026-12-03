@@ -20,12 +20,12 @@ import {
   ancestor_folder_paths,
   build_folder_path_from_name,
   close_create_dialog,
-  close_delete_dialog,
   close_rename_dialog,
   folder_name_from_path,
   is_valid_folder_name,
   parse_reveal_note_path,
 } from "$lib/features/folder/application/folder_action_helpers";
+import { delete_with_undo } from "$lib/features/folder/application/deleted_item_undo";
 import { PAGE_SIZE } from "$lib/shared/constants/pagination";
 import type {
   FolderLoadState,
@@ -270,45 +270,17 @@ export function register_folder_actions(input: ActionRegistrationInput) {
     stores.ui.clear_selected_items();
   }
 
-  async function load_delete_stats_for_dialog(folder_path: string) {
-    const result = await services.folder.load_delete_stats(folder_path);
-
-    if (result.status === "ready") {
-      stores.ui.delete_folder_dialog = {
-        ...stores.ui.delete_folder_dialog,
-        status: "confirming",
-        affected_note_count: result.affected_note_count,
-        affected_folder_count: result.affected_folder_count,
-      };
+  async function delete_folder_with_undo(folder_path: string) {
+    const is_deleted = await delete_with_undo(
+      input,
+      { path: folder_path, label: folder_name_from_path(folder_path) },
+      () => services.folder.delete_folder(folder_path),
+    );
+    if (!is_deleted) {
       return;
     }
 
-    if (result.status === "failed") {
-      stores.ui.delete_folder_dialog = {
-        ...stores.ui.delete_folder_dialog,
-        status: "error",
-      };
-      return;
-    }
-
-    close_delete_dialog(input);
-  }
-
-  async function execute_delete_folder() {
-    const folder_path = stores.ui.delete_folder_dialog.folder_path;
-    if (!folder_path) {
-      return;
-    }
-
-    const result = await services.folder.delete_folder(folder_path);
-    if (result.status !== "success") {
-      return;
-    }
-
-    close_delete_dialog(input);
-    const parent_path = parent_folder_path(folder_path);
     remove_expanded_paths(input, folder_path);
-    clear_folder_filetree_state(input, parent_path);
 
     const folder_prefix = `${folder_path}/`;
     void services.folder
@@ -962,57 +934,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
       id: ACTION_IDS.folder_request_delete,
       label: "Request Delete Folder",
       execute: async (folder_path: unknown) => {
-        const normalized_path = String(folder_path);
-
-        stores.ui.delete_folder_dialog = {
-          open: true,
-          folder_path: normalized_path,
-          affected_note_count: 0,
-          affected_folder_count: 0,
-          status: "fetching_stats",
-        };
-
-        services.folder.reset_delete_operation();
-        services.folder.reset_delete_stats_operation();
-        await load_delete_stats_for_dialog(normalized_path);
-      },
-    });
-
-    registry.register({
-      id: ACTION_IDS.folder_confirm_delete,
-      label: "Confirm Delete Folder",
-      execute: execute_delete_folder,
-    });
-
-    registry.register({
-      id: ACTION_IDS.folder_cancel_delete,
-      label: "Cancel Delete Folder",
-      execute: () => {
-        close_delete_dialog(input);
-        services.folder.reset_delete_operation();
-        services.folder.reset_delete_stats_operation();
-      },
-    });
-
-    registry.register({
-      id: ACTION_IDS.folder_retry_delete,
-      label: "Retry Delete Folder",
-      execute: async () => {
-        if (stores.ui.delete_folder_dialog.status === "error") {
-          const folder_path = stores.ui.delete_folder_dialog.folder_path;
-          if (!folder_path) {
-            return;
-          }
-
-          stores.ui.delete_folder_dialog = {
-            ...stores.ui.delete_folder_dialog,
-            status: "fetching_stats",
-          };
-          services.folder.reset_delete_stats_operation();
-          await load_delete_stats_for_dialog(folder_path);
-          return;
-        }
-        await execute_delete_folder();
+        await delete_folder_with_undo(String(folder_path));
       },
     });
   }

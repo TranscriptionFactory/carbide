@@ -11,13 +11,6 @@ import { to_markdown_asset_target } from "$lib/features/note/domain/asset_markdo
 import { format_note_name } from "$lib/features/note/domain/format_note_name";
 import { detect_file_type } from "$lib/features/document";
 
-export function close_delete_dialog(input: ActionRegistrationInput) {
-  input.stores.ui.delete_note_dialog = {
-    open: false,
-    note: null,
-  };
-}
-
 export function close_rename_dialog(input: ActionRegistrationInput) {
   input.stores.ui.rename_note_dialog = {
     open: false,

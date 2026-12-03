@@ -12,7 +12,6 @@
     ImagePasteDialog,
   } from "$lib/features/note";
   import {
-    DeleteFolderDialog,
     RenameFolderDialog,
     CreateFolderDialog,
     FiletreeMoveConflictDialog,
@@ -137,14 +136,9 @@
 
   const has_multiple_vaults = $derived(stores.vault.recent_vaults.length > 1);
 
-  const delete_note_error = $derived(stores.op.get("note.delete").error);
   const rename_note_error = $derived(stores.op.get("note.rename").error);
   const save_note_error = $derived(stores.op.get("note.save").error);
   const create_folder_error = $derived(stores.op.get("folder.create").error);
-  const delete_folder_error = $derived(
-    stores.op.get("folder.delete").error ??
-      stores.op.get("folder.delete_stats").error,
-  );
   const rename_folder_error = $derived(stores.op.get("folder.rename").error);
   const settings_error = $derived(
     stores.op.get("settings.save").error ??
@@ -279,18 +273,6 @@
       hotkey_changed ||
       stores.ui.theme_has_draft
     );
-  });
-
-  const delete_folder_status = $derived.by(() => {
-    const delete_op_state = stores.op.get("folder.delete").status;
-    if (delete_op_state === "pending") return "deleting";
-    if (delete_op_state === "error") return "error";
-
-    const delete_stats_state = stores.op.get("folder.delete_stats").status;
-    if (delete_stats_state === "pending") return "fetching_stats";
-    if (delete_stats_state === "error") return "error";
-
-    return stores.ui.delete_folder_dialog.status;
   });
 
   const rename_folder_status = $derived.by(() => {
@@ -430,17 +412,6 @@
     )}
 />
 
-<DeleteNoteDialog
-  open={stores.ui.delete_note_dialog.open}
-  note={stores.ui.delete_note_dialog.note}
-  is_deleting={stores.op.is_pending("note.delete")}
-  error={delete_note_error}
-  on_confirm={() =>
-    void action_registry.execute(ACTION_IDS.note_confirm_delete)}
-  on_cancel={() => void action_registry.execute(ACTION_IDS.note_cancel_delete)}
-  on_retry={() => void action_registry.execute(ACTION_IDS.note_confirm_delete)}
-/>
-
 <RenameNoteDialog
   open={stores.ui.rename_note_dialog.open}
   note={stores.ui.rename_note_dialog.note}
@@ -457,20 +428,6 @@
     void action_registry.execute(ACTION_IDS.note_confirm_rename_overwrite)}
   on_cancel={() => void action_registry.execute(ACTION_IDS.note_cancel_rename)}
   on_retry={() => void action_registry.execute(ACTION_IDS.note_retry_rename)}
-/>
-
-<DeleteFolderDialog
-  open={stores.ui.delete_folder_dialog.open}
-  folder_path={stores.ui.delete_folder_dialog.folder_path}
-  affected_note_count={stores.ui.delete_folder_dialog.affected_note_count}
-  affected_folder_count={stores.ui.delete_folder_dialog.affected_folder_count}
-  status={delete_folder_status}
-  error={delete_folder_error}
-  on_confirm={() =>
-    void action_registry.execute(ACTION_IDS.folder_confirm_delete)}
-  on_cancel={() =>
-    void action_registry.execute(ACTION_IDS.folder_cancel_delete)}
-  on_retry={() => void action_registry.execute(ACTION_IDS.folder_retry_delete)}
 />
 
 <RenameFolderDialog

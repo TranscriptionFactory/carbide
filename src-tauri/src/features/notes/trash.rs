@@ -1,0 +1,222 @@
+use crate::shared::constants;
+use crate::shared::storage::{self, VaultMode};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use std::path::{Component, Path, PathBuf};
+use walkdir::WalkDir;
+
+const TRASH_DIR: &str = "trash";
+pub const TRASH_GRACE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+const META_FILE: &str = "meta.json";
+const PAYLOAD_NAME: &str = "payload";
+const GIT_IGNORE_FILE: &str = ".gitignore";
+
+#[derive(Debug, Serialize, Deserialize)]
+struct TrashMeta {
+    original_path: String,
+    is_dir: bool,
+    deleted_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct TrashedEntry {
+    pub trash_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct RestoredEntry {
+    pub path: String,
+    pub is_dir: bool,
+    pub note_paths: Vec<String>,
+}
+
+// A browsed folder is not Carbide's to write state into, so its trash lives in
+// the app's home state directory instead.
+pub fn trash_root(mode: &VaultMode, vault_root: &Path, home: &Path, vault_id: &str) -> PathBuf {
+    match mode {
+        VaultMode::Vault => vault_root.join(constants::APP_DIR).join(TRASH_DIR),
+        VaultMode::Browse => home
+            .join(constants::APP_DIR)
+            .join(TRASH_DIR)
+            .join(vault_id),
+    }
+}
+
+pub fn move_to_trash(
+    trash_root: &Path,
+    source_abs: &Path,
+    original_rel: &str,
+    now_ms: i64,
+) -> Result<TrashedEntry, String> {
+    let is_dir = std::fs::symlink_metadata(source_abs)
+        .map_err(|e| format!("cannot delete {original_rel}: {e}"))?
+        .is_dir();
+    ensure_trash_root(trash_root)?;
+    let (trash_id, entry_dir) = create_entry_dir(trash_root, now_ms)?;
+    let meta = TrashMeta {
+        original_path: original_rel.to_string(),
+        is_dir,
+        deleted_at_ms: now_ms,
+    };
+    let moved = write_meta(&entry_dir, &meta)
+        .and_then(|()| move_path(source_abs, &entry_dir.join(PAYLOAD_NAME)));
+    if let Err(error) = moved {
+        let _ = std::fs::remove_dir_all(&entry_dir);
+        return Err(format!("cannot delete {original_rel}: {error}"));
+    }
+    Ok(TrashedEntry { trash_id })
+}
+
+pub fn restore_from_trash(
+    trash_root: &Path,
+    vault_root: &Path,
+    trash_id: &str,
+) -> Result<RestoredEntry, String> {
+    let entry_dir = entry_dir_for(trash_root, trash_id)?;
+    let meta = read_meta(&entry_dir)
+        .map_err(|e| format!("cannot restore trash entry {trash_id}: {e}"))?;
+    let target = super::service::safe_vault_abs(vault_root, &meta.original_path)?;
+    if std::fs::symlink_metadata(&target).is_ok() {
+        return Err(format!(
+            "cannot restore {}: something already exists at that path",
+            meta.original_path
+        ));
+    }
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot restore {}: {e}", meta.original_path))?;
+    }
+    move_path(&entry_dir.join(PAYLOAD_NAME), &target)
+        .map_err(|e| format!("cannot restore {}: {e}", meta.original_path))?;
+    let _ = std::fs::remove_dir_all(&entry_dir);
+    Ok(RestoredEntry {
+        note_paths: restored_note_paths(&target, &meta),
+        path: meta.original_path,
+        is_dir: meta.is_dir,
+    })
+}
+
+pub fn purge_expired(trash_root: &Path, now_ms: i64) -> Result<usize, String> {
+    let entries = match std::fs::read_dir(trash_root) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("cannot read trash {}: {e}", trash_root.display())),
+    };
+    let mut purged = 0;
+    for entry in entries.flatten() {
+        let entry_dir = entry.path();
+        if !entry_dir.is_dir() || !is_expired(&entry_dir, now_ms) {
+            continue;
+        }
+        match std::fs::remove_dir_all(&entry_dir) {
+            Ok(()) => purged += 1,
+            Err(e) => log::warn!("Failed to purge trash entry {}: {e}", entry_dir.display()),
+        }
+    }
+    Ok(purged)
+}
+
+fn ensure_trash_root(trash_root: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(trash_root).map_err(|e| e.to_string())?;
+    let git_ignore = trash_root.join(GIT_IGNORE_FILE);
+    if !git_ignore.exists() {
+        std::fs::write(&git_ignore, "*\n").map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn create_entry_dir(trash_root: &Path, now_ms: i64) -> Result<(String, PathBuf), String> {
+    for sequence in 0..1000 {
+        let trash_id = format!("{now_ms}-{sequence}");
+        let entry_dir = trash_root.join(&trash_id);
+        match std::fs::create_dir(&entry_dir) {
+            Ok(()) => return Ok((trash_id, entry_dir)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("no free trash entry id".to_string())
+}
+
+fn entry_dir_for(trash_root: &Path, trash_id: &str) -> Result<PathBuf, String> {
+    let mut components = Path::new(trash_id).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(_)), None) => Ok(trash_root.join(trash_id)),
+        _ => Err(format!("invalid trash entry id: {trash_id}")),
+    }
+}
+
+fn write_meta(entry_dir: &Path, meta: &TrashMeta) -> Result<(), String> {
+    let bytes = serde_json::to_vec(meta).map_err(|e| e.to_string())?;
+    std::fs::write(entry_dir.join(META_FILE), bytes).map_err(|e| e.to_string())
+}
+
+fn read_meta(entry_dir: &Path) -> Result<TrashMeta, String> {
+    let bytes = std::fs::read(entry_dir.join(META_FILE)).map_err(|e| e.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
+
+fn is_expired(entry_dir: &Path, now_ms: i64) -> bool {
+    let deleted_at_ms = read_meta(entry_dir)
+        .map(|meta| meta.deleted_at_ms)
+        .or_else(|_| super::service::file_meta(entry_dir).map(|(mtime_ms, _, _)| mtime_ms));
+    deleted_at_ms.is_ok_and(|deleted_at_ms| now_ms.saturating_sub(deleted_at_ms) > TRASH_GRACE_MS)
+}
+
+// A browse-mode trash lives outside the browsed folder and can sit on another
+// filesystem, where rename fails.
+fn move_path(from: &Path, to: &Path) -> Result<(), String> {
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    copy_recursively(from, to)?;
+    if from.is_dir() {
+        std::fs::remove_dir_all(from).map_err(|e| e.to_string())
+    } else {
+        std::fs::remove_file(from).map_err(|e| e.to_string())
+    }
+}
+
+fn copy_recursively(from: &Path, to: &Path) -> Result<(), String> {
+    for entry in WalkDir::new(from) {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let relative = entry.path().strip_prefix(from).map_err(|e| e.to_string())?;
+        let target = to.join(relative);
+        if entry.file_type().is_dir() {
+            std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
+        } else {
+            std::fs::copy(entry.path(), &target).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn restored_note_paths(target: &Path, meta: &TrashMeta) -> Vec<String> {
+    if !meta.is_dir {
+        return if is_markdown(target) {
+            vec![meta.original_path.clone()]
+        } else {
+            Vec::new()
+        };
+    }
+    let mut note_paths: Vec<String> = WalkDir::new(target)
+        .into_iter()
+        .filter_entry(|entry| !constants::is_excluded_folder(&entry.file_name().to_string_lossy()))
+        .flatten()
+        .filter(|entry| entry.file_type().is_file() && is_markdown(entry.path()))
+        .filter_map(|entry| {
+            let relative = entry.path().strip_prefix(target).ok()?;
+            Some(format!(
+                "{}/{}",
+                meta.original_path,
+                storage::normalize_relative_path(relative)
+            ))
+        })
+        .collect();
+    note_paths.sort();
+    note_paths
+}
+
+fn is_markdown(path: &Path) -> bool {
+    path.extension().and_then(|extension| extension.to_str()) == Some("md")
+}

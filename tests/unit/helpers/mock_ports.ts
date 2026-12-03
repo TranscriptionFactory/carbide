@@ -90,9 +90,18 @@ export function create_mock_vault_port(): VaultPort & {
   return mock;
 }
 
+type MockTrashEntry = {
+  vault_id: VaultId;
+  path: string;
+  is_dir: boolean;
+  notes: NoteMeta[];
+  folders: string[];
+};
+
 export function create_mock_notes_port(): NotesPort & {
   _mock_notes: Map<VaultId, NoteMeta[]>;
   _mock_folders: Map<VaultId, string[]>;
+  _mock_trash: Map<string, MockTrashEntry>;
   _calls: {
     delete_note: { vault_id: VaultId; note_id: NoteId }[];
     rename_note: { vault_id: VaultId; from: NotePath; to: NotePath }[];
@@ -114,6 +123,8 @@ export function create_mock_notes_port(): NotesPort & {
     }[];
     rename_folder: { vault_id: VaultId; from_path: string; to_path: string }[];
     delete_folder: { vault_id: VaultId; folder_path: string }[];
+    restore_trashed_entry: { vault_id: VaultId; trash_id: string }[];
+    purge_expired_trash: VaultId[];
     get_folder_stats: { vault_id: VaultId; folder_path: string }[];
     move_items: {
       vault_id: VaultId;
@@ -123,12 +134,19 @@ export function create_mock_notes_port(): NotesPort & {
     }[];
   };
 } {
+  function add_trash_entry(entry: MockTrashEntry) {
+    const trash_id = `trash-${String(mock._mock_trash.size + 1)}-${entry.path}`;
+    mock._mock_trash.set(trash_id, entry);
+    return { trash_id };
+  }
+
   const mock = {
     pick_save_file_path: () => Promise.resolve(null),
     confirm_file_overwrite: () => Promise.resolve(false),
     copy_file: () => Promise.resolve(),
     _mock_notes: new Map<VaultId, NoteMeta[]>(),
     _mock_folders: new Map<VaultId, string[]>(),
+    _mock_trash: new Map<string, MockTrashEntry>(),
     _calls: {
       delete_note: [] as { vault_id: VaultId; note_id: NoteId }[],
       rename_note: [] as { vault_id: VaultId; from: NotePath; to: NotePath }[],
@@ -154,6 +172,8 @@ export function create_mock_notes_port(): NotesPort & {
         to_path: string;
       }[],
       delete_folder: [] as { vault_id: VaultId; folder_path: string }[],
+      restore_trashed_entry: [] as { vault_id: VaultId; trash_id: string }[],
+      purge_expired_trash: [] as VaultId[],
       get_folder_stats: [] as { vault_id: VaultId; folder_path: string }[],
       move_items: [] as {
         vault_id: VaultId;
@@ -253,7 +273,48 @@ export function create_mock_notes_port(): NotesPort & {
         vault_id,
         current.filter((note) => note.id !== note_id),
       );
-      return Promise.resolve();
+      return Promise.resolve(
+        add_trash_entry({
+          vault_id,
+          path: note_id,
+          is_dir: false,
+          notes: current.filter((note) => note.id === note_id),
+          folders: [],
+        }),
+      );
+    },
+    restore_trashed_entry(vault_id: VaultId, trash_id: string) {
+      mock._calls.restore_trashed_entry.push({ vault_id, trash_id });
+      const entry = mock._mock_trash.get(trash_id);
+      if (!entry || entry.vault_id !== vault_id) {
+        return Promise.reject(
+          new Error(`cannot restore trash entry ${trash_id}: not found`),
+        );
+      }
+      const notes = mock._mock_notes.get(vault_id) || [];
+      const folders = mock._mock_folders.get(vault_id) || [];
+      const occupied =
+        notes.some((note) => note.path === entry.path) ||
+        folders.includes(entry.path);
+      if (occupied) {
+        return Promise.reject(
+          new Error(
+            `cannot restore ${entry.path}: something already exists at that path`,
+          ),
+        );
+      }
+      mock._mock_trash.delete(trash_id);
+      mock._mock_notes.set(vault_id, [...notes, ...entry.notes]);
+      mock._mock_folders.set(vault_id, [...folders, ...entry.folders]);
+      return Promise.resolve({
+        path: entry.path,
+        is_dir: entry.is_dir,
+        note_paths: entry.notes.map((note) => note.path).sort(),
+      });
+    },
+    purge_expired_trash(vault_id: VaultId) {
+      mock._calls.purge_expired_trash.push(vault_id);
+      return Promise.resolve(0);
     },
     rename_note(
       vault_id: VaultId,
@@ -359,11 +420,26 @@ export function create_mock_notes_port(): NotesPort & {
       mock._calls.delete_folder.push({ vault_id, folder_path });
       const prefix = folder_path + "/";
       const current_folders = mock._mock_folders.get(vault_id) || [];
-      const updated_folders = current_folders.filter(
-        (path) => path !== folder_path && !path.startsWith(prefix),
+      const current_notes = mock._mock_notes.get(vault_id) || [];
+      const is_inside = (path: string) =>
+        path === folder_path || path.startsWith(prefix);
+      mock._mock_folders.set(
+        vault_id,
+        current_folders.filter((path) => !is_inside(path)),
       );
-      mock._mock_folders.set(vault_id, updated_folders);
-      return Promise.resolve();
+      mock._mock_notes.set(
+        vault_id,
+        current_notes.filter((note) => !is_inside(note.path)),
+      );
+      return Promise.resolve(
+        add_trash_entry({
+          vault_id,
+          path: folder_path,
+          is_dir: true,
+          notes: current_notes.filter((note) => is_inside(note.path)),
+          folders: current_folders.filter(is_inside),
+        }),
+      );
     },
     get_folder_stats(
       vault_id: VaultId,
