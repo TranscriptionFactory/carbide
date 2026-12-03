@@ -271,6 +271,20 @@ export class NoteService {
     await operation();
   }
 
+  // The upsert queues behind the single DB writer (FTS, links, embeddings), so
+  // a save that awaits it holds its dialog open for seconds. The next
+  // mtime-diff sync repairs a failed upsert.
+  private index_note_in_background(vault_id: VaultId, note_id: NoteId): void {
+    void this.run_index_update(() =>
+      this.index_port.upsert_note(vault_id, note_id),
+    ).catch((error: unknown) => {
+      log.warn("Index update after save failed", {
+        note_id: String(note_id),
+        error: error_message(error),
+      });
+    });
+  }
+
   private start_operation(operation_key: string): void {
     this.op_store.start(operation_key, this.now_ms());
   }
@@ -1219,12 +1233,10 @@ export class NoteService {
         target_path,
         open_note.markdown,
       );
-      await this.run_index_update(() =>
-        this.index_port.upsert_note(vault_id, created_meta.id),
-      );
       this.on_file_written?.(target_path, {
         mtime_ms: created_meta.mtime_ms,
       });
+      this.index_note_in_background(vault_id, created_meta.id);
       this.notes_store.add_note(created_meta);
       session.editor_service.rename_buffer(old_path, target_path);
       session.editor_store.update_open_note_path(target_path);
@@ -1248,9 +1260,7 @@ export class NoteService {
       open_note.markdown,
     );
     this.on_file_written?.(target_path, { mtime_ms: new_mtime });
-    await this.run_index_update(() =>
-      this.index_port.upsert_note(vault_id, target_path),
-    );
+    this.index_note_in_background(vault_id, target_path);
     const written = await this.notes_port.read_note(vault_id, target_path);
     this.notes_store.add_note(written.meta);
     session.editor_service.rename_buffer(old_path, target_path);
