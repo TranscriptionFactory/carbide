@@ -518,23 +518,6 @@
         <ChevronRight class="TabBar__scroll-icon" />
       </button>
     {/if}
-
-    <div class="TabBar__actions">
-      <button
-        type="button"
-        class="TabBar__action-btn"
-        class:TabBar__action-btn--active={stores.ui.is_location_open(
-          "secondary",
-        )}
-        data-testid="tab-bar-context-rail-toggle"
-        onclick={() =>
-          void action_registry.execute(ACTION_IDS.ui_toggle_context_rail)}
-        aria-pressed={stores.ui.is_location_open("secondary")}
-        aria-label="Toggle context panel"
-      >
-        <PanelRight class="TabBar__action-icon" />
-      </button>
-    </div>
   </div>
 {/if}
 
@@ -729,46 +712,6 @@
   :global(.TabBar__close-icon) {
     width: var(--size-icon-xs);
     height: var(--size-icon-xs);
-  }
-
-  .TabBar__actions {
-    display: flex;
-    align-items: center;
-    padding-inline: var(--space-1);
-    flex-shrink: 0;
-    border-inline-start: 1px solid var(--border);
-  }
-
-  .TabBar__action-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: var(--size-touch-sm);
-    height: var(--size-touch-sm);
-    border-radius: var(--radius-sm);
-    color: var(--muted-foreground);
-    transition:
-      color var(--duration-fast) var(--ease-default),
-      background-color var(--duration-fast) var(--ease-default);
-  }
-
-  .TabBar__action-btn:hover {
-    color: var(--foreground);
-    background-color: var(--muted);
-  }
-
-  .TabBar__action-btn--active {
-    color: var(--interactive);
-  }
-
-  .TabBar__action-btn:focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: -2px;
-  }
-
-  :global(.TabBar__action-icon) {
-    width: var(--size-icon-sm);
-    height: var(--size-icon-sm);
   }
 
   /* ----- Tab active-indicator contract ----- */

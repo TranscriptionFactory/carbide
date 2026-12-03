@@ -165,16 +165,4 @@ describe("tab_bar.svelte", () => {
 
     view.cleanup();
   });
-
-  it("dispatches ui_toggle_context_rail from the actions area", () => {
-    const view = render_tab_bar({ tabs: [make_note_tab("a")] });
-
-    get_by_testid("tab-bar-context-rail-toggle")?.click();
-
-    expect(view.execute).toHaveBeenCalledWith(
-      ACTION_IDS.ui_toggle_context_rail,
-    );
-
-    view.cleanup();
-  });
 });

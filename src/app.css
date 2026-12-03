@@ -74,6 +74,10 @@
     --macos-drag-strip-height: 36px;
   }
 
+  body.custom-title-bar :is(.WorkspaceLayout, .VaultLauncher) {
+    padding-block-start: var(--size-titlebar);
+  }
+
   body.macos-drag-strip :is(.WorkspaceLayout, .VaultLauncher) {
     padding-block-start: var(--macos-drag-strip-height);
   }

@@ -302,6 +302,12 @@ export function register_ui_actions(input: ActionRegistrationInput) {
   });
 
   registry.register({
+    id: ACTION_IDS.ui_toggle_bottom_panel,
+    label: "Toggle Panel",
+    execute: () => toggle_location("panel"),
+  });
+
+  registry.register({
     id: ACTION_IDS.ui_toggle_bottom_panel_tab,
     label: "Toggle Bottom Panel Tab",
     execute: async (tab: unknown) => {

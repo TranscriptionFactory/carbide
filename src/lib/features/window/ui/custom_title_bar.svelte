@@ -1,10 +1,13 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, type Snippet } from "svelte";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { should_use_custom_window_chrome } from "$lib/features/window/domain/platform";
 
-  const TITLEBAR_HEIGHT = 32;
   const RESIZE_EDGE = 6;
+
+  type Props = { children?: Snippet };
+
+  let { children }: Props = $props();
 
   let maximized = $state(false);
 
@@ -127,11 +130,8 @@
     ></div>
   {/each}
 
-  <div
-    class="CustomTitleBar"
-    style="height:{TITLEBAR_HEIGHT}px"
-    data-tauri-drag-region
-  >
+  <div class="CustomTitleBar" data-tauri-drag-region>
+    {@render children?.()}
     <div class="CustomTitleBar__controls" data-no-drag>
       <button
         type="button"
@@ -225,9 +225,10 @@
     left: 0;
     right: 0;
     z-index: 1000;
+    height: var(--size-titlebar);
     display: flex;
     align-items: center;
-    justify-content: flex-end;
+    justify-content: space-between;
     background-color: var(--background-surface-2, var(--sidebar));
     border-bottom: 1px solid var(--border);
     -webkit-app-region: drag;
@@ -236,6 +237,7 @@
 
   .CustomTitleBar__controls {
     display: flex;
+    flex-shrink: 0;
     height: 100%;
     -webkit-app-region: no-drag;
   }
