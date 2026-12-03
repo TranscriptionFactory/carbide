@@ -110,7 +110,6 @@ describe("expand_blueprint", () => {
   it("propagates optional fields when set", () => {
     const bp: ThemeBlueprint = {
       ...MINIMAL_BP,
-      layout_variant: "spotlight",
       font_family_sans: "Roboto",
       font_family_mono: "Fira Code",
       font_size: 1.125,
@@ -125,7 +124,6 @@ describe("expand_blueprint", () => {
     };
     const themes = expand_blueprint(bp);
     for (const t of themes) {
-      expect(t.layout_variant).toBe("spotlight");
       expect(t.font_family_sans).toBe("Roboto");
       expect(t.font_family_mono).toBe("Fira Code");
       expect(t.font_size).toBe(1.125);
@@ -143,7 +141,6 @@ describe("expand_blueprint", () => {
   it("uses SHARED_DEFAULTS for omitted optional fields", () => {
     const themes = expand_blueprint(MINIMAL_BP);
     for (const t of themes) {
-      expect(t.layout_variant).toBe("default");
       expect(t.font_family_sans).toBe("Inter");
       expect(t.font_size).toBe(1.0);
       expect(t.spacing).toBe("normal");

@@ -37,8 +37,6 @@ export const THEME_CATEGORY_LABELS: Record<ThemeCategory, string> = {
   specialty: "Specialty",
 };
 
-export type ThemeLayoutVariant = "default" | "spotlight" | "theater";
-
 export type Theme = {
   id: string;
   name: string;
@@ -46,7 +44,6 @@ export type Theme = {
   is_builtin: boolean;
   category: ThemeCategory;
 
-  layout_variant: ThemeLayoutVariant;
   css_theme: ThemeCssTheme | null;
   density: ThemeDensity;
 
@@ -101,7 +98,6 @@ const SHARED_DEFAULTS: Omit<
   Theme,
   "id" | "name" | "color_scheme" | "is_builtin" | "category"
 > = {
-  layout_variant: "default",
   css_theme: null,
   density: "regular",
   accent_hue: 293.24,
@@ -152,7 +148,6 @@ export type ThemeBlueprint = {
   accent_hue: number;
   accent_chroma: number;
   surface_style?: SurfaceStyle;
-  layout_variant?: ThemeLayoutVariant;
   css_theme?: ThemeCssTheme | null;
   density?: ThemeDensity;
   schemes?: "both" | "dark_only";
@@ -199,9 +194,6 @@ export function expand_blueprint(bp: ThemeBlueprint): Theme[] {
       surface_style: bp.surface_style ?? "solid",
       accent_hue: bp.accent_hue,
       accent_chroma: bp.accent_chroma,
-      ...(bp.layout_variant !== undefined && {
-        layout_variant: bp.layout_variant,
-      }),
       ...(bp.css_theme !== undefined && { css_theme: bp.css_theme }),
       ...(bp.density !== undefined && { density: bp.density }),
       ...(bp.font_family_sans !== undefined && {
@@ -330,7 +322,6 @@ const BP_SPOTLIGHT: ThemeBlueprint = {
   surface_chroma: 0,
   accent_hue: 210,
   accent_chroma: 0.06,
-  layout_variant: "spotlight",
   css_theme: "spotlight",
   structural_overrides: {
     "--radius": "1rem",
@@ -360,7 +351,6 @@ const BP_THEATER: ThemeBlueprint = {
   surface_chroma: 0,
   accent_hue: 293.24,
   accent_chroma: 0.1,
-  layout_variant: "theater",
   css_theme: "theater",
   structural_overrides: {
     "--radius": "0.75rem",
@@ -428,7 +418,6 @@ const BP_OBSIDIAN: ThemeBlueprint = {
   accent_hue: 285,
   accent_chroma: 0.19,
   surface_style: "glass",
-  layout_variant: "default",
   css_theme: "obsidian",
   schemes: "both",
   structural_overrides: {

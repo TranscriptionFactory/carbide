@@ -1,5 +1,7 @@
 # ADR 0001 — Theme/layout contract: token-only themes, first-class layout modes
 
+Superseded in part by [ADR 0002](0002-single-layout.md): section 2 (layout modes and presets) is retired.
+
 - Status: accepted (2026-07-19)
 - Decision drivers: theme×layout coupling caused a regression treadmill (~615 QA cells,
   122 `!important` repo-wide, order-indexed deep selectors rotting on every DOM change).

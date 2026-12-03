@@ -23,7 +23,6 @@ const EVERY_SETTING_KEY: Record<keyof EditorSettings, true> = {
   max_open_tabs: true,
   editor_readable_line_length: true,
   editor_width_mode: true,
-  layout_preset: true,
   editor_selection_color: true,
   editor_heading_spacing_density: true,
   editor_paragraph_spacing_density: true,

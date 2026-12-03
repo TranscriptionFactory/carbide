@@ -19,10 +19,6 @@
   import { PluginRuntimeContainer } from "$lib/features/plugin";
   import { NoteDiffService, GitDiffView } from "$lib/features/git";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
-  import {
-    panels_mode,
-    resolve_layout_variant,
-  } from "$lib/app/bootstrap/layout_mode";
   import { px_to_min_size } from "$lib/app/bootstrap/pane_min_size";
   import {
     ACTION_IDS,
@@ -79,16 +75,6 @@
 
   const zen_mode = $derived(stores.ui.zen_mode);
   const show_chrome = $derived(!stores.ui.zen_mode);
-  const layout_variant = $derived(
-    resolve_layout_variant(
-      stores.ui.active_theme,
-      stores.ui.editor_settings.layout_preset,
-    ),
-  );
-  const panels = $derived(panels_mode(layout_variant));
-  const overlay_style = $derived(
-    layout_variant === "spotlight" ? "card" : "flush",
-  );
   const show_sidebar = $derived(stores.ui.sidebar_open && show_chrome);
   const show_context_rail_panel = $derived(
     show_chrome && stores.ui.context_rail_open,
@@ -219,7 +205,7 @@
         <div class="WorkspaceLayout__panes">
           <div class="WorkspaceLayout__pane-group" bind:this={pane_group_el}>
             <Resizable.PaneGroup direction="horizontal" class="flex-1 min-w-0">
-              {#if show_sidebar && panels === "docked"}
+              {#if show_sidebar}
                 <Resizable.Pane
                   defaultSize={stores.ui.sidebar_pane_size}
                   minSize={15}
@@ -429,7 +415,7 @@
                   <DockedOutline />
                 </Resizable.Pane>
               {/if}
-              {#if show_context_rail_panel && panels === "docked"}
+              {#if show_context_rail_panel}
                 <Resizable.Handle />
                 <Resizable.Pane
                   defaultSize={stores.ui.context_rail_pane_size}
@@ -447,25 +433,6 @@
           {#if show_chrome}
             <div class="WorkspaceLayout__context-rail">
               <ContextRail />
-            </div>
-          {/if}
-
-          {#if show_sidebar && panels === "overlay"}
-            <div
-              class="WorkspaceLayout__overlay-panel WorkspaceLayout__overlay-panel--start"
-              class:WorkspaceLayout__overlay-panel--card={overlay_style ===
-                "card"}
-            >
-              {@render sidebar_body()}
-            </div>
-          {/if}
-          {#if show_context_rail_panel && panels === "overlay"}
-            <div
-              class="WorkspaceLayout__overlay-panel WorkspaceLayout__overlay-panel--end"
-              class:WorkspaceLayout__overlay-panel--card={overlay_style ===
-                "card"}
-            >
-              {@render rail_body()}
             </div>
           {/if}
         </div>
@@ -691,55 +658,5 @@
     flex: 1;
     min-width: 0;
     min-height: 0;
-  }
-
-  /* Clear the floating tab pill (interim; absorbed by the Phase 2 tab_bar
-     rebuild) */
-  :global([data-tabbar-mode="floating-pill"])
-    .WorkspaceLayout
-    :global([data-slot="sidebar-inset"]) {
-    padding-top: calc(var(--size-touch-lg) + var(--space-8));
-  }
-
-  /* Overlay side panels (panels === "overlay"): positioned siblings after the
-     PaneGroup in DOM order — no paneforge fight, no !important. */
-  .WorkspaceLayout__overlay-panel {
-    position: absolute;
-    inset-block: 0;
-    width: var(--overlay-panel-width, 18rem);
-    z-index: 180;
-    overflow: hidden;
-    background-color: var(--chrome-glass);
-    backdrop-filter: blur(var(--chrome-blur, 0px));
-    box-shadow: var(--shadow-3);
-  }
-
-  .WorkspaceLayout__overlay-panel--start {
-    inset-inline-start: 0;
-    border-inline-end: 1px solid var(--border);
-  }
-
-  /* Stops short of the icon strip: the overlay outranks it on z-index, so a
-     flush edge would paint over the rail's own tabs. */
-  .WorkspaceLayout__overlay-panel--end {
-    inset-inline-end: var(--context-rail-strip-width);
-    border-inline-start: 1px solid var(--border);
-  }
-
-  .WorkspaceLayout__overlay-panel--card {
-    inset-block: var(--space-3);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    z-index: 150;
-  }
-
-  .WorkspaceLayout__overlay-panel--card.WorkspaceLayout__overlay-panel--start {
-    inset-inline-start: var(--space-3);
-    border-inline-end-width: 1px;
-  }
-
-  .WorkspaceLayout__overlay-panel--card.WorkspaceLayout__overlay-panel--end {
-    inset-inline-end: calc(var(--context-rail-strip-width) + var(--space-3));
-    border-inline-start-width: 1px;
   }
 </style>

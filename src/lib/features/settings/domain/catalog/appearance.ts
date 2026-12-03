@@ -5,7 +5,6 @@ import {
   type SettingEntry,
 } from "$lib/features/settings/domain/settings_schema";
 import {
-  LAYOUT_PRESET_OPTIONS,
   type FileTreeBlurbPosition,
   type FileTreeStyle,
   type OutlineMode,
@@ -47,21 +46,6 @@ export const APPEARANCE_SETTINGS: SettingEntry[] = [
       "font",
       "scheme",
     ],
-  }),
-  select("layout_preset", {
-    section: "Layout",
-    label: "Workspace Layout",
-    description:
-      "Workspace layout preset; Automatic follows the theme's suggested layout",
-    keywords: [
-      "layout",
-      "workspace",
-      "preset",
-      "panels",
-      "arrangement",
-      "automatic",
-    ],
-    options: LAYOUT_PRESET_OPTIONS,
   }),
   slot("sidebar_views", {
     key: "sidebar_views_config",

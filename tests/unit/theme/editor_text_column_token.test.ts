@@ -19,12 +19,6 @@ describe("editor text column token", () => {
     );
   });
 
-  it("does not let layout presets override the width", () => {
-    expect(read("src/styles/layout_presets.css")).not.toMatch(
-      /--editor-max-width:/,
-    );
-  });
-
   it("has no ch-based width fallbacks left", () => {
     expect(
       read("src/lib/app/bootstrap/ui/workspace_layout.svelte"),
