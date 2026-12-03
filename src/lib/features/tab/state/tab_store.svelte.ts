@@ -38,7 +38,7 @@ export type ClosedTabsSnapshot = {
   remaining_active_tab_id: TabId | null;
 };
 
-function tab_file_path(tab: Tab): string | null {
+export function tab_file_path(tab: Tab): string | null {
   if (tab.kind === "note") return tab.note_path;
   if (tab.kind === "document") return tab.file_path;
   return null;

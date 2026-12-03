@@ -17,6 +17,7 @@ import type { VaultFsEvent } from "$lib/features/watcher";
 import type { Vault } from "$lib/shared/types/vault";
 import type { NoteMeta } from "$lib/shared/types/note";
 import { is_path_same_or_descendant } from "$lib/shared/utils/path";
+import { as_note_path } from "$lib/shared/types/ids";
 import type {
   FolderContents,
   MoveItem,
@@ -98,6 +99,23 @@ type MockTrashEntry = {
   notes: NoteMeta[];
   folders: string[];
 };
+
+function free_restore_path(
+  entry: MockTrashEntry,
+  is_occupied: (path: string) => boolean,
+): string {
+  const slash = entry.path.lastIndexOf("/");
+  const parent = entry.path.slice(0, slash + 1);
+  const name = entry.path.slice(slash + 1);
+  const dot = entry.is_dir ? -1 : name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : "";
+  let candidate = entry.path;
+  for (let n = 2; is_occupied(candidate); n++) {
+    candidate = `${parent}${stem}-${String(n)}${ext}`;
+  }
+  return candidate;
+}
 
 export function create_mock_notes_port(): NotesPort & {
   _mock_notes: Map<VaultId, NoteMeta[]>;
@@ -294,23 +312,25 @@ export function create_mock_notes_port(): NotesPort & {
       }
       const notes = mock._mock_notes.get(vault_id) || [];
       const folders = mock._mock_folders.get(vault_id) || [];
-      const occupied =
-        notes.some((note) => note.path === entry.path) ||
-        folders.includes(entry.path);
-      if (occupied) {
-        return Promise.reject(
-          new Error(
-            `cannot restore ${entry.path}: something already exists at that path`,
-          ),
-        );
-      }
+      const is_occupied = (path: string) =>
+        notes.some((note) => note.path === path) || folders.includes(path);
+      const path = free_restore_path(entry, is_occupied);
+      const move = (from: string) => `${path}${from.slice(entry.path.length)}`;
+      const restored_notes = entry.notes.map((note) => ({
+        ...note,
+        id: as_note_path(move(note.path)),
+        path: as_note_path(move(note.path)),
+      }));
       mock._mock_trash.delete(trash_id);
-      mock._mock_notes.set(vault_id, [...notes, ...entry.notes]);
-      mock._mock_folders.set(vault_id, [...folders, ...entry.folders]);
+      mock._mock_notes.set(vault_id, [...notes, ...restored_notes]);
+      mock._mock_folders.set(vault_id, [
+        ...folders,
+        ...entry.folders.map(move),
+      ]);
       return Promise.resolve({
-        path: entry.path,
+        path,
         is_dir: entry.is_dir,
-        note_paths: entry.notes.map((note) => note.path).sort(),
+        note_paths: restored_notes.map((note) => note.path).sort(),
       });
     },
     purge_expired_trash(vault_id: VaultId) {

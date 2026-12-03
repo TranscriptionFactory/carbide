@@ -26,3 +26,9 @@ export function is_path_same_or_descendant(
 export function paths_equal_ignore_case(a: string, b: string): boolean {
   return normalize_path_key(a) === normalize_path_key(b);
 }
+
+export function rebase_path(path: string, from: string, to: string): string {
+  return is_path_same_or_descendant(path, from)
+    ? `${to}${path.slice(from.length)}`
+    : path;
+}

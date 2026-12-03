@@ -9,7 +9,10 @@ export {
   try_open_tab,
   save_dirty_tab,
 } from "$lib/features/tab/application/tab_action_helpers";
-export { TabStore } from "$lib/features/tab/state/tab_store.svelte";
+export {
+  TabStore,
+  tab_file_path,
+} from "$lib/features/tab/state/tab_store.svelte";
 export type { ClosedTabsSnapshot } from "$lib/features/tab/state/tab_store.svelte";
 export { default as TabBar } from "$lib/features/tab/ui/tab_bar.svelte";
 export { default as TabCloseConfirmDialog } from "$lib/features/tab/ui/tab_close_confirm_dialog.svelte";

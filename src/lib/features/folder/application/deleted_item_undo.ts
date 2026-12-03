@@ -2,14 +2,21 @@ import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import { clear_folder_filetree_state } from "$lib/features/folder/application/filetree_action_helpers";
 import type { DeletedItem, TrashDeleteResult } from "$lib/features/note";
-import { open_active_tab_note, save_dirty_tab } from "$lib/features/tab";
+import {
+  open_active_tab_note,
+  save_dirty_tab,
+  tab_file_path,
+} from "$lib/features/tab";
 import type { Tab } from "$lib/features/tab";
 import { toast } from "$lib/shared/ui/toast";
 import { toast_error } from "$lib/shared/ui/error_toast";
+import { as_note_path } from "$lib/shared/types/ids";
 import {
   is_path_same_or_descendant,
   normalize_path_key,
+  note_name_from_path,
   parent_folder_path,
+  rebase_path,
 } from "$lib/shared/utils/path";
 
 const UNDO_TOAST_DURATION_MS = 10_000;
@@ -153,6 +160,33 @@ export async function delete_with_undo(
   return true;
 }
 
+function move_restored_tabs(
+  input: ActionRegistrationInput,
+  item: DeletedItem,
+  restored_path: string,
+) {
+  for (const tab of item.closed_tabs?.tabs ?? []) {
+    const path = tab_file_path(tab);
+    if (!path || !is_path_same_or_descendant(path, item.path)) continue;
+    input.stores.tab.update_tab_path(
+      as_note_path(path),
+      as_note_path(rebase_path(path, item.path, restored_path)),
+    );
+  }
+}
+
+function announce_restored_item(item: DeletedItem, restored_path: string) {
+  if (restored_path === item.path) {
+    toast.success(`Restored ${item.label}`);
+    return;
+  }
+  toast.success(
+    `Restored as ${note_name_from_path(restored_path)} because ${note_name_from_path(item.path)} already exists`,
+  );
+}
+
+// A failed restore leaves the entry in the trash until the purge but drops it
+// from the undo stack, so the next undo reaches the previous delete.
 export async function undo_deleted_item(
   input: ActionRegistrationInput,
   trash_id?: string,
@@ -168,14 +202,14 @@ export async function undo_deleted_item(
     return;
   }
   if (result.status === "failed") {
-    stores.notes.push_deleted_item(item);
     toast_error(`Couldn't restore ${item.label}`, result.error);
     return;
   }
 
-  clear_folder_filetree_state(input, parent_folder_path(item.path));
+  clear_folder_filetree_state(input, parent_folder_path(result.path));
   if (item.closed_tabs && stores.tab.restore_closed_tabs(item.closed_tabs)) {
+    move_restored_tabs(input, item, result.path);
     await open_active_tab_note(input);
   }
-  toast.success(`Restored ${item.label}`);
+  announce_restored_item(item, result.path);
 }

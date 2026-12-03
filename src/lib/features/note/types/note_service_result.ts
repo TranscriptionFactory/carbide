@@ -65,6 +65,7 @@ export type NoteSaveResult =
 export type DeletedItemRestoreResult =
   | {
       status: "restored";
+      path: string;
     }
   | {
       status: "skipped";

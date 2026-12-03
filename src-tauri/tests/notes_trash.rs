@@ -95,29 +95,66 @@ fn restore_recreates_a_parent_folder_that_was_removed_meanwhile() {
 }
 
 #[test]
-fn restore_onto_an_occupied_path_fails_and_keeps_both_copies() {
+fn restore_onto_an_occupied_note_path_uses_a_suffixed_name_and_keeps_both_copies() {
     let (_dir, root, trash_root) = vault();
     write(&root, "docs/alpha.md", "old");
     let trashed = move_to_trash(&trash_root, &root.join("docs/alpha.md"), "docs/alpha.md", NOW_MS)
         .expect("trash note");
     write(&root, "docs/alpha.md", "new");
 
-    let error = restore_from_trash(&trash_root, &root, &trashed.trash_id).expect_err("occupied");
+    let restored = restore_from_trash(&trash_root, &root, &trashed.trash_id).expect("restore");
 
-    assert!(error.contains("docs/alpha.md"), "{error}");
-    assert!(error.contains("already exists"), "{error}");
+    assert_eq!(restored.path, "docs/alpha-2.md");
+    assert_eq!(restored.note_paths, vec!["docs/alpha-2.md".to_string()]);
+    assert_eq!(
+        fs::read_to_string(root.join("docs/alpha-2.md")).expect("read restored"),
+        "old"
+    );
     assert_eq!(
         fs::read_to_string(root.join("docs/alpha.md")).expect("read current"),
         "new"
     );
-    assert_eq!(entry_count(&trash_root), 1);
+    assert_eq!(entry_count(&trash_root), 0);
+}
 
-    fs::remove_file(root.join("docs/alpha.md")).expect("free the path");
-    restore_from_trash(&trash_root, &root, &trashed.trash_id).expect("restore after freeing");
+#[test]
+fn restore_skips_suffixed_names_that_are_also_taken() {
+    let (_dir, root, trash_root) = vault();
+    write(&root, "alpha.md", "old");
+    let trashed = move_to_trash(&trash_root, &root.join("alpha.md"), "alpha.md", NOW_MS)
+        .expect("trash note");
+    write(&root, "alpha.md", "new");
+    write(&root, "alpha-2.md", "other");
+
+    let restored = restore_from_trash(&trash_root, &root, &trashed.trash_id).expect("restore");
+
+    assert_eq!(restored.path, "alpha-3.md");
+    assert_eq!(fs::read_to_string(root.join("alpha-3.md")).expect("read"), "old");
+    assert_eq!(fs::read_to_string(root.join("alpha-2.md")).expect("read"), "other");
+}
+
+#[test]
+fn restore_onto_an_occupied_folder_path_uses_a_suffixed_name_and_lists_its_notes() {
+    let (_dir, root, trash_root) = vault();
+    write(&root, "area/proj.v1/one.md", "one");
+    let trashed = move_to_trash(&trash_root, &root.join("area/proj.v1"), "area/proj.v1", NOW_MS)
+        .expect("trash folder");
+    write(&root, "area/proj.v1/fresh.md", "fresh");
+
+    let restored = restore_from_trash(&trash_root, &root, &trashed.trash_id).expect("restore");
+
+    assert_eq!(restored.path, "area/proj.v1-2");
+    assert!(restored.is_dir);
+    assert_eq!(restored.note_paths, vec!["area/proj.v1-2/one.md".to_string()]);
     assert_eq!(
-        fs::read_to_string(root.join("docs/alpha.md")).expect("read restored"),
-        "old"
+        fs::read_to_string(root.join("area/proj.v1-2/one.md")).expect("read restored"),
+        "one"
     );
+    assert_eq!(
+        fs::read_to_string(root.join("area/proj.v1/fresh.md")).expect("read current"),
+        "fresh"
+    );
+    assert!(!root.join("area/proj.v1/one.md").exists());
 }
 
 #[test]

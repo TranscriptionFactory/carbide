@@ -30,7 +30,10 @@ import type { EditorService } from "$lib/features/editor/application/editor_serv
 import type { AssetsPort } from "$lib/features/note/ports";
 import type { SecondaryEditorManager } from "$lib/features/tab/application/secondary_editor_manager";
 import { toast } from "$lib/shared/ui/toast";
-import { is_path_same_or_descendant } from "$lib/shared/utils/path";
+import {
+  is_path_same_or_descendant,
+  rebase_path,
+} from "$lib/shared/utils/path";
 import { create_test_vault } from "../helpers/test_fixtures";
 import {
   create_mock_index_port,
@@ -53,6 +56,7 @@ type UndoToastOptions = { action: { label: string; onClick: () => void } };
 const ALPHA = as_note_path("docs/alpha.md");
 const BETA = as_note_path("docs/beta.md");
 const OTHER = as_note_path("other.md");
+const ALPHA_2 = as_note_path("docs/alpha-2.md");
 
 function note_meta(path: string): NoteMeta {
   const name = (path.split("/").pop() ?? path).replace(/\.md$/, "");
@@ -188,13 +192,16 @@ type NotesPortMock = ReturnType<typeof create_mock_notes_port>;
 
 function attach_disk(notes_port: NotesPortMock, paths: string[]) {
   const disk = new Map(paths.map((path) => [path, "on disk"]));
-  const trashed = new Map<string, Map<string, string>>();
+  const trashed = new Map<
+    string,
+    { root: string; files: Map<string, string> }
+  >();
   const move_to_trash = (trash_id: string, root: string) => {
     const moved = new Map(
       [...disk].filter(([path]) => is_path_same_or_descendant(path, root)),
     );
     for (const path of moved.keys()) disk.delete(path);
-    trashed.set(trash_id, moved);
+    trashed.set(trash_id, { root, files: moved });
   };
   const write_note = notes_port.write_note.bind(notes_port);
   const delete_note = notes_port.delete_note.bind(notes_port);
@@ -218,13 +225,28 @@ function attach_disk(notes_port: NotesPortMock, paths: string[]) {
   };
   notes_port.restore_trashed_entry = async (vault_id, trash_id) => {
     const result = await restore_trashed_entry(vault_id, trash_id);
-    for (const [path, markdown] of trashed.get(trash_id) ?? []) {
-      disk.set(path, markdown);
+    const entry = trashed.get(trash_id);
+    for (const [path, markdown] of entry?.files ?? []) {
+      disk.set(rebase_path(path, entry?.root ?? "", result.path), markdown);
     }
     trashed.delete(trash_id);
     return result;
   };
   return disk;
+}
+
+function occupy_note(
+  ctx: ReturnType<typeof setup>,
+  disk: Map<string, string>,
+  path: NotePath,
+) {
+  const newer = note_meta(path);
+  ctx.notes_port._mock_notes.set(ctx.vault.id, [
+    ...(ctx.notes_port._mock_notes.get(ctx.vault.id) ?? []),
+    newer,
+  ]);
+  ctx.stores.notes.set_notes([...ctx.stores.notes.notes, newer]);
+  disk.set(path, "newer");
 }
 
 function edit_active_note(ctx: ReturnType<typeof setup>, path: NotePath) {
@@ -376,42 +398,78 @@ describe("undoable delete", () => {
       expect(ctx.stores.tab.active_tab_id).toBe(BETA);
     });
 
-    it("fails loudly and stays undoable when the original path is occupied", async () => {
+    it("restores under a suffixed name with its tab and star when the original path is occupied", async () => {
+      const ctx = setup();
+      const disk = attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
+      ctx.stores.tab.open_tab(OTHER, "other");
+      ctx.stores.tab.open_tab(ALPHA, "alpha");
+      ctx.stores.notes.set_starred_paths([ALPHA]);
+      await ctx.registry.execute(
+        ACTION_IDS.note_request_delete,
+        note_meta(ALPHA),
+      );
+      occupy_note(ctx, disk, ALPHA);
+
+      await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+      await flush_background_work();
+
+      expect(toast.success).toHaveBeenCalledWith(
+        "Restored as alpha-2 because alpha already exists",
+      );
+      expect(disk.get(ALPHA_2)).toBe("on disk");
+      expect(disk.get(ALPHA)).toBe("newer");
+      expect(ctx.store_notes()).toEqual([ALPHA_2, ALPHA, BETA, OTHER]);
+      expect(
+        ctx.stores.notes.notes.find((note) => note.path === ALPHA_2),
+      ).toMatchObject({ id: ALPHA_2, name: "alpha-2", title: "alpha-2" });
+      expect(ctx.tab_ids()).toEqual([OTHER, ALPHA_2]);
+      expect(ctx.stores.tab.active_tab_id).toBe(ALPHA_2);
+      expect(ctx.stores.editor.open_note?.meta.path).toBe(ALPHA_2);
+      expect(ctx.stores.notes.starred_paths).toEqual([ALPHA_2]);
+      expect(ctx.index_port._calls.sync_index_paths).toEqual([
+        { vault_id: ctx.vault.id, changed_paths: [ALPHA_2], removed_paths: [] },
+      ]);
+      expect(ctx.stores.notes.deleted_items).toEqual([]);
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it("reports a failed restore once and lets the next undo reach the older delete", async () => {
       const ctx = setup();
       await ctx.registry.execute(
         ACTION_IDS.note_request_delete,
         note_meta(ALPHA),
       );
-      const squatter = note_meta(ALPHA);
-      ctx.notes_port._mock_notes.set(ctx.vault.id, [
-        ...(ctx.notes_port._mock_notes.get(ctx.vault.id) ?? []),
-        squatter,
+      await ctx.registry.execute(
+        ACTION_IDS.note_request_delete,
+        note_meta(BETA),
+      );
+      vi.spyOn(ctx.notes_port, "restore_trashed_entry").mockRejectedValueOnce(
+        new Error("permission denied"),
+      );
+
+      await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(toast.error).toHaveBeenCalledWith(
+        "Couldn't restore beta",
+        expect.objectContaining({
+          description: expect.stringContaining("permission denied") as string,
+        }),
+      );
+      expect(ctx.stores.op.get("note.restore").status).toBe("error");
+      expect(ctx.stores.notes.deleted_items.map((item) => item.path)).toEqual([
+        ALPHA,
       ]);
 
       await ctx.registry.execute(ACTION_IDS.note_undo_delete);
 
-      expect(toast.error).toHaveBeenCalledWith(
-        "Couldn't restore alpha",
-        expect.objectContaining({
-          description:
-            "cannot restore docs/alpha.md: something already exists at that path — Choose a different name or location.",
-        }),
-      );
-      expect(toast.success).not.toHaveBeenCalled();
-      expect(ctx.stores.notes.deleted_items).toHaveLength(1);
-      expect(ctx.notes_port._mock_trash.size).toBe(1);
-      expect(ctx.stores.op.get("note.restore").status).toBe("error");
-
-      ctx.notes_port._mock_notes.set(
-        ctx.vault.id,
-        (ctx.notes_port._mock_notes.get(ctx.vault.id) ?? []).filter(
-          (note) => note !== squatter,
-        ),
-      );
-      await ctx.registry.execute(ACTION_IDS.note_undo_delete);
-
+      expect(ctx.store_notes()).toEqual([ALPHA, OTHER]);
       expect(toast.success).toHaveBeenCalledWith("Restored alpha");
-      expect(ctx.notes_port._mock_trash.size).toBe(0);
+      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(ctx.stores.notes.deleted_items).toEqual([]);
+      expect(
+        [...ctx.notes_port._mock_trash.values()].map((e) => e.path),
+      ).toEqual([BETA]);
     });
 
     it("keeps the note, its tab and no undo entry when the delete fails", async () => {
@@ -497,22 +555,43 @@ describe("undoable delete", () => {
       expect(toast.success).toHaveBeenCalledWith("Restored docs");
     });
 
-    it("fails loudly when a folder was recreated at the original path", async () => {
+    it("restores under a suffixed name with its tabs and stars when a folder was recreated at the original path", async () => {
       const ctx = setup();
+      const disk = attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
+      ctx.stores.tab.open_tab(ALPHA, "alpha");
+      ctx.stores.tab.open_tab(OTHER, "other");
+      ctx.stores.tab.open_tab(BETA, "beta");
+      ctx.stores.notes.set_starred_paths([BETA, OTHER]);
       await ctx.registry.execute(ACTION_IDS.folder_request_delete, "docs");
+      await flush_background_work();
       ctx.notes_port._mock_folders.set(ctx.vault.id, ["docs"]);
+      ctx.stores.notes.add_folder_path("docs");
 
       await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+      await flush_background_work();
 
-      expect(toast.error).toHaveBeenCalledWith(
-        "Couldn't restore docs",
-        expect.objectContaining({
-          description:
-            "cannot restore docs: something already exists at that path — Choose a different name or location.",
-        }),
+      const alpha = as_note_path("docs-2/alpha.md");
+      const beta = as_note_path("docs-2/beta.md");
+      expect(toast.success).toHaveBeenCalledWith(
+        "Restored as docs-2 because docs already exists",
       );
-      expect(ctx.store_notes()).toEqual([OTHER]);
-      expect(ctx.stores.notes.deleted_items).toHaveLength(1);
+      expect(disk.get(alpha)).toBe("on disk");
+      expect(disk.get(beta)).toBe("on disk");
+      expect(disk.has(ALPHA)).toBe(false);
+      expect(ctx.store_notes()).toEqual([alpha, beta, OTHER]);
+      expect(ctx.stores.notes.folder_paths).toEqual(["docs", "docs-2"]);
+      expect(ctx.tab_ids()).toEqual([alpha, OTHER, beta]);
+      expect(ctx.stores.tab.active_tab_id).toBe(beta);
+      expect(ctx.stores.editor.open_note?.meta.path).toBe(beta);
+      expect([...ctx.stores.notes.starred_paths].sort()).toEqual([beta, OTHER]);
+      expect(ctx.index_port._calls.sync_index_paths).toEqual([
+        {
+          vault_id: ctx.vault.id,
+          changed_paths: [alpha, beta],
+          removed_paths: [],
+        },
+      ]);
+      expect(ctx.stores.notes.deleted_items).toEqual([]);
     });
   });
   describe("with unsaved edits", () => {

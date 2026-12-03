@@ -75,25 +75,46 @@ pub fn restore_from_trash(
     let entry_dir = entry_dir_for(trash_root, trash_id)?;
     let meta = read_meta(&entry_dir)
         .map_err(|e| format!("cannot restore trash entry {trash_id}: {e}"))?;
-    let target = super::service::safe_vault_abs(vault_root, &meta.original_path)?;
-    if std::fs::symlink_metadata(&target).is_ok() {
-        return Err(format!(
-            "cannot restore {}: something already exists at that path",
-            meta.original_path
-        ));
-    }
-    if let Some(parent) = target.parent() {
+    let original = super::service::safe_vault_abs(vault_root, &meta.original_path)?;
+    if let Some(parent) = original.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot restore {}: {e}", meta.original_path))?;
     }
+    let restored_path = free_restore_path(vault_root, &meta)?;
+    let target = super::service::safe_vault_abs(vault_root, &restored_path)?;
     move_path(&entry_dir.join(PAYLOAD_NAME), &target)
         .map_err(|e| format!("cannot restore {}: {e}", meta.original_path))?;
     let _ = std::fs::remove_dir_all(&entry_dir);
     Ok(RestoredEntry {
-        note_paths: restored_note_paths(&target, &meta),
-        path: meta.original_path,
+        note_paths: restored_note_paths(&target, &restored_path, meta.is_dir),
+        path: restored_path,
         is_dir: meta.is_dir,
     })
+}
+
+// An occupied original path restores next to it under the same de-duplicated
+// name a new asset would get, so a restore never overwrites newer work.
+fn free_restore_path(vault_root: &Path, meta: &TrashMeta) -> Result<String, String> {
+    let (parent, name) = match meta.original_path.rsplit_once('/') {
+        Some((parent, name)) => (Some(parent), name),
+        None => (None, meta.original_path.as_str()),
+    };
+    let candidates: Box<dyn Iterator<Item = String>> = if meta.is_dir {
+        Box::new(super::service::folder_name_candidates(name))
+    } else {
+        Box::new(super::service::filename_candidates(name))
+    };
+    for candidate in candidates {
+        let relative = match parent {
+            Some(parent) => format!("{parent}/{candidate}"),
+            None => candidate,
+        };
+        let target = super::service::safe_vault_abs(vault_root, &relative)?;
+        if std::fs::symlink_metadata(&target).is_err() {
+            return Ok(relative);
+        }
+    }
+    Err(format!("cannot restore {}: no free name next to it", meta.original_path))
 }
 
 pub fn purge_expired(trash_root: &Path, now_ms: i64) -> Result<usize, String> {
@@ -191,10 +212,10 @@ fn copy_recursively(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn restored_note_paths(target: &Path, meta: &TrashMeta) -> Vec<String> {
-    if !meta.is_dir {
+fn restored_note_paths(target: &Path, restored_path: &str, is_dir: bool) -> Vec<String> {
+    if !is_dir {
         return if is_markdown(target) {
-            vec![meta.original_path.clone()]
+            vec![restored_path.to_string()]
         } else {
             Vec::new()
         };
@@ -207,8 +228,7 @@ fn restored_note_paths(target: &Path, meta: &TrashMeta) -> Vec<String> {
         .filter_map(|entry| {
             let relative = entry.path().strip_prefix(target).ok()?;
             Some(format!(
-                "{}/{}",
-                meta.original_path,
+                "{restored_path}/{}",
                 storage::normalize_relative_path(relative)
             ))
         })

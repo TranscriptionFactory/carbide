@@ -36,6 +36,7 @@ import {
 import { parent_folder_path } from "$lib/shared/utils/path";
 import { resolve_existing_note_path } from "$lib/features/note/domain/note_lookup";
 import { note_path_exists } from "$lib/features/note/domain/note_path_exists";
+import { relocate_removed_subtree } from "$lib/features/note/domain/relocate_removed_subtree";
 import {
   run_link_repair_operation,
   type LinkRepairService,
@@ -685,7 +686,9 @@ export class NoteService {
         vault_id,
         item.trash_id,
       );
-      this.notes_store.restore_subtree(item.removed);
+      this.notes_store.restore_subtree(
+        relocate_removed_subtree(item.removed, item.path, restored.path),
+      );
       if (restored.is_dir) {
         this.notes_store.add_folder_path(restored.path);
       }
@@ -695,7 +698,7 @@ export class NoteService {
           this.index_port.sync_index_paths(vault_id, restored.note_paths, []),
       );
       this.succeed_operation("note.restore");
-      return { status: "restored" };
+      return { status: "restored", path: restored.path };
     } catch (error) {
       const message = this.fail_operation(
         "note.restore",

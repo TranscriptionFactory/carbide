@@ -881,19 +881,30 @@ fn sanitize_stem(value: &str) -> String {
 }
 
 // Checked-then-written without a lock (TOCTOU): acceptable for a single-user desktop app.
-fn filename_candidates(filename: &str) -> impl Iterator<Item = String> + '_ {
+pub(crate) fn filename_candidates(filename: &str) -> impl Iterator<Item = String> + '_ {
     let path = Path::new(filename);
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or(filename);
     let ext = path.extension().and_then(|e| e.to_str());
+    std::iter::once(filename.to_string()).chain(suffixed_name_candidates(stem, ext))
+}
+
+pub(crate) fn folder_name_candidates(name: &str) -> impl Iterator<Item = String> + '_ {
+    std::iter::once(name.to_string()).chain(suffixed_name_candidates(name, None))
+}
+
+fn suffixed_name_candidates<'a>(
+    stem: &'a str,
+    ext: Option<&'a str>,
+) -> impl Iterator<Item = String> + 'a {
     let with_suffix = move |suffix: String| match ext {
         Some(ext) => format!("{stem}-{suffix}.{ext}"),
         None => format!("{stem}-{suffix}"),
     };
-    std::iter::once(filename.to_string())
-        .chain((2..10_000u32).map(move |counter| with_suffix(counter.to_string())))
+    (2..10_000u32)
+        .map(move |counter| with_suffix(counter.to_string()))
         .chain(std::iter::once_with(move || {
             with_suffix(storage::now_ms().to_string())
         }))
