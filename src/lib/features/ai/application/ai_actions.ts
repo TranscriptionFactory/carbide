@@ -274,10 +274,10 @@ export function register_ai_actions(
     view: EditorView,
     run: InlineRun,
     streamed: string,
-    message: string,
+    error: unknown,
   ) {
-    finish_inline_session(run, streamed, { error: message });
-    toast.error(message);
+    finish_inline_session(run, streamed, { error: error_message(error) });
+    toast_error("Couldn't run inline AI", error);
     const state = get_ai_menu_state(view.state);
     if (!state.open) return;
     if (state.ai_range_to > state.ai_range_from) {
@@ -699,7 +699,7 @@ export function register_ai_actions(
         rewrite_streamed_text(view, streamed, sanitize_ai_output(streamed));
         dispatch_ai_menu(view, { action: "stream_done" });
       } catch (err) {
-        fail_inline_stream(view, run, streamed, error_message(err));
+        fail_inline_stream(view, run, streamed, err);
       }
     },
   });

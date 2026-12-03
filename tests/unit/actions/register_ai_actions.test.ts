@@ -371,7 +371,10 @@ describe("register_ai_actions", () => {
       expect(ps.open).toBe(true);
       expect(ps.streaming).toBe(false);
       expect(ps.mode).toBe("cursor_suggestion");
-      expect(toast.error).toHaveBeenCalledWith("boom");
+      expect(toast.error).toHaveBeenCalledWith(
+        "Couldn't run inline AI",
+        expect.objectContaining({ description: expect.stringContaining("boom") }),
+      );
     });
 
     it("restores the original doc when the stream errors before any output", async () => {
@@ -390,7 +393,10 @@ describe("register_ai_actions", () => {
 
       expect(view.state.doc.textContent).toBe("Hello world");
       expect(get_ai_menu_state(view.state).open).toBe(false);
-      expect(toast.error).toHaveBeenCalledWith("not signed in");
+      expect(toast.error).toHaveBeenCalledWith(
+        "Couldn't run inline AI",
+        expect.objectContaining({ description: expect.stringContaining("not signed in") }),
+      );
     });
 
     it("starts only one stream when execute fires twice in a row", async () => {
@@ -727,7 +733,10 @@ describe("register_ai_actions", () => {
 
         expect(services.editor.apply_ai_output).not.toHaveBeenCalled();
         expect(get_ai_menu_state(view.state).open).toBe(false);
-        expect(toast.error).toHaveBeenCalledWith("boom");
+        expect(toast.error).toHaveBeenCalledWith(
+        "Couldn't run inline AI",
+        expect.objectContaining({ description: expect.stringContaining("boom") }),
+      );
       });
     });
 
