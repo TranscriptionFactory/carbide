@@ -193,8 +193,8 @@ export function setting_location(setting: CatalogSetting): string {
 const GLOBAL_KEYS = new Set<SettingKey>(GLOBAL_ONLY_SETTING_KEYS);
 
 export function is_vault_scoped(setting: SettingEntry): boolean {
-  if (setting.id === "git_remote_url") return true;
-  return setting.key !== undefined && !GLOBAL_KEYS.has(setting.key);
+  if (setting.key === undefined) return setting.vault_scoped === true;
+  return !GLOBAL_KEYS.has(setting.key);
 }
 
 export type SettingSearchHit = { setting: CatalogSetting; score: number };

@@ -87,6 +87,7 @@ describe("settings scope", () => {
     ["attachment_folder", true],
     ["ambient_notices_enabled", true],
     ["git_remote_url", true],
+    ["smart_link_rules", true],
     ["hotkeys", false],
   ])("%s vault-scoped: %s", (id, expected) => {
     const setting = find_setting(id);

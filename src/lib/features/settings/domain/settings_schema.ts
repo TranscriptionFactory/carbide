@@ -78,6 +78,7 @@ export type SettingEntry = SettingCopy &
   SettingBehavior & {
     id: string;
     key?: SettingKey;
+    vault_scoped?: boolean;
     control: SettingControl;
   };
 
@@ -156,7 +157,7 @@ export function textarea(
 
 export function slot(
   slot_id: SettingsSlotId,
-  input: SettingCopy & { key?: SettingKey },
+  input: SettingCopy & { key?: SettingKey; vault_scoped?: boolean },
 ): SettingEntry {
   return { ...input, id: slot_id, control: { kind: "slot", slot: slot_id } };
 }

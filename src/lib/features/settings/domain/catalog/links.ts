@@ -296,6 +296,7 @@ export const LINKS_SETTINGS: SettingEntry[] = [
     keywords: ["reference", "search", "linked", "sources", "pdf", "semantic"],
   }),
   slot("smart_link_rules", {
+    vault_scoped: true,
     section: "Smart link rules",
     label: "Smart Link Rules",
     description:

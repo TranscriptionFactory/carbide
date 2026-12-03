@@ -2,6 +2,7 @@
   import { Input } from "$lib/components/ui/input";
   import SettingsRow from "$lib/features/settings/ui/rows/settings_row.svelte";
   import type { SettingEntry } from "$lib/features/settings/domain/settings_schema";
+  import { is_vault_scoped } from "$lib/features/settings/domain/settings_catalog";
 
   type Props = {
     setting: SettingEntry;
@@ -18,7 +19,7 @@
   }: Props = $props();
 </script>
 
-<SettingsRow label={setting.label} vault_scoped>
+<SettingsRow label={setting.label} vault_scoped={is_vault_scoped(setting)}>
   {#snippet description()}
     {git_enabled
       ? setting.description

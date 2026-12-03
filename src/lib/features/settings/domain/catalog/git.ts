@@ -33,6 +33,7 @@ const AUTO_FETCH_INTERVAL_OPTIONS = numeric_options([0, 5, 15, 30, 60], (n) =>
 
 export const GIT_SETTINGS: SettingEntry[] = [
   slot("git_remote_url", {
+    vault_scoped: true,
     section: "Remote",
     label: "Origin Remote URL",
     description: "Set or update the origin remote for the active vault",
