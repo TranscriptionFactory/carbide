@@ -8,7 +8,7 @@
   import ArrowLeftIcon from "@lucide/svelte/icons/arrow-left";
   import SearchIcon from "@lucide/svelte/icons/search";
   import {
-    LOCAL_SHORTCUT_SECTIONS,
+    local_shortcut_sections,
     MARKDOWN_SYNTAX,
     GUIDES,
     render_guide,
@@ -105,18 +105,21 @@
 
   const filtered_local_sections = $derived.by(() => {
     const q = search_query.toLowerCase().trim();
-    if (!q) return LOCAL_SHORTCUT_SECTIONS;
-    return LOCAL_SHORTCUT_SECTIONS.map((section) => ({
-      ...section,
-      shortcuts: section.shortcuts.filter((s) => {
-        const display_key = format_hotkey_for_display(s.key).toLowerCase();
-        return (
-          s.label.toLowerCase().includes(q) ||
-          s.key.toLowerCase().includes(q) ||
-          display_key.includes(q)
-        );
-      }),
-    })).filter((section) => section.shortcuts.length > 0);
+    const sections = local_shortcut_sections();
+    if (!q) return sections;
+    return sections
+      .map((section) => ({
+        ...section,
+        shortcuts: section.shortcuts.filter((s) => {
+          const display_key = format_hotkey_for_display(s.key).toLowerCase();
+          return (
+            s.label.toLowerCase().includes(q) ||
+            s.key.toLowerCase().includes(q) ||
+            display_key.includes(q)
+          );
+        }),
+      }))
+      .filter((section) => section.shortcuts.length > 0);
   });
 
   const filtered_markdown = $derived.by(() => {

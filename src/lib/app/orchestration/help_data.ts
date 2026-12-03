@@ -145,21 +145,25 @@ export const EDITOR_SHORTCUTS: EditorShortcut[] = [
 ];
 
 // Shortcuts that act only in one place, so they live outside the global
-// hotkey table and are not rebindable.
-export const LOCAL_SHORTCUT_SECTIONS: ShortcutSection[] = [
-  { title: "Editor", shortcuts: EDITOR_SHORTCUTS },
-  {
-    title: "Omnibar",
-    shortcuts: [
-      { label: "Show Filters", key: `Alt+${OMNIBAR_FILTERS_KEY.letter}` },
-      { label: "Toggle Search / Ask", key: `Alt+${OMNIBAR_MODE_KEY.letter}` },
-    ],
-  },
-  {
-    title: "Outside Text Fields",
-    shortcuts: [{ label: "Undo Delete", key: "CmdOrCtrl+Z" }],
-  },
-];
+// hotkey table and are not rebindable. A function, not a constant: the search
+// entrypoint imports back into app code, so its constants are unset while
+// this module first evaluates.
+export function local_shortcut_sections(): ShortcutSection[] {
+  return [
+    { title: "Editor", shortcuts: EDITOR_SHORTCUTS },
+    {
+      title: "Omnibar",
+      shortcuts: [
+        { label: "Show Filters", key: `Alt+${OMNIBAR_FILTERS_KEY.letter}` },
+        { label: "Toggle Search / Ask", key: `Alt+${OMNIBAR_MODE_KEY.letter}` },
+      ],
+    },
+    {
+      title: "Outside Text Fields",
+      shortcuts: [{ label: "Undo Delete", key: "CmdOrCtrl+Z" }],
+    },
+  ];
+}
 
 export const MARKDOWN_SYNTAX: MarkdownSyntaxEntry[] = [
   { label: "Heading 1", syntax: "# Heading" },

@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { LOCAL_SHORTCUT_SECTIONS } from "$lib/app/orchestration/help_data";
+import { local_shortcut_sections } from "$lib/app/orchestration/help_data";
 import { OMNIBAR_FILTERS_KEY, OMNIBAR_MODE_KEY } from "$lib/features/search";
 import { normalize_event_to_key } from "$lib/features/hotkey";
 
 function section(title: string) {
-  const found = LOCAL_SHORTCUT_SECTIONS.find((entry) => entry.title === title);
+  const found = local_shortcut_sections().find(
+    (entry) => entry.title === title,
+  );
   if (!found) throw new Error(`no help section titled ${title}`);
   return found.shortcuts;
 }
