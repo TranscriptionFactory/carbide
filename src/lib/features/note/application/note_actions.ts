@@ -34,6 +34,7 @@ import {
 import type { ImagePasteRequest } from "$lib/shared/types/editor";
 import {
   note_name_from_path,
+  entry_name_error,
   parent_folder_path,
 } from "$lib/shared/utils/path";
 import type { InternalLinkSource } from "$lib/features/editor";
@@ -344,6 +345,24 @@ export function register_note_actions(input: ActionRegistrationInput) {
     };
   }
 
+  async function rename_note_to(
+    note: NoteMeta,
+    new_path: NotePath,
+    overwrite: boolean,
+  ) {
+    const result = await services.note.rename_note(note, new_path, overwrite);
+    if (result.status === "renamed") {
+      apply_note_rename(note.path, new_path);
+      close_rename_dialog(input);
+      await registry.execute(
+        ACTION_IDS.canvas_repair_refs,
+        note.path,
+        new_path,
+      );
+    }
+    return result;
+  }
+
   async function run_note_rename(overwrite: boolean) {
     const target = get_rename_target();
     if (!target) {
@@ -354,7 +373,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
       stores.ui.rename_note_dialog.is_checking_conflict = true;
     }
 
-    const result = await services.note.rename_note(
+    const result = await rename_note_to(
       target.note,
       target.new_path,
       overwrite,
@@ -366,17 +385,35 @@ export function register_note_actions(input: ActionRegistrationInput) {
 
     if (result.status === "conflict") {
       stores.ui.rename_note_dialog.show_overwrite_confirm = true;
+    }
+  }
+
+  async function commit_inline_note_rename() {
+    const pending = stores.ui.inline_rename;
+    if (!pending || pending.kind !== "note") {
       return;
     }
-
-    if (result.status === "renamed") {
-      apply_note_rename(target.note.path, target.new_path);
-      close_rename_dialog(input);
-      await registry.execute(
-        ACTION_IDS.canvas_repair_refs,
-        target.note.path,
-        target.new_path,
-      );
+    const error = entry_name_error(pending.draft);
+    if (error) {
+      pending.error = error;
+      return;
+    }
+    const note = stores.notes.notes.find((n) => n.path === pending.path);
+    if (!note) {
+      stores.ui.inline_rename = null;
+      return;
+    }
+    const new_path = build_note_path_from_name(
+      parent_folder_path(note.path),
+      pending.draft.trim(),
+    );
+    const result = await rename_note_to(note, new_path, false);
+    if (result.status === "conflict") {
+      pending.error = "A note with that name already exists";
+    } else if (result.status === "failed") {
+      pending.error = result.error;
+    } else {
+      stores.ui.inline_rename = null;
     }
   }
 
@@ -922,6 +959,12 @@ export function register_note_actions(input: ActionRegistrationInput) {
       execute: async () => {
         await run_note_rename(true);
       },
+    });
+
+    registry.register({
+      id: ACTION_IDS.note_commit_inline_rename,
+      label: "Commit Inline Rename Note",
+      execute: commit_inline_note_rename,
     });
 
     registry.register({

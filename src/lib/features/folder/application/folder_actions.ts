@@ -33,7 +33,7 @@ import type {
   MoveItem,
 } from "$lib/shared/types/filetree";
 import { create_logger } from "$lib/shared/utils/logger";
-import { parent_folder_path } from "$lib/shared/utils/path";
+import { entry_name_error, parent_folder_path } from "$lib/shared/utils/path";
 import { get_invalid_drop_reason } from "$lib/features/folder/domain/filetree";
 import {
   classify_external_files,
@@ -316,15 +316,51 @@ export function register_folder_actions(input: ActionRegistrationInput) {
     new_path: string,
     parent: string,
   ) {
+    const result = await rename_folder_to(folder_path, new_path, parent);
+    if (result.status === "failed") {
+      stores.ui.rename_folder_dialog = {
+        open: true,
+        folder_path,
+        new_name,
+      };
+    }
+  }
+
+  async function commit_inline_folder_rename() {
+    const pending = stores.ui.inline_rename;
+    if (!pending || pending.kind !== "folder") {
+      return;
+    }
+    const error = entry_name_error(pending.draft);
+    if (error) {
+      pending.error = error;
+      return;
+    }
+    if (stores.op.is_pending("folder.rename")) {
+      return;
+    }
+    const parent = parent_folder_path(pending.path);
+    const new_path = build_folder_path_from_name(parent, pending.draft.trim());
+    const result = await rename_folder_to(pending.path, new_path, parent);
+    if (result.status === "ok") {
+      stores.ui.inline_rename = null;
+    } else {
+      pending.error = result.error ?? "Rename failed";
+    }
+  }
+
+  async function rename_folder_to(
+    folder_path: string,
+    new_path: string,
+    parent: string,
+  ): Promise<{ status: "ok" | "failed" | "aborted"; error?: string }> {
     try {
       const result = await services.folder.rename_folder(folder_path, new_path);
       if (result.status !== "success") {
-        stores.ui.rename_folder_dialog = {
-          open: true,
-          folder_path,
-          new_name,
+        return {
+          status: "failed",
+          ...(result.status === "failed" ? { error: result.error } : {}),
         };
-        return;
       }
 
       stores.vault.bump_generation();
@@ -350,8 +386,10 @@ export function register_folder_actions(input: ActionRegistrationInput) {
             error: err,
           });
         });
+      return { status: "ok" };
     } catch (err) {
       log.error("Unexpected rename flow failure", { folder_path, error: err });
+      return { status: "aborted", error: "Rename failed unexpectedly" };
     }
   }
 
@@ -966,6 +1004,43 @@ export function register_folder_actions(input: ActionRegistrationInput) {
       id: ACTION_IDS.folder_confirm_rename,
       label: "Confirm Rename Folder",
       execute: execute_rename_folder,
+    });
+
+    registry.register({
+      id: ACTION_IDS.file_start_inline_rename,
+      label: "Start Inline Rename",
+      execute: (kind: unknown, path: unknown, draft: unknown) => {
+        stores.ui.inline_rename = {
+          kind: kind === "folder" ? "folder" : "note",
+          path: String(path),
+          draft: String(draft),
+          error: null,
+        };
+      },
+    });
+
+    registry.register({
+      id: ACTION_IDS.file_update_inline_rename,
+      label: "Update Inline Rename",
+      execute: (draft: unknown) => {
+        if (!stores.ui.inline_rename) return;
+        stores.ui.inline_rename.draft = String(draft);
+        stores.ui.inline_rename.error = null;
+      },
+    });
+
+    registry.register({
+      id: ACTION_IDS.file_cancel_inline_rename,
+      label: "Cancel Inline Rename",
+      execute: () => {
+        stores.ui.inline_rename = null;
+      },
+    });
+
+    registry.register({
+      id: ACTION_IDS.folder_commit_inline_rename,
+      label: "Commit Inline Rename Folder",
+      execute: commit_inline_folder_rename,
     });
 
     registry.register({

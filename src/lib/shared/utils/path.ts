@@ -9,6 +9,14 @@ export function note_name_from_path(path: string): string {
   return filename.endsWith(".md") ? filename.slice(0, -3) : filename;
 }
 
+export function entry_name_error(name: string): string | null {
+  const trimmed = name.trim();
+  if (trimmed.length === 0) return "Name cannot be empty";
+  if (trimmed.includes("/")) return "Name cannot contain /";
+  if (trimmed === "." || trimmed === "..") return "Name is not allowed";
+  return null;
+}
+
 export function normalize_path_key(path: string): string {
   return path.toLowerCase();
 }
