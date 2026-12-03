@@ -1,3 +1,4 @@
+import { set_toast_sink } from "$lib/shared/ui/toast_sink";
 import type { Ports } from "$lib/app/di/app_ports";
 import { create_app_stores } from "$lib/app/bootstrap/create_app_stores";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
@@ -175,6 +176,7 @@ export function create_app_context(input: {
     return vault;
   }
   set_log_entry_callback((entry) => stores.log.push(entry));
+  set_toast_sink(stores.notification);
   const action_registry = new ActionRegistry();
   const workspace_reconcile = create_workspace_reconcile(
     action_registry,

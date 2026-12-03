@@ -7,6 +7,7 @@ import { SearchStore } from "$lib/features/search";
 import { TabStore } from "$lib/features/tab";
 import { GitStore } from "$lib/features/git";
 import { LinksStore } from "$lib/features/links";
+import { NotificationStore } from "$lib/features/notification";
 import { OutlineStore } from "$lib/features/outline";
 import { TerminalStore } from "$lib/features/terminal";
 import { DocumentStore } from "$lib/features/document";
@@ -58,6 +59,7 @@ export type AppStores = {
   git: GitStore;
   links: LinksStore;
   outline: OutlineStore;
+  notification: NotificationStore;
   terminal: TerminalStore;
   document: DocumentStore;
   graph: GraphStore;
@@ -111,6 +113,7 @@ export function create_app_stores(): AppStores {
     git: new GitStore(),
     links: new LinksStore(),
     outline: new OutlineStore(),
+    notification: new NotificationStore(),
     terminal: new TerminalStore(),
     document: new DocumentStore(),
     graph: new GraphStore(),

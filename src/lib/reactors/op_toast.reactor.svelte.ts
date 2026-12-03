@@ -1,4 +1,4 @@
-import { toast } from "svelte-sonner";
+import { toast } from "$lib/shared/ui/toast";
 import type { OpStore } from "$lib/app";
 import { create_logger } from "$lib/shared/utils/logger";
 
