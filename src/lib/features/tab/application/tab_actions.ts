@@ -14,6 +14,7 @@ import {
   record_closed_tabs,
   reset_close_confirm,
   save_dirty_tab,
+  capture_secondary_tab_note,
   start_batch_close_confirm,
   try_open_tab,
 } from "$lib/features/tab/application/tab_action_helpers";
@@ -99,7 +100,9 @@ export function register_tab_actions(input: ActionRegistrationInput) {
         stores.tab.active_pane === "secondary"
       ) {
         const secondary = stores.tab.secondary_tab;
-        if (secondary) {
+        if (secondary?.is_dirty) {
+          open_single_close_confirm(secondary.id, secondary.title);
+        } else if (secondary) {
           await close_tab_immediate(input, secondary.id);
         }
         return;
@@ -575,6 +578,9 @@ export function register_tab_actions(input: ActionRegistrationInput) {
       const existing = stores.tab.find_tab_by_path(
         note_path as import("$lib/shared/types/ids").NotePath,
       );
+      if (existing?.pane !== "secondary") {
+        await capture_secondary_tab_note(input);
+      }
       if (existing) {
         seed_secondary_cache(existing);
         stores.tab.open_to_side(existing.id);
@@ -599,6 +605,7 @@ export function register_tab_actions(input: ActionRegistrationInput) {
     shortcut: "CmdOrCtrl+\\",
     execute: async () => {
       if (stores.tab.is_split) {
+        await capture_secondary_tab_note(input);
         stores.tab.unseat_secondary();
         return;
       }

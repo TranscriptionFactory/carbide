@@ -10,6 +10,8 @@ import {
   create_test_note,
 } from "../helpers/test_fixtures";
 import { flush_effects } from "../helpers/tauri_event_mock";
+import { TabStore } from "$lib/features/tab/state/tab_store.svelte";
+import { create_secondary_editor_manager } from "../helpers/secondary_editor_manager_fixture";
 
 const AUTOSAVE_DELAY_MS = 2_000;
 
@@ -28,7 +30,7 @@ function setup() {
   const tab_service = { mark_conflict: vi.fn() };
 
   const unmount = create_autosave_reactor(
-    editor_store,
+    () => editor_store,
     ui_store,
     note_service as never,
     tab_service as never,
@@ -113,5 +115,57 @@ describe("autosave.reactor", () => {
 
     expect(t.note_service.save_note).toHaveBeenCalledTimes(1);
     t.unmount();
+  });
+
+  describe("secondary pane", () => {
+    async function setup_secondary() {
+      const ui_store = new UIStore();
+      ui_store.editor_settings.autosave_enabled = true;
+      ui_store.editor_settings.autosave_delay_ms = AUTOSAVE_DELAY_MS;
+      const manager = create_secondary_editor_manager(new TabStore());
+      const note_service = {
+        save_note: vi.fn().mockResolvedValue({ status: "saved" }),
+      };
+      const unmount = create_autosave_reactor(
+        () => manager.get_editor_store(),
+        ui_store,
+        note_service as never,
+        { mark_conflict: vi.fn() } as never,
+        "secondary",
+      );
+      await flush_effects();
+      const note = create_open_note_state(create_test_note("notes/b", "B"));
+      await manager.mount(note, document.createElement("div"));
+      await flush_effects();
+      return { manager, note_service, unmount, note_id: note.meta.id };
+    }
+
+    it("saves an edit made after the secondary editor mounts", async () => {
+      const t = await setup_secondary();
+
+      t.manager.get_editor_store()?.set_dirty(t.note_id, true);
+      await flush_effects();
+      await drain_delay();
+
+      expect(t.note_service.save_note).toHaveBeenCalledExactlyOnceWith(
+        null,
+        true,
+        "secondary",
+      );
+      t.unmount();
+    });
+
+    it("drops the pending save when the secondary editor unmounts", async () => {
+      const t = await setup_secondary();
+
+      t.manager.get_editor_store()?.set_dirty(t.note_id, true);
+      await flush_effects();
+      t.manager.unmount();
+      await flush_effects();
+      await drain_delay();
+
+      expect(t.note_service.save_note).not.toHaveBeenCalled();
+      t.unmount();
+    });
   });
 });

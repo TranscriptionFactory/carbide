@@ -52,14 +52,14 @@ function create_note_autosave_reactor(
 }
 
 export function create_autosave_reactor(
-  editor_store: EditorStore,
+  get_editor_store: () => EditorStore | null,
   ui_store: UIStore,
   note_service: NoteService,
   tab_service: TabService,
   save_target: "primary" | "secondary" = "primary",
 ): () => void {
   return create_note_autosave_reactor(
-    () => editor_store,
+    get_editor_store,
     ui_store,
     (note_path) => {
       void note_service.save_note(null, true, save_target).then((result) => {

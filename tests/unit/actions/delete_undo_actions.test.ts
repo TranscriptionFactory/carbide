@@ -28,7 +28,7 @@ import {
 import type { NoteMeta } from "$lib/shared/types/note";
 import type { EditorService } from "$lib/features/editor/application/editor_service";
 import type { AssetsPort } from "$lib/features/note/ports";
-import type { SecondaryEditorManager } from "$lib/features/tab/application/secondary_editor_manager";
+import type { SecondaryEditorManager } from "$lib/features/tab/application/secondary_editor_manager.svelte";
 import { toast } from "$lib/shared/ui/toast";
 import {
   is_path_same_or_descendant,

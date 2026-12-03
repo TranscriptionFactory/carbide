@@ -255,11 +255,18 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
     create_editor_appearance_reactor(context.ui_store, context.editor_service),
     create_editor_width_reactor(context.ui_store),
     create_autosave_reactor(
-      context.editor_store,
+      () => context.editor_store,
       context.ui_store,
       context.note_service,
       context.tab_service,
       "primary",
+    ),
+    create_autosave_reactor(
+      () => context.secondary_editor_manager.get_editor_store(),
+      context.ui_store,
+      context.note_service,
+      context.tab_service,
+      "secondary",
     ),
     create_canvas_autosave_reactor(
       context.canvas_store,
@@ -282,6 +289,7 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
       context.editor_store,
       context.tab_store,
       context.tab_service,
+      context.secondary_editor_manager,
     ),
     create_conflict_toast_reactor(
       context.editor_store,
