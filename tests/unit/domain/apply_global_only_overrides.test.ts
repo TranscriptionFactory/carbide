@@ -146,4 +146,16 @@ describe("apply_global_only_overrides", () => {
 
     expect(result.view_locations).toEqual({});
   });
+
+  it("keeps stored hidden status bar item ids and drops non-strings", async () => {
+    const base = { ...DEFAULT_EDITOR_SETTINGS };
+    const get_setting = (key: string) =>
+      Promise.resolve(
+        key === "status_bar_hidden_items" ? ["zoom", 3, "plugin:a"] : null,
+      );
+
+    const result = await apply_global_only_overrides(base, get_setting);
+
+    expect(result.status_bar_hidden_items).toEqual(["zoom", "plugin:a"]);
+  });
 });

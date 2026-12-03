@@ -140,6 +140,7 @@ const EVERY_SETTING_KEY: Record<keyof EditorSettings, true> = {
   memory_folder: true,
   sidebar_views_config: true,
   view_locations: true,
+  status_bar_hidden_items: true,
 };
 
 const EXTERNALLY_EDITED_SETTING_KEYS: readonly (keyof EditorSettings)[] = [
@@ -151,6 +152,7 @@ const EXTERNALLY_EDITED_SETTING_KEYS: readonly (keyof EditorSettings)[] = [
   "recents_show_non_markdown",
   "recents_sort",
   "view_locations",
+  "status_bar_hidden_items",
 ];
 
 const ALL_KEYS = Object.keys(EVERY_SETTING_KEY) as (keyof EditorSettings)[];

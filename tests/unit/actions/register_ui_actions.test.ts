@@ -468,6 +468,22 @@ describe("register_ui_actions", () => {
     });
   });
 
+  describe("status bar hidden items", () => {
+    it("persists the hidden ids and ignores non-strings", async () => {
+      const stores = create_ui_stores();
+      const registry = register(stores);
+
+      await registry.execute(ACTION_IDS.ui_set_status_bar_hidden_items, [
+        "zoom",
+        7,
+      ]);
+
+      expect(stores.ui.editor_settings.status_bar_hidden_items).toEqual([
+        "zoom",
+      ]);
+    });
+  });
+
   describe("tasks panel", () => {
     it("opens the tasks view and leaves the secondary side bar untouched", async () => {
       const stores = create_ui_stores();

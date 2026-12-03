@@ -8,7 +8,6 @@
   import { SecondaryNoteEditor, SplitDropZone } from "$lib/features/tab";
   import WorkbenchTabHost from "$lib/app/bootstrap/ui/workbench_tab_host.svelte";
   import {
-    PANEL_DEFAULT_VIEWS,
     WORKBENCH_LOCATIONS,
     type WorkbenchLocation,
   } from "$lib/app/workbench/workbench_location";
@@ -557,14 +556,13 @@
           void action_registry.execute(ACTION_IDS.vim_nav_cheatsheet_toggle)}
         {html_trust_level}
         on_html_trust_click={open_trust_panel}
-        active_panel_tab={PANEL_DEFAULT_VIEWS.find((id) =>
-          stores.ui.is_view_visible(id),
-        ) ?? null}
-        on_panel_tab_click={(tab) =>
+        hidden_items={stores.ui.editor_settings.status_bar_hidden_items}
+        on_hidden_items_change={(ids) =>
           void action_registry.execute(
-            ACTION_IDS.ui_toggle_bottom_panel_tab,
-            tab,
+            ACTION_IDS.ui_set_status_bar_hidden_items,
+            ids,
           )}
+        notification_store={stores.notification}
       />
     {/if}
 

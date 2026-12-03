@@ -13,6 +13,10 @@ vi.mock(
   async () => import("../../../helpers/ui_stubs/tooltip"),
 );
 
+import { BUILT_IN_STATUS_BAR_ITEMS } from "$lib/features/editor/domain/status_bar_items";
+import PluginProbe from "../../../helpers/plugin_status_probe.svelte";
+import type { StatusBarItem } from "$lib/features/plugin";
+import { NotificationStore } from "$lib/features/notification";
 import EditorStatusBar from "$lib/features/editor/ui/editor_status_bar.svelte";
 
 function render_editor_status_bar(props?: {
@@ -30,7 +34,10 @@ function render_editor_status_bar(props?: {
   on_conflicts_click?: () => void;
   color_scheme?: "light" | "dark";
   on_theme_toggle?: () => void;
-  active_panel_tab?: "terminal" | "problems" | null;
+  hidden_items?: string[];
+  status_bar_items?: StatusBarItem[];
+  index_status?: "idle" | "failed";
+  on_hidden_items_change?: (ids: string[]) => void;
   embedding_progress?: {
     status: "idle" | "embedding" | "completed" | "failed";
     phase: "blocks" | "notes" | null;
@@ -50,7 +57,12 @@ function render_editor_status_bar(props?: {
       line_count: 0,
       has_note: props?.has_note ?? false,
       last_saved_at: props?.last_saved_at ?? null,
-      index_progress: { status: "idle", indexed: 0, total: 0, error: null },
+      index_progress: {
+        status: props?.index_status ?? "idle",
+        indexed: 0,
+        total: 0,
+        error: null,
+      },
       is_reindex_pending: false,
       embedding_progress: props?.embedding_progress ?? {
         status: "idle",
@@ -79,7 +91,7 @@ function render_editor_status_bar(props?: {
       lint_warning_count: props?.lint_warning_count ?? 0,
       on_lint_click: vi.fn(),
       on_lint_format_click: vi.fn(),
-      status_bar_items: [],
+      status_bar_items: props?.status_bar_items ?? [],
       on_vault_click: vi.fn(),
       on_info_click: vi.fn(),
       on_git_click: vi.fn(),
@@ -104,8 +116,9 @@ function render_editor_status_bar(props?: {
       on_vim_nav_cheatsheet: vi.fn(),
       html_trust_level: null,
       on_html_trust_click: vi.fn(),
-      active_panel_tab: props?.active_panel_tab ?? null,
-      on_panel_tab_click: vi.fn(),
+      hidden_items: props?.hidden_items ?? [],
+      on_hidden_items_change: props?.on_hidden_items_change ?? vi.fn(),
+      notification_store: new NotificationStore(),
       color_scheme: props?.color_scheme ?? "dark",
       on_theme_toggle: props?.on_theme_toggle ?? vi.fn(),
       assistant_runs: [],
@@ -394,31 +407,120 @@ describe("editor_status_bar.svelte", () => {
     view.cleanup();
   });
 
-  it("marks only the visible panel tab as pressed", () => {
-    const view = render_editor_status_bar({ active_panel_tab: "problems" });
+  it("renders no panel tab icons", () => {
+    const view = render_editor_status_bar();
 
     expect(
-      get_by_testid("status-panel-tab-problems")?.getAttribute("aria-pressed"),
-    ).toBe("true");
-    expect(
-      get_by_testid("status-panel-tab-terminal")?.getAttribute("aria-pressed"),
-    ).toBe("false");
+      document.querySelectorAll('[data-testid^="status-panel-tab-"]'),
+    ).toHaveLength(0);
 
     view.cleanup();
   });
 
-  it("marks no panel tab as pressed when the panel is hidden", () => {
-    const view = render_editor_status_bar({ active_panel_tab: null });
+  it("omits a hidden item and renders it again once shown", () => {
+    const shown = render_editor_status_bar({ zoom_percent: 120 });
+    expect(get_by_testid("status-zoom")).not.toBeNull();
+    shown.cleanup();
 
-    expect(
-      document.querySelectorAll('[data-testid^="status-panel-tab-"]'),
-    ).toHaveLength(5);
-    expect(
-      document.querySelectorAll(
-        '[data-testid^="status-panel-tab-"][aria-pressed="true"]',
-      ),
-    ).toHaveLength(0);
+    const hidden = render_editor_status_bar({
+      zoom_percent: 120,
+      hidden_items: ["zoom"],
+    });
+    expect(get_by_testid("status-zoom")).toBeNull();
+    hidden.cleanup();
+  });
+
+  it("shows a failing indicator although it is hidden", () => {
+    const view = render_editor_status_bar({
+      hidden_items: ["indexing", "embedding", "git_conflicts"],
+      index_status: "failed",
+      git_conflicts: 2,
+      embedding_progress: {
+        status: "failed",
+        phase: null,
+        embedded: 0,
+        total: 0,
+        error: "offline",
+      },
+    });
+
+    expect(document.body.textContent).toContain("Index failed");
+    expect(document.body.textContent).toContain("Embedding failed");
+    expect(get_by_testid("status-conflict-count")).not.toBeNull();
 
     view.cleanup();
+  });
+
+  it("renders plugin items and hides them by namespaced id", () => {
+    const plugin_item = {
+      id: "wordy",
+      priority: 1,
+      component: PluginProbe,
+      props: { id: "wordy", text: "plugin-probe" },
+    };
+    const shown = render_editor_status_bar({ status_bar_items: [plugin_item] });
+    expect(document.body.textContent).toContain("plugin-probe");
+    shown.cleanup();
+
+    const hidden = render_editor_status_bar({
+      status_bar_items: [plugin_item],
+      hidden_items: ["plugin:wordy"],
+    });
+    expect(document.body.textContent).not.toContain("plugin-probe");
+    hidden.cleanup();
+  });
+
+  it("mounts the notification bell as the last right-hand item", () => {
+    const view = render_editor_status_bar();
+    const slots = document.querySelectorAll("[data-status-item]");
+
+    expect(slots[slots.length - 1]?.getAttribute("data-status-item")).toBe(
+      "notifications",
+    );
+
+    view.cleanup();
+  });
+
+  it("opens a menu that hides the item under the pointer and lists every item", async () => {
+    const on_hidden_items_change = vi.fn();
+    const view = render_editor_status_bar({
+      on_hidden_items_change,
+      hidden_items: ["theme_mode"],
+    });
+
+    get_by_testid("status-mode-toggle")?.dispatchEvent(
+      new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 10,
+        clientY: 10,
+      }),
+    );
+    flushSync();
+    await vi.waitFor(() =>
+      expect(get_by_testid("status-bar-menu")).not.toBeNull(),
+    );
+
+    expect(get_by_testid("status-bar-menu-hide")?.textContent).toContain(
+      "Hide Editor mode",
+    );
+    const entries = document.querySelectorAll(
+      '[data-testid^="status-bar-menu-item-"]',
+    );
+    expect(entries).toHaveLength(BUILT_IN_STATUS_BAR_ITEMS.length);
+    expect(
+      get_by_testid("status-bar-menu-item-theme_mode")?.getAttribute(
+        "aria-checked",
+      ),
+    ).toBe("false");
+
+    get_by_testid("status-bar-menu-hide")?.click();
+    expect(on_hidden_items_change).toHaveBeenCalledWith([
+      "theme_mode",
+      "editor_mode",
+    ]);
+
+    view.cleanup();
+    await new Promise((resolve) => setTimeout(resolve, 100));
   });
 });

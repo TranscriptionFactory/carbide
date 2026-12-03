@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from "svelte";
   import {
     ChevronsLeftRight,
     ChevronsRightLeft,
@@ -25,18 +26,18 @@
   import type { TrustLevel } from "$lib/features/document";
   import { VimNavStatusIndicator } from "$lib/features/vim_nav";
   import type { NavContext } from "$lib/features/vim_nav";
+  import { NotificationBell } from "$lib/features/notification";
+  import type { NotificationStore } from "$lib/features/notification";
+  import StatusBarMenu from "./status_bar_menu.svelte";
   import {
-    PANEL_DEFAULT_VIEWS,
-    type WorkbenchViewId,
-  } from "$lib/app/workbench/workbench_location";
-  import { WORKBENCH_VIEW_META } from "$lib/app/workbench/workbench_views";
+    status_bar_item_defs,
+    plugin_status_bar_item_id,
+    toggle_hidden_status_bar_item,
+    visible_status_bar_item_ids,
+    type BuiltInStatusBarItemId,
+  } from "../domain/status_bar_items";
   // STT removed — archived on archive/stt-main
   // import { SttStatusIndicator } from "$lib/features/stt";
-
-  const PANEL_TABS = PANEL_DEFAULT_VIEWS.map((id) => ({
-    id,
-    ...WORKBENCH_VIEW_META[id],
-  }));
 
   interface Props {
     cursor_info: CursorInfo | null;
@@ -100,8 +101,9 @@
     on_vim_nav_cheatsheet: () => void;
     html_trust_level: TrustLevel | null;
     on_html_trust_click: () => void;
-    active_panel_tab: WorkbenchViewId | null;
-    on_panel_tab_click: (tab: WorkbenchViewId) => void;
+    hidden_items: string[];
+    on_hidden_items_change: (ids: string[]) => void;
+    notification_store: NotificationStore;
     color_scheme: "light" | "dark";
     on_theme_toggle: () => void;
     assistant_runs: RunRecord[];
@@ -173,8 +175,9 @@
     on_vim_nav_cheatsheet,
     html_trust_level,
     on_html_trust_click,
-    active_panel_tab,
-    on_panel_tab_click,
+    hidden_items,
+    on_hidden_items_change,
+    notification_store,
     color_scheme,
     on_theme_toggle,
     assistant_runs,
@@ -242,370 +245,455 @@
 
   let inner_width = $state(1920);
   const compact = $derived(inner_width <= 1000);
+
+  const plugin_items_by_id = $derived(
+    new Map(
+      status_bar_items.map((item) => [
+        plugin_status_bar_item_id(item.id),
+        item,
+      ]),
+    ),
+  );
+  const item_defs = $derived(
+    status_bar_item_defs(status_bar_items.map((item) => item.id)),
+  );
+
+  const index_failed = $derived(index_progress.status === "failed");
+  const present_ids = $derived.by(() => {
+    const conditions: Record<string, boolean> = {
+      git: git_enabled,
+      git_conflicts: git_conflicts > 0,
+      vim_nav: vim_nav_enabled,
+      html_trust: html_trust_level !== null,
+      zoom: zoom_percent !== 100,
+      saved: saved_label !== null,
+      link_repair: is_repairing_links,
+      indexing:
+        is_indexing || is_reindex_pending || index_failed || show_completed,
+      embedding:
+        embedding_progress.status === "embedding" ||
+        embedding_progress.status === "failed",
+    };
+    return new Set(
+      item_defs.map((def) => def.id).filter((id) => conditions[id] ?? true),
+    );
+  });
+  const failing_ids = $derived(
+    new Set<string>([
+      ...(git_conflicts > 0 ? ["git_conflicts"] : []),
+      ...(index_failed ? ["indexing"] : []),
+      ...(embedding_progress.status === "failed" ? ["embedding"] : []),
+    ]),
+  );
+  const item_state = $derived({
+    present: present_ids,
+    failing: failing_ids,
+    hidden: hidden_items,
+  });
+  const left_ids = $derived(
+    visible_status_bar_item_ids(item_defs, "left", item_state),
+  );
+  const right_ids = $derived(
+    visible_status_bar_item_ids(item_defs, "right", item_state),
+  );
+
+  const built_in_items = {
+    vault: vault_item,
+    git: git_item,
+    git_conflicts: git_conflicts_item,
+    problems: problems_item,
+    note_info: note_info_item,
+    vim_nav: vim_nav_item,
+    html_trust: html_trust_item,
+    assistant: assistant_item,
+    cursor: cursor_item,
+    word_count: word_count_item,
+    editor_mode: editor_mode_item,
+    split: split_item,
+    width: width_item,
+    line_numbers: line_numbers_item,
+    zoom: zoom_item,
+    saved: saved_item,
+    link_repair: link_repair_item,
+    indexing: indexing_item,
+    embedding: embedding_item,
+    theme_mode: theme_mode_item,
+    notifications: notifications_item,
+  } satisfies Record<BuiltInStatusBarItemId, Snippet>;
 </script>
 
 <svelte:window bind:innerWidth={inner_width} />
 
-<div
-  class="StatusBar"
-  class:StatusBar--compact={compact}
-  data-testid="status-bar"
->
-  <div class="StatusBar__section">
-    <Tooltip.Provider delayDuration={0}>
-      <Tooltip.Root>
-        <Tooltip.Trigger>
-          {#snippet child({ props })}
-            <span {...props} class="StatusBar__item">
-              {has_note ? word_count : "--"}<span class="StatusBar__words-label"
-                >&nbsp;words</span
-              >
-            </span>
-          {/snippet}
-        </Tooltip.Trigger>
-        <Tooltip.Content side="top" sideOffset={4}>
-          Ln {line ?? "--"}, Col {column ?? "--"} · {has_note
-            ? line_count
-            : "--"} lines
-        </Tooltip.Content>
-      </Tooltip.Root>
-    </Tooltip.Provider>
-    <span class="StatusBar__separator" aria-hidden="true"></span>
-    <button
-      type="button"
-      class="StatusBar__mode-toggle"
-      data-testid="status-mode-toggle"
-      onclick={on_mode_toggle}
-      aria-label="Toggle editor mode"
+{#snippet separator()}
+  <span class="StatusBar__separator" aria-hidden="true"></span>
+{/snippet}
+
+{#snippet vault_item()}
+  <button
+    type="button"
+    class="StatusBar__vault-action"
+    data-testid="status-vault"
+    onclick={on_vault_click}
+    disabled={!vault_name}
+    aria-label="Switch vault"
+  >
+    <FolderOpen />
+    <span>{vault_name ?? "--"}</span>
+  </button>
+{/snippet}
+
+{#snippet git_item()}
+  <GitStatusWidget
+    enabled={git_enabled}
+    {compact}
+    branch={git_branch}
+    is_dirty={git_is_dirty}
+    pending_files={git_pending_files}
+    sync_status={git_sync_status}
+    has_remote={git_has_remote}
+    is_fetching={git_is_fetching}
+    ahead={git_ahead}
+    behind={git_behind}
+    on_click={on_git_click}
+    on_fetch={on_git_fetch}
+    on_push={on_git_push}
+    on_pull={on_git_pull}
+    on_sync={on_git_sync}
+    on_add_remote={on_git_add_remote}
+  />
+{/snippet}
+
+{#snippet git_conflicts_item()}
+  <button
+    type="button"
+    class="StatusBar__badge StatusBar__badge--conflict"
+    data-testid="status-conflict-count"
+    onclick={on_conflicts_click}
+    aria-label="{git_conflicts} merge {git_conflicts === 1
+      ? 'conflict'
+      : 'conflicts'} — open git history"
+  >
+    <TriangleAlert />
+    <span
+      >{git_conflicts}
+      {git_conflicts === 1 ? "conflict" : "conflicts"}</span
     >
-      {editor_mode === "visual"
-        ? "Visual"
-        : editor_mode === "source"
-          ? "Source"
-          : "Read-only"}
-    </button>
-    <span class="StatusBar__separator" aria-hidden="true"></span>
-    <button
-      type="button"
-      class="StatusBar__mode-toggle"
-      class:StatusBar__mode-toggle--active={split_view}
-      data-testid="status-split-toggle"
-      onclick={on_split_toggle}
-      aria-label="Toggle split view"
-      disabled={editor_mode === "read_only"}
-    >
-      Split
-    </button>
-    <span class="StatusBar__separator" aria-hidden="true"></span>
-    <Tooltip.Provider delayDuration={0}>
-      <Tooltip.Root>
-        <Tooltip.Trigger>
-          {#snippet child({ props })}
-            <button
-              {...props}
-              type="button"
-              class="StatusBar__mode-toggle"
-              class:StatusBar__mode-toggle--active={width_mode === "wide"}
-              data-testid="status-width-toggle"
-              onclick={on_width_toggle}
-              aria-label="Toggle note width"
-              disabled={!has_note}
+  </button>
+{/snippet}
+
+{#snippet problems_item()}
+  <LintStatusIndicator
+    error_count={lint_error_count}
+    warning_count={lint_warning_count}
+    is_running={lint_is_running}
+    on_click={on_lint_click}
+    on_format_click={on_lint_format_click}
+  />
+{/snippet}
+
+{#snippet note_info_item()}
+  <button
+    type="button"
+    class="StatusBar__action"
+    data-testid="status-note-info"
+    onclick={on_info_click}
+    disabled={!has_note}
+    aria-label="Note details"
+  >
+    <Info />
+  </button>
+{/snippet}
+
+{#snippet vim_nav_item()}
+  <VimNavStatusIndicator
+    active_context={vim_nav_context}
+    pending_keys={vim_nav_pending_keys}
+    on_click={on_vim_nav_cheatsheet}
+  />
+{/snippet}
+
+{#snippet html_trust_item()}
+  <Tooltip.Provider delayDuration={0}>
+    <Tooltip.Root>
+      <Tooltip.Trigger>
+        {#snippet child({ props })}
+          <button
+            {...props}
+            type="button"
+            class="StatusBar__item StatusBar__item--clickable StatusBar__trust StatusBar__trust--{html_trust_level ===
+            'live+net'
+              ? 'live-net'
+              : html_trust_level}"
+            data-testid="status-trust"
+            onclick={on_html_trust_click}
+            aria-label="HTML trust: {html_trust_level}"
+          >
+            {#if html_trust_level === "safe"}
+              <Shield class="StatusBar__trust-icon" />
+              <span>Safe</span>
+            {:else if html_trust_level === "live"}
+              <ShieldCheck class="StatusBar__trust-icon" />
+              <span>Live</span>
+            {:else}
+              <ShieldAlert class="StatusBar__trust-icon" />
+              <span>Live + Net</span>
+            {/if}
+          </button>
+        {/snippet}
+      </Tooltip.Trigger>
+      <Tooltip.Content side="top" sideOffset={4}>
+        HTML trust level — click to manage
+      </Tooltip.Content>
+    </Tooltip.Root>
+  </Tooltip.Provider>
+{/snippet}
+
+{#snippet assistant_item()}
+  <AssistantPresence
+    runs={assistant_runs}
+    on_stop={on_assistant_stop}
+    pending_proposal_count={assistant_pending_proposals}
+    on_open_proposals={on_assistant_open_proposals}
+    on_open_session={on_assistant_open_session}
+    on_clear={on_assistant_clear_runs}
+  />
+{/snippet}
+
+{#snippet cursor_item()}
+  <span class="StatusBar__item" data-testid="status-cursor">
+    Ln {line ?? "--"}, Col {column ?? "--"}
+  </span>
+{/snippet}
+
+{#snippet word_count_item()}
+  <Tooltip.Provider delayDuration={0}>
+    <Tooltip.Root>
+      <Tooltip.Trigger>
+        {#snippet child({ props })}
+          <span {...props} class="StatusBar__item">
+            {has_note ? word_count : "--"}<span class="StatusBar__words-label"
+              >&nbsp;words</span
             >
-              {#if width_mode === "wide"}
-                <ChevronsRightLeft />
-              {:else}
-                <ChevronsLeftRight />
-              {/if}
-            </button>
-          {/snippet}
-        </Tooltip.Trigger>
-        <Tooltip.Content side="top" sideOffset={4}>
-          {width_mode === "wide"
-            ? "Note width: wide — switch to normal"
-            : "Note width: normal — switch to wide"}
-        </Tooltip.Content>
-      </Tooltip.Root>
-    </Tooltip.Provider>
-    <span class="StatusBar__separator" aria-hidden="true"></span>
-    <button
-      type="button"
-      class="StatusBar__mode-toggle"
-      class:StatusBar__mode-toggle--dimmed={!show_line_numbers}
-      data-testid="status-line-numbers"
-      onclick={on_line_numbers_toggle}
-      aria-label="Toggle line numbers"
-    >
-      Ln#
-    </button>
-    {#if zoom_percent !== 100}
-      <span class="StatusBar__separator" aria-hidden="true"></span>
-      <button
-        type="button"
-        class="StatusBar__mode-toggle"
-        data-testid="status-zoom"
-        title="Click to reset zoom"
-        onclick={on_zoom_reset}
-        aria-label="Reset zoom to 100%"
-      >
-        {zoom_percent}%
-      </button>
-    {/if}
-    {#if saved_label}
-      <span class="StatusBar__separator" aria-hidden="true"></span>
-      <span class="StatusBar__item StatusBar__item--saved">{saved_label}</span>
-    {/if}
-    <span class="StatusBar__separator" aria-hidden="true"></span>
-    <LintStatusIndicator
-      error_count={lint_error_count}
-      warning_count={lint_warning_count}
-      is_running={lint_is_running}
-      on_click={on_lint_click}
-      on_format_click={on_lint_format_click}
-    />
-    {#if vim_nav_enabled}
-      <span class="StatusBar__separator" aria-hidden="true"></span>
-      <VimNavStatusIndicator
-        active_context={vim_nav_context}
-        pending_keys={vim_nav_pending_keys}
-        on_click={on_vim_nav_cheatsheet}
-      />
-    {/if}
-    <!-- STT removed — archived on archive/stt-main -->
-    <!-- {#if stt_enabled}
-      <span class="StatusBar__separator" aria-hidden="true"></span>
-    {/if}
-    <SttStatusIndicator
-      enabled={stt_enabled}
-      recording_state={stt_recording_state}
-      model_loading={stt_model_loading}
-      has_model={stt_has_model}
-      on_click={on_stt_click}
-      on_settings_click={on_stt_settings_click}
-    /> -->
-  </div>
-  <div class="StatusBar__section">
-    {#if is_repairing_links}
-      <span class="StatusBar__item StatusBar__item--repairing">
-        <RefreshCw class="StatusBar__spinner" />
-        <span>{link_repair_message ?? "Repairing links..."}</span>
-      </span>
-      <span class="StatusBar__separator" aria-hidden="true"></span>
-    {/if}
-
-    {#if is_indexing}
-      <span class="StatusBar__item StatusBar__item--indexing">
-        <RefreshCw class="StatusBar__spinner" />
-        {#if show_index_counts}
-          <span>Indexing {index_progress.indexed}/{index_progress.total}</span>
-        {:else}
-          <span>Indexing...</span>
-        {/if}
-      </span>
-      <span class="StatusBar__separator" aria-hidden="true"></span>
-    {:else if is_reindex_pending}
-      <span class="StatusBar__item StatusBar__item--indexing">
-        <RefreshCw class="StatusBar__spinner" />
-        <span>Indexing...</span>
-      </span>
-      <span class="StatusBar__separator" aria-hidden="true"></span>
-    {:else if index_progress.status === "failed"}
-      <button
-        type="button"
-        class="StatusBar__item StatusBar__item--failed StatusBar__item--clickable"
-        onclick={on_sync_click}
-        aria-label="Index failed — click to retry"
-      >
-        <span>Index failed — retry</span>
-      </button>
-      <span class="StatusBar__separator" aria-hidden="true"></span>
-    {:else if show_completed}
-      <span class="StatusBar__item StatusBar__item--completed">
-        <span>Indexed</span>
-      </span>
-      <span class="StatusBar__separator" aria-hidden="true"></span>
-    {/if}
-    {#if embedding_progress.status === "embedding"}
-      <span class="StatusBar__item StatusBar__item--indexing">
-        <RefreshCw class="StatusBar__spinner" />
-        {#if embedding_progress.total > 0}
-          <span>
-            Embedding {embedding_phase_label}
-            {embedding_progress.embedded}/{embedding_progress.total}
           </span>
-        {:else}
-          <span>Embedding...</span>
-        {/if}
-      </span>
-      <span class="StatusBar__separator" aria-hidden="true"></span>
-    {:else if embedding_progress.status === "failed"}
-      <span
-        class="StatusBar__item StatusBar__item--failed"
-        title={embedding_progress.error ?? undefined}
-      >
-        <span>Embedding failed</span>
-      </span>
-      <span class="StatusBar__separator" aria-hidden="true"></span>
-    {/if}
-    <div class="StatusBar__panel-tabs">
-      <Tooltip.Provider delayDuration={0}>
-        {#each PANEL_TABS as panel_tab (panel_tab.id)}
-          {@const active = active_panel_tab === panel_tab.id}
-          <Tooltip.Root>
-            <Tooltip.Trigger>
-              {#snippet child({ props })}
-                <button
-                  {...props}
-                  type="button"
-                  class="StatusBar__action"
-                  class:StatusBar__action--active={active}
-                  data-testid="status-panel-tab-{panel_tab.id}"
-                  aria-pressed={active}
-                  aria-label="{panel_tab.label} panel"
-                  onclick={() => on_panel_tab_click(panel_tab.id)}
-                >
-                  <panel_tab.icon />
-                </button>
-              {/snippet}
-            </Tooltip.Trigger>
-            <Tooltip.Content side="top" sideOffset={4}>
-              {panel_tab.label}
-            </Tooltip.Content>
-          </Tooltip.Root>
-        {/each}
-      </Tooltip.Provider>
-    </div>
-    <span class="StatusBar__separator" aria-hidden="true"></span>
-    <button
-      type="button"
-      class="StatusBar__vault-action"
-      data-testid="status-vault"
-      onclick={on_vault_click}
-      disabled={!vault_name}
-      aria-label="Switch vault"
-    >
-      <FolderOpen />
-      <span>{vault_name ?? "--"}</span>
-    </button>
-    <button
-      type="button"
-      class="StatusBar__action"
-      data-testid="status-note-info"
-      onclick={on_info_click}
-      disabled={!has_note}
-      aria-label="Note details"
-    >
-      <Info />
-    </button>
+        {/snippet}
+      </Tooltip.Trigger>
+      <Tooltip.Content side="top" sideOffset={4}>
+        {has_note ? line_count : "--"} lines
+      </Tooltip.Content>
+    </Tooltip.Root>
+  </Tooltip.Provider>
+{/snippet}
 
-    {#if html_trust_level}
-      <span class="StatusBar__separator" aria-hidden="true"></span>
-      <Tooltip.Provider delayDuration={0}>
-        <Tooltip.Root>
-          <Tooltip.Trigger>
-            {#snippet child({ props })}
-              <button
-                {...props}
-                type="button"
-                class="StatusBar__item StatusBar__item--clickable StatusBar__trust StatusBar__trust--{html_trust_level ===
-                'live+net'
-                  ? 'live-net'
-                  : html_trust_level}"
-                data-testid="status-trust"
-                onclick={on_html_trust_click}
-                aria-label="HTML trust: {html_trust_level}"
-              >
-                {#if html_trust_level === "safe"}
-                  <Shield class="StatusBar__trust-icon" />
-                  <span>Safe</span>
-                {:else if html_trust_level === "live"}
-                  <ShieldCheck class="StatusBar__trust-icon" />
-                  <span>Live</span>
-                {:else}
-                  <ShieldAlert class="StatusBar__trust-icon" />
-                  <span>Live + Net</span>
-                {/if}
-              </button>
-            {/snippet}
-          </Tooltip.Trigger>
-          <Tooltip.Content side="top" sideOffset={4}>
-            HTML trust level — click to manage
-          </Tooltip.Content>
-        </Tooltip.Root>
-      </Tooltip.Provider>
-    {/if}
+{#snippet editor_mode_item()}
+  <button
+    type="button"
+    class="StatusBar__mode-toggle"
+    data-testid="status-mode-toggle"
+    onclick={on_mode_toggle}
+    aria-label="Toggle editor mode"
+  >
+    {editor_mode === "visual"
+      ? "Visual"
+      : editor_mode === "source"
+        ? "Source"
+        : "Read-only"}
+  </button>
+{/snippet}
 
-    {#each status_bar_items as item (item.id)}
-      <span class="StatusBar__separator" aria-hidden="true"></span>
-      <item.component {...item.props} />
-    {/each}
+{#snippet split_item()}
+  <button
+    type="button"
+    class="StatusBar__mode-toggle"
+    class:StatusBar__mode-toggle--active={split_view}
+    data-testid="status-split-toggle"
+    onclick={on_split_toggle}
+    aria-label="Toggle split view"
+    disabled={editor_mode === "read_only"}
+  >
+    Split
+  </button>
+{/snippet}
 
-    {#if git_conflicts > 0}
-      <span class="StatusBar__separator" aria-hidden="true"></span>
-      <button
-        type="button"
-        class="StatusBar__badge StatusBar__badge--conflict"
-        data-testid="status-conflict-count"
-        onclick={on_conflicts_click}
-        aria-label="{git_conflicts} merge {git_conflicts === 1
-          ? 'conflict'
-          : 'conflicts'} — open git history"
-      >
-        <TriangleAlert />
-        <span
-          >{git_conflicts}
-          {git_conflicts === 1 ? "conflict" : "conflicts"}</span
-        >
-      </button>
-    {/if}
+{#snippet width_item()}
+  <Tooltip.Provider delayDuration={0}>
+    <Tooltip.Root>
+      <Tooltip.Trigger>
+        {#snippet child({ props })}
+          <button
+            {...props}
+            type="button"
+            class="StatusBar__mode-toggle"
+            class:StatusBar__mode-toggle--active={width_mode === "wide"}
+            data-testid="status-width-toggle"
+            onclick={on_width_toggle}
+            aria-label="Toggle note width"
+            disabled={!has_note}
+          >
+            {#if width_mode === "wide"}
+              <ChevronsRightLeft />
+            {:else}
+              <ChevronsLeftRight />
+            {/if}
+          </button>
+        {/snippet}
+      </Tooltip.Trigger>
+      <Tooltip.Content side="top" sideOffset={4}>
+        {width_mode === "wide"
+          ? "Note width: wide — switch to normal"
+          : "Note width: normal — switch to wide"}
+      </Tooltip.Content>
+    </Tooltip.Root>
+  </Tooltip.Provider>
+{/snippet}
 
-    {#if git_enabled}
-      <span class="StatusBar__separator" aria-hidden="true"></span>
-      <GitStatusWidget
-        enabled={git_enabled}
-        {compact}
-        branch={git_branch}
-        is_dirty={git_is_dirty}
-        pending_files={git_pending_files}
-        sync_status={git_sync_status}
-        has_remote={git_has_remote}
-        is_fetching={git_is_fetching}
-        ahead={git_ahead}
-        behind={git_behind}
-        on_click={on_git_click}
-        on_fetch={on_git_fetch}
-        on_push={on_git_push}
-        on_pull={on_git_pull}
-        on_sync={on_git_sync}
-        on_add_remote={on_git_add_remote}
-      />
-    {/if}
+{#snippet line_numbers_item()}
+  <button
+    type="button"
+    class="StatusBar__mode-toggle"
+    class:StatusBar__mode-toggle--dimmed={!show_line_numbers}
+    data-testid="status-line-numbers"
+    onclick={on_line_numbers_toggle}
+    aria-label="Toggle line numbers"
+  >
+    Ln#
+  </button>
+{/snippet}
 
-    <span class="StatusBar__separator" aria-hidden="true"></span>
-    <AssistantPresence
-      runs={assistant_runs}
-      on_stop={on_assistant_stop}
-      pending_proposal_count={assistant_pending_proposals}
-      on_open_proposals={on_assistant_open_proposals}
-      on_open_session={on_assistant_open_session}
-      on_clear={on_assistant_clear_runs}
-    />
+{#snippet zoom_item()}
+  <button
+    type="button"
+    class="StatusBar__mode-toggle"
+    data-testid="status-zoom"
+    title="Click to reset zoom"
+    onclick={on_zoom_reset}
+    aria-label="Reset zoom to 100%"
+  >
+    {zoom_percent}%
+  </button>
+{/snippet}
 
-    <span class="StatusBar__separator" aria-hidden="true"></span>
-    <button
-      type="button"
-      class="StatusBar__badge"
-      data-testid="status-theme-mode"
-      onclick={on_theme_toggle}
-      aria-label="Switch to {color_scheme === 'dark' ? 'light' : 'dark'} theme"
-    >
-      {#if color_scheme === "dark"}
-        <Sun />
+{#snippet saved_item()}
+  <span class="StatusBar__item StatusBar__item--saved">{saved_label}</span>
+{/snippet}
+
+{#snippet link_repair_item()}
+  <span class="StatusBar__item StatusBar__item--repairing">
+    <RefreshCw class="StatusBar__spinner" />
+    <span>{link_repair_message ?? "Repairing links..."}</span>
+  </span>
+{/snippet}
+
+{#snippet indexing_item()}
+  {#if is_indexing}
+    <span class="StatusBar__item StatusBar__item--indexing">
+      <RefreshCw class="StatusBar__spinner" />
+      {#if show_index_counts}
+        <span>Indexing {index_progress.indexed}/{index_progress.total}</span>
       {:else}
-        <Moon />
+        <span>Indexing...</span>
       {/if}
+    </span>
+  {:else if is_reindex_pending}
+    <span class="StatusBar__item StatusBar__item--indexing">
+      <RefreshCw class="StatusBar__spinner" />
+      <span>Indexing...</span>
+    </span>
+  {:else if index_progress.status === "failed"}
+    <button
+      type="button"
+      class="StatusBar__item StatusBar__item--failed StatusBar__item--clickable"
+      onclick={on_sync_click}
+      aria-label="Index failed — click to retry"
+    >
+      <span>Index failed — retry</span>
     </button>
+  {:else}
+    <span class="StatusBar__item StatusBar__item--completed">
+      <span>Indexed</span>
+    </span>
+  {/if}
+{/snippet}
+
+{#snippet embedding_item()}
+  {#if embedding_progress.status === "embedding"}
+    <span class="StatusBar__item StatusBar__item--indexing">
+      <RefreshCw class="StatusBar__spinner" />
+      {#if embedding_progress.total > 0}
+        <span>
+          Embedding {embedding_phase_label}
+          {embedding_progress.embedded}/{embedding_progress.total}
+        </span>
+      {:else}
+        <span>Embedding...</span>
+      {/if}
+    </span>
+  {:else}
+    <span
+      class="StatusBar__item StatusBar__item--failed"
+      title={embedding_progress.error ?? undefined}
+    >
+      <span>Embedding failed</span>
+    </span>
+  {/if}
+{/snippet}
+
+{#snippet theme_mode_item()}
+  <button
+    type="button"
+    class="StatusBar__badge"
+    data-testid="status-theme-mode"
+    onclick={on_theme_toggle}
+    aria-label="Switch to {color_scheme === 'dark' ? 'light' : 'dark'} theme"
+  >
+    {#if color_scheme === "dark"}
+      <Sun />
+    {:else}
+      <Moon />
+    {/if}
+  </button>
+{/snippet}
+
+{#snippet notifications_item()}
+  <NotificationBell store={notification_store} />
+{/snippet}
+
+{#snippet section(ids: string[])}
+  {#each ids as id, index (id)}
+    {#if index > 0}
+      {@render separator()}
+    {/if}
+    <span class="StatusBar__slot" data-status-item={id}>
+      {#if id.startsWith("plugin:")}
+        {@const plugin_item = plugin_items_by_id.get(id)}
+        {#if plugin_item}
+          <plugin_item.component {...plugin_item.props} />
+        {/if}
+      {:else}
+        {@render built_in_items[id as BuiltInStatusBarItemId]()}
+      {/if}
+    </span>
+  {/each}
+{/snippet}
+
+<StatusBarMenu
+  defs={item_defs}
+  hidden={hidden_items}
+  on_toggle={(id) =>
+    on_hidden_items_change(toggle_hidden_status_bar_item(hidden_items, id))}
+>
+  <div
+    class="StatusBar"
+    class:StatusBar--compact={compact}
+    data-testid="status-bar"
+  >
+    <div class="StatusBar__section">
+      {@render section(left_ids)}
+    </div>
+    <div class="StatusBar__section">
+      {@render section(right_ids)}
+    </div>
   </div>
-</div>
+</StatusBarMenu>
 
 <style>
   .StatusBar {
@@ -647,14 +735,6 @@
     color: var(--destructive);
   }
 
-  .StatusBar__item--completed {
-    opacity: 0.7;
-  }
-
-  .StatusBar__item--saved {
-    opacity: 0.7;
-  }
-
   .StatusBar__item--clickable {
     transition: color var(--duration-fast) var(--ease-default);
   }
@@ -668,11 +748,6 @@
     border: none;
     padding: 0 var(--space-1);
     border-radius: var(--radius-sm);
-    opacity: 0.85;
-  }
-
-  .StatusBar__trust:hover:not(:disabled) {
-    opacity: 1;
   }
 
   .StatusBar__trust--safe {
@@ -739,14 +814,10 @@
     width: var(--size-touch-xs);
     height: var(--size-touch-xs);
     border-radius: var(--radius-sm);
-    opacity: 0.7;
-    transition:
-      opacity var(--duration-fast) var(--ease-default),
-      background-color var(--duration-fast) var(--ease-default);
+    transition: background-color var(--duration-fast) var(--ease-default);
   }
 
   .StatusBar__action:hover:not(:disabled) {
-    opacity: 1;
     background-color: color-mix(in oklch, var(--statusbar-fg) 10%, transparent);
   }
 
@@ -761,17 +832,8 @@
     cursor: not-allowed;
   }
 
-  .StatusBar__action--active {
-    opacity: 1;
-  }
-
-  .StatusBar__panel-tabs {
-    display: flex;
-    align-items: center;
-  }
-
-  .StatusBar__panel-tabs .StatusBar__action--active {
-    color: var(--primary);
+  .StatusBar__slot {
+    display: contents;
   }
 
   .StatusBar__mode-toggle {
@@ -782,14 +844,10 @@
     padding-inline: var(--space-2);
     border-radius: var(--radius-sm);
     font-size: var(--text-xs);
-    opacity: 0.7;
-    transition:
-      opacity var(--duration-fast) var(--ease-default),
-      background-color var(--duration-fast) var(--ease-default);
+    transition: background-color var(--duration-fast) var(--ease-default);
   }
 
   .StatusBar__mode-toggle:hover {
-    opacity: 1;
     background-color: color-mix(in oklch, var(--statusbar-fg) 10%, transparent);
   }
 
@@ -799,7 +857,7 @@
   }
 
   .StatusBar__mode-toggle--active {
-    opacity: 1;
+    color: var(--foreground);
   }
 
   .StatusBar__badge {
