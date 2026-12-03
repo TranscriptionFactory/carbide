@@ -197,9 +197,7 @@
   );
 
   const settings_open = $derived(stores.ui.settings_dialog.open);
-  const settings_category = $derived(
-    stores.ui.settings_dialog.active_category,
-  );
+  const settings_category = $derived(stores.ui.settings_dialog.active_category);
   const settings_lsp_provider = $derived(
     stores.ui.settings_dialog.current_settings.markdown_lsp_provider,
   );
