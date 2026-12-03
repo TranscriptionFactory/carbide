@@ -22,7 +22,6 @@
     on_cancel: () => void;
     description?: Snippet;
     children?: Snippet;
-    cancel_label?: string;
     busy?: boolean;
     initial_focus?: "cancel" | "primary";
     class?: string;
@@ -35,7 +34,6 @@
     on_cancel,
     description,
     children,
-    cancel_label = "Cancel",
     busy = false,
     initial_focus,
     class: class_name = "max-w-md",
@@ -85,7 +83,7 @@
           onclick={on_cancel}
           disabled={busy}
         >
-          {cancel_label}
+          Cancel
         </Button>
         {#each actions as action (action.label)}
           <Button
