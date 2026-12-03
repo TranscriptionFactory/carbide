@@ -114,6 +114,14 @@ function item_title(item: OmnibarItem): string {
       return item.setting.label;
     case "folder":
       return item.path;
+    case "heading":
+      return item.text;
+    case "tag":
+      return item.tag;
+    case "line":
+      return String(item.line);
+    case "hint":
+      return item.message;
   }
 }
 

@@ -50,6 +50,8 @@
     dedupe_commands_by_id,
     sort_omnibar_items,
   } from "$lib/features/search/domain/omnibar_view";
+  import OmnibarLegend from "$lib/features/search/ui/omnibar_legend.svelte";
+  import OmnibarPrefixRow from "$lib/features/search/ui/omnibar_prefix_row.svelte";
   import { build_omnibar_rows } from "$lib/features/search/domain/omnibar_rows";
   import {
     detect_intentional_mouse_movement,
@@ -473,6 +475,14 @@
         return `omni-setting-${item.setting.key}`;
       case "folder":
         return `omni-folder-${encodeURIComponent(item.path)}`;
+      case "heading":
+        return `omni-heading-${item.heading_id}`;
+      case "tag":
+        return `omni-tag-${encodeURIComponent(item.tag)}`;
+      case "line":
+        return `omni-line-${item.line}`;
+      case "hint":
+        return "omni-hint";
     }
   }
 
@@ -1058,6 +1068,8 @@
                   <span class="Omnibar__badge">{item.setting.category}</span>
                 </div>
                 <div class="Omnibar__item-desc">{item.setting.description}</div>
+              {:else if item.kind === "heading" || item.kind === "tag" || item.kind === "line" || item.kind === "hint"}
+                <OmnibarPrefixRow {item} />
               {:else if item.kind === "planned_note"}
                 <div class="Omnibar__item-row">
                   <LinkIcon />
@@ -1087,6 +1099,10 @@
           <div class="Omnibar__empty">Type to search across all vaults</div>
         {/if}
       </div>
+
+      {#if !is_all_vaults && query.trim() === ""}
+        <OmnibarLegend />
+      {/if}
 
       <div class="Omnibar__footer">
         {#if structured_hint}

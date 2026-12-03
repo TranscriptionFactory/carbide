@@ -7,6 +7,7 @@ export const ACTION_IDS = {
   editor_toggle_split_view: "editor.toggle_split_view",
   editor_toggle_read_only: "editor.toggle_read_only",
   editor_toggle_line_numbers: "editor.toggle_line_numbers",
+  editor_scroll_to_line: "editor.scroll_to_line",
   editor_set_width_normal: "editor.set_width_normal",
   editor_set_width_wide: "editor.set_width_wide",
   editor_zoom_in: "editor.zoom_in",
