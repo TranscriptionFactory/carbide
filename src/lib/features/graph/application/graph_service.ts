@@ -248,7 +248,7 @@ export class GraphService {
         });
         this.graph_store.set_show_semantic_edges(false);
         this.graph_store.set_edge_notice(
-          "Semantic connections need embeddings — build the index in Settings → Semantic.",
+          "Semantic connections need embeddings — build the index in Settings → Links & Search.",
         );
         return;
       }

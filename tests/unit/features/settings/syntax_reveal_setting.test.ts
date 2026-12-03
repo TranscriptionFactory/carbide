@@ -5,7 +5,7 @@ import {
   apply_global_only_overrides,
   omit_global_only_keys,
 } from "$lib/shared/types/editor_settings";
-import { SETTINGS_REGISTRY } from "$lib/features/settings/domain/settings_catalog";
+import { SETTINGS_CATALOG } from "$lib/features/settings/domain/settings_catalog";
 
 const KEY = "editor_syntax_reveal";
 
@@ -20,12 +20,12 @@ describe("syntax reveal setting", () => {
   });
 
   it("is discoverable through settings search", () => {
-    const entry = SETTINGS_REGISTRY.find((setting) => setting.key === KEY);
+    const entry = SETTINGS_CATALOG.find((setting) => setting.key === KEY);
 
     expect(entry).toBeDefined();
     expect(entry?.label).toBeTruthy();
     expect(entry?.description).toBeTruthy();
-    expect(entry?.category).toBe("Editor");
+    expect(entry?.group).toBe("editor");
     expect(entry?.keywords).toContain("syntax");
     expect(entry?.keywords).toContain("delimiter");
   });

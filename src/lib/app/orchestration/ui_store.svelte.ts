@@ -250,7 +250,8 @@ function initial_settings_dialog(settings: EditorSettings) {
     git_remote_url: "",
     persisted_git_remote_url: "",
     has_unsaved_changes: false,
-    active_category: "theme" as SettingsCategory,
+    active_category: "general" as SettingsCategory,
+    focus_setting_id: null as string | null,
     hotkey_draft_overrides: [] as HotkeyOverride[],
     hotkey_draft_config: { bindings: [] } as HotkeyConfig,
     all_folder_paths: [] as string[],
@@ -382,6 +383,7 @@ export class UIStore {
     persisted_git_remote_url: string;
     has_unsaved_changes: boolean;
     active_category: SettingsCategory;
+    focus_setting_id: string | null;
     hotkey_draft_overrides: HotkeyOverride[];
     hotkey_draft_config: HotkeyConfig;
     all_folder_paths: string[];

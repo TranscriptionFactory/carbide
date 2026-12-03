@@ -4,7 +4,7 @@ import {
   GLOBAL_ONLY_SETTING_KEYS,
   omit_global_only_keys,
 } from "$lib/shared/types/editor_settings";
-import { SETTINGS_REGISTRY } from "$lib/features/settings/domain/settings_catalog";
+import { SETTINGS_CATALOG } from "$lib/features/settings/domain/settings_catalog";
 
 const ENABLED = "unattended_runs_enabled";
 const FOLDER = "unattended_trigger_folder";
@@ -31,10 +31,10 @@ describe("unattended run settings", () => {
   });
 
   it.each(KEYS)("%s is discoverable under AI", (key) => {
-    const entry = SETTINGS_REGISTRY.find((setting) => setting.key === key);
+    const entry = SETTINGS_CATALOG.find((setting) => setting.key === key);
 
     expect(entry).toBeDefined();
-    expect(entry?.category).toBe("AI");
+    expect(entry?.group).toBe("ai");
     expect(entry?.label).toBeTruthy();
     expect(entry?.description).toBeTruthy();
     expect(entry?.keywords).toContain("unattended");
@@ -43,14 +43,14 @@ describe("unattended run settings", () => {
   // The promise the description makes is the one the backend gate enforces.
   // If someone softens either, this fails next to the code that changed.
   it("promises review rather than a direct write", () => {
-    const entry = SETTINGS_REGISTRY.find((setting) => setting.key === ENABLED);
+    const entry = SETTINGS_CATALOG.find((setting) => setting.key === ENABLED);
 
     expect(entry?.description).toMatch(/never writes/i);
     expect(entry?.description).toMatch(/review/i);
   });
 
   it("tells the user that an empty folder disables the trigger", () => {
-    const entry = SETTINGS_REGISTRY.find((setting) => setting.key === FOLDER);
+    const entry = SETTINGS_CATALOG.find((setting) => setting.key === FOLDER);
 
     expect(entry?.description).toMatch(/empty disables/i);
     expect(entry?.description).toMatch(/nested/i);

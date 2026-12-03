@@ -600,6 +600,33 @@ describe("register_omnibar_actions", () => {
     expect(settings_open).toHaveBeenCalledWith("sidebar");
   });
 
+  it("opens settings at the chosen setting, not just its category", async () => {
+    const { registry, stores } = create_omnibar_actions_harness();
+    const settings_open = vi.fn().mockResolvedValue(undefined);
+    registry.register({
+      id: ACTION_IDS.settings_open,
+      label: "Open Settings",
+      execute: settings_open,
+    });
+
+    stores.ui.omnibar = { ...stores.ui.omnibar, open: true };
+
+    await registry.execute(ACTION_IDS.omnibar_confirm_item, {
+      kind: "setting",
+      setting: {
+        key: "autosave_enabled",
+        label: "Autosave",
+        description: "",
+        category: "General ▸ Saving",
+        keywords: [],
+      },
+      score: 1,
+    });
+
+    expect(settings_open).toHaveBeenCalledWith("autosave_enabled");
+    expect(stores.ui.omnibar.open).toBe(false);
+  });
+
   it("routes view_changelog to help_open with the CHANGELOG guide", async () => {
     const { registry, stores } = create_omnibar_actions_harness();
     const help_open = vi.fn().mockResolvedValue(undefined);

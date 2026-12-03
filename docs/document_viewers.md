@@ -35,7 +35,7 @@ Controls:
 - **In-document search** (`Cmd/Ctrl+F`) — find text across the book with next/previous match
   navigation and a match count.
 
-Layout and typography are configured under **Settings → Documents**:
+Layout and typography are configured under **Settings → Files & Documents**:
 
 | Setting                      | Key                              | Default    |
 | ---------------------------- | -------------------------------- | ---------- |
@@ -70,7 +70,7 @@ FTS body cap used for all files); individual archive entries larger than 10 MB a
 
 PDFs render with pdf.js. The viewer supports:
 
-- **Zoom** — fit-width or actual-size default (configurable under **Settings → Documents**),
+- **Zoom** — fit-width or actual-size default (configurable under **Settings → Files & Documents**),
   with manual zoom up to 4×.
 - **Scroll mode** — continuous scrolling or single-page navigation.
 - **In-document search** and **page navigation**.

@@ -16,21 +16,16 @@ import {
 // export type SttInsertMode = "cursor" | "new_line" | "new_block";
 
 export type SettingsCategory =
-  | "theme"
-  | "ai"
+  | "general"
+  | "appearance"
   | "editor"
-  | "sidebar"
   | "files"
+  | "links"
+  | "ai"
+  | "keyboard"
   | "git"
-  | "documents"
   | "terminal"
-  | "graph"
-  | "semantic"
-  | "mcp"
-  // | "speech"
-  | "storage"
-  | "toolchain"
-  | "hotkeys";
+  | "tools";
 
 export type GitAutocommitMode = "off" | "on_save" | "interval";
 export type GitPullStrategy = "merge" | "rebase" | "ff_only";

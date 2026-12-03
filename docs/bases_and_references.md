@@ -96,7 +96,7 @@ References is a citation manager built into Carbide. Import academic references,
 
 ### Quick Start
 
-1. Enable references in **Settings > References**
+1. Enable references in **Settings → Links & Search → References**
 2. Open the **References** panel in the sidebar (bookmark icon)
 3. Search your library or connected Zotero instance
 4. Click a result to insert a `[@citekey]` citation at your cursor
@@ -203,7 +203,7 @@ Render a formatted bibliography from cited references using CSL styles:
 - **Harvard**
 - And others
 
-Set your preferred style in **Settings > References > Citation Style**.
+Set your preferred style in **Settings → Links & Search → References → Citation Style**.
 
 ### Settings
 

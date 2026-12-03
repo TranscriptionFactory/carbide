@@ -1,1324 +1,218 @@
-import type { EditorSettings } from "$lib/shared/types/editor_settings";
+import {
+  GLOBAL_ONLY_SETTING_KEYS,
+  type SettingsCategory,
+} from "$lib/shared/types/editor_settings";
+import { fuzzy_score_fields } from "$lib/shared/utils/fuzzy_score";
+import type {
+  CatalogSetting,
+  SettingEntry,
+  SettingKey,
+  SettingsGroup,
+} from "$lib/features/settings/domain/settings_schema";
+import { AI_SETTINGS } from "$lib/features/settings/domain/catalog/ai";
+import { APPEARANCE_SETTINGS } from "$lib/features/settings/domain/catalog/appearance";
+import { EDITOR_SETTINGS } from "$lib/features/settings/domain/catalog/editor";
+import { FILES_SETTINGS } from "$lib/features/settings/domain/catalog/files";
+import { GENERAL_SETTINGS } from "$lib/features/settings/domain/catalog/general";
+import { GIT_SETTINGS } from "$lib/features/settings/domain/catalog/git";
+import { KEYBOARD_SETTINGS } from "$lib/features/settings/domain/catalog/keyboard";
+import { LINKS_SETTINGS } from "$lib/features/settings/domain/catalog/links";
+import { TERMINAL_SETTINGS } from "$lib/features/settings/domain/catalog/terminal";
+import { TOOLS_SETTINGS } from "$lib/features/settings/domain/catalog/tools";
 
-export type SettingDefinition = {
-  key: keyof EditorSettings;
-  label: string;
-  description: string;
-  category: string;
-  keywords: string[];
-};
-
-export const SETTINGS_REGISTRY: SettingDefinition[] = [
+export const SETTINGS_GROUPS: readonly SettingsGroup[] = [
   {
-    key: "default_note_name_template",
-    label: "Default Note Name",
-    description:
-      "Template for new note names using strftime tokens: %Y (year), %m (month), %d (day), %H (hour), %M (minute), %S (second). Leave empty for Untitled-N.",
-    category: "Files",
-    keywords: [
-      "name",
-      "template",
-      "date",
-      "daily",
-      "zettelkasten",
-      "strftime",
-      "default",
-      "naming",
+    id: "general",
+    label: "General",
+    sections: ["Startup & window", "Saving", "Tabs"],
+    entries: GENERAL_SETTINGS,
+  },
+  {
+    id: "appearance",
+    label: "Appearance",
+    sections: ["Theme", "Layout", "Sidebar", "File tree"],
+    entries: APPEARANCE_SETTINGS,
+  },
+  {
+    id: "editor",
+    label: "Editor",
+    sections: [
+      "Layout",
+      "Markdown display",
+      "Writing aids",
+      "Links",
+      "Spacing",
+      "Code blocks",
+      "Blockquotes",
+      "Dividers",
+      "Colors & lines",
     ],
+    entries: EDITOR_SETTINGS,
   },
   {
-    key: "attachment_folder",
-    label: "Attachment Folder",
-    description: "Folder name for storing pasted images and attachments",
-    category: "Files",
-    keywords: [
-      "assets",
-      "images",
-      "attachments",
-      "folder",
-      "path",
-      "upload",
-      "paste",
+    id: "files",
+    label: "Files & Documents",
+    sections: [
+      "New notes",
+      "Daily notes",
+      "Vault contents",
+      "PDF viewer",
+      "EPUB reader",
+      "Other viewers",
     ],
+    entries: FILES_SETTINGS,
   },
   {
-    key: "ignored_folders",
-    label: "Ignored Folders",
-    description:
-      "Vault-relative folders to exclude from the tree and indexing, in addition to .vaultignore and .gitignore",
-    category: "Files",
-    keywords: [
-      "ignore",
-      "ignored",
-      "vaultignore",
-      "gitignore",
-      "folder",
-      "exclude",
-      "skip",
+    id: "links",
+    label: "Links & Search",
+    sections: [
+      "Search",
+      "Suggested links",
+      "Missing-link notices",
+      "Smart link rules",
+      "Embeddings",
+      "Graph layout",
+      "References",
     ],
+    entries: LINKS_SETTINGS,
   },
   {
-    key: "show_hidden_files",
-    label: "Show Hidden Files",
-    description: "Show dot-prefixed files and folders in the file tree",
-    category: "Files",
-    keywords: [
-      "hidden",
-      "dot",
-      "dotfiles",
-      "dotfolders",
-      "invisible",
-      "show",
-      "hide",
+    id: "ai",
+    label: "AI",
+    sections: [
+      "General",
+      "Providers",
+      "Inline AI",
+      "Chat",
+      "Generated descriptions",
+      "Context for inline AI and descriptions",
+      "Agent",
+      "MCP server",
     ],
+    entries: AI_SETTINGS,
   },
   {
-    key: "autosave_enabled",
-    label: "Autosave",
-    description: "Automatically save markdown notes after edits",
-    category: "Files",
-    keywords: [
-      "autosave",
-      "auto save",
-      "save",
-      "automatic",
-      "draft",
-      "unsaved",
+    id: "keyboard",
+    label: "Keyboard",
+    sections: ["Navigation", "Shortcuts"],
+    entries: KEYBOARD_SETTINGS,
+  },
+  {
+    id: "git",
+    label: "Git",
+    sections: ["Remote", "Auto-commit", "Sync"],
+    entries: GIT_SETTINGS,
+  },
+  {
+    id: "terminal",
+    label: "Terminal",
+    sections: ["Shell", "Font", "Cursor", "Colors"],
+    entries: TERMINAL_SETTINGS,
+  },
+  {
+    id: "tools",
+    label: "Tools & Maintenance",
+    sections: [
+      "Installed tools",
+      "Markdown linting",
+      "Markdown language server",
+      "Storage",
     ],
-  },
-  {
-    key: "autosave_delay_ms",
-    label: "Autosave Delay",
-    description:
-      "Delay in milliseconds before automatically saving after edits",
-    category: "Files",
-    keywords: [
-      "autosave",
-      "delay",
-      "time",
-      "save",
-      "automatic",
-      "performance",
-      "interval",
-    ],
-  },
-  {
-    key: "git_autocommit_mode",
-    label: "Auto-commit Mode",
-    description: "When to automatically commit saved changes to Git",
-    category: "Git",
-    keywords: [
-      "git",
-      "autocommit",
-      "auto commit",
-      "commit",
-      "version",
-      "automatic",
-      "mode",
-    ],
-  },
-  {
-    key: "git_autocommit_interval_minutes",
-    label: "Auto-commit Interval",
-    description: "Minutes between automatic commits (when using interval mode)",
-    category: "Git",
-    keywords: [
-      "git",
-      "autocommit",
-      "interval",
-      "minutes",
-      "timer",
-      "frequency",
-    ],
-  },
-  {
-    key: "git_pull_strategy",
-    label: "Pull Strategy",
-    description:
-      "How Git pull integrates remote changes into the current branch",
-    category: "Git",
-    keywords: ["git", "pull", "merge", "rebase", "ff-only", "strategy"],
-  },
-  {
-    key: "git_auto_fetch_interval_minutes",
-    label: "Auto-fetch Interval",
-    description: "How often to refresh remote status in the background",
-    category: "Git",
-    keywords: [
-      "git",
-      "fetch",
-      "remote",
-      "interval",
-      "minutes",
-      "background",
-      "poll",
-    ],
-  },
-  {
-    key: "show_vault_dashboard_on_open",
-    label: "Show Vault Dashboard on Open",
-    description: "Open vault dashboard automatically when switching vaults",
-    category: "Storage",
-    keywords: ["vault", "dashboard", "overview", "open", "startup", "switch"],
-  },
-  {
-    key: "lint_enabled",
-    label: "Enable Markdown Linting",
-    description:
-      "Run rumdl in the background to check markdown files for style and formatting issues",
-    category: "Toolchain",
-    keywords: [
-      "lint",
-      "markdown",
-      "rumdl",
-      "check",
-      "style",
-      "format",
-      "diagnostics",
-    ],
-  },
-  {
-    key: "lint_format_on_save",
-    label: "Format on Save",
-    description: "Automatically format the current markdown file when saving",
-    category: "Toolchain",
-    keywords: ["lint", "format", "save", "auto", "markdown", "prettier"],
-  },
-  {
-    key: "lint_formatter",
-    label: "Formatter",
-    description:
-      "Which tool to use for markdown formatting. Prettier is recommended for most users",
-    category: "Toolchain",
-    keywords: ["lint", "formatter", "format", "prettier", "rumdl", "markdown"],
-  },
-  {
-    key: "lint_rules_toml",
-    label: "Rule Overrides (TOML)",
-    description:
-      "Custom rumdl rule configuration in TOML format, merged with defaults. Example: MD013 = false",
-    category: "Toolchain",
-    keywords: [
-      "lint",
-      "rules",
-      "toml",
-      "config",
-      "rumdl",
-      "override",
-      "custom",
-    ],
-  },
-  {
-    key: "rumdl_binary_path",
-    label: "rumdl Binary Path",
-    description:
-      "Path to the rumdl binary. Leave empty to use the bundled version",
-    category: "Toolchain",
-    keywords: ["rumdl", "lint", "binary", "path", "executable", "markdown"],
-  },
-  {
-    key: "file_tree_style",
-    label: "File Tree Style",
-    description:
-      "Visual style for the file explorer sidebar: default, airy_minimal, compact, macos_finder, or refined",
-    category: "Sidebar",
-    keywords: [
-      "file",
-      "tree",
-      "explorer",
-      "sidebar",
-      "style",
-      "minimal",
-      "airy",
-      "compact",
-      "finder",
-      "macos",
-      "refined",
-      "vscode",
-      "appearance",
-    ],
-  },
-  {
-    key: "file_tree_show_blurb",
-    label: "Show File Blurb",
-    description:
-      "Display a secondary line on file tree rows with a note description or preview",
-    category: "Sidebar",
-    keywords: [
-      "file",
-      "tree",
-      "blurb",
-      "description",
-      "preview",
-      "caption",
-      "subtitle",
-      "two-line",
-    ],
-  },
-  {
-    key: "file_tree_blurb_position",
-    label: "Blurb Position",
-    description:
-      "Whether the blurb appears as a caption below the filename or as the heading above it",
-    category: "Sidebar",
-    keywords: [
-      "file",
-      "tree",
-      "blurb",
-      "position",
-      "caption",
-      "heading",
-      "layout",
-    ],
-  },
-  {
-    key: "file_tree_show_linked_sources",
-    label: "Show Linked Sources in File Tree",
-    description:
-      "Show the @linked folder in the file explorer. When hidden, linked sources are still accessible from the References panel.",
-    category: "Sidebar",
-    keywords: [
-      "file",
-      "tree",
-      "linked",
-      "sources",
-      "folder",
-      "reference",
-      "explorer",
-    ],
-  },
-  {
-    key: "max_open_tabs",
-    label: "Max Open Tabs",
-    description: "Maximum number of tabs that can be open at once",
-    category: "Sidebar",
-    keywords: ["tabs", "limit", "max", "open", "performance", "editor"],
-  },
-  {
-    key: "editor_readable_line_length",
-    label: "Readable Line Length",
-    description: "Limit the editor text column to a comfortable reading width",
-    category: "Editor",
-    keywords: ["editor", "width", "line length", "layout", "readability"],
-  },
-  {
-    key: "editor_width_mode",
-    label: "Default Note Width",
-    description:
-      "Default editor width mode for notes without a _width frontmatter key",
-    category: "Editor",
-    keywords: ["editor", "width", "wide", "normal", "layout", "readability"],
-  },
-  {
-    key: "show_inline_frontmatter",
-    label: "Inline Frontmatter",
-    description:
-      "Show an editable properties widget at the top of notes with frontmatter",
-    category: "Editor",
-    keywords: [
-      "editor",
-      "frontmatter",
-      "properties",
-      "metadata",
-      "inline",
-      "widget",
-      "yaml",
-    ],
-  },
-  {
-    key: "editor_selection_color",
-    label: "Selection Color",
-    description: "Override the editor selection highlight color",
-    category: "Editor",
-    keywords: ["editor", "selection", "highlight", "color", "appearance"],
-  },
-  {
-    key: "editor_heading_spacing_density",
-    label: "Heading Spacing",
-    description: "Controls vertical spacing around headings in the editor",
-    category: "Editor",
-    keywords: ["editor", "heading", "spacing", "density", "readability"],
-  },
-  {
-    key: "editor_paragraph_spacing_density",
-    label: "Paragraph Spacing",
-    description: "Controls paragraph spacing density in the editor",
-    category: "Editor",
-    keywords: ["editor", "paragraph", "spacing", "density", "readability"],
-  },
-  {
-    key: "editor_list_spacing_density",
-    label: "List Spacing",
-    description: "Controls list spacing density in the editor",
-    category: "Editor",
-    keywords: ["editor", "list", "spacing", "density", "readability"],
-  },
-  {
-    key: "editor_code_block_padding",
-    label: "Code Block Padding",
-    description: "Controls padding inside editor code blocks",
-    category: "Editor",
-    keywords: ["editor", "code", "block", "padding", "appearance"],
-  },
-  {
-    key: "editor_code_block_radius",
-    label: "Code Block Radius",
-    description: "Controls corner radius for editor code blocks",
-    category: "Editor",
-    keywords: ["editor", "code", "block", "radius", "appearance"],
-  },
-  {
-    key: "editor_code_block_wrap",
-    label: "Code Block Wrap",
-    description: "Wrap long lines in code blocks instead of horizontal scroll",
-    category: "Editor",
-    keywords: ["editor", "code", "block", "wrap", "scroll", "overflow"],
-  },
-  {
-    key: "source_editor_line_numbers",
-    label: "Source Editor Line Numbers",
-    description: "Show line numbers in the source editor gutter",
-    category: "Editor",
-    keywords: ["editor", "source", "line", "numbers", "gutter"],
-  },
-  {
-    key: "editor_toolbar_visibility",
-    label: "Toolbar Visibility",
-    description:
-      "Controls whether the formatting toolbar is always visible or hidden",
-    category: "Editor",
-    keywords: ["toolbar", "formatting", "visibility", "sticky", "hide", "show"],
-  },
-  {
-    key: "editor_syntax_reveal",
-    label: "Reveal Syntax",
-    description:
-      "Show bold, italic, strikethrough, highlight and inline code delimiters while the cursor is inside them",
-    category: "Editor",
-    keywords: [
-      "syntax",
-      "reveal",
-      "delimiter",
-      "markdown",
-      "bold",
-      "italic",
-      "strikethrough",
-      "highlight",
-      "formatting",
-      "characters",
-      "hide",
-      "obsidian",
-    ],
-  },
-  {
-    key: "editor_heading_markers",
-    label: "Heading Markers",
-    description:
-      "Show markdown heading level markers (e.g. ##) before headings in the visual editor",
-    category: "Editor",
-    keywords: [
-      "heading",
-      "marker",
-      "hash",
-      "source",
-      "pseudo",
-      "level",
-      "obsidian",
-      "visual",
-    ],
-  },
-  {
-    key: "editor_block_drag_handle",
-    label: "Block Drag Handle",
-    description:
-      "Show a drag handle in the left gutter to reorder blocks: off, on hover, or always",
-    category: "Editor",
-    keywords: [
-      "drag",
-      "handle",
-      "block",
-      "reorder",
-      "move",
-      "grip",
-      "gutter",
-      "visibility",
-      "hover",
-      "always",
-      "show",
-    ],
-  },
-  {
-    key: "editor_spellcheck",
-    label: "Spell Check",
-    description: "Enable browser-native spell checking in the editor",
-    category: "Editor",
-    keywords: [
-      "spell",
-      "spellcheck",
-      "spelling",
-      "check",
-      "grammar",
-      "typo",
-      "editor",
-    ],
-  },
-  {
-    key: "editor_table_spacing_density",
-    label: "Table Spacing",
-    description: "Controls cell padding and density in editor tables",
-    category: "Editor",
-    keywords: ["editor", "table", "spacing", "density", "padding", "cell"],
-  },
-  {
-    key: "editor_blockquote_padding",
-    label: "Blockquote Padding",
-    description: "Controls padding inside editor blockquotes",
-    category: "Editor",
-    keywords: ["editor", "blockquote", "quote", "padding", "appearance"],
-  },
-  {
-    key: "editor_blockquote_border_width",
-    label: "Blockquote Border Width",
-    description: "Controls the border width used for editor blockquotes",
-    category: "Editor",
-    keywords: ["editor", "blockquote", "quote", "border", "width"],
-  },
-  {
-    key: "editor_link_underline_style",
-    label: "Link Underline Style",
-    description: "Controls how links are underlined in the editor",
-    category: "Editor",
-    keywords: ["editor", "link", "underline", "style", "appearance"],
-  },
-  {
-    key: "editor_divider_style",
-    label: "Divider Style",
-    description: "Controls how horizontal rules are displayed in the editor",
-    category: "Editor",
-    keywords: [
-      "editor",
-      "divider",
-      "horizontal",
-      "rule",
-      "hr",
-      "separator",
-      "line",
-      "style",
-    ],
-  },
-  {
-    key: "terminal_shell_path",
-    label: "Shell Path",
-    description: "Path to the shell executable used by the terminal",
-    category: "Terminal",
-    keywords: ["terminal", "shell", "zsh", "bash", "path", "command", "pty"],
-  },
-  {
-    key: "terminal_font_size_px",
-    label: "Terminal Font Size",
-    description: "Font size used by the embedded terminal",
-    category: "Terminal",
-    keywords: ["terminal", "font", "size", "text", "xterm"],
-  },
-  {
-    key: "terminal_cursor_blink",
-    label: "Terminal Cursor Blink",
-    description: "Animate the terminal cursor while focused",
-    category: "Terminal",
-    keywords: ["terminal", "cursor", "blink", "caret"],
-  },
-  {
-    key: "terminal_follow_active_vault",
-    label: "Follow Active Vault",
-    description:
-      "Respawn the terminal in the active vault when switching vaults",
-    category: "Terminal",
-    keywords: ["terminal", "vault", "cwd", "working directory", "follow"],
-  },
-  {
-    key: "terminal_font_family",
-    label: "Terminal Font Family",
-    description:
-      "Font family for the terminal. Leave empty for the system monospace default",
-    category: "Terminal",
-    keywords: ["terminal", "font", "family", "monospace", "typeface"],
-  },
-  {
-    key: "terminal_font_weight",
-    label: "Terminal Font Weight",
-    description: "Font weight for normal text in the terminal",
-    category: "Terminal",
-    keywords: ["terminal", "font", "weight", "normal", "thin"],
-  },
-  {
-    key: "terminal_font_weight_bold",
-    label: "Terminal Bold Weight",
-    description: "Font weight used for bold text in the terminal",
-    category: "Terminal",
-    keywords: ["terminal", "font", "weight", "bold"],
-  },
-  {
-    key: "terminal_line_height",
-    label: "Terminal Line Height",
-    description: "Line height multiplier for the terminal",
-    category: "Terminal",
-    keywords: ["terminal", "line", "height", "spacing"],
-  },
-  {
-    key: "terminal_cursor_style",
-    label: "Terminal Cursor Style",
-    description: "Shape of the terminal cursor",
-    category: "Terminal",
-    keywords: ["terminal", "cursor", "style", "block", "underline", "bar"],
-  },
-  {
-    key: "terminal_scrollback",
-    label: "Terminal Scrollback",
-    description: "Number of lines retained in the terminal scrollback buffer",
-    category: "Terminal",
-    keywords: ["terminal", "scrollback", "buffer", "history", "lines"],
-  },
-  {
-    key: "ai_enabled",
-    label: "Enable AI",
-    description: "Show AI tools and allow local AI assistant execution",
-    category: "AI",
-    keywords: ["ai", "assistant", "enable", "disable", "llm", "toggle"],
-  },
-  {
-    key: "ai_providers",
-    label: "AI Providers",
-    description:
-      "Configured AI CLI providers and their commands. Args accept {model}, {prompt} and {output_file}; omit {prompt} and Carbide sends the prompt on stdin instead.",
-    category: "AI",
-    keywords: [
-      "ai",
-      "provider",
-      "backend",
-      "cli",
-      "command",
-      "ollama",
-      "claude",
-      "codex",
-      "lms",
-      "args",
-      "placeholder",
-      "token",
-      "model",
-      "prompt",
-      "output_file",
-      "stdin",
-    ],
-  },
-  {
-    key: "ai_inline_commands",
-    label: "Inline AI Commands",
-    description:
-      "Custom commands shown in the inline AI menu (Cmd+Shift+I). Override built-in commands or add new ones.",
-    category: "AI",
-    keywords: [
-      "ai",
-      "inline",
-      "command",
-      "custom",
-      "menu",
-      "prompt",
-      "continue",
-      "summarize",
-    ],
-  },
-  {
-    key: "ai_question_recipes",
-    label: "Chat Question Recipes",
-    description:
-      "Question chips shown above the chat input. Use {scope} where the active scope should appear.",
-    category: "AI",
-    keywords: [
-      "ai",
-      "chat",
-      "question",
-      "recipe",
-      "template",
-      "chip",
-      "scope",
-      "rag",
-    ],
-  },
-  {
-    key: "ai_inline_vault_context",
-    label: "Inline AI Vault Context",
-    description:
-      "Include related-note context when running inline AI commands in the editor",
-    category: "AI",
-    keywords: ["ai", "inline", "vault", "context", "related", "notes"],
-  },
-  {
-    key: "ai_default_provider_id",
-    label: "Default Provider",
-    description:
-      "Provider used when opening AI assistant. Auto picks the first available CLI.",
-    category: "AI",
-    keywords: ["ai", "assistant", "backend", "provider", "default", "auto"],
-  },
-  {
-    key: "ai_execution_timeout_seconds",
-    label: "AI Timeout",
-    description: "Maximum time to wait for an AI CLI response",
-    category: "AI",
-    keywords: ["ai", "timeout", "seconds", "duration", "cli"],
-  },
-  {
-    key: "ai_rag_retrieve_limit",
-    label: "Chat Retrieval Sources",
-    description:
-      "How many notes vault chat retrieves as candidate context per question",
-    category: "AI",
-    keywords: ["ai", "rag", "chat", "vault", "retrieval", "sources", "limit"],
-  },
-  {
-    key: "ai_rag_context_token_budget",
-    label: "Chat Context Token Budget",
-    description:
-      "Optional absolute note-context budget for vault chat; automatic sizing derives one from the provider context window instead",
-    category: "AI",
-    keywords: ["ai", "rag", "chat", "vault", "context", "tokens", "budget"],
-  },
-  {
-    key: "ai_rag_history_token_budget",
-    label: "Chat History Token Budget",
-    description: "Approximate token budget for prior vault chat messages",
-    category: "AI",
-    keywords: ["ai", "rag", "chat", "history", "tokens", "budget"],
-  },
-  {
-    key: "ai_vault_context_enabled",
-    label: "Include Vault Context",
-    description:
-      "Send semantically similar and linked notes as context when Carbide generates a note description. Inline AI is switched on separately, by Inline AI Vault Context; vault chat reads neither.",
-    category: "AI",
-    keywords: [
-      "ai",
-      "inline",
-      "vault",
-      "context",
-      "similar",
-      "linked",
-      "description",
-    ],
-  },
-  {
-    key: "ai_vault_context_similar_limit",
-    label: "Similar Notes Limit",
-    description:
-      "Maximum number of similar notes inline AI and generated descriptions include. Does not affect vault chat, which sizes retrieval from Chat Retrieval Sources.",
-    category: "AI",
-    keywords: [
-      "ai",
-      "inline",
-      "vault",
-      "context",
-      "similar",
-      "notes",
-      "limit",
-      "description",
-    ],
-  },
-  {
-    key: "ai_vault_context_include_links",
-    label: "Include Linked Notes",
-    description:
-      "Include backlinks and outlinks as additional context for inline AI and generated descriptions. Does not affect vault chat.",
-    category: "AI",
-    keywords: [
-      "ai",
-      "inline",
-      "vault",
-      "context",
-      "backlinks",
-      "outlinks",
-      "links",
-    ],
-  },
-  {
-    key: "ai_vault_context_similarity_threshold",
-    label: "Max Context Distance",
-    description:
-      "Only include notes whose embedding distance is at or below this value — lower keeps fewer, closer notes. Applies to inline AI and generated descriptions, not to vault chat.",
-    category: "AI",
-    keywords: [
-      "ai",
-      "inline",
-      "vault",
-      "context",
-      "similarity",
-      "threshold",
-      "distance",
-      "description",
-    ],
-  },
-  {
-    key: "ambient_notices_enabled",
-    label: "Ambient Notices",
-    description:
-      "Offer link findings for the open note in the context rail. Off by default; findings are suggestions and never edit a note on their own",
-    category: "AI",
-    keywords: [
-      "ambient",
-      "notices",
-      "suggestions",
-      "links",
-      "stale",
-      "orphan",
-      "rail",
-      "assistant",
-    ],
-  },
-  {
-    key: "ambient_missing_link_min_score",
-    label: "Missing Link Min Similarity",
-    description:
-      "Only suggest a link when a block of the open note is at least this similar (cosine, 0–1) to a block in a note it does not link to — higher keeps fewer, closer matches. Needs Ambient Notices",
-    category: "AI",
-    keywords: [
-      "ambient",
-      "missing",
-      "link",
-      "similarity",
-      "score",
-      "threshold",
-      "suggestions",
-      "assistant",
-    ],
-  },
-  {
-    key: "ambient_missing_link_max_notices",
-    label: "Missing Link Suggestions",
-    description:
-      "Maximum missing-link suggestions offered for the open note. 0 turns the finding off. Needs Ambient Notices",
-    category: "AI",
-    keywords: [
-      "ambient",
-      "missing",
-      "link",
-      "notices",
-      "limit",
-      "count",
-      "suggestions",
-      "assistant",
-    ],
-  },
-  {
-    key: "unattended_runs_enabled",
-    label: "Unattended Runs",
-    description:
-      "Let a note added to the trigger folder start an agent run on its own. Off by default; the run proposes edits for review and never writes to a note",
-    category: "AI",
-    keywords: [
-      "unattended",
-      "background",
-      "trigger",
-      "automatic",
-      "agent",
-      "inbox",
-      "watcher",
-      "assistant",
-    ],
-  },
-  {
-    key: "unattended_trigger_folder",
-    label: "Unattended Trigger Folder",
-    description:
-      "Vault folder whose new notes start an unattended run, including nested subfolders. Empty disables the folder trigger. Needs Unattended Runs",
-    category: "AI",
-    keywords: [
-      "unattended",
-      "trigger",
-      "folder",
-      "inbox",
-      "watch",
-      "background",
-      "agent",
-      "assistant",
-    ],
-  },
-  {
-    key: "document_pdf_default_zoom",
-    label: "PDF Default Zoom",
-    description: "Initial zoom mode when opening PDFs",
-    category: "Documents",
-    keywords: ["pdf", "zoom", "fit width", "documents", "viewer"],
-  },
-  {
-    key: "document_pdf_scroll_mode",
-    label: "PDF Scroll Mode",
-    description: "Continuous scrolling or single-page navigation for PDFs",
-    category: "Documents",
-    keywords: [
-      "pdf",
-      "scroll",
-      "continuous",
-      "paginated",
-      "page",
-      "documents",
-      "viewer",
-    ],
-  },
-  {
-    key: "document_code_wrap",
-    label: "Wrap Code/Text Documents",
-    description: "Wrap long lines in code and plain-text viewers",
-    category: "Documents",
-    keywords: ["documents", "viewer", "code", "text", "wrap", "line wrap"],
-  },
-  {
-    key: "document_image_background",
-    label: "Image Background",
-    description: "Background style behind images in the document viewer",
-    category: "Documents",
-    keywords: ["documents", "image", "background", "checkerboard", "viewer"],
-  },
-  {
-    key: "document_inactive_cache_limit",
-    label: "Inactive Document Cache",
-    description: "How many inactive document payloads stay cached",
-    category: "Documents",
-    keywords: ["documents", "cache", "inactive", "performance", "memory"],
-  },
-  {
-    key: "semantic_similarity_threshold",
-    label: "Min Semantic Similarity",
-    description:
-      "Minimum cosine similarity (0–1) for semantic suggested links and graph edges. Lower values show more connections. Suggestions from metadata rules are ranked separately and are not filtered by this.",
-    category: "Semantic",
-    keywords: ["semantic", "similarity", "threshold", "distance", "embedding"],
-  },
-  {
-    key: "semantic_suggested_links_limit",
-    label: "Suggested Links Limit",
-    description:
-      "Maximum number of suggested wiki-links shown in the links panel",
-    category: "Semantic",
-    keywords: ["suggested", "links", "limit", "prediction"],
-  },
-  {
-    key: "semantic_graph_edges_per_note",
-    label: "Graph Edges per Note",
-    description:
-      "How many semantic neighbors to find per note when computing graph edges",
-    category: "Semantic",
-    keywords: ["graph", "edges", "knn", "neighbors", "semantic"],
-  },
-  {
-    key: "semantic_omnibar_enabled",
-    label: "Omnibar Semantic Search",
-    description:
-      "Use semantic search in omnibar (falls back to keyword-only if embeddings unavailable)",
-    category: "Semantic",
-    keywords: ["omnibar", "hybrid", "search", "semantic", "vector"],
-  },
-  {
-    key: "search_rerank_enabled",
-    label: "Rerank AI Context Retrieval",
-    description:
-      "Re-score notes retrieved for the assistant and MCP with a local cross-encoder model (downloads ~90 MB on first use, adds about a second per retrieval)",
-    category: "Semantic",
-    keywords: ["rerank", "cross-encoder", "relevance", "search", "semantic"],
-  },
-  {
-    key: "graph_force_link_distance",
-    label: "Link Distance",
-    description:
-      "Target distance between connected nodes (higher = more spread)",
-    category: "Graph",
-    keywords: ["graph", "force", "layout", "spacing", "link", "distance"],
-  },
-  {
-    key: "graph_force_charge_strength",
-    label: "Repulsion Strength",
-    description:
-      "How strongly nodes push apart (more negative = more repulsion)",
-    category: "Graph",
-    keywords: ["graph", "force", "layout", "spacing", "charge", "repulsion"],
-  },
-  {
-    key: "graph_force_collision_radius",
-    label: "Collision Radius",
-    description: "Minimum distance between node centers",
-    category: "Graph",
-    keywords: ["graph", "force", "layout", "spacing", "collision", "radius"],
-  },
-  {
-    key: "graph_force_charge_max_distance",
-    label: "Repulsion Range",
-    description: "Maximum distance for repulsion force to act",
-    category: "Graph",
-    keywords: [
-      "graph",
-      "force",
-      "layout",
-      "spacing",
-      "charge",
-      "range",
-      "distance",
-    ],
-  },
-  {
-    key: "markdown_lsp_enabled",
-    label: "Enable Markdown LSP",
-    description:
-      "Enable the markdown language server for wiki-link completion, go-to-definition, hover, and diagnostics",
-    category: "Toolchain",
-    keywords: [
-      "markdown_lsp",
-      "lsp",
-      "language",
-      "server",
-      "markdown",
-      "completion",
-      "diagnostics",
-    ],
-  },
-  {
-    key: "markdown_lsp_provider",
-    label: "Markdown LSP Provider",
-    description:
-      "Choose the language server for markdown files. IWE provides graph transformations (extract, inline, restructure). Markdown Oxide offers PKM-oriented completions and references. Marksman provides standard markdown LSP features.",
-    category: "Toolchain",
-    keywords: [
-      "markdown",
-      "lsp",
-      "provider",
-      "iwes",
-      "iwe",
-      "markdown-oxide",
-      "moxide",
-      "marksman",
-      "language",
-      "server",
-    ],
-  },
-  {
-    key: "markdown_lsp_binary_path",
-    label: "Markdown LSP Binary Path",
-    description:
-      "Custom path to the LSP binary. Leave empty to auto-detect from PATH or toolchain",
-    category: "Toolchain",
-    keywords: ["marksman", "iwes", "lsp", "binary", "path", "executable"],
-  },
-  {
-    key: "native_link_hover_enabled",
-    label: "Native Link Hover",
-    description:
-      "Show native link tooltip (URL preview, edit/remove) on hover. Disable to avoid conflicts with LSP hover",
-    category: "Toolchain",
-    keywords: [
-      "link",
-      "hover",
-      "tooltip",
-      "native",
-      "lsp",
-      "conflict",
-      "toggle",
-    ],
-  },
-  {
-    key: "native_wiki_suggest_enabled",
-    label: "Native Wiki Suggest",
-    description:
-      "Show native [[ wiki-link suggest dropdown. Disable to avoid conflicts with LSP completion",
-    category: "Toolchain",
-    keywords: [
-      "wiki",
-      "suggest",
-      "completion",
-      "native",
-      "lsp",
-      "conflict",
-      "toggle",
-    ],
-  },
-  {
-    key: "native_link_click_enabled",
-    label: "Native Link Navigation",
-    description:
-      "Handle wiki-link clicks natively. Disable to let LSP go-to-definition handle navigation instead",
-    category: "Toolchain",
-    keywords: [
-      "link",
-      "click",
-      "navigation",
-      "native",
-      "lsp",
-      "conflict",
-      "toggle",
-      "go-to-definition",
-    ],
-  },
-  {
-    key: "diagnostics_display_enabled",
-    label: "Show Diagnostics",
-    description:
-      "Display inline diagnostic decorations (squiggles, underlines) from the linter and LSP in the editor",
-    category: "Toolchain",
-    keywords: [
-      "diagnostics",
-      "squiggles",
-      "underline",
-      "lint",
-      "lsp",
-      "display",
-      "decorations",
-      "warnings",
-      "errors",
-    ],
-  },
-  {
-    key: "reference_enabled",
-    label: "Enable References",
-    description:
-      "Enable the reference manager for citing papers, books, and articles in your notes",
-    category: "Toolchain",
-    keywords: [
-      "reference",
-      "citation",
-      "zotero",
-      "bibliography",
-      "academic",
-      "papers",
-      "doi",
-    ],
-  },
-  {
-    key: "reference_citation_style",
-    label: "Citation Style",
-    description:
-      "Default CSL citation style for rendering bibliographies (e.g. apa, vancouver, harvard1)",
-    category: "Toolchain",
-    keywords: [
-      "reference",
-      "citation",
-      "style",
-      "csl",
-      "apa",
-      "vancouver",
-      "harvard",
-      "bibliography",
-    ],
-  },
-  {
-    key: "reference_include_sources_in_search",
-    label: "Include Sources in Search",
-    description:
-      "Include linked reference sources (PDFs, HTML) in search results, semantic similarity, graph edges, and vault chat",
-    category: "Toolchain",
-    keywords: ["reference", "search", "linked", "sources", "pdf", "semantic"],
-  },
-  {
-    key: "vim_nav_enabled",
-    label: "Vim-Style Navigation",
-    description:
-      "Use vim keybindings (hjkl, gg, G) for navigating the file tree, tabs, and outline panels",
-    category: "Hotkeys",
-    keywords: ["vim", "navigation", "keyboard", "keybinding", "hjkl", "modal"],
-  },
-  {
-    key: "embedding_model_id",
-    label: "Embedding Model",
-    description:
-      "BERT-architecture model used to generate note and block embeddings. Changing the model clears existing embeddings and re-indexes.",
-    category: "Semantic",
-    keywords: [
-      "embedding",
-      "model",
-      "arctic",
-      "bge",
-      "minilm",
-      "semantic",
-      "vector",
-    ],
-  },
-  {
-    key: "embedding_note_enabled",
-    label: "Note Embedding",
-    description:
-      "Generate embeddings for entire notes (used by semantic search and suggested links)",
-    category: "Semantic",
-    keywords: [
-      "embedding",
-      "note",
-      "semantic",
-      "disable",
-      "enable",
-      "performance",
-      "battery",
-    ],
-  },
-  {
-    key: "embedding_block_enabled",
-    label: "Block Embedding",
-    description:
-      "Generate embeddings for individual note sections (used by block-level semantic search)",
-    category: "Semantic",
-    keywords: [
-      "embedding",
-      "block",
-      "section",
-      "semantic",
-      "disable",
-      "enable",
-      "performance",
-      "battery",
-    ],
-  },
-  {
-    key: "embedding_scope",
-    label: "Embedding Scope",
-    description:
-      "Which files get note embeddings: markdown only, markdown plus documents (PDF, HTML, EPUB, text, linked sources), or everything including code. Applies on the next embedding pass.",
-    category: "Semantic",
-    keywords: ["embedding", "scope", "code", "pdf", "documents", "semantic"],
-  },
-  {
-    key: "editor_divider_thickness_px",
-    label: "Divider Thickness",
-    description: "Line thickness in pixels for horizontal rules",
-    category: "Editor",
-    keywords: ["editor", "divider", "thickness", "pixels", "hr", "rule"],
-  },
-  {
-    key: "editor_divider_color",
-    label: "Divider Color",
-    description:
-      "Custom color for horizontal rules (leave empty for theme default)",
-    category: "Editor",
-    keywords: ["editor", "divider", "color", "hr", "rule", "custom"],
-  },
-  {
-    key: "editor_divider_spacing",
-    label: "Divider Spacing",
-    description: "Vertical spacing above and below horizontal rules",
-    category: "Editor",
-    keywords: ["editor", "divider", "spacing", "density", "hr", "rule"],
-  },
-  {
-    key: "outline_mode",
-    label: "Outline Position",
-    description:
-      "Show outline in the sidebar rail or docked as a resizable pane",
-    category: "Sidebar",
-    keywords: [
-      "outline",
-      "position",
-      "sidebar",
-      "rail",
-      "panel",
-      "docked",
-      "pane",
-    ],
-  },
-  {
-    key: "terminal_background_color",
-    label: "Terminal Background Color",
-    description:
-      "Custom background color for the terminal (leave empty for theme default)",
-    category: "Terminal",
-    keywords: ["terminal", "background", "color", "custom", "theme"],
-  },
-  {
-    key: "terminal_foreground_color",
-    label: "Terminal Foreground Color",
-    description:
-      "Custom foreground (text) color for the terminal (leave empty for theme default)",
-    category: "Terminal",
-    keywords: ["terminal", "foreground", "text", "color", "custom", "theme"],
-  },
-  {
-    key: "mcp_enabled",
-    label: "Enable MCP",
-    description: "Enable Model Context Protocol server connections",
-    category: "MCP",
-    keywords: ["mcp", "model", "context", "protocol", "enable", "disable"],
-  },
-  {
-    key: "close_to_tray",
-    label: "Keep Running in Menu Bar",
-    description:
-      "Closing the window hides Carbide to the menu bar instead of quitting, keeping the MCP server running",
-    category: "MCP",
-    keywords: [
-      "tray",
-      "menu bar",
-      "close",
-      "hide",
-      "quit",
-      "background",
-      "headless",
-      "window",
-      "minimize",
-    ],
-  },
-  {
-    key: "daily_notes_folder",
-    label: "Daily Notes Folder",
-    description: "Root folder for daily notes",
-    category: "Files",
-    keywords: [
-      "daily",
-      "journal",
-      "diary",
-      "folder",
-      "path",
-      "notes",
-      "obsidian",
-    ],
-  },
-  {
-    key: "daily_note_subfolder_format",
-    label: "Daily Note Subfolder",
-    description:
-      "How to organize daily notes: flat, by year, or by year and month",
-    category: "Files",
-    keywords: [
-      "daily",
-      "notes",
-      "subfolder",
-      "folder",
-      "year",
-      "month",
-      "flat",
-      "organize",
-    ],
-  },
-  {
-    key: "daily_note_name_format",
-    label: "Daily Note Name Format",
-    description:
-      "Filename format for daily notes using strftime tokens: %Y (year), %m (month), %d (day)",
-    category: "Files",
-    keywords: [
-      "daily",
-      "name",
-      "format",
-      "strftime",
-      "date",
-      "journal",
-      "template",
-    ],
-  },
-  {
-    key: "memory_folder",
-    label: "Memory Folder",
-    description:
-      "Folder where the assistant saves new memories. Any note with memory: true frontmatter counts as a memory, wherever it lives.",
-    category: "Files",
-    keywords: [
-      "memory",
-      "memories",
-      "assistant",
-      "remember",
-      "folder",
-      "path",
-      "ai",
-    ],
+    entries: TOOLS_SETTINGS,
   },
 ];
+
+export const SETTINGS_CATALOG: readonly CatalogSetting[] =
+  SETTINGS_GROUPS.flatMap((group) =>
+    group.entries.map((entry) => ({
+      ...entry,
+      group: group.id,
+      group_label: group.label,
+    })),
+  );
+
+export const EXTERNALLY_EDITED_SETTING_KEYS: readonly SettingKey[] = [
+  "file_tree_mode",
+  "graph_group_mode",
+  "graph_group_order",
+  "pdf_export",
+  "recents_period",
+  "recents_show_non_markdown",
+  "recents_sort",
+];
+
+const LEGACY_CATEGORY_GROUPS: Record<string, SettingsCategory> = {
+  theme: "appearance",
+  sidebar: "appearance",
+  documents: "files",
+  graph: "links",
+  semantic: "links",
+  mcp: "ai",
+  storage: "tools",
+  toolchain: "tools",
+  hotkeys: "keyboard",
+};
+
+export function find_setting(id: string): CatalogSetting | undefined {
+  return SETTINGS_CATALOG.find((setting) => setting.id === id);
+}
+
+export function find_settings_group(id: SettingsCategory): SettingsGroup {
+  const group = SETTINGS_GROUPS.find((candidate) => candidate.id === id);
+  if (!group) throw new Error(`Unknown settings group: ${id}`);
+  return group;
+}
+
+export function is_settings_group_id(value: string): value is SettingsCategory {
+  return SETTINGS_GROUPS.some((group) => group.id === value);
+}
+
+export function resolve_settings_category(
+  value: string,
+): SettingsCategory | null {
+  if (is_settings_group_id(value)) return value;
+  return LEGACY_CATEGORY_GROUPS[value] ?? null;
+}
+
+export type SettingsSection = {
+  name: string;
+  entries: readonly SettingEntry[];
+};
+
+export function group_sections(group: SettingsGroup): SettingsSection[] {
+  return group.sections.map((name) => ({
+    name,
+    entries: group.entries.filter((entry) => entry.section === name),
+  }));
+}
+
+export function setting_location(setting: CatalogSetting): string {
+  return `${setting.group_label} ▸ ${setting.section}`;
+}
+
+const GLOBAL_KEYS = new Set<SettingKey>(GLOBAL_ONLY_SETTING_KEYS);
+
+export function is_vault_scoped(setting: SettingEntry): boolean {
+  if (setting.id === "git_remote_url") return true;
+  return setting.key !== undefined && !GLOBAL_KEYS.has(setting.key);
+}
+
+export type SettingSearchHit = { setting: CatalogSetting; score: number };
+
+export function search_settings_catalog(query: string): SettingSearchHit[] {
+  const q = query.trim();
+  if (!q) return [];
+
+  return SETTINGS_CATALOG.map((setting) => ({
+    setting,
+    score: fuzzy_score_fields(q, [
+      setting.label,
+      ...setting.keywords,
+      setting.description,
+      setting.group_label,
+      setting.section,
+    ]),
+  }))
+    .filter((hit) => hit.score > 0)
+    .sort((a, b) => b.score - a.score);
+}
