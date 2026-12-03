@@ -526,7 +526,10 @@ describe("vault index and embedding feedback", () => {
 
     await registry.execute(ACTION_IDS.vault_reindex);
 
-    expect(toast.error).toHaveBeenCalledWith("boom");
+    expect(toast.error).toHaveBeenCalledWith(
+      "Couldn't rebuild the vault index",
+      expect.objectContaining({ description: "boom" }),
+    );
   });
 
   it("drives embedding rebuild toasts from the run result", async () => {

@@ -341,7 +341,7 @@ export function register_vault_actions(input: ActionRegistrationInput) {
         vault_id as VaultId,
       );
       if (result.status === "failed") {
-        toast.error(result.error);
+        toast_error("Couldn't remove the vault from the list", result.error);
       } else {
         stores.vault.vault_git_cache.delete(vault_id as VaultId);
       }
@@ -357,7 +357,7 @@ export function register_vault_actions(input: ActionRegistrationInput) {
       }
       const result = await services.vault.toggle_vault_pin(vault_id as VaultId);
       if (result.status === "failed") {
-        toast.error(result.error);
+        toast_error("Couldn't change the vault pin", result.error);
       }
     },
   });
@@ -400,7 +400,7 @@ export function register_vault_actions(input: ActionRegistrationInput) {
           result.root_total_count,
         );
       } else if (result.status === "failed") {
-        toast.error(result.error);
+        toast_error("Couldn't promote the folder to a vault", result.error);
       }
     },
   });
@@ -412,7 +412,7 @@ export function register_vault_actions(input: ActionRegistrationInput) {
     execute: async () => {
       const result = await services.vault.sync_index();
       if (result.status === "failed") {
-        toast.error(result.error);
+        toast_error("Couldn't sync the vault index", result.error);
       }
     },
   });
@@ -441,7 +441,7 @@ export function register_vault_actions(input: ActionRegistrationInput) {
       if (result.status === "skipped") {
         toast.info("Indexing already in progress");
       } else if (result.status === "failed") {
-        toast.error(result.error);
+        toast_error("Couldn't rebuild the vault index", result.error);
       } else {
         toast.success("Vault index rebuilt");
       }
