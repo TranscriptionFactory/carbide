@@ -33,6 +33,8 @@ export class EditorStore {
   selection = $state<EditorSelectionSnapshot | null>(null);
   source_content_getter: (() => string) | null = null;
   source_view_getter: (() => SourceEditorView | null) | null = null;
+  // Publishes the source editor's debounced edit now; false if none waited.
+  source_pending_flush: (() => boolean) | null = null;
   zoom = $state(1.0);
   pending_heading_fragment = $state<string | null>(null);
   // 0-based markdown line to scroll to once the target note is in the session,
@@ -101,6 +103,14 @@ export class EditorStore {
 
   clear_source_view_getter() {
     this.source_view_getter = null;
+  }
+
+  set_source_pending_flush(fn: () => boolean) {
+    this.source_pending_flush = fn;
+  }
+
+  clear_source_pending_flush() {
+    this.source_pending_flush = null;
   }
 
   set_open_note(open_note: OpenNoteState) {

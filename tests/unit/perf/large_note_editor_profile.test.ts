@@ -97,6 +97,31 @@ describe("large note editor profile", () => {
       }
     });
 
+    const peer_root = document.createElement("div");
+    document.body.appendChild(peer_root);
+    const peer = await port.start_session({
+      root: peer_root,
+      initial_markdown: markdown,
+      note_path: "large.md",
+      vault_id: null,
+      syntax_reveal_enabled: true,
+      events: {
+        on_markdown_change: vi.fn(),
+        on_dirty_state_change: vi.fn(),
+        on_cursor_change: vi.fn(),
+        on_selection_change: vi.fn(),
+        on_outline_change: vi.fn(),
+      },
+    });
+    const shared_pos = text_pos + KEYSTROKES;
+    time(timings, "insert_x100_two_views", () => {
+      for (let i = 0; i < KEYSTROKES; i++) {
+        view.dispatch(view.state.tr.insertText("y", shared_pos + i));
+      }
+    });
+    expect(peer.get_view?.()?.state.doc.eq(view.state.doc)).toBe(true);
+    peer.destroy();
+
     const serialized = time(timings, "serialize", () =>
       serialize_markdown(view.state.doc),
     );
