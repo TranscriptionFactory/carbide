@@ -253,11 +253,7 @@ export function register_ui_actions(input: ActionRegistrationInput) {
         return;
       }
       const heading = stores.outline.headings.find((h) => h.id === heading_id);
-      if (heading) {
-        services.editor.scroll_to_position(
-          services.editor.heading_position(heading),
-        );
-      }
+      if (heading) services.editor.scroll_to_heading(heading);
     },
   });
 

@@ -3,14 +3,18 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import PathBreadcrumb from "$lib/features/folder/ui/path_breadcrumb.svelte";
+import type { OutlineHeading } from "$lib/features/outline";
 import { flushSync, mount, unmount } from "../helpers/svelte_client_runtime";
 
 type Props = {
   note_path: string | null;
   note_title: string | null;
   vault_name: string | null;
+  headings: OutlineHeading[];
+  heading_path: OutlineHeading[];
   on_select_folder: (folder_path: string) => void;
   on_reveal_note: (note_path: string) => void;
+  on_select_heading: (heading_id: string) => void;
 };
 
 function render_breadcrumb(overrides: Partial<Props> = {}) {
@@ -18,8 +22,11 @@ function render_breadcrumb(overrides: Partial<Props> = {}) {
     note_path: "a/b/c.md",
     note_title: null,
     vault_name: "My Vault",
+    headings: [],
+    heading_path: [],
     on_select_folder: vi.fn(),
     on_reveal_note: vi.fn(),
+    on_select_heading: vi.fn(),
     ...overrides,
   };
   const target = document.createElement("div");

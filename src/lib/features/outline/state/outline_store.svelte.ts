@@ -8,11 +8,15 @@ export class OutlineStore {
   collapsed_ids = $state(new SvelteSet<string>());
 
   private collapsed_map = new Map<string, Set<string>>();
-  private current_note_path: string | null = null;
+  private current_note_path = $state<string | null>(null);
   private cursor_active_until = 0;
 
   get note_path(): string | null {
     return this.current_note_path;
+  }
+
+  holds_headings_for(path: string | null | undefined): boolean {
+    return path != null && this.current_note_path === path;
   }
 
   set_headings(headings: OutlineHeading[], note_path?: string) {

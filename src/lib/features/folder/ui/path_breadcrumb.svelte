@@ -1,21 +1,42 @@
 <script lang="ts">
-  import { ChevronRight } from "@lucide/svelte";
+  import { ChevronDown, ChevronRight, Hash } from "@lucide/svelte";
+  import * as Popover from "$lib/components/ui/popover";
+  import { Input } from "$lib/components/ui/input";
+  import type { OutlineHeading } from "$lib/features/outline";
 
   interface Props {
     note_path: string | null;
     note_title: string | null;
     vault_name: string | null;
+    headings: OutlineHeading[];
+    heading_path: OutlineHeading[];
     on_select_folder: (folder_path: string) => void;
     on_reveal_note: (note_path: string) => void;
+    on_select_heading: (heading_id: string) => void;
   }
 
   let {
     note_path,
     note_title,
     vault_name,
+    headings,
+    heading_path,
     on_select_folder,
     on_reveal_note,
+    on_select_heading,
   }: Props = $props();
+
+  let heading_menu_open = $state(false);
+  let heading_filter = $state("");
+
+  const current_heading = $derived(heading_path.at(-1) ?? null);
+  const parent_headings = $derived(heading_path.slice(0, -1));
+  const min_level = $derived(Math.min(...headings.map((h) => h.level)));
+  const filtered_headings = $derived.by(() => {
+    const query = heading_filter.trim().toLowerCase();
+    if (!query) return headings;
+    return headings.filter((h) => h.text.toLowerCase().includes(query));
+  });
 
   type Segment = {
     key: string;
@@ -62,6 +83,20 @@
     return result;
   });
 
+  function choose_heading(heading_id: string) {
+    heading_menu_open = false;
+    heading_filter = "";
+    on_select_heading(heading_id);
+  }
+
+  function handle_filter_keydown(event: KeyboardEvent) {
+    if (event.key !== "Enter") return;
+    const first = filtered_headings[0];
+    if (!first) return;
+    event.preventDefault();
+    choose_heading(first.id);
+  }
+
   function handle_click(segment: Segment) {
     if (segment.kind === "note") {
       on_reveal_note(segment.target);
@@ -101,6 +136,81 @@
           </button>
         </li>
       {/each}
+      {#each parent_headings as heading (heading.id)}
+        <li class="Breadcrumb__sep" aria-hidden="true">
+          <ChevronRight />
+        </li>
+        <li class="Breadcrumb__item">
+          <button
+            type="button"
+            class="Breadcrumb__segment"
+            data-testid="breadcrumb-heading"
+            title={heading.text}
+            onclick={() => on_select_heading(heading.id)}
+          >
+            {heading.text || "(empty heading)"}
+          </button>
+        </li>
+      {/each}
+      {#if current_heading}
+        <li class="Breadcrumb__sep" aria-hidden="true">
+          <ChevronRight />
+        </li>
+        <li class="Breadcrumb__item Breadcrumb__item--current">
+          <Popover.Root bind:open={heading_menu_open}>
+            <Popover.Trigger>
+              {#snippet child({ props })}
+                <button
+                  {...props}
+                  type="button"
+                  class="Breadcrumb__segment Breadcrumb__heading-trigger"
+                  data-testid="breadcrumb-heading-menu"
+                  title="Go to heading"
+                >
+                  <Hash />
+                  <span class="Breadcrumb__heading-label">
+                    {current_heading.text || "(empty heading)"}
+                  </span>
+                  <ChevronDown />
+                </button>
+              {/snippet}
+            </Popover.Trigger>
+            <Popover.Content class="w-72 p-1" align="start">
+              <Input
+                bind:value={heading_filter}
+                placeholder="Filter headings"
+                aria-label="Filter headings"
+                class="mb-1 h-7 text-xs"
+                data-testid="breadcrumb-heading-filter"
+                onkeydown={handle_filter_keydown}
+              />
+              <div class="max-h-72 overflow-y-auto" role="listbox">
+                {#each filtered_headings as heading (heading.id)}
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={heading.id === current_heading.id}
+                    class="block w-full truncate rounded-sm py-1 pr-2 text-left text-xs hover:bg-accent hover:text-accent-foreground aria-selected:text-primary"
+                    style:padding-inline-start="{(heading.level - min_level) *
+                      12 +
+                      8}px"
+                    data-testid="breadcrumb-heading-option"
+                    data-level={heading.level}
+                    title={heading.text}
+                    onclick={() => choose_heading(heading.id)}
+                  >
+                    {heading.text || "(empty heading)"}
+                  </button>
+                {:else}
+                  <p class="px-2 py-1 text-xs text-muted-foreground">
+                    No matching headings
+                  </p>
+                {/each}
+              </div>
+            </Popover.Content>
+          </Popover.Root>
+        </li>
+      {/if}
     </ol>
   </nav>
 {/if}
@@ -181,6 +291,19 @@
     font-weight: 500;
   }
 
+  .Breadcrumb__heading-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+    color: var(--foreground);
+  }
+
+  .Breadcrumb__heading-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  :global(.Breadcrumb__heading-trigger svg),
   :global(.Breadcrumb__sep svg) {
     width: var(--size-icon-xs);
     height: var(--size-icon-xs);

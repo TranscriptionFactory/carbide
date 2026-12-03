@@ -1,4 +1,9 @@
+/**
+ * @vitest-environment jsdom
+ */
 import { describe, expect, it, vi } from "vitest";
+import { EditorView as SourceEditorView } from "@codemirror/view";
+import { EditorState } from "@codemirror/state";
 import type {
   BufferConfig,
   EditorPort,
@@ -257,5 +262,87 @@ describe("EditorService block anchor scroll", () => {
     emit_outline([heading(1, "Beta", 0)]);
     expect(session.scroll_to_position).toHaveBeenCalledWith(91);
     expect(editor_store.pending_heading_fragment).toBeNull();
+  });
+});
+
+function mount_source_view(editor_store: EditorStore, markdown: string) {
+  const parent = document.createElement("div");
+  document.body.appendChild(parent);
+  const view = new SourceEditorView({
+    state: EditorState.create({ doc: markdown }),
+    parent,
+  });
+  editor_store.set_source_view_getter(() => view);
+  return view;
+}
+
+describe("EditorService.scroll_to_heading", () => {
+  const SOURCE = "# Alpha\ntext\ntext\n## Section\ntext";
+  const section = heading(2, "Section", 3);
+
+  it("scrolls the source editor to the heading's line in source-only mode", async () => {
+    const { service, editor_store, session } = await create_setup(SOURCE);
+    editor_store.set_editor_mode("source");
+    const view = mount_source_view(editor_store, SOURCE);
+
+    service.scroll_to_heading(section);
+
+    const line = view.state.doc.line(4);
+    expect(view.state.selection.main.head).toBe(line.from);
+    expect(view.scrollDOM.scrollTop).toBe(view.lineBlockAt(line.from).top);
+    expect(session.scroll_to_position).not.toHaveBeenCalled();
+    view.destroy();
+  });
+
+  it("scrolls the visual session in visual mode even with a source view registered", async () => {
+    const { service, editor_store, session } = await create_setup(SOURCE);
+    const view = mount_source_view(editor_store, SOURCE);
+
+    service.scroll_to_heading(heading(2, "Section", 42));
+
+    expect(session.scroll_to_position).toHaveBeenCalledWith(42);
+    expect(view.state.selection.main.head).toBe(0);
+    view.destroy();
+  });
+
+  it("scrolls the visual session in source split view", async () => {
+    const { service, editor_store, session } = await create_setup(SOURCE);
+    editor_store.set_editor_mode("source");
+    editor_store.toggle_split_view();
+    const view = mount_source_view(editor_store, SOURCE);
+
+    service.scroll_to_heading(heading(2, "Section", 42));
+
+    expect(session.scroll_to_position).toHaveBeenCalledWith(42);
+    view.destroy();
+  });
+
+  it("measures heading tops from the source view in source-only mode", async () => {
+    const { service, editor_store } = await create_setup(SOURCE);
+    editor_store.set_editor_mode("source");
+    const view = mount_source_view(editor_store, SOURCE);
+
+    const tops = service.measure_heading_tops([
+      heading(1, "Alpha", 0),
+      section,
+    ]);
+
+    expect(tops).toEqual([
+      view.lineBlockAt(0).top,
+      view.lineBlockAt(view.state.doc.line(4).from).top,
+    ]);
+    expect(service.heading_scroll_container()).toBe(view.scrollDOM);
+    view.destroy();
+  });
+
+  it("has no source geometry once the source editor unregisters", async () => {
+    const { service, editor_store } = await create_setup(SOURCE);
+    editor_store.set_editor_mode("source");
+    const view = mount_source_view(editor_store, SOURCE);
+    editor_store.clear_source_view_getter();
+
+    expect(service.measure_heading_tops([section])).toEqual([]);
+    expect(service.heading_scroll_container()).toBeNull();
+    view.destroy();
   });
 });

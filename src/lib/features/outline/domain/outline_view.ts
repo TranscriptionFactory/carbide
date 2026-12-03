@@ -58,3 +58,44 @@ export function compute_active_heading_id(
 
   return last_id ?? headings[0]?.id ?? null;
 }
+
+export function compute_heading_path(
+  headings: OutlineHeading[],
+  active_heading_id: string | null,
+): OutlineHeading[] {
+  const active_index = headings.findIndex((h) => h.id === active_heading_id);
+  if (active_index < 0) return [];
+
+  const path: OutlineHeading[] = [];
+  let ceiling = Number.POSITIVE_INFINITY;
+  for (let i = active_index; i >= 0; i--) {
+    const heading = headings[i];
+    if (!heading || heading.level >= ceiling) continue;
+    path.unshift(heading);
+    ceiling = heading.level;
+  }
+  return path;
+}
+
+export function find_section_index(
+  heading_tops: number[],
+  scroll_top: number,
+): number {
+  let section_index = -1;
+  for (let i = 0; i < heading_tops.length; i++) {
+    const top = heading_tops[i];
+    if (top === undefined || top >= scroll_top) break;
+    section_index = i;
+  }
+  return section_index;
+}
+
+export function compute_pinned_headings(
+  headings: OutlineHeading[],
+  section_index: number,
+  max_lines: number,
+): OutlineHeading[] {
+  const section = headings[section_index];
+  if (!section) return [];
+  return compute_heading_path(headings, section.id).slice(-max_lines);
+}
