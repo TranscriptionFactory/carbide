@@ -348,7 +348,7 @@ async function execute_command(
     if (command_id === "open_hotkeys") {
       await registry.execute(action_id, "hotkeys");
     } else if (command_id === "configure_sidebar") {
-      await registry.execute(action_id, "sidebar");
+      await registry.execute(action_id, "sidebar_views");
     } else if (command_id === "view_changelog") {
       await registry.execute(action_id, "CHANGELOG");
     } else {

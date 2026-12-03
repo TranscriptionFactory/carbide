@@ -597,7 +597,7 @@ describe("register_omnibar_actions", () => {
       score: 1,
     });
 
-    expect(settings_open).toHaveBeenCalledWith("sidebar");
+    expect(settings_open).toHaveBeenCalledWith("sidebar_views");
   });
 
   it("opens settings at the chosen setting, not just its category", async () => {
