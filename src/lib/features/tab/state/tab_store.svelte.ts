@@ -675,6 +675,12 @@ export class TabStore {
     return this.close_tab(tab.id);
   }
 
+  dirty_tabs_under_path(path: string): Tab[] {
+    return this.tabs.filter(
+      (tab) => tab.is_dirty && is_tab_under_path(tab, path),
+    );
+  }
+
   close_tabs_under_path(path: string): ClosedTabsSnapshot | null {
     const closing = this.tabs.filter((tab) => is_tab_under_path(tab, path));
     if (closing.length === 0) return null;

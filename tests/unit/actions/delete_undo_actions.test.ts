@@ -20,7 +20,11 @@ import { OutlineStore } from "$lib/features/outline";
 import { ParsedNoteCache } from "$lib/features/note/state/parsed_note_cache.svelte";
 import { ReferenceStore } from "$lib/features/reference/state/reference_store.svelte";
 import { DEFAULT_EDITOR_SETTINGS } from "$lib/shared/types/editor_settings";
-import { as_markdown_text, as_note_path } from "$lib/shared/types/ids";
+import {
+  as_markdown_text,
+  as_note_path,
+  type NotePath,
+} from "$lib/shared/types/ids";
 import type { NoteMeta } from "$lib/shared/types/note";
 import type { EditorService } from "$lib/features/editor/application/editor_service";
 import type { AssetsPort } from "$lib/features/note/ports";
@@ -133,7 +137,11 @@ function setup() {
   const input = {
     registry,
     stores,
-    services: { note: note_service, folder: folder_service } as never,
+    services: {
+      note: note_service,
+      folder: folder_service,
+      tab: { clear_conflict: vi.fn(), mark_conflict: vi.fn() },
+    } as never,
     default_mount_config: {
       reset_app_state: false,
       bootstrap_default_vault_path: null,
@@ -157,6 +165,66 @@ function setup() {
     store_notes,
     tab_ids,
   };
+}
+
+type NotesPortMock = ReturnType<typeof create_mock_notes_port>;
+
+function attach_disk(notes_port: NotesPortMock, paths: string[]) {
+  const disk = new Map(paths.map((path) => [path, "on disk"]));
+  const trashed = new Map<string, Map<string, string>>();
+  const is_inside = (path: string, root: string) =>
+    path === root || path.startsWith(`${root}/`);
+  const move_to_trash = (trash_id: string, root: string) => {
+    const moved = new Map([...disk].filter(([path]) => is_inside(path, root)));
+    for (const path of moved.keys()) disk.delete(path);
+    trashed.set(trash_id, moved);
+  };
+  const { write_note, delete_note, delete_folder, restore_trashed_entry } =
+    notes_port;
+  notes_port.write_note = async (vault_id, note_id, markdown, mtime) => {
+    const mtime_ms = await write_note(vault_id, note_id, markdown, mtime);
+    disk.set(note_id, markdown);
+    return mtime_ms;
+  };
+  notes_port.delete_note = async (vault_id, note_id) => {
+    const result = await delete_note(vault_id, note_id);
+    move_to_trash(result.trash_id, note_id);
+    return result;
+  };
+  notes_port.delete_folder = async (vault_id, folder_path) => {
+    const result = await delete_folder(vault_id, folder_path);
+    move_to_trash(result.trash_id, folder_path);
+    return result;
+  };
+  notes_port.restore_trashed_entry = async (vault_id, trash_id) => {
+    const result = await restore_trashed_entry(vault_id, trash_id);
+    for (const [path, markdown] of trashed.get(trash_id) ?? []) {
+      disk.set(path, markdown);
+    }
+    trashed.delete(trash_id);
+    return result;
+  };
+  return disk;
+}
+
+function edit_active_note(ctx: ReturnType<typeof setup>, path: NotePath) {
+  ctx.stores.editor.set_open_note({
+    meta: note_meta(path),
+    markdown: as_markdown_text(`edited ${path}`),
+    buffer_id: path,
+    is_dirty: true,
+  });
+  ctx.stores.tab.set_dirty(path, true);
+}
+
+function edit_background_note(ctx: ReturnType<typeof setup>, path: NotePath) {
+  ctx.stores.tab.set_cached_note(path, {
+    meta: note_meta(path),
+    markdown: as_markdown_text(`edited ${path}`),
+    buffer_id: path,
+    is_dirty: true,
+  });
+  ctx.stores.tab.set_dirty(path, true);
 }
 
 function last_undo_toast(): { message: string; options: UndoToastOptions } {
@@ -398,6 +466,74 @@ describe("undoable delete", () => {
       });
       expect(ctx.store_notes()).toEqual([OTHER]);
       expect(ctx.stores.notes.deleted_items).toHaveLength(1);
+    });
+  });
+  describe("with unsaved edits", () => {
+    it("writes the edited buffer of the open note before trashing, so Undo restores the edits", async () => {
+      const ctx = setup();
+      const disk = attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
+      const write_and_index = vi.spyOn(ctx.notes_port, "write_and_index_note");
+      ctx.stores.tab.open_tab(OTHER, "other");
+      ctx.stores.tab.open_tab(ALPHA, "alpha");
+      edit_active_note(ctx, ALPHA);
+
+      await ctx.registry.execute(
+        ACTION_IDS.note_request_delete,
+        note_meta(ALPHA),
+      );
+      expect(disk.has(ALPHA)).toBe(false);
+
+      await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+
+      expect(disk.get(ALPHA)).toBe(`edited ${ALPHA}`);
+      expect(write_and_index).not.toHaveBeenCalled();
+      expect(toast.success).toHaveBeenCalledWith("Restored alpha");
+    });
+
+    it("writes every dirty note inside a deleted folder, open or in a background tab", async () => {
+      const ctx = setup();
+      const disk = attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
+      ctx.stores.tab.open_tab(ALPHA, "alpha");
+      edit_background_note(ctx, ALPHA);
+      ctx.stores.tab.open_tab(BETA, "beta");
+      edit_active_note(ctx, BETA);
+
+      await ctx.registry.execute(ACTION_IDS.folder_request_delete, "docs");
+      await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+
+      expect(disk.get(ALPHA)).toBe(`edited ${ALPHA}`);
+      expect(disk.get(BETA)).toBe(`edited ${BETA}`);
+      expect(disk.get(OTHER)).toBe("on disk");
+    });
+
+    it("deletes nothing and keeps the dirty tab when the edits cannot be written", async () => {
+      const ctx = setup();
+      const disk = attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
+      ctx.stores.tab.open_tab(OTHER, "other");
+      ctx.stores.tab.open_tab(ALPHA, "alpha");
+      edit_active_note(ctx, ALPHA);
+      ctx.notes_port.write_note = vi
+        .fn()
+        .mockRejectedValue(new Error("disk full"));
+
+      await ctx.registry.execute(
+        ACTION_IDS.note_request_delete,
+        note_meta(ALPHA),
+      );
+
+      expect(toast.error).toHaveBeenCalledWith("Could not delete alpha", {
+        description:
+          "Its unsaved changes could not be saved. Nothing was deleted.",
+      });
+      expect(toast).not.toHaveBeenCalled();
+      expect(ctx.notes_port._calls.delete_note).toEqual([]);
+      expect(disk.get(ALPHA)).toBe("on disk");
+      expect(ctx.store_notes()).toEqual([ALPHA, BETA, OTHER]);
+      expect(ctx.tab_ids()).toEqual([OTHER, ALPHA]);
+      expect(
+        ctx.stores.tab.tabs.find((tab) => tab.id === ALPHA)?.is_dirty,
+      ).toBe(true);
+      expect(ctx.stores.notes.deleted_items).toEqual([]);
     });
   });
 });

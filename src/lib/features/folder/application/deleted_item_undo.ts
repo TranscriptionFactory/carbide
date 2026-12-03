@@ -2,7 +2,7 @@ import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import { clear_folder_filetree_state } from "$lib/features/folder/application/filetree_action_helpers";
 import type { DeletedItem, TrashDeleteResult } from "$lib/features/note";
-import { open_active_tab_note } from "$lib/features/tab";
+import { open_active_tab_note, save_dirty_tab } from "$lib/features/tab";
 import { toast } from "$lib/shared/ui/toast";
 import { parent_folder_path } from "$lib/shared/utils/path";
 
@@ -29,12 +29,32 @@ function announce_deleted_item(
   });
 }
 
+// Trash moves the on-disk file, so unsaved buffers are written first or Undo
+// would restore a version without them.
+async function flush_dirty_tabs_under(
+  input: ActionRegistrationInput,
+  path: string,
+): Promise<boolean> {
+  for (const tab of input.stores.tab.dirty_tabs_under_path(path)) {
+    const result = await save_dirty_tab(input, tab.id, { raw: true });
+    if (result !== "saved") return false;
+  }
+  return true;
+}
+
 export async function delete_with_undo(
   input: ActionRegistrationInput,
   target: DeleteTarget,
   run_delete: () => Promise<TrashDeleteResult>,
 ): Promise<boolean> {
   const { stores } = input;
+  if (!(await flush_dirty_tabs_under(input, target.path))) {
+    toast.error(`Could not delete ${target.label}`, {
+      description:
+        "Its unsaved changes could not be saved. Nothing was deleted.",
+    });
+    return false;
+  }
   const closed_tabs = stores.tab.close_tabs_under_path(target.path);
 
   const result = await run_delete();

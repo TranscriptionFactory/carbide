@@ -7,6 +7,7 @@ export {
   open_active_tab_note,
   ensure_tab_capacity,
   try_open_tab,
+  save_dirty_tab,
 } from "$lib/features/tab/application/tab_action_helpers";
 export { TabStore } from "$lib/features/tab/state/tab_store.svelte";
 export type { ClosedTabsSnapshot } from "$lib/features/tab/state/tab_store.svelte";

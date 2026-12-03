@@ -60,6 +60,9 @@ type OpenNoteOptions = {
 
 type OpenEditorNote = NonNullable<EditorStore["open_note"]>;
 type SaveTarget = "active" | "primary" | "secondary";
+// raw: write the buffer bytes as they are, with no format-on-save and no
+// index update, for flushes that must not wait on either.
+export type SaveNoteOptions = { raw?: boolean };
 type SaveSession = {
   target: Exclude<SaveTarget, "active">;
   editor_store: EditorStore;
@@ -787,6 +790,7 @@ export class NoteService {
     target_path: NotePath | null,
     overwrite: boolean,
     target: SaveTarget = "active",
+    options: SaveNoteOptions = {},
   ): Promise<NoteSaveResult> {
     const save_context = this.resolve_save_context(target);
     if (!save_context) {
@@ -814,11 +818,17 @@ export class NoteService {
     this.begin_save_operation();
 
     try {
-      await this.apply_format_on_save(save_context.session, plan_decision.plan);
+      if (!options.raw) {
+        await this.apply_format_on_save(
+          save_context.session,
+          plan_decision.plan,
+        );
+      }
       const written_markdown = await this.run_save_plan(
         save_context.vault_id,
         save_context.session,
         plan_decision.plan,
+        options,
       );
 
       save_context.session.editor_service.mark_clean(
@@ -1100,6 +1110,7 @@ export class NoteService {
     vault_id: VaultId,
     session: SaveSession,
     plan: SavePlan,
+    options: SaveNoteOptions,
   ): Promise<MarkdownText | null> {
     const written: { markdown: MarkdownText | null } = { markdown: null };
     await this.enqueue_write(
@@ -1121,6 +1132,7 @@ export class NoteService {
           vault_id,
           session,
           refreshed_plan.open_note,
+          options,
         );
       },
     );
@@ -1169,10 +1181,11 @@ export class NoteService {
     vault_id: VaultId,
     session: SaveSession,
     open_note: OpenEditorNote,
+    options: SaveNoteOptions,
   ) {
     this.on_file_written?.(open_note.meta.path);
     let new_mtime: number;
-    if (this.vault_store.is_vault_mode) {
+    if (this.vault_store.is_vault_mode && !options.raw) {
       const result = await this.notes_port.write_and_index_note(
         vault_id,
         open_note.meta.id,

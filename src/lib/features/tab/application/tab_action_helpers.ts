@@ -250,9 +250,10 @@ export function start_batch_close_confirm(
 export async function save_dirty_tab(
   input: ActionRegistrationInput,
   tab_id: string,
-  overwrite_disk = false,
+  options: { overwrite_disk?: boolean; raw?: boolean } = {},
 ): Promise<SaveDirtyTabResult> {
   const { stores, services } = input;
+  const { overwrite_disk = false, raw = false } = options;
   const tab = stores.tab.tabs.find((entry) => entry.id === tab_id);
   if (!tab) return "failed";
   if (!tab.is_dirty) {
@@ -282,7 +283,9 @@ export async function save_dirty_tab(
     if (overwrite_disk && tab.kind === "note") {
       services.note.skip_mtime_guard(tab.note_path);
     }
-    const result = await services.note.save_note(null, true, "primary");
+    const result = await services.note.save_note(null, true, "primary", {
+      raw,
+    });
     if (result.status === "saved") {
       if (tab.kind === "note") {
         services.tab.clear_conflict(tab.note_path);

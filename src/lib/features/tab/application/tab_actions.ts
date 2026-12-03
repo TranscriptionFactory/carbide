@@ -485,7 +485,9 @@ export function register_tab_actions(input: ActionRegistrationInput) {
       const { tab_id } = stores.ui.tab_close_confirm;
       if (!tab_id) return;
 
-      const overwritten = await save_dirty_tab(input, tab_id, true);
+      const overwritten = await save_dirty_tab(input, tab_id, {
+        overwrite_disk: true,
+      });
       if (overwritten !== "saved") {
         return;
       }
