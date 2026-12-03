@@ -72,25 +72,22 @@ describe("native menu", () => {
     }
   });
 
-  it("matches the default hotkeys that used to drift", () => {
+  it("shows the default hotkeys of the shifted-key commands", () => {
     const accelerators = build_menu_accelerators(default_config);
     expect(accelerators["omnibar.toggle"]).toBe("CmdOrCtrl+Shift+P");
     expect(accelerators["ui.toggle_outline_panel"]).toBe("CmdOrCtrl+Shift+F");
     expect(accelerators["omnibar.open_all_vaults"]).toBe("CmdOrCtrl+Shift+O");
   });
 
-  it("follows a rebind", () => {
-    const accelerators = build_menu_accelerators(
-      rebind("omnibar.toggle", "CmdOrCtrl+P"),
+  it.each([
+    ["follows a rebind", "CmdOrCtrl+P", [["omnibar.toggle", "CmdOrCtrl+P"]]],
+    ["drops the accelerator of a cleared binding", null, []],
+  ])("%s", (_label, key, expected) => {
+    const accelerators = build_menu_accelerators(rebind("omnibar.toggle", key));
+    const entry = Object.entries(accelerators).filter(
+      ([id]) => id === "omnibar.toggle",
     );
-    expect(accelerators["omnibar.toggle"]).toBe("CmdOrCtrl+P");
-  });
-
-  it("drops the accelerator of a cleared binding", () => {
-    const accelerators = build_menu_accelerators(
-      rebind("omnibar.toggle", null),
-    );
-    expect(accelerators).not.toHaveProperty("omnibar.toggle");
+    expect(entry).toEqual(expected);
   });
 
   it("offers back and forward", () => {
