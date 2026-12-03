@@ -45,4 +45,25 @@ describe("toolchain lifecycle reactor", () => {
     expect(load).toHaveBeenCalledTimes(2);
     stop();
   });
+
+  it("does not reload when a setting is edited while the pane is shown", () => {
+    const ui = new UIStore();
+    const { service, load } = fake_service();
+    const stop = create_toolchain_lifecycle_reactor(ui, service);
+
+    ui.settings_dialog.open = true;
+    ui.settings_dialog.active_category = "tools";
+    flushSync();
+    ui.settings_dialog = {
+      ...ui.settings_dialog,
+      current_settings: {
+        ...ui.settings_dialog.current_settings,
+        lint_enabled: !ui.settings_dialog.current_settings.lint_enabled,
+      },
+    };
+    flushSync();
+
+    expect(load).toHaveBeenCalledTimes(1);
+    stop();
+  });
 });
