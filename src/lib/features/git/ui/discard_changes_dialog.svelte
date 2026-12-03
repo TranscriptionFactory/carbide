@@ -1,6 +1,5 @@
 <script lang="ts">
-  import * as Dialog from "$lib/components/ui/dialog/index.js";
-  import { Button } from "$lib/components/ui/button";
+  import ConfirmDialog from "$lib/components/ui/confirm_dialog.svelte";
   import { note_name_from_path } from "$lib/shared/utils/path";
 
   interface Props {
@@ -16,58 +15,41 @@
   const single_path = $derived(paths.length === 1 ? paths[0] : undefined);
 </script>
 
-<Dialog.Root
+<ConfirmDialog
   {open}
-  onOpenChange={(value: boolean) => {
-    if (!value && !is_discarding) on_cancel();
-  }}
+  title={single_path ? "Discard Changes" : "Discard All Changes"}
+  busy={is_discarding}
+  actions={[
+    {
+      label: "Discard",
+      busy_label: "Discarding...",
+      variant: "destructive",
+      on_select: on_confirm,
+    },
+  ]}
+  {on_cancel}
 >
-  <Dialog.Content class="max-w-md">
-    <Dialog.Header>
-      <Dialog.Title>
-        {single_path ? "Discard Changes" : "Discard All Changes"}
-      </Dialog.Title>
-      <Dialog.Description>
-        {#if single_path}
-          Discard your uncommitted changes to <span class="font-medium"
-            >{note_name_from_path(single_path)}</span
-          >? It will be reset to the last committed version, and any file that
-          was never committed will be deleted. This cannot be undone.
-        {:else}
-          Discard your uncommitted changes to <span class="font-medium"
-            >{paths.length} files</span
-          >? They will be reset to the last committed version, and any file that
-          was never committed will be deleted. This cannot be undone.
-        {/if}
-      </Dialog.Description>
-    </Dialog.Header>
-
-    {#if !single_path}
-      <ul class="DiscardChanges__list">
-        {#each paths as path (path)}
-          <li class="DiscardChanges__path">{path}</li>
-        {/each}
-      </ul>
+  {#snippet description()}
+    {#if single_path}
+      Discard your uncommitted changes to <span class="font-medium"
+        >{note_name_from_path(single_path)}</span
+      >? It will be reset to the last committed version, and any file that was
+      never committed will be deleted. This cannot be undone.
+    {:else}
+      Discard your uncommitted changes to <span class="font-medium"
+        >{paths.length} files</span
+      >? They will be reset to the last committed version, and any file that
+      was never committed will be deleted. This cannot be undone.
     {/if}
-
-    <Dialog.Footer>
-      <Button variant="outline" onclick={on_cancel} disabled={is_discarding}>
-        Cancel
-      </Button>
-      <Button
-        variant="destructive"
-        onclick={on_confirm}
-        disabled={is_discarding}
-      >
-        {#if is_discarding}
-          Discarding...
-        {:else}
-          Discard
-        {/if}
-      </Button>
-    </Dialog.Footer>
-  </Dialog.Content>
-</Dialog.Root>
+  {/snippet}
+  {#if !single_path}
+    <ul class="DiscardChanges__list">
+      {#each paths as path (path)}
+        <li class="DiscardChanges__path">{path}</li>
+      {/each}
+    </ul>
+  {/if}
+</ConfirmDialog>
 
 <style>
   .DiscardChanges__list {

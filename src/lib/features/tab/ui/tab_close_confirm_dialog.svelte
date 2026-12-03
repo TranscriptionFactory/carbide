@@ -1,6 +1,5 @@
 <script lang="ts">
-  import * as Dialog from "$lib/components/ui/dialog/index.js";
-  import { Button } from "$lib/components/ui/button";
+  import ConfirmDialog from "$lib/components/ui/confirm_dialog.svelte";
 
   interface Props {
     open: boolean;
@@ -31,56 +30,50 @@
   const display_name = $derived(tab_title ? `"${tab_title}"` : "this tab");
 </script>
 
-<Dialog.Root
+<ConfirmDialog
   {open}
-  onOpenChange={(value: boolean) => {
-    if (!value) on_cancel();
-  }}
+  title={has_conflict ? "Changed on Disk" : "Unsaved Changes"}
+  initial_focus={has_conflict ? "cancel" : "primary"}
+  actions={has_conflict
+    ? [
+        {
+          label: "Discard my changes",
+          variant: "destructive",
+          on_select: on_discard,
+        },
+        { label: "Overwrite disk", on_select: on_overwrite },
+      ]
+    : [
+        { label: "Don't Save", variant: "destructive", on_select: on_discard },
+        { label: "Save", on_select: on_save },
+      ]}
+  {on_cancel}
 >
-  <Dialog.Content class="max-w-md">
-    <Dialog.Header>
-      <Dialog.Title>
-        {has_conflict ? "Changed on Disk" : "Unsaved Changes"}
-      </Dialog.Title>
-      <Dialog.Description>
-        {#if has_conflict}
-          {display_name} changed on disk after you last edited it, so saving would
-          overwrite those changes. Choose which version to keep.
-        {:else}
-          {display_name} has unsaved changes. Do you want to save before closing?
-        {/if}
-      </Dialog.Description>
-    </Dialog.Header>
-    {#if remaining_count > 0 && !has_conflict}
-      <label class="TabCloseConfirmDialog__apply-all">
-        <input
-          type="checkbox"
-          checked={apply_to_all}
-          onchange={(e: Event & { currentTarget: HTMLInputElement }) => {
-            on_toggle_apply_to_all(e.currentTarget.checked);
-          }}
-        />
-        <span
-          >Apply to remaining {remaining_count} tab{remaining_count > 1
-            ? "s"
-            : ""}</span
-        >
-      </label>
+  {#snippet description()}
+    {#if has_conflict}
+      {display_name} changed on disk after you last edited it, so saving would overwrite
+      those changes. Choose which version to keep.
+    {:else}
+      {display_name} has unsaved changes. Do you want to save before closing?
     {/if}
-    <Dialog.Footer>
-      <Button variant="outline" onclick={on_cancel}>Cancel</Button>
-      {#if has_conflict}
-        <Button variant="destructive" onclick={on_discard}>
-          Discard my changes
-        </Button>
-        <Button onclick={on_overwrite}>Overwrite disk</Button>
-      {:else}
-        <Button variant="destructive" onclick={on_discard}>Don't Save</Button>
-        <Button onclick={on_save}>Save</Button>
-      {/if}
-    </Dialog.Footer>
-  </Dialog.Content>
-</Dialog.Root>
+  {/snippet}
+  {#if remaining_count > 0 && !has_conflict}
+    <label class="TabCloseConfirmDialog__apply-all">
+      <input
+        type="checkbox"
+        checked={apply_to_all}
+        onchange={(e: Event & { currentTarget: HTMLInputElement }) => {
+          on_toggle_apply_to_all(e.currentTarget.checked);
+        }}
+      />
+      <span
+        >Apply to remaining {remaining_count} tab{remaining_count > 1
+          ? "s"
+          : ""}</span
+      >
+    </label>
+  {/if}
+</ConfirmDialog>
 
 <style>
   .TabCloseConfirmDialog__apply-all {

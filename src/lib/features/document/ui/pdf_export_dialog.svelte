@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { submit_keydown } from "$lib/shared/utils/keyboard";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import * as Select from "$lib/components/ui/select/index.js";
   import * as Switch from "$lib/components/ui/switch/index.js";
@@ -45,7 +46,7 @@
     if (!value) on_cancel();
   }}
 >
-  <Dialog.Content class="max-w-sm">
+  <Dialog.Content class="max-w-sm" onkeydown={submit_keydown(on_confirm)}>
     <Dialog.Header>
       <Dialog.Title>Export to PDF</Dialog.Title>
     </Dialog.Header>

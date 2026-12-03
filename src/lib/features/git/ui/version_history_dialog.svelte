@@ -1,6 +1,7 @@
 <script lang="ts">
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { Button } from "$lib/components/ui/button";
+  import ConfirmDialog from "$lib/components/ui/confirm_dialog.svelte";
   import { History, RotateCcw } from "@lucide/svelte";
   import GitDiffView from "$lib/features/git/ui/git_diff_view.svelte";
   import { format_relative_time } from "$lib/shared/utils/relative_time";
@@ -39,6 +40,16 @@
     on_load_more,
     on_restore,
   }: Props = $props();
+
+  let restore_candidate = $state<GitCommit | null>(null);
+
+  $effect(() => {
+    if (!open) restore_candidate = null;
+  });
+
+  function confirm_restore() {
+    if (restore_candidate) on_restore(restore_candidate);
+  }
 </script>
 
 <Dialog.Root
@@ -138,7 +149,7 @@
           variant="destructive"
           disabled={is_restoring}
           onclick={() => {
-            if (selected_commit) on_restore(selected_commit);
+            restore_candidate = selected_commit;
           }}
         >
           <RotateCcw />
@@ -148,6 +159,37 @@
     {/if}
   </Dialog.Content>
 </Dialog.Root>
+
+<ConfirmDialog
+  open={open && restore_candidate !== null}
+  title="Restore This Version?"
+  busy={is_restoring}
+  actions={[
+    {
+      label: "Restore",
+      busy_label: "Restoring...",
+      variant: "destructive",
+      on_select: confirm_restore,
+    },
+  ]}
+  on_cancel={() => {
+    restore_candidate = null;
+  }}
+>
+  {#snippet description()}
+    {#if restore_candidate}
+      The current content of <span class="font-medium"
+        >{note_path ?? "this note"}</span
+      >
+      is replaced with the version from
+      <span class="font-medium"
+        >{restore_candidate.short_hash} "{restore_candidate.message}"</span
+      >
+      ({format_relative_time(restore_candidate.timestamp_ms, Date.now())}). Changes that
+      are not committed or checkpointed are lost.
+    {/if}
+  {/snippet}
+</ConfirmDialog>
 
 <style>
   :global(.VersionHistory__dialog) {

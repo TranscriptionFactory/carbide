@@ -1,6 +1,5 @@
 <script lang="ts">
-  import * as Dialog from "$lib/components/ui/dialog/index.js";
-  import { Button } from "$lib/components/ui/button";
+  import ConfirmDialog from "$lib/components/ui/confirm_dialog.svelte";
 
   interface Props {
     open: boolean;
@@ -14,31 +13,20 @@
     $props();
 </script>
 
-<Dialog.Root
+<ConfirmDialog
   {open}
-  onOpenChange={(value: boolean) => {
-    if (!value && !is_switching) on_cancel();
-  }}
+  title="Switch Vault"
+  busy={is_switching}
+  actions={[
+    {
+      label: "Switch Vault",
+      busy_label: "Switching...",
+      on_select: on_confirm,
+    },
+  ]}
+  {on_cancel}
 >
-  <Dialog.Content class="max-w-md">
-    <Dialog.Header>
-      <Dialog.Title>Switch Vault</Dialog.Title>
-      <Dialog.Description>
-        Switch to <span class="font-medium">{target_vault_name}</span> to open this
-        note?
-      </Dialog.Description>
-    </Dialog.Header>
-    <Dialog.Footer>
-      <Button variant="outline" onclick={on_cancel} disabled={is_switching}>
-        Cancel
-      </Button>
-      <Button onclick={on_confirm} disabled={is_switching}>
-        {#if is_switching}
-          Switching...
-        {:else}
-          Switch Vault
-        {/if}
-      </Button>
-    </Dialog.Footer>
-  </Dialog.Content>
-</Dialog.Root>
+  {#snippet description()}
+    Switch to <span class="font-medium">{target_vault_name}</span> to open this note?
+  {/snippet}
+</ConfirmDialog>
