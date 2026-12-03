@@ -5,6 +5,13 @@ import {
   render_note_to_html,
 } from "$lib/features/document/domain/note_html";
 
+vi.mock("katex/dist/katex.min.css?inline", async () => {
+  const { readFileSync } = await import("node:fs");
+  return {
+    default: readFileSync("node_modules/katex/dist/katex.min.css", "utf8"),
+  };
+});
+
 vi.mock("mermaid", () => ({
   default: {
     initialize: vi.fn(),
@@ -135,7 +142,7 @@ describe("render_note_to_html", () => {
 
   it("inlines the KaTeX stylesheet", async () => {
     const html = await render_note_to_html("Note", "$x$");
-    expect(html).toContain(".katex");
+    expect(html).toContain("font-family:KaTeX_Main");
     expect(html).toContain("@page");
   });
 
@@ -390,7 +397,7 @@ describe("PDF page layout", () => {
 describe("note_export_styles", () => {
   it("bundles the KaTeX stylesheet with the print styles", async () => {
     const styles = await note_export_styles();
-    expect(styles).toContain(".katex");
+    expect(styles).toContain("font-family:KaTeX_Main");
     expect(styles).toContain("@page");
     expect(styles).toContain(".embed-placeholder");
   });

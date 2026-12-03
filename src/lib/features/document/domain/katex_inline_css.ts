@@ -43,25 +43,78 @@ const FONT_URLS: Record<string, string> = {
   "KaTeX_Typewriter-Regular.woff2": typewriterRegular,
 };
 
-const WOFF2_URL_PATTERN = /url\(fonts\/(KaTeX_[A-Za-z0-9-]+\.woff2)\)/g;
+const WOFF2_URL_PATTERN =
+  /url\(\s*(["']?)[^)"']*?(KaTeX_[A-Za-z0-9_-]+\.woff2)(?:[?#][^)"']*)?\1\s*\)/g;
 
-function array_buffer_to_base64(buffer: ArrayBuffer): string {
+function find_font_key(file: string, keys: Iterable<string>): string | null {
+  for (const key of keys) {
+    const stem = key.slice(0, -".woff2".length);
+    if (file === key || file.startsWith(`${stem}-`)) return key;
+  }
+  return null;
+}
+
+const FALLBACK_SOURCE_PATTERN =
+  /,\s*url\(\s*["']?[^)"']*?KaTeX_[A-Za-z0-9-]+\.(?:woff|ttf)["']?\s*\)\s*format\("(?:woff|truetype)"\)/g;
+
+export type FontLoader = (url: string) => Promise<ArrayBuffer>;
+
+function bytes_to_data_uri(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   let binary = "";
   const chunk = 0x8000;
   for (let i = 0; i < bytes.length; i += chunk) {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
-  return btoa(binary);
+  return `data:font/woff2;base64,${btoa(binary)}`;
 }
 
-async function fetch_font_data_uri(url: string): Promise<string> {
+function as_woff2_data_uri(data_url: string): string {
+  const comma = data_url.indexOf(",");
+  const payload = data_url.slice(comma + 1);
+  if (data_url.slice(0, comma).includes(";base64")) {
+    return `data:font/woff2;base64,${payload}`;
+  }
+  const decoded = decodeURIComponent(payload);
+  const bytes = Uint8Array.from(decoded, (c) => c.charCodeAt(0));
+  return bytes_to_data_uri(bytes.buffer);
+}
+
+async function fetch_font_bytes(url: string): Promise<ArrayBuffer> {
   const res = await fetch(url);
   if (!res.ok) {
     throw new Error(`font fetch failed: ${url} (${String(res.status)})`);
   }
-  const base64 = array_buffer_to_base64(await res.arrayBuffer());
-  return `data:font/woff2;base64,${base64}`;
+  return res.arrayBuffer();
+}
+
+async function load_font_data_uri(
+  url: string,
+  load: FontLoader,
+): Promise<string> {
+  if (url.startsWith("data:")) return as_woff2_data_uri(url);
+  return bytes_to_data_uri(await load(url));
+}
+
+export async function inline_katex_fonts(
+  css: string,
+  font_urls: Record<string, string>,
+  load: FontLoader = fetch_font_bytes,
+): Promise<string> {
+  const entries = await Promise.all(
+    Object.entries(font_urls).map(
+      async ([name, url]) =>
+        [name, await load_font_data_uri(url, load)] as const,
+    ),
+  );
+  const data_uris = new Map(entries);
+  return css
+    .replace(FALLBACK_SOURCE_PATTERN, "")
+    .replace(WOFF2_URL_PATTERN, (whole, _quote, file: string) => {
+      const key = find_font_key(file, data_uris.keys());
+      const data_uri = key === null ? undefined : data_uris.get(key);
+      return data_uri ? `url(${data_uri})` : whole;
+    });
 }
 
 let cached: string | null = null;
@@ -69,18 +122,9 @@ let cached: string | null = null;
 export async function get_inlined_katex_css(): Promise<string> {
   if (cached !== null) return cached;
   try {
-    const entries = await Promise.all(
-      Object.entries(FONT_URLS).map(
-        async ([name, url]) => [name, await fetch_font_data_uri(url)] as const,
-      ),
-    );
-    const data_uris = new Map(entries);
-    cached = katexCss.replace(WOFF2_URL_PATTERN, (whole, file: string) => {
-      const data_uri = data_uris.get(file);
-      return data_uri ? `url(${data_uri})` : whole;
-    });
+    cached = await inline_katex_fonts(katexCss, FONT_URLS);
+    return cached;
   } catch {
-    cached = katexCss;
+    return katexCss;
   }
-  return cached;
 }
