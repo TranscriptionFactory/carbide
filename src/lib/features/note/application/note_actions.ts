@@ -997,6 +997,10 @@ export function register_note_actions(input: ActionRegistrationInput) {
           await registry.execute(ACTION_IDS.document_save);
           return;
         }
+        if (active_tab?.kind === "settings") {
+          await registry.execute(ACTION_IDS.settings_save);
+          return;
+        }
 
         const open_note = stores.editor.open_note;
         if (!open_note) {

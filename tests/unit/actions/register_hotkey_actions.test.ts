@@ -68,7 +68,7 @@ function create_harness() {
 
   stores.ui.settings_dialog = {
     ...stores.ui.settings_dialog,
-    open: true,
+    draft_loaded: true,
     hotkey_draft_overrides: [],
     hotkey_draft_config: initial_config,
   };

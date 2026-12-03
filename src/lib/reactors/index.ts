@@ -8,6 +8,7 @@ import { create_op_toast_reactor } from "$lib/reactors/op_toast.reactor.svelte";
 import { create_recent_notes_persist_reactor } from "$lib/reactors/recent_notes_persist.reactor.svelte";
 import { create_starred_persist_reactor } from "$lib/reactors/starred_persist.reactor.svelte";
 import { create_tab_dirty_sync_reactor } from "$lib/reactors/tab_dirty_sync.reactor.svelte";
+import { create_settings_tab_lifecycle_reactor } from "$lib/reactors/settings_tab_lifecycle.reactor.svelte";
 import { create_tab_persist_reactor } from "$lib/reactors/tab_persist.reactor.svelte";
 import { create_secondary_note_load_reactor } from "$lib/reactors/secondary_note_load.reactor.svelte";
 import { create_git_autocommit_reactor } from "$lib/reactors/git_autocommit.reactor.svelte";
@@ -508,7 +509,13 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
     ),
     create_toolchain_lifecycle_reactor(
       context.ui_store,
+      context.tab_store,
       context.toolchain_service,
+    ),
+    create_settings_tab_lifecycle_reactor(
+      context.ui_store,
+      context.tab_store,
+      context.action_registry,
     ),
     create_mcp_autostart_reactor(
       context.vault_store,

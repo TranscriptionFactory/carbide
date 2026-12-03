@@ -25,6 +25,10 @@ import { as_markdown_text, as_note_path } from "$lib/shared/types/ids";
 import type { NotePath } from "$lib/shared/types/ids";
 import type { OpenNoteState } from "$lib/shared/types/editor";
 import { create_test_vault } from "../helpers/test_fixtures";
+import {
+  SETTINGS_TAB_ID,
+  SETTINGS_TAB_TITLE,
+} from "$lib/features/tab/domain/settings_tab";
 
 function np(path: string): NotePath {
   return as_note_path(path);
@@ -1403,6 +1407,89 @@ describe("register_tab_actions", () => {
         "primary",
         { raw: false },
       );
+    });
+  });
+
+  describe("Settings tab", () => {
+    function open_dirty_settings_tab() {
+      const harness = create_tab_actions_harness();
+      const { registry, stores } = harness;
+      const settings_save = vi.fn(() => {
+        stores.tab.set_dirty(SETTINGS_TAB_ID, false);
+      });
+      registry.register({
+        id: ACTION_IDS.settings_save,
+        label: "save",
+        execute: settings_save,
+      });
+      stores.tab.open_tab(np("a.md"), "a");
+      stores.editor.set_open_note({
+        ...mock_open_note("a.md"),
+        is_dirty: true,
+      });
+      stores.tab.open_settings_tab(SETTINGS_TAB_ID, SETTINGS_TAB_TITLE);
+      stores.tab.set_dirty(SETTINGS_TAB_ID, true);
+      return { ...harness, settings_save };
+    }
+
+    it("asks through the shared confirm before closing a dirty Settings tab", async () => {
+      const { registry, stores } = open_dirty_settings_tab();
+
+      await registry.execute(ACTION_IDS.tab_close);
+
+      expect(stores.ui.tab_close_confirm).toMatchObject({
+        open: true,
+        tab_id: SETTINGS_TAB_ID,
+        close_mode: "single",
+      });
+      expect(stores.tab.tabs.some((t) => t.id === SETTINGS_TAB_ID)).toBe(true);
+    });
+
+    it("saves the settings draft and closes the tab on Save", async () => {
+      const { registry, stores, services, settings_save } =
+        open_dirty_settings_tab();
+      await registry.execute(ACTION_IDS.tab_close);
+
+      await registry.execute(ACTION_IDS.tab_confirm_close_save);
+
+      expect(settings_save).toHaveBeenCalledTimes(1);
+      expect(services.note.save_note).not.toHaveBeenCalled();
+      expect(stores.tab.tabs.some((t) => t.id === SETTINGS_TAB_ID)).toBe(false);
+    });
+
+    it("keeps the tab open when saving the settings draft fails", async () => {
+      const { registry, stores } = open_dirty_settings_tab();
+      registry.register({
+        id: ACTION_IDS.settings_save,
+        label: "save",
+        execute: () => {
+          stores.op.fail("settings.save", "disk full");
+        },
+      });
+      await registry.execute(ACTION_IDS.tab_close);
+
+      await registry.execute(ACTION_IDS.tab_confirm_close_save);
+
+      expect(stores.tab.tabs.some((t) => t.id === SETTINGS_TAB_ID)).toBe(true);
+    });
+
+    it("closes the tab without saving after the user picks Discard", async () => {
+      const { registry, stores, settings_save } = open_dirty_settings_tab();
+      await registry.execute(ACTION_IDS.tab_close);
+
+      await registry.execute(ACTION_IDS.tab_confirm_close_discard);
+
+      expect(settings_save).not.toHaveBeenCalled();
+      expect(stores.tab.tabs.some((t) => t.id === SETTINGS_TAB_ID)).toBe(false);
+    });
+
+    it("routes the save hotkey to the settings draft, not the hidden note", async () => {
+      const { registry, services, settings_save } = open_dirty_settings_tab();
+
+      await registry.execute(ACTION_IDS.note_request_save);
+
+      expect(settings_save).toHaveBeenCalledTimes(1);
+      expect(services.note.save_note).not.toHaveBeenCalled();
     });
   });
 });

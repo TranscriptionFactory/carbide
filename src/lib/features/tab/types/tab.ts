@@ -19,6 +19,7 @@ export type Tab = {
   | { kind: "bases" }
   | { kind: "assistant_session"; session_id: string }
   | { kind: "assistant_proposals" }
+  | { kind: "settings" }
 );
 
 export type TabEditorSnapshot = {
@@ -55,6 +56,7 @@ export type PersistedTab = {
   | { kind: "bases" }
   | { kind: "assistant_session"; session_id: string }
   | { kind: "assistant_proposals" }
+  | { kind: "settings" }
 );
 
 export type PersistedTabState = {

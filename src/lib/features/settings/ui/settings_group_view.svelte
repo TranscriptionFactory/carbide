@@ -26,14 +26,14 @@
 
 {#each sections as section, index (section.name)}
   {#if index > 0}
-    <div class="SettingsDialog__section-divider"></div>
+    <div class="SettingsView__section-divider"></div>
   {/if}
-  <h3 class="SettingsDialog__section-subheader">{section.name}</h3>
-  <div class="SettingsDialog__section-content">
+  <h3 class="SettingsView__section-subheader">{section.name}</h3>
+  <div class="SettingsView__section-content">
     {#each section.entries as setting (setting.id)}
       <div
-        class="SettingsDialog__entry"
-        class:SettingsDialog__entry--highlighted={highlighted_id === setting.id}
+        class="SettingsView__entry"
+        class:SettingsView__entry--highlighted={highlighted_id === setting.id}
         data-setting-id={setting.id}
         data-setting-slot={setting.control.kind === "slot" ? "" : undefined}
       >

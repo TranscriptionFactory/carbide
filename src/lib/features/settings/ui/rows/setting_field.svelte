@@ -62,7 +62,7 @@
   {#snippet description()}
     {setting.description}
     {#if disabled_hint}
-      <span class="SettingsDialog__hint">{disabled_hint}</span>
+      <span class="SettingsView__hint">{disabled_hint}</span>
     {/if}
   {/snippet}
 
@@ -142,7 +142,7 @@
       {#if setting.resettable}
         <button
           type="button"
-          class="SettingsDialog__reset"
+          class="SettingsView__reset"
           onclick={() => {
             update(default_value);
           }}

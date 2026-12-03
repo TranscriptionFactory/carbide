@@ -9,6 +9,7 @@ import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import { reconcile_workspace } from "$lib/app/orchestration/workspace_reconcile";
 import { DEFAULT_HOTKEYS } from "$lib/features/hotkey";
+import { SETTINGS_TAB_ID, SETTINGS_TAB_TITLE } from "$lib/features/tab";
 import type {
   EditorSettings,
   SettingsCategory,
@@ -60,7 +61,7 @@ export function register_settings_actions(input: ActionRegistrationInput) {
     };
   }
 
-  function set_settings_dialog_open(
+  function seed_settings_draft(
     target: { category: SettingsCategory; focus_setting_id: string | null },
     settings_snapshot: EditorSettings,
   ) {
@@ -68,7 +69,7 @@ export function register_settings_actions(input: ActionRegistrationInput) {
       stores.ui.hotkey_overrides,
     );
     stores.ui.settings_dialog = {
-      open: true,
+      draft_loaded: true,
       current_settings: settings_snapshot,
       persisted_settings: settings_snapshot,
       git_remote_url: stores.git.remote_url ?? "",
@@ -82,7 +83,18 @@ export function register_settings_actions(input: ActionRegistrationInput) {
     };
   }
 
-  function close_settings_dialog() {
+  function show_open_target(target: {
+    category: SettingsCategory;
+    focus_setting_id: string | null;
+  }) {
+    stores.ui.settings_dialog = {
+      ...stores.ui.settings_dialog,
+      active_category: target.category,
+      focus_setting_id: target.focus_setting_id,
+    };
+  }
+
+  function discard_settings_draft() {
     last_active_category = stores.ui.settings_dialog.active_category;
     const persisted_settings = stores.ui.settings_dialog.persisted_settings;
     stores.ui.set_editor_settings(persisted_settings);
@@ -92,7 +104,7 @@ export function register_settings_actions(input: ActionRegistrationInput) {
     );
     stores.ui.settings_dialog = {
       ...stores.ui.settings_dialog,
-      open: false,
+      draft_loaded: false,
       current_settings: persisted_settings,
       git_remote_url: stores.ui.settings_dialog.persisted_git_remote_url,
       has_unsaved_changes: false,
@@ -121,10 +133,16 @@ export function register_settings_actions(input: ActionRegistrationInput) {
     id: ACTION_IDS.settings_open,
     label: "Open Settings",
     execute: async (arg: unknown) => {
+      stores.tab.open_settings_tab(SETTINGS_TAB_ID, SETTINGS_TAB_TITLE);
+      if (stores.ui.settings_dialog.draft_loaded) {
+        if (typeof arg === "string") show_open_target(resolve_open_target(arg));
+        return;
+      }
+
       const target = resolve_open_target(arg);
       const open_revision = ++settings_open_revision;
       const settings_snapshot = { ...stores.ui.editor_settings };
-      set_settings_dialog_open(target, settings_snapshot);
+      seed_settings_draft(target, settings_snapshot);
 
       const result = await services.settings.load_settings(
         stores.ui.editor_settings,
@@ -132,7 +150,7 @@ export function register_settings_actions(input: ActionRegistrationInput) {
       if (open_revision !== settings_open_revision) {
         return;
       }
-      if (!stores.ui.settings_dialog.open) {
+      if (!stores.ui.settings_dialog.draft_loaded) {
         return;
       }
       if (result.status === "success") {
@@ -153,7 +171,7 @@ export function register_settings_actions(input: ActionRegistrationInput) {
           .list_all_folders(vault_id)
           .then((folders) => {
             if (open_revision !== settings_open_revision) return;
-            if (!stores.ui.settings_dialog.open) return;
+            if (!stores.ui.settings_dialog.draft_loaded) return;
             stores.ui.settings_dialog = {
               ...stores.ui.settings_dialog,
               all_folder_paths: folders,
@@ -166,13 +184,13 @@ export function register_settings_actions(input: ActionRegistrationInput) {
 
   registry.register({
     id: ACTION_IDS.settings_close,
-    label: "Close Settings",
+    label: "Discard Settings Draft",
     execute: () => {
       if (stores.op.is_pending("settings.save")) {
         return;
       }
       settings_open_revision += 1;
-      close_settings_dialog();
+      discard_settings_draft();
       void registry.execute(ACTION_IDS.theme_revert);
       services.settings.reset_load_operation();
       services.settings.reset_save_operation();

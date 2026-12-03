@@ -20,18 +20,18 @@
 </script>
 
 <div
-  class="SettingsDialog__row"
-  class:SettingsDialog__row--top-aligned={layout === "top_aligned"}
-  class:SettingsDialog__row--column={layout === "column"}
+  class="SettingsView__row"
+  class:SettingsView__row--top-aligned={layout === "top_aligned"}
+  class:SettingsView__row--column={layout === "column"}
 >
-  <div class="SettingsDialog__label-group">
-    <span class="SettingsDialog__label">
+  <div class="SettingsView__label-group">
+    <span class="SettingsView__label">
       {label}
       {#if vault_scoped}
         <ScopeBadge />
       {/if}
     </span>
-    <span class="SettingsDialog__description">{@render description()}</span>
+    <span class="SettingsView__description">{@render description()}</span>
   </div>
   {@render children?.()}
 </div>

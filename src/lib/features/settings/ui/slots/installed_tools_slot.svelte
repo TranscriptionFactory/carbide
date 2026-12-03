@@ -18,17 +18,17 @@
     $props();
 </script>
 
-<p class="SettingsDialog__description">
+<p class="SettingsView__description">
   External tools are downloaded automatically when needed. You can also
   configure custom binary paths below.
 </p>
 
 {#if toolchain_tools.length > 0}
   {#each toolchain_tools as tool (tool.id)}
-    <div class="SettingsDialog__row">
-      <div class="SettingsDialog__label-group">
-        <span class="SettingsDialog__label">{tool.display_name}</span>
-        <span class="SettingsDialog__description">
+    <div class="SettingsView__row">
+      <div class="SettingsView__label-group">
+        <span class="SettingsView__label">{tool.display_name}</span>
+        <span class="SettingsView__description">
           {#if tool.status.type === "installed"}
             v{tool.status.version} &middot; {tool.status.path}
           {:else if tool.status.type === "downloading"}
