@@ -4,8 +4,10 @@ vi.mock("$lib/shared/utils/detect_platform", () => ({
   is_tauri: false,
 }));
 
-vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(),
+const { listen } = vi.hoisted(() => ({ listen: vi.fn() }));
+
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  getCurrentWebviewWindow: () => ({ listen }),
 }));
 
 vi.mock("$lib/shared/utils/logger", () => ({
@@ -14,7 +16,6 @@ vi.mock("$lib/shared/utils/logger", () => ({
 
 import { create_menu_action_reactor } from "$lib/reactors/menu_action.reactor.svelte";
 import * as detect_platform from "$lib/shared/utils/detect_platform";
-import * as tauri_event from "@tauri-apps/api/event";
 
 describe("menu_action.reactor", () => {
   it("returns a no-op cleanup when not in tauri", () => {
@@ -25,13 +26,24 @@ describe("menu_action.reactor", () => {
     expect(on_menu_action).not.toHaveBeenCalled();
   });
 
+  it("listens on its own window, not globally", () => {
+    vi.mocked(detect_platform).is_tauri = true;
+    listen.mockImplementation(() => Promise.resolve(vi.fn()));
+
+    create_menu_action_reactor(vi.fn());
+
+    expect(listen).toHaveBeenCalledWith("menu-action", expect.any(Function));
+
+    vi.mocked(detect_platform).is_tauri = false;
+  });
+
   it("invokes on_menu_action with action_id when listen callback fires", async () => {
     vi.mocked(detect_platform).is_tauri = true;
 
     let captured_callback: ((event: { payload: string }) => void) | null = null;
     const unlisten_fn = vi.fn();
 
-    vi.mocked(tauri_event.listen).mockImplementation((_event, callback) => {
+    listen.mockImplementation((_event: string, callback: unknown) => {
       captured_callback = callback as (event: { payload: string }) => void;
       return Promise.resolve(unlisten_fn);
     });
@@ -56,7 +68,7 @@ describe("menu_action.reactor", () => {
     let captured_callback: ((event: { payload: string }) => void) | null = null;
     const unlisten_fn = vi.fn();
 
-    vi.mocked(tauri_event.listen).mockImplementation((_event, callback) => {
+    listen.mockImplementation((_event: string, callback: unknown) => {
       captured_callback = callback as (event: { payload: string }) => void;
       return Promise.resolve(unlisten_fn);
     });

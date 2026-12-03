@@ -4,6 +4,7 @@ import type {
   TabId,
   TabEditorSnapshot,
   ClosedTabEntry,
+  NavigationEntry,
   Pane,
   SplitDirection,
 } from "$lib/features/tab/types/tab";
@@ -12,6 +13,13 @@ import {
   note_name_from_path,
   paths_equal_ignore_case,
 } from "$lib/shared/utils/path";
+import {
+  empty_navigation_history,
+  move_to,
+  record_visit,
+  remove_entry,
+  type NavigationHistory,
+} from "$lib/shared/utils/navigation_history";
 
 const MAX_CLOSED_HISTORY = 10;
 
@@ -41,9 +49,19 @@ function is_tab_under_path(tab: Tab, path: string): boolean {
   return tab_path === lower_path || tab_path.startsWith(`${lower_path}/`);
 }
 
+function is_same_navigation_entry(
+  a: NavigationEntry,
+  b: NavigationEntry,
+): boolean {
+  return a.tab_id === b.tab_id;
+}
+
 export class TabStore {
   tabs = $state<Tab[]>([]);
-  active_tab_id = $state<TabId | null>(null);
+  #active_tab_id = $state<TabId | null>(null);
+  navigation_history = $state<NavigationHistory<NavigationEntry>>(
+    empty_navigation_history(),
+  );
   active_pane = $state<Pane>("primary");
   split_direction = $state<SplitDirection>("horizontal");
   closed_tab_history = $state<ClosedTabEntry[]>([]);
@@ -51,6 +69,36 @@ export class TabStore {
   note_cache = $state<Map<TabId, OpenNoteState>>(new Map());
   conflicted_note_paths = $state<Map<string, NotePath>>(new Map());
   mru_order = $state<TabId[]>([]);
+
+  get active_tab_id(): TabId | null {
+    return this.#active_tab_id;
+  }
+
+  // Every activation path assigns here, so this is the one place a visit is
+  // recorded. A history jump moves the cursor first, which makes the visit it
+  // causes equal to the current entry: record_visit then leaves it alone.
+  set active_tab_id(tab_id: TabId | null) {
+    this.#active_tab_id = tab_id;
+    if (tab_id === null) return;
+    const tab = this.tabs.find((t) => t.id === tab_id);
+    this.navigation_history = record_visit(
+      this.navigation_history,
+      { tab_id, note_path: tab?.kind === "note" ? tab.note_path : null },
+      is_same_navigation_entry,
+    );
+  }
+
+  move_navigation_cursor(index: number) {
+    this.navigation_history = move_to(this.navigation_history, index);
+  }
+
+  remove_navigation_entry(index: number) {
+    this.navigation_history = remove_entry(
+      this.navigation_history,
+      index,
+      is_same_navigation_entry,
+    );
+  }
 
   get active_tab(): Tab | null {
     if (!this.active_tab_id) return null;
@@ -783,5 +831,6 @@ export class TabStore {
     this.note_cache = new Map();
     this.conflicted_note_paths = new Map();
     this.mru_order = [];
+    this.navigation_history = empty_navigation_history();
   }
 }

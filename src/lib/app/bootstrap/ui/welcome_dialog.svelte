@@ -12,19 +12,22 @@
   import CircleCheck from "@lucide/svelte/icons/circle-check";
   import X from "@lucide/svelte/icons/x";
   import { HotkeyKey } from "$lib/features/hotkey";
+  import type { HotkeyConfig } from "$lib/features/hotkey";
+  import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
   import CarbideFlame from "./carbide_flame.svelte";
 
-  const highlighted_shortcuts = [
-    { label: "Omnibar (search)", key: "CmdOrCtrl+O" },
-    { label: "Command Palette", key: "CmdOrCtrl+Shift+P" },
-    { label: "Search Graph", key: "CmdOrCtrl+Alt+G" },
-    { label: "Settings", key: "CmdOrCtrl+," },
-    { label: "Help", key: "F1" },
-    { label: "Create Note", key: "CmdOrCtrl+N" },
+  const HIGHLIGHTED_ACTIONS = [
+    { label: "Omnibar (search)", action_id: ACTION_IDS.omnibar_open },
+    { label: "Command Palette", action_id: ACTION_IDS.omnibar_toggle },
+    { label: "Search Graph", action_id: ACTION_IDS.search_graph_open },
+    { label: "Settings", action_id: ACTION_IDS.settings_open },
+    { label: "Help", action_id: ACTION_IDS.help_open },
+    { label: "Create Note", action_id: ACTION_IDS.note_create },
   ] as const;
 
   type Props = {
     open: boolean;
+    hotkeys_config: HotkeyConfig;
     has_vault: boolean;
     ai_configured: boolean;
     on_close: () => void;
@@ -38,6 +41,7 @@
 
   let {
     open,
+    hotkeys_config,
     has_vault,
     ai_configured,
     on_close,
@@ -48,6 +52,15 @@
     on_open_docs,
     on_open_dashboard,
   }: Props = $props();
+
+  const highlighted_shortcuts = $derived(
+    HIGHLIGHTED_ACTIONS.flatMap(({ label, action_id }) => {
+      const key = hotkeys_config.bindings.find(
+        (binding) => binding.action_id === action_id,
+      )?.key;
+      return key ? [{ label, key }] : [];
+    }),
+  );
 
   const built_in_features = [
     "Semantic Search",
@@ -185,7 +198,7 @@
             commands.
           </p>
           <div class="WelcomeDialog__shortcut-list">
-            {#each highlighted_shortcuts as shortcut (shortcut.key)}
+            {#each highlighted_shortcuts as shortcut (shortcut.label)}
               <div class="WelcomeDialog__shortcut-row">
                 <span class="WelcomeDialog__shortcut-label"
                   >{shortcut.label}</span

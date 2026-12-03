@@ -1,4 +1,4 @@
-import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { is_tauri } from "$lib/shared/utils/detect_platform";
 import { create_logger } from "$lib/shared/utils/logger";
 
@@ -14,21 +14,25 @@ export function create_menu_action_reactor(
   let unlisten: (() => void) | null = null;
   let cancelled = false;
 
-  void listen<string>("menu-action", (event) => {
-    if (cancelled) return;
-    log.info("Received menu-action event", { action_id: event.payload });
-    on_menu_action(event.payload);
-  }).then((fn) => {
-    if (cancelled) {
-      try {
-        void Promise.resolve(fn()).catch(() => {});
-      } catch {
-        // Listener may already have been unregistered
+  // Listening on this window rather than globally: a global listener also
+  // receives the events Rust addresses to another window.
+  void getCurrentWebviewWindow()
+    .listen<string>("menu-action", (event) => {
+      if (cancelled) return;
+      log.info("Received menu-action event", { action_id: event.payload });
+      on_menu_action(event.payload);
+    })
+    .then((fn) => {
+      if (cancelled) {
+        try {
+          void Promise.resolve(fn()).catch(() => {});
+        } catch {
+          // Listener may already have been unregistered
+        }
+      } else {
+        unlisten = fn;
       }
-    } else {
-      unlisten = fn;
-    }
-  });
+    });
 
   return () => {
     cancelled = true;

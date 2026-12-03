@@ -33,6 +33,7 @@ import {
 } from "$lib/features/document";
 import { create_terminal_tauri_adapter } from "$lib/features/terminal";
 import { create_window_tauri_adapter } from "$lib/features/window";
+import { create_menu_tauri_adapter } from "$lib/features/hotkey";
 import { create_watcher_tauri_adapter } from "$lib/features/watcher";
 import { create_ai_tauri_adapter } from "$lib/features/ai";
 import { create_graph_remark_adapter } from "$lib/features/graph";
@@ -275,6 +276,7 @@ export function create_prod_ports(): Ports & {
     reading_position: create_reading_position_tauri_adapter(),
     terminal: create_terminal_tauri_adapter(),
     window: create_window_tauri_adapter(),
+    menu: create_menu_tauri_adapter(),
     watcher,
     ai,
     graph,

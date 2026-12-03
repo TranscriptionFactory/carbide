@@ -1,5 +1,12 @@
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
+import { is_mac_platform } from "$lib/features/hotkey/domain/hotkey_validation";
 import type { HotkeyBinding } from "$lib/features/hotkey/types/hotkey_config";
+
+// Alt+Arrow is word navigation in macOS text fields, so macOS takes the
+// bracket pair its browsers use; elsewhere Ctrl+[ is Escape in a terminal.
+const NAVIGATION_KEYS = is_mac_platform()
+  ? { back: "CmdOrCtrl+[", forward: "CmdOrCtrl+]" }
+  : { back: "Alt+ArrowLeft", forward: "Alt+ArrowRight" };
 
 export const DEFAULT_HOTKEYS: HotkeyBinding[] = [
   {
@@ -96,6 +103,22 @@ export const DEFAULT_HOTKEYS: HotkeyBinding[] = [
     phase: "capture",
     label: "Search All Vaults",
     description: "Search notes across all vaults",
+    category: "navigation",
+  },
+  {
+    action_id: ACTION_IDS.navigation_back,
+    key: NAVIGATION_KEYS.back,
+    phase: "capture",
+    label: "Go Back",
+    description: "Return to the previously visited note or tab",
+    category: "navigation",
+  },
+  {
+    action_id: ACTION_IDS.navigation_forward,
+    key: NAVIGATION_KEYS.forward,
+    phase: "capture",
+    label: "Go Forward",
+    description: "Go forward again after going back",
     category: "navigation",
   },
   {

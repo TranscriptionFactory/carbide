@@ -45,6 +45,20 @@ const BASE_COMMANDS: CommandDefinition[] = [
     when: (ctx) => !!ctx.has_open_document,
   },
   {
+    id: "navigate_back",
+    label: "Go Back",
+    description: "Return to the previously visited note or tab",
+    keywords: ["back", "previous", "history", "navigate"],
+    icon: "history",
+  },
+  {
+    id: "navigate_forward",
+    label: "Go Forward",
+    description: "Go forward again after going back",
+    keywords: ["forward", "next", "history", "navigate"],
+    icon: "history",
+  },
+  {
     id: "create_new_note",
     label: "Create new note",
     description: "Create an untitled note in the current folder",

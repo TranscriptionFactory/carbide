@@ -28,6 +28,11 @@ export type TabEditorSnapshot = {
   markdown_cursor_offset: number;
 };
 
+export type NavigationEntry = {
+  tab_id: TabId;
+  note_path: NotePath | null;
+};
+
 export type ClosedTabEntry = {
   title: string;
   scroll_fraction: number;

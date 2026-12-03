@@ -291,9 +291,10 @@ mod specta_export {
                 crate::shared::buffer::save_buffer,
                 crate::shared::buffer::read_buffer_window,
                 crate::shared::buffer::close_buffer,
-                // App commands (2)
+                // App commands (3)
                 crate::app::get_pending_file_open,
                 crate::app::tray::confirm_window_close,
+                crate::app::menu::set_menu_accelerators,
                 // Marksman commands (17)
                 crate::features::markdown_lsp::service::markdown_lsp_start,
                 crate::features::markdown_lsp::service::markdown_lsp_stop,

@@ -14,6 +14,7 @@ import type {
 } from "$lib/features/document";
 import type { TerminalPort } from "$lib/features/terminal";
 import type { WindowPort } from "$lib/features/window";
+import type { MenuPort } from "$lib/features/hotkey";
 import type { WatcherPort } from "$lib/features/watcher";
 import type { AiPort } from "$lib/features/ai";
 import type { GraphPort } from "$lib/features/graph";
@@ -68,6 +69,7 @@ export type Ports = {
   reading_position: ReadingPositionPort;
   terminal: TerminalPort;
   window: WindowPort;
+  menu: MenuPort;
   watcher: WatcherPort;
   ai: AiPort;
   graph: GraphPort;

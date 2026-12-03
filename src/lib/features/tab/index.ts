@@ -1,4 +1,5 @@
 export { register_tab_actions } from "$lib/features/tab/application/tab_actions";
+export { register_navigation_history_actions } from "$lib/features/tab/application/navigation_history_actions";
 export { TabService } from "$lib/features/tab/application/tab_service";
 export { SecondaryEditorManager } from "$lib/features/tab/application/secondary_editor_manager";
 export {
@@ -20,6 +21,7 @@ export type {
   PersistedTab,
   PersistedTabState,
   ClosedTabEntry,
+  NavigationEntry,
 } from "$lib/features/tab/types/tab";
 export { assistant_session_tab_id } from "$lib/features/tab/domain/assistant_session_tab";
 export {

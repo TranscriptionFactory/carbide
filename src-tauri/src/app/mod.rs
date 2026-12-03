@@ -175,17 +175,11 @@ pub fn run() {
             // emitted earlier goes nowhere.
             log::info!("app_startup phase=begin version={}", env!("CARGO_PKG_VERSION"));
 
-            let menu = menu::build_menu(app)?;
-            app.set_menu(menu)?;
+            // Accelerators arrive from the frontend once it has loaded the
+            // user's hotkeys; until then the menu shows none.
+            menu::install_menu(app.handle(), &menu::MenuAccelerators::new())?;
             app.on_menu_event(|app, event| {
-                let id = event.id().0.as_str();
-                if id == menu::QUIT_MENU_ID {
-                    app.exit(0);
-                    return;
-                }
-                if let Some(window) = app.get_webview_window("main") {
-                    let _ = window.emit("menu-action", id);
-                }
+                menu::handle_menu_event(app, event.id().0.as_str());
             });
 
             // STT init removed — archived on archive/stt-main
@@ -387,6 +381,7 @@ pub fn run() {
             shared::buffer::close_buffer,
             get_pending_file_open,
             tray::confirm_window_close,
+            menu::set_menu_accelerators,
             features::canvas::extract_canvas_links,
             features::canvas::extract_canvas_text,
             features::canvas::rewrite_canvas_file_refs,
