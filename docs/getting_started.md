@@ -12,7 +12,7 @@ Carbide is a local-first knowledge studio built around Markdown vaults, semantic
 
 - **Command palette** (`Ctrl/Cmd+Shift+P`): Run any action, search commands, and switch contexts from one surface. Use `Ctrl/Cmd+O` to jump directly into note search mode.
 - **Create and organize**: New notes and folders flow through the vault-aware action registry; everything is stored as plain Markdown with optional git auto-commit.
-- **Semantic search & graph**: Carbide fuses SQLite FTS, embeddings, and graph edges. Enable or tune embeddings under **Settings → Semantic** and explore connections in the graph view.
+- **Semantic search & graph**: Carbide fuses SQLite FTS, embeddings, and graph edges. Enable or tune embeddings under **Settings → Links & Search** and explore connections in the graph view.
 - **AI inline commands**: Configure providers under **Settings → AI**, then trigger inline transforms from the editor to rewrite, summarize, or generate structured outputs with vault context.
 - **Vault Chat**: Open the **Chat** sidebar view to ask cited questions across your whole vault. Scope a conversation to folders, tags, or Bases views, and click any citation to open its source note.
 - **Documents & EPUB**: Open PDFs, EPUBs, images, and HTML directly from the vault. The EPUB reader offers a table of contents and in-document search, and resumes your last reading position automatically.

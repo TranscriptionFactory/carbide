@@ -405,7 +405,7 @@ All note search surfaces are backed by hybrid search, which fuses two retrieval 
 1. **Full-text search**: SQLite FTS5 with BM25 ranking
 2. **Semantic search**: 384-dimension embeddings (candle BGE-small) indexed in an HNSW vector index
 
-Results are merged via **Reciprocal Rank Fusion (RRF)** in the Rust backend, combining lexical precision with semantic recall. Enable or tune embeddings under **Settings → Semantic**.
+Results are merged via **Reciprocal Rank Fusion (RRF)** in the Rust backend, combining lexical precision with semantic recall. Enable or tune embeddings under **Settings → Links & Search**.
 
 Semantic search also powers:
 

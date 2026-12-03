@@ -67,7 +67,7 @@ Two of them change behaviour by their presence alone:
   that reads a trailing positional prompt needs the token; one that reads stdin must not have it.
 - **`{output_file}` opts the provider out of IWE transforms.** A provider whose args name it is
   rejected for IWE transforms and does not appear in the **AI Provider** dropdown under
-  **Settings → Tools → IWE Configuration**, because those transforms read the CLI's stdout.
+  **Settings → Tools & Maintenance → Markdown language server**, because those transforms read the CLI's stdout.
 
 Anything else is left alone. An unrecognised token such as `{foo}` is passed through to the
 command's argv verbatim — Carbide does not validate or warn.
@@ -118,7 +118,7 @@ nothing changes until you approve it.
 
 Prompts are composed with vault and editor context: the active note, the selection, and —
 when **vault context** is enabled — semantically similar notes and their links. Inline
-commands are customizable under **Settings → AI → Inline AI Commands**, where you can override
+commands are customizable under **Settings → AI → Inline AI → Inline Commands**, where you can override
 the built-ins or add new ones.
 
 An accepted inline edit is recorded as an **inline session** (⌁), so it appears in the same
