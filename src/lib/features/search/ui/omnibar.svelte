@@ -32,6 +32,14 @@
   import TagsIcon from "@lucide/svelte/icons/tags";
   import ArrowUpAZIcon from "@lucide/svelte/icons/arrow-up-a-z";
   import ArrowDownAZIcon from "@lucide/svelte/icons/arrow-down-a-z";
+  import ListFilterIcon from "@lucide/svelte/icons/list-filter";
+  import { is_mac } from "$lib/features/window";
+  import {
+    OMNIBAR_FILTERS_KEY,
+    OMNIBAR_MODE_KEY,
+    is_omnibar_key,
+    omnibar_key_label,
+  } from "$lib/features/search/ui/omnibar_keys";
   import type {
     OmnibarItem,
     OmnibarScope,
@@ -283,6 +291,7 @@
   }
 
   const is_command_mode = $derived(query.startsWith(">"));
+  const filters_key_label = omnibar_key_label(OMNIBAR_FILTERS_KEY, is_mac());
   const has_query = $derived(
     query.trim().length > 0 && (!is_command_mode || query.trim().length > 1),
   );
@@ -511,13 +520,25 @@
     ask_mode = next;
   }
 
+  function close_filter_mode() {
+    filter_mode = false;
+    setTimeout(() => input_ref?.focus(), 0);
+  }
+
+  function activates_focused_button(event: KeyboardEvent): boolean {
+    return (
+      event.target instanceof HTMLButtonElement &&
+      (event.key === "Enter" || event.key === " ")
+    );
+  }
+
   function handle_keydown(event: KeyboardEvent) {
     if (!open) return;
 
-    // Shift+Tab rather than a ⌘ chord: capture-phase global hotkeys (e.g.
-    // editor_toggle_mode on CmdOrCtrl+/) win any modifier combo before this
-    // bubble-phase listener ever sees it.
-    if (ask && !filter_mode && event.key === "Tab" && event.shiftKey) {
+    // Alt chords rather than ⌘ chords: capture-phase global hotkeys (e.g.
+    // editor_toggle_mode on CmdOrCtrl+/) win any bound combo before this
+    // bubble-phase listener ever sees it, and no default binding is Alt-only.
+    if (ask && !filter_mode && is_omnibar_key(event, OMNIBAR_MODE_KEY)) {
       event.preventDefault();
       event.stopPropagation();
       set_ask_mode(!ask_mode);
@@ -529,18 +550,21 @@
     if (ask_mode) return;
 
     if (filter_mode) {
+      if (event.key === "Tab" || activates_focused_button(event)) return;
       event.preventDefault();
       event.stopPropagation();
-      const key = event.key.toLowerCase();
-      if (key === "tab" || key === "escape") {
-        filter_mode = false;
-        setTimeout(() => input_ref?.focus(), 0);
+      if (
+        event.key === "Escape" ||
+        is_omnibar_key(event, OMNIBAR_FILTERS_KEY)
+      ) {
+        close_filter_mode();
         return;
       }
+      if (event.altKey || event.metaKey || event.ctrlKey) return;
+      const key = event.key.toLowerCase();
       if (key === "x") {
         on_clear_filters();
-        filter_mode = false;
-        setTimeout(() => input_ref?.focus(), 0);
+        close_filter_mode();
         return;
       }
       const entry = FILTER_MNEMONICS.get(key);
@@ -556,17 +580,18 @@
         }
         return;
       }
-      filter_mode = false;
-      setTimeout(() => input_ref?.focus(), 0);
+      close_filter_mode();
       return;
     }
 
-    if (event.key === "Tab" && !event.shiftKey && !is_command_mode) {
+    if (is_omnibar_key(event, OMNIBAR_FILTERS_KEY)) {
       event.preventDefault();
       event.stopPropagation();
-      filter_mode = true;
+      if (!is_command_mode) filter_mode = true;
       return;
     }
+
+    if (event.isComposing) return;
 
     switch (event.key) {
       case "Escape":
@@ -588,6 +613,7 @@
         }
         break;
       case "Enter": {
+        if (activates_focused_button(event)) break;
         event.preventDefault();
         const row = visible_items[selected_index];
         if (row && row.kind === "vault_group_header") {
@@ -646,6 +672,23 @@
           autocomplete="off"
           class="border-0 shadow-none focus-visible:ring-0 focus-visible:ring-offset-0"
         />
+        {#if !is_command_mode}
+          <button
+            type="button"
+            class="Omnibar__filters-toggle"
+            class:Omnibar__filters-toggle--on={filter_mode}
+            aria-pressed={filter_mode}
+            title="Filters ({filters_key_label})"
+            data-testid="omnibar-filters-toggle"
+            onclick={() => {
+              if (filter_mode) close_filter_mode();
+              else filter_mode = true;
+            }}
+          >
+            <ListFilterIcon />
+            Filters
+          </button>
+        {/if}
         {#if ask}
           <OmnibarModeSegment ask_mode={false} on_mode_change={set_ask_mode} />
         {/if}
@@ -776,7 +819,8 @@
             {/if}
           </div>
           <span class="Omnibar__filter-hint"
-            >press letter to toggle · X clear all · Tab/Esc to close</span
+            >press letter to toggle · X clear all · <kbd>esc</kbd> or
+            <kbd>{filters_key_label}</kbd> to close</span
           >
         </div>
       {/if}
@@ -798,7 +842,6 @@
             <LibraryIcon />
             All Vaults
           </button>
-          <span class="Omnibar__scope-hint"><kbd>Tab</kbd> to switch</span>
         </div>
       {/if}
 
@@ -1053,11 +1096,25 @@
             >{structured_hint}</span
           >
         {:else if is_all_vaults}
-          <span class="Omnibar__hint"><kbd>↵</kbd> to open vault</span>
-        {:else}
-          <span class="Omnibar__hint"><kbd>&gt;</kbd> for commands</span>
+          <span class="Omnibar__hint"><kbd>↑</kbd> <kbd>↓</kbd> navigate</span>
           <span class="Omnibar__hint-sep">·</span>
-          <span class="Omnibar__hint"><kbd>Tab</kbd> filters</span>
+          <span class="Omnibar__hint"><kbd>↵</kbd> open vault</span>
+          <span class="Omnibar__hint-sep">·</span>
+          <span class="Omnibar__hint"><kbd>esc</kbd> close</span>
+        {:else}
+          <span class="Omnibar__hint"><kbd>↑</kbd> <kbd>↓</kbd> navigate</span>
+          <span class="Omnibar__hint-sep">·</span>
+          <span class="Omnibar__hint"><kbd>↵</kbd> open</span>
+          <span class="Omnibar__hint-sep">·</span>
+          <span class="Omnibar__hint"><kbd>esc</kbd> close</span>
+          <span class="Omnibar__hint-sep">·</span>
+          <span class="Omnibar__hint"><kbd>&gt;</kbd> commands</span>
+          <span class="Omnibar__hint-sep">·</span>
+          <span class="Omnibar__hint"><kbd>?</kbd> query</span>
+          <span class="Omnibar__hint-sep">·</span>
+          <span class="Omnibar__hint"
+            ><kbd>{filters_key_label}</kbd> filters</span
+          >
           <span class="Omnibar__hint-sep">·</span>
           <span class="Omnibar__hint"
             ><kbd>title:</kbd> <kbd>path:</kbd> <kbd>content:</kbd></span
@@ -1150,22 +1207,6 @@
   :global(.Omnibar__scope-btn svg) {
     width: var(--size-icon-xs);
     height: var(--size-icon-xs);
-  }
-
-  .Omnibar__scope-hint {
-    margin-left: auto;
-    font-size: var(--text-xs);
-    color: var(--muted-foreground);
-  }
-
-  .Omnibar__scope-hint kbd {
-    font-family: inherit;
-    font-size: var(--text-xs);
-    padding: var(--space-0-5) var(--space-1);
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
-    background-color: var(--muted);
-    color: var(--foreground);
   }
 
   .Omnibar__list {
@@ -1447,6 +1488,29 @@
     text-align: center;
     font-size: var(--text-sm);
     color: var(--muted-foreground);
+  }
+
+  .Omnibar__filters-toggle {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: var(--space-1);
+    padding: var(--space-0-5) var(--space-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    font-size: var(--text-xs);
+    color: var(--muted-foreground);
+  }
+
+  .Omnibar__filters-toggle:hover,
+  .Omnibar__filters-toggle--on {
+    background: var(--accent);
+    color: var(--accent-foreground);
+  }
+
+  .Omnibar__filters-toggle :global(svg) {
+    width: 0.75rem;
+    height: 0.75rem;
   }
 
   .Omnibar__footer {
