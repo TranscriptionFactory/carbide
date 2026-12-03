@@ -3,7 +3,11 @@ import { HotkeyService } from "$lib/features/hotkey/application/hotkey_service";
 import { DEFAULT_HOTKEYS } from "$lib/features/hotkey";
 import type { SettingsPort } from "$lib/features/settings/ports";
 import type { OpStore } from "$lib/app/orchestration/op_store.svelte";
-import type { HotkeyOverride, HotkeyBinding } from "$lib/features/hotkey";
+import type {
+  HotkeyOverride,
+  HotkeyBinding,
+  MenuPort,
+} from "$lib/features/hotkey";
 
 function create_mock_settings_port(): SettingsPort {
   const store = new Map<string, unknown>();
@@ -25,12 +29,70 @@ function create_mock_op_store(): OpStore {
 describe("HotkeyService", () => {
   let service: HotkeyService;
   let settings_port: SettingsPort;
+  let set_menu_accelerators: ReturnType<
+    typeof vi.fn<MenuPort["set_menu_accelerators"]>
+  >;
 
   beforeEach(() => {
     settings_port = create_mock_settings_port();
-    service = new HotkeyService(settings_port, create_mock_op_store(), () =>
-      Date.now(),
+    set_menu_accelerators = vi.fn<MenuPort["set_menu_accelerators"]>(() =>
+      Promise.resolve(),
     );
+    service = new HotkeyService(
+      settings_port,
+      create_mock_op_store(),
+      () => Date.now(),
+      { set_menu_accelerators },
+    );
+  });
+
+  describe("sync_menu_accelerators", () => {
+    it("sends the default binding of every bound menu action", async () => {
+      await service.sync_menu_accelerators(
+        service.merge_config(DEFAULT_HOTKEYS, []),
+      );
+
+      expect(set_menu_accelerators).toHaveBeenCalledWith(
+        expect.objectContaining({
+          "omnibar.toggle": "CmdOrCtrl+Shift+P",
+          "ui.toggle_outline_panel": "CmdOrCtrl+Shift+F",
+          "omnibar.open_all_vaults": "CmdOrCtrl+Shift+O",
+          "tab.toggle_split": "CmdOrCtrl+\\",
+        }),
+      );
+    });
+
+    it("sends the rebound key after a rebind and drops a cleared binding", async () => {
+      const config = service.merge_config(DEFAULT_HOTKEYS, [
+        { action_id: "omnibar.toggle", key: "CmdOrCtrl+P" },
+        { action_id: "ui.toggle_sidebar", key: null },
+      ]);
+
+      await service.sync_menu_accelerators(config);
+
+      const payload = set_menu_accelerators.mock.calls[0]?.[0];
+      expect(payload?.["omnibar.toggle"]).toBe("CmdOrCtrl+P");
+      expect(payload).not.toHaveProperty("ui.toggle_sidebar");
+    });
+
+    it("never sends an accelerator for an action that is not in the menu", async () => {
+      await service.sync_menu_accelerators(
+        service.merge_config(DEFAULT_HOTKEYS, []),
+      );
+
+      const payload = set_menu_accelerators.mock.calls[0]?.[0];
+      expect(payload).not.toHaveProperty("tab.next");
+    });
+
+    it("swallows a failing menu port", async () => {
+      set_menu_accelerators.mockRejectedValueOnce(new Error("no menu"));
+
+      await expect(
+        service.sync_menu_accelerators(
+          service.merge_config(DEFAULT_HOTKEYS, []),
+        ),
+      ).resolves.toBeUndefined();
+    });
   });
 
   describe("load_hotkey_overrides", () => {
@@ -326,6 +388,7 @@ describe("HotkeyService — global persistence", () => {
       settings_port,
       create_mock_op_store(),
       () => Date.now(),
+      { set_menu_accelerators: () => Promise.resolve() },
     );
 
     const overrides: HotkeyOverride[] = [

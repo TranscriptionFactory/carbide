@@ -949,6 +949,7 @@
 
 <WelcomeDialog
   open={stores.ui.welcome_dialog.open}
+  hotkeys_config={stores.ui.hotkeys_config}
   {has_vault}
   {ai_configured}
   on_close={() => void action_registry.execute(ACTION_IDS.welcome_close)}

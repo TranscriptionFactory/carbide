@@ -84,7 +84,12 @@ describe("normalize_event_to_key — shifted punctuation", () => {
 });
 
 describe("terminal toggle vs last-used tab bindings", () => {
-  const service = new HotkeyService({} as never, {} as never, () => 0);
+  const service = new HotkeyService(
+    {} as never,
+    {} as never,
+    () => 0,
+    {} as never,
+  );
   const config = service.merge_config(DEFAULT_HOTKEYS, []);
 
   const terminal_key = normalize_event_to_key(

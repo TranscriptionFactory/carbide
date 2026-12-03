@@ -1,4 +1,6 @@
 import type { SettingsPort } from "$lib/features/settings";
+import type { MenuPort } from "$lib/features/hotkey/ports";
+import { build_menu_accelerators } from "$lib/features/hotkey/domain/app_menu";
 import type { OpStore } from "$lib/app";
 import type {
   HotkeyBinding,
@@ -30,7 +32,20 @@ export class HotkeyService {
     private readonly settings_port: SettingsPort,
     private readonly op_store: OpStore,
     private readonly now_ms: () => number,
+    private readonly menu_port: MenuPort,
   ) {}
+
+  async sync_menu_accelerators(config: HotkeyConfig): Promise<void> {
+    try {
+      await this.menu_port.set_menu_accelerators(
+        build_menu_accelerators(config),
+      );
+    } catch (error) {
+      log.error("Sync menu accelerators failed", {
+        error: error_message(error),
+      });
+    }
+  }
 
   async load_hotkey_overrides(): Promise<HotkeyOverride[]> {
     try {

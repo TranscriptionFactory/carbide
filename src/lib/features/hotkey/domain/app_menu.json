@@ -1,0 +1,211 @@
+[
+  {
+    "label": "carbide",
+    "items": [
+      { "kind": "native", "role": "about" },
+      { "kind": "separator" },
+      { "kind": "action", "id": "settings.open", "label": "Settings..." },
+      {
+        "kind": "action",
+        "id": "app.check_for_updates",
+        "label": "Check for Updates..."
+      },
+      { "kind": "separator" },
+      { "kind": "native", "role": "hide" },
+      { "kind": "native", "role": "hide_others" },
+      { "kind": "native", "role": "show_all" },
+      { "kind": "separator" },
+      { "kind": "native", "role": "quit" }
+    ]
+  },
+  {
+    "label": "File",
+    "items": [
+      { "kind": "action", "id": "note.create", "label": "New Note" },
+      { "kind": "action", "id": "canvas.create", "label": "New Canvas" },
+      { "kind": "separator" },
+      { "kind": "action", "id": "omnibar.open", "label": "Open Notes..." },
+      {
+        "kind": "action",
+        "id": "vault.open_switcher",
+        "label": "Switch Vault"
+      },
+      { "kind": "separator" },
+      { "kind": "action", "id": "note.request_save", "label": "Save" },
+      {
+        "kind": "action",
+        "id": "document.export_pdf",
+        "label": "Export as PDF"
+      },
+      {
+        "kind": "action",
+        "id": "document.export_html",
+        "label": "Export as HTML"
+      },
+      {
+        "kind": "action",
+        "id": "document.export_epub",
+        "label": "Export as EPUB"
+      },
+      { "kind": "separator" },
+      { "kind": "action", "id": "tab.close", "label": "Close Tab" }
+    ]
+  },
+  {
+    "label": "Edit",
+    "items": [
+      { "kind": "native", "role": "undo" },
+      { "kind": "native", "role": "redo" },
+      { "kind": "separator" },
+      { "kind": "native", "role": "cut" },
+      { "kind": "native", "role": "copy" },
+      { "kind": "native", "role": "paste" },
+      { "kind": "native", "role": "select_all" },
+      { "kind": "separator" },
+      { "kind": "action", "id": "find_in_file.toggle", "label": "Find" },
+      { "kind": "action", "id": "find_in_file.next", "label": "Find Next" },
+      {
+        "kind": "action",
+        "id": "find_in_file.prev",
+        "label": "Find Previous"
+      }
+    ]
+  },
+  {
+    "label": "View",
+    "items": [
+      {
+        "kind": "action",
+        "id": "omnibar.toggle",
+        "label": "Command Palette"
+      },
+      { "kind": "separator" },
+      {
+        "kind": "action",
+        "id": "ui.toggle_sidebar",
+        "label": "Toggle Sidebar"
+      },
+      {
+        "kind": "action",
+        "id": "ui.toggle_outline_panel",
+        "label": "Toggle Outline"
+      },
+      {
+        "kind": "action",
+        "id": "ui.toggle_context_rail",
+        "label": "Toggle Links Panel"
+      },
+      {
+        "kind": "action",
+        "id": "ui.toggle_tasks_panel",
+        "label": "Toggle Tasks Panel"
+      },
+      { "kind": "separator" },
+      {
+        "kind": "action",
+        "id": "terminal.toggle",
+        "label": "Toggle Terminal"
+      },
+      {
+        "kind": "action",
+        "id": "tab.toggle_split",
+        "label": "Toggle Split View"
+      },
+      {
+        "kind": "action",
+        "id": "editor.toggle_mode",
+        "label": "Toggle Editor Mode"
+      },
+      {
+        "kind": "action",
+        "id": "editor.toggle_split_view",
+        "label": "Toggle Editor Split"
+      },
+      { "kind": "separator" },
+      {
+        "kind": "action",
+        "id": "ui.open_vault_dashboard",
+        "label": "Vault Dashboard"
+      },
+      {
+        "kind": "action",
+        "id": "omnibar.open_all_vaults",
+        "label": "Search All Vaults"
+      }
+    ]
+  },
+  {
+    "label": "Go",
+    "items": [
+      { "kind": "action", "id": "navigation.back", "label": "Back" },
+      { "kind": "action", "id": "navigation.forward", "label": "Forward" }
+    ]
+  },
+  {
+    "label": "Git",
+    "items": [
+      {
+        "kind": "action",
+        "id": "git.open_checkpoint",
+        "label": "Create Checkpoint..."
+      },
+      {
+        "kind": "action",
+        "id": "git.open_history",
+        "label": "Version History"
+      },
+      { "kind": "separator" },
+      { "kind": "action", "id": "git.push", "label": "Push" },
+      { "kind": "action", "id": "git.pull", "label": "Pull" },
+      { "kind": "action", "id": "git.fetch", "label": "Fetch" },
+      { "kind": "action", "id": "git.sync", "label": "Sync" },
+      { "kind": "separator" },
+      { "kind": "action", "id": "git.init", "label": "Initialize Repository" },
+      { "kind": "action", "id": "git.add_remote", "label": "Add Remote..." }
+    ]
+  },
+  {
+    "label": "Tools",
+    "items": [
+      {
+        "kind": "action",
+        "id": "assistant.open_panel",
+        "label": "Assistant"
+      },
+      { "kind": "action", "id": "ui.open_plugins", "label": "Plugins" },
+      { "kind": "separator" },
+      {
+        "kind": "action",
+        "id": "ui.quick_capture",
+        "label": "Quick Capture Task"
+      },
+      { "kind": "separator" },
+      { "kind": "action", "id": "vault.sync_index", "label": "Sync Index" },
+      { "kind": "action", "id": "vault.reindex", "label": "Reindex Vault" },
+      { "kind": "separator" },
+      {
+        "kind": "action",
+        "id": "terminal.new_session",
+        "label": "New Terminal Session"
+      }
+    ]
+  },
+  {
+    "label": "Window",
+    "items": [
+      { "kind": "native", "role": "minimize" },
+      { "kind": "native", "role": "maximize" },
+      { "kind": "separator" },
+      { "kind": "action", "id": "window.open_new", "label": "New Window" },
+      { "kind": "native", "role": "close_window" }
+    ]
+  },
+  {
+    "label": "Help",
+    "items": [
+      { "kind": "action", "id": "help.open", "label": "Carbide Help" },
+      { "kind": "separator" },
+      { "kind": "native", "role": "about" }
+    ]
+  }
+]

@@ -129,9 +129,12 @@ export function normalize_event_to_key(event: KeyboardEvent): string {
   return parts.join("+");
 }
 
+export function is_mac_platform(): boolean {
+  return typeof navigator !== "undefined" && navigator.platform.includes("Mac");
+}
+
 export function format_hotkey_for_display(key: string): string {
-  const is_mac =
-    typeof navigator !== "undefined" && navigator.platform.includes("Mac");
+  const is_mac = is_mac_platform();
 
   let display = key.replace(/CmdOrCtrl/g, is_mac ? "⌘" : "Ctrl");
   display = display.replace(/Alt/g, is_mac ? "⌥" : "Alt");

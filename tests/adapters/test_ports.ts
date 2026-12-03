@@ -112,6 +112,7 @@ export function create_test_ports(): Ports {
     },
     terminal: create_test_terminal_adapter(),
     window: create_test_window_adapter(),
+    menu: { set_menu_accelerators: () => Promise.resolve() },
     watcher: create_test_watcher_adapter(),
     ai: create_test_ai_adapter(),
     graph: create_test_graph_adapter(),

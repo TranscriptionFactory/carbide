@@ -31,6 +31,7 @@ import { create_bases_counts_reactor } from "$lib/reactors/bases_counts.reactor.
 import { create_types_refresh_reactor } from "$lib/reactors/types_refresh.reactor.svelte";
 import { create_task_sync_reactor } from "$lib/reactors/task_sync.reactor.svelte";
 import { create_menu_action_reactor } from "$lib/reactors/menu_action.reactor.svelte";
+import { create_menu_accelerators_reactor } from "$lib/reactors/menu_accelerators.reactor.svelte";
 import { create_window_close_reactor } from "$lib/reactors/window_close.reactor.svelte";
 import { create_embedding_model_loaded_reactor } from "$lib/reactors/embedding_model_loaded.reactor.svelte";
 import { create_related_panel_refresh_reactor } from "$lib/reactors/related_panel_refresh.reactor.svelte";
@@ -109,6 +110,7 @@ import type { DocumentStore } from "$lib/features/document";
 import type { CanvasService, CanvasStore } from "$lib/features/canvas";
 import type { CodeLspService } from "$lib/features/code_lsp";
 import type { ThemeService } from "$lib/features/theme";
+import type { HotkeyService } from "$lib/features/hotkey";
 import type { ReferenceService, ReferenceStore } from "$lib/features/reference";
 import type { McpService } from "$lib/features/mcp";
 
@@ -177,6 +179,7 @@ export type ReactorContext = {
   canvas_service: CanvasService;
   code_lsp_service: CodeLspService;
   theme_service: ThemeService;
+  hotkey_service: HotkeyService;
   reference_service: ReferenceService;
   reference_store: ReferenceStore;
   mcp_service: McpService;
@@ -419,6 +422,7 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
     create_menu_action_reactor(
       (action_id) => void context.action_registry.execute(action_id),
     ),
+    create_menu_accelerators_reactor(context.ui_store, context.hotkey_service),
     create_window_close_reactor(
       () =>
         void context.action_registry.execute(ACTION_IDS.app_close_requested),

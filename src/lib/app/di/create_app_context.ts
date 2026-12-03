@@ -708,6 +708,7 @@ export function create_app_context(input: {
     input.ports.settings,
     stores.op,
     now_ms,
+    input.ports.menu,
   );
 
   const theme_service = new ThemeService(
@@ -1755,6 +1756,7 @@ export function create_app_context(input: {
     canvas_service,
     code_lsp_service,
     theme_service,
+    hotkey_service,
     reference_service,
     reference_store: stores.reference,
     mcp_service,
