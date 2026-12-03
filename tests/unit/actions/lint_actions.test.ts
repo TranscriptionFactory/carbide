@@ -8,10 +8,8 @@ import type {
 import type { LintService } from "$lib/features/lint/application/lint_service";
 import type { LintStore } from "$lib/features/lint/state/lint_store.svelte";
 import type { EditorStore, EditorService } from "$lib/features/editor";
-import type {
-  UIStore,
-  BottomPanelTab,
-} from "$lib/app/orchestration/ui_store.svelte";
+import type { UIStore } from "$lib/app/orchestration/ui_store.svelte";
+import type { BottomPanelTab } from "$lib/app/workbench/workbench_location";
 import type { DiagnosticsStore } from "$lib/features/diagnostics";
 import { DEFAULT_EDITOR_SETTINGS } from "$lib/shared/types/editor_settings";
 

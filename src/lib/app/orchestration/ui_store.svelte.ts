@@ -36,6 +36,15 @@ import type {
 } from "$lib/features/hotkey";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import type { SidebarView } from "$lib/app/sidebar_views";
+import {
+  default_view_location,
+  is_bottom_panel_tab,
+  is_context_rail_tab,
+  type BottomPanelTab,
+  type ContextRailTab,
+  type WorkbenchLocation,
+  type WorkbenchViewId,
+} from "$lib/app/workbench/workbench_location";
 
 // Settings values are JSON-shaped, so a structural compare is what tells an
 // unchanged nested value (a freshly rebuilt `recents_sort`, say) apart from a
@@ -53,16 +62,6 @@ function settings_field_equal(a: unknown, b: unknown): boolean {
 }
 
 type AsyncStatus = "idle" | "loading" | "error";
-type ContextRailTab = "links" | "outline" | "metadata" | "related";
-export const BOTTOM_PANEL_TABS = [
-  "terminal",
-  "problems",
-  "lsp_results",
-  "query",
-  "assistant",
-  "trust",
-] as const;
-export type BottomPanelTab = (typeof BOTTOM_PANEL_TABS)[number];
 
 const INITIAL_RENAME_NOTE_DIALOG = {
   open: false,
@@ -641,6 +640,96 @@ export class UIStore {
       this.outline_docked_open = true;
       this.context_rail_open = false;
     }
+  }
+
+  view_location(id: WorkbenchViewId): WorkbenchLocation {
+    return default_view_location(id);
+  }
+
+  active_view(location: WorkbenchLocation): WorkbenchViewId {
+    switch (location) {
+      case "primary":
+        return this.sidebar_view;
+      case "secondary":
+        return this.context_rail_tab;
+      case "panel":
+        return this.bottom_panel_tab;
+    }
+  }
+
+  is_location_open(location: WorkbenchLocation): boolean {
+    switch (location) {
+      case "primary":
+        return this.sidebar_open;
+      case "secondary":
+        return this.context_rail_open;
+      case "panel":
+        return this.bottom_panel_open;
+    }
+  }
+
+  set_location_open(location: WorkbenchLocation, open: boolean) {
+    switch (location) {
+      case "primary":
+        this.sidebar_open = open;
+        return;
+      case "secondary":
+        if (open) this.open_context_rail();
+        else this.context_rail_open = false;
+        return;
+      case "panel":
+        this.bottom_panel_open = open;
+        return;
+    }
+  }
+
+  toggle_location(location: WorkbenchLocation) {
+    this.set_location_open(location, !this.is_location_open(location));
+  }
+
+  is_view_visible(id: WorkbenchViewId): boolean {
+    if (this.is_docked_outline(id)) return this.outline_docked_open;
+    const location = this.view_location(id);
+    return this.is_location_open(location) && this.active_view(location) === id;
+  }
+
+  show_view(id: WorkbenchViewId) {
+    if (this.is_docked_outline(id)) {
+      this.outline_docked_open = true;
+      this.context_rail_open = false;
+      return;
+    }
+    if (is_context_rail_tab(id)) {
+      this.open_context_rail(id);
+      return;
+    }
+    if (is_bottom_panel_tab(id)) {
+      this.bottom_panel_tab = id;
+      this.bottom_panel_open = true;
+      return;
+    }
+    this.sidebar_view = id;
+    this.sidebar_open = true;
+  }
+
+  hide_view(id: WorkbenchViewId) {
+    if (this.is_docked_outline(id)) {
+      this.outline_docked_open = false;
+      return;
+    }
+    const location = this.view_location(id);
+    if (this.active_view(location) === id) {
+      this.set_location_open(location, false);
+    }
+  }
+
+  toggle_view(id: WorkbenchViewId) {
+    if (this.is_view_visible(id)) this.hide_view(id);
+    else this.show_view(id);
+  }
+
+  private is_docked_outline(id: WorkbenchViewId): boolean {
+    return id === "outline" && this.editor_settings.outline_mode === "docked";
   }
 
   set_editor_settings(settings: EditorSettings) {

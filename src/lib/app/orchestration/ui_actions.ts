@@ -5,7 +5,7 @@ import type { SidebarView } from "$lib/app/sidebar_views";
 import {
   BOTTOM_PANEL_TABS,
   type BottomPanelTab,
-} from "$lib/app/orchestration/ui_store.svelte";
+} from "$lib/app/workbench/workbench_location";
 
 export function register_ui_actions(input: ActionRegistrationInput) {
   const { registry, stores, services } = input;
