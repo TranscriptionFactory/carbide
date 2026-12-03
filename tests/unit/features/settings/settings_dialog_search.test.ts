@@ -124,6 +124,7 @@ function result_labels(): string[] {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
   if (!Element.prototype.scrollIntoView) {
     Element.prototype.scrollIntoView = () => {};
@@ -133,6 +134,9 @@ beforeEach(() => {
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
   flushSync();
+  // bits-ui restores body scroll on a timer after unmount; run it while jsdom still exists.
+  vi.runAllTimers();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
