@@ -373,7 +373,9 @@ describe("register_ai_actions", () => {
       expect(ps.mode).toBe("cursor_suggestion");
       expect(toast.error).toHaveBeenCalledWith(
         "Couldn't run inline AI",
-        expect.objectContaining({ description: expect.stringContaining("boom") }),
+        expect.objectContaining({
+          description: expect.stringContaining("boom") as string,
+        }),
       );
     });
 
@@ -395,7 +397,9 @@ describe("register_ai_actions", () => {
       expect(get_ai_menu_state(view.state).open).toBe(false);
       expect(toast.error).toHaveBeenCalledWith(
         "Couldn't run inline AI",
-        expect.objectContaining({ description: expect.stringContaining("not signed in") }),
+        expect.objectContaining({
+          description: expect.stringContaining("not signed in") as string,
+        }),
       );
     });
 
@@ -734,9 +738,11 @@ describe("register_ai_actions", () => {
         expect(services.editor.apply_ai_output).not.toHaveBeenCalled();
         expect(get_ai_menu_state(view.state).open).toBe(false);
         expect(toast.error).toHaveBeenCalledWith(
-        "Couldn't run inline AI",
-        expect.objectContaining({ description: expect.stringContaining("boom") }),
-      );
+          "Couldn't run inline AI",
+          expect.objectContaining({
+            description: expect.stringContaining("boom") as string,
+          }),
+        );
       });
     });
 
