@@ -1,5 +1,25 @@
 # carbide
 
+## 2.47.0
+
+### Minor Changes
+
+- 77f41b2: Add Back and Forward navigation over visited notes and tabs (Cmd+[ / Cmd+] on macOS, Alt+Left / Alt+Right elsewhere), available from the new Go menu, the command palette and rebindable hotkeys. Native menu shortcuts now come from your hotkey settings, so they match the defaults, follow rebinds, and act on the focused window. Fix the Toggle Split View menu item and the Duplicate Note command, which did nothing, and show your current bindings in the welcome dialog.
+- 8d556f1: Reorganise Settings into ten groups ordered by everyday use (General, Appearance, Editor, Files & Documents, Links & Search, AI, Keyboard, Git, Terminal, Tools & Maintenance), each split into named sections, so related options sit together: autosave and format on save under General, link behaviour and diagnostics under Editor, everything embedding-related under Links & Search. Add a search box at the top of Settings (focused on open, Cmd/Ctrl+F) that finds any setting by name, description or keyword and jumps to it; omnibar setting results now open on the exact setting too. Every setting has a description, look-alike settings have distinct names, settings saved per vault carry a Vault badge, and options that depend on another switch stay visible with a note on what turns them on. Memory Folder, Daily Note Subfolder, Unattended Runs and Unattended Trigger Folder can now be changed from Settings.
+- de66794: Deleting a note or folder no longer asks for confirmation: the item moves to a trash inside the vault's hidden state directory and a toast offers Undo, which restores the files, their open tabs, starred state and search index entries. Trashed items are purged after 7 days when the vault opens. Deleting a folder now also closes the tabs of the notes inside it.
+- 1608c5e: Make keyboard behaviour consistent across dialogs, pickers and the omnibar. Enter (or Cmd/Ctrl+Enter) runs a dialog's primary action from any single-line field, including the Location field when saving; Escape closes the open suggestion list before the dialog; Tab only moves focus. Confirmations focus the safe choice and no longer dismiss on an outside click, and restoring a version from history now asks first. In the omnibar, filters and Search/Ask move from Tab and Shift+Tab to a Filters button (Alt+F) and Alt+A, with the available keys and prefixes shown in the footer.
+
+### Patch Changes
+
+- 35f995d: Deleting a note or folder now also saves unsaved edits in the split pane, so Undo restores them. If the same note has unsaved edits in both panes, the focused pane's version is kept. Inline AI stream failures now show the standard error toast with Copy details.
+- 46ac03c: Deleting a note or folder now saves any unsaved edits in its open tabs first, so Undo brings the note back with those edits. If the edits cannot be saved, nothing is deleted.
+- 149611a: Fix LaTeX equations rendering with fallback glyphs in PDF, HTML, and EPUB exports by embedding every KaTeX font as a data URI regardless of how the bundler names the font files, and by no longer caching a failed font load.
+- 9dad3d1: Saving a new note closes the save dialog as soon as the file is written instead of waiting for search indexing to finish.
+- 249ce93: The help dialog's shortcut list now includes the omnibar's Alt+F (filters) and Alt+A (Search/Ask) keys and Cmd/Ctrl+Z for Undo Delete.
+- 1a721ac: Error toasts now say what failed in plain words ("Couldn't export as PDF"), show the underlying message without internal prefixes, suggest a next step for missing files, permission problems, name clashes and network errors, and offer "Copy details" to copy the full error.
+- 99614ce: Undo Delete no longer gets stuck when a note or folder now exists at the original path: the item is restored next to it under a numbered name (for example `alpha-2`), and the toast names it. Any other restore failure is reported once and drops that item from the undo history, so the next Undo reaches the previous delete; the file stays in the trash for seven days.
+- 7d88bf0: Undo a delete with Cmd/Ctrl+Z when no text field or editor has focus, from Edit ▸ Undo Delete, or with the "Undo Delete" command. Inside an editor or text field, Cmd/Ctrl+Z stays that field's own undo.
+
 ## 2.46.1
 
 ### Patch Changes
