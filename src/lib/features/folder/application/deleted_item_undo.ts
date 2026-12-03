@@ -4,6 +4,7 @@ import { clear_folder_filetree_state } from "$lib/features/folder/application/fi
 import type { DeletedItem, TrashDeleteResult } from "$lib/features/note";
 import { open_active_tab_note, save_dirty_tab } from "$lib/features/tab";
 import { toast } from "$lib/shared/ui/toast";
+import { toast_error } from "$lib/shared/ui/error_toast";
 import { parent_folder_path } from "$lib/shared/utils/path";
 
 const UNDO_TOAST_DURATION_MS = 10_000;
@@ -49,7 +50,7 @@ export async function delete_with_undo(
 ): Promise<boolean> {
   const { stores } = input;
   if (!(await flush_dirty_tabs_under(input, target.path))) {
-    toast.error(`Could not delete ${target.label}`, {
+    toast.error(`Couldn't delete ${target.label}`, {
       description:
         "Its unsaved changes could not be saved. Nothing was deleted.",
     });
@@ -63,9 +64,7 @@ export async function delete_with_undo(
       stores.tab.restore_closed_tabs(closed_tabs);
     }
     if (result.status === "failed") {
-      toast.error(`Could not delete ${target.label}`, {
-        description: result.error,
-      });
+      toast_error(`Couldn't delete ${target.label}`, result.error);
     }
     return false;
   }
@@ -99,9 +98,7 @@ export async function undo_deleted_item(
   }
   if (result.status === "failed") {
     stores.notes.push_deleted_item(item);
-    toast.error(`Could not restore ${item.label}`, {
-      description: result.error,
-    });
+    toast_error(`Couldn't restore ${item.label}`, result.error);
     return;
   }
 

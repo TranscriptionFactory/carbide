@@ -1,14 +1,20 @@
 import { toast } from "$lib/shared/ui/toast";
-import { describe_error } from "$lib/shared/utils/error_message";
+import {
+  describe_error,
+  type DescribedError,
+} from "$lib/shared/utils/error_message";
 
-export type ErrorToastOptions = {
+type ErrorToastOptions = {
   id?: string | number;
   description?: string;
 };
 
-export function error_toast_description(error: unknown): string {
-  const { message, hint } = describe_error(error);
+function join_message_and_hint({ message, hint }: DescribedError): string {
   return hint ? `${message} — ${hint}` : message;
+}
+
+export function error_toast_description(error: unknown): string {
+  return join_message_and_hint(describe_error(error));
 }
 
 export function toast_error(
@@ -16,14 +22,14 @@ export function toast_error(
   error: unknown,
   options: ErrorToastOptions = {},
 ) {
-  const { details } = describe_error(error);
+  const described = describe_error(error);
   return toast.error(title, {
     ...(options.id !== undefined && { id: options.id }),
-    description: options.description ?? error_toast_description(error),
+    description: options.description ?? join_message_and_hint(described),
     action: {
       label: "Copy details",
       onClick: () => {
-        void navigator.clipboard.writeText(details);
+        void navigator.clipboard.writeText(described.details);
       },
     },
   });

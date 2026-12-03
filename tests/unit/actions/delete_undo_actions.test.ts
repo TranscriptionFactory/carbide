@@ -354,10 +354,13 @@ describe("undoable delete", () => {
 
       await ctx.registry.execute(ACTION_IDS.note_undo_delete);
 
-      expect(toast.error).toHaveBeenCalledWith("Could not restore alpha", {
-        description:
-          "cannot restore docs/alpha.md: something already exists at that path",
-      });
+      expect(toast.error).toHaveBeenCalledWith(
+        "Couldn't restore alpha",
+        expect.objectContaining({
+          description:
+            "cannot restore docs/alpha.md: something already exists at that path — Choose a different name or location.",
+        }),
+      );
       expect(toast.success).not.toHaveBeenCalled();
       expect(ctx.stores.notes.deleted_items).toHaveLength(1);
       expect(ctx.notes_port._mock_trash.size).toBe(1);
@@ -388,9 +391,13 @@ describe("undoable delete", () => {
         note_meta(ALPHA),
       );
 
-      expect(toast.error).toHaveBeenCalledWith("Could not delete alpha", {
-        description: "permission denied",
-      });
+      expect(toast.error).toHaveBeenCalledWith(
+        "Couldn't delete alpha",
+        expect.objectContaining({
+          description:
+            "permission denied — Check that Carbide is allowed to access this location.",
+        }),
+      );
       expect(toast).not.toHaveBeenCalled();
       expect(ctx.store_notes()).toEqual([ALPHA, BETA, OTHER]);
       expect(ctx.tab_ids()).toEqual([OTHER, ALPHA]);
@@ -461,10 +468,13 @@ describe("undoable delete", () => {
 
       await ctx.registry.execute(ACTION_IDS.note_undo_delete);
 
-      expect(toast.error).toHaveBeenCalledWith("Could not restore docs", {
-        description:
-          "cannot restore docs: something already exists at that path",
-      });
+      expect(toast.error).toHaveBeenCalledWith(
+        "Couldn't restore docs",
+        expect.objectContaining({
+          description:
+            "cannot restore docs: something already exists at that path — Choose a different name or location.",
+        }),
+      );
       expect(ctx.store_notes()).toEqual([OTHER]);
       expect(ctx.stores.notes.deleted_items).toHaveLength(1);
     });
@@ -522,7 +532,7 @@ describe("undoable delete", () => {
         note_meta(ALPHA),
       );
 
-      expect(toast.error).toHaveBeenCalledWith("Could not delete alpha", {
+      expect(toast.error).toHaveBeenCalledWith("Couldn't delete alpha", {
         description:
           "Its unsaved changes could not be saved. Nothing was deleted.",
       });

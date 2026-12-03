@@ -18,8 +18,8 @@ import {
 import type { AiService } from "$lib/features/ai/application/ai_service";
 import type { AgenticEditRunner } from "$lib/features/ai/application/agentic_edit_runner";
 import {
+  describe_error,
   error_message,
-  strip_invoke_prefix,
 } from "$lib/shared/utils/error_message";
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
 import { extract_frontmatter } from "$lib/features/reference";
@@ -82,11 +82,6 @@ const SIMILAR_LIMIT_MAX = 50;
 const SIMILARITY_THRESHOLD_MIN = 0;
 const SIMILARITY_THRESHOLD_MAX = 1;
 
-// The dropdowns that write these two settings cannot produce an out-of-range
-// value, but settings import/export and plugin writes reach the same keys
-// unmediated, and the failures are silent rather than loud: a negative
-// threshold returns zero similar notes, and a huge limit asks the search port
-// for every note in the vault.
 // A recognised AI failure gets the provider-aware explanation; anything else
 // shows the cleaned message. Copy details keeps the raw error either way.
 function toast_ai_error(
@@ -94,11 +89,18 @@ function toast_ai_error(
   error: unknown,
   provider: AiProviderConfig,
 ) {
-  const raw = strip_invoke_prefix(error_message(error));
-  const explanation = recognise_ai_error(raw, provider);
+  const explanation = recognise_ai_error(
+    describe_error(error).message,
+    provider,
+  );
   toast_error(title, error, explanation ? { description: explanation } : {});
 }
 
+// The dropdowns that write these two settings cannot produce an out-of-range
+// value, but settings import/export and plugin writes reach the same keys
+// unmediated, and the failures are silent rather than loud: a negative
+// threshold returns zero similar notes, and a huge limit asks the search port
+// for every note in the vault.
 function vault_context_settings(
   settings: EditorSettings,
   enabled: boolean,
@@ -483,9 +485,7 @@ export function register_ai_actions(
           output += chunk.text;
         } else if (chunk.type === "error") {
           finish_inline_session(run, output, { error: chunk.error });
-          toast_error("Couldn't run inline AI", chunk.error, {
-            description: chunk.error,
-          });
+          toast_error("Couldn't run inline AI", chunk.error);
           dispatch_ai_menu(view, { action: "close" });
           return;
         }
@@ -1001,9 +1001,7 @@ export function register_ai_actions(
         if (!result.success) {
           toast.dismiss(generating);
           const reason = result.error ?? "The AI returned no description.";
-          toast_error("Couldn't generate a description", reason, {
-            description: reason,
-          });
+          toast_error("Couldn't generate a description", reason);
           return;
         }
 

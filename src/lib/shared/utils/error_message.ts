@@ -37,8 +37,7 @@ const ERROR_HINTS: { pattern: RegExp; hint: string }[] = [
 ];
 
 function raw_error_text(err: unknown): string {
-  if (err instanceof Error) return err.message;
-  if (typeof err === "string") return err;
+  if (err instanceof Error || typeof err === "string") return error_message(err);
   try {
     return JSON.stringify(err) ?? String(err);
   } catch {
