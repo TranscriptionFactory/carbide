@@ -22,7 +22,7 @@
   }
 
   function insert_tasks(text: string) {
-    stores.ui.set_sidebar_view(SIDEBAR_VIEWS.tasks);
+    stores.ui.show_view(SIDEBAR_VIEWS.tasks);
     stores.task.queryMode = true;
     stores.task.queryText = text;
     stores.ui.query_builder_open = false;

@@ -28,7 +28,7 @@
   import {
     BOTTOM_PANEL_TABS,
     type BottomPanelTab,
-  } from "$lib/app/orchestration/ui_store.svelte";
+  } from "$lib/app/workbench/workbench_location";
   import { BOTTOM_PANEL_TAB_META } from "$lib/app/orchestration/bottom_panel_tabs";
   // STT removed — archived on archive/stt-main
   // import { SttStatusIndicator } from "$lib/features/stt";
@@ -100,8 +100,7 @@
     on_vim_nav_cheatsheet: () => void;
     html_trust_level: TrustLevel | null;
     on_html_trust_click: () => void;
-    bottom_panel_open: boolean;
-    bottom_panel_tab: BottomPanelTab;
+    active_panel_tab: BottomPanelTab | null;
     on_panel_tab_click: (tab: BottomPanelTab) => void;
     color_scheme: "light" | "dark";
     on_theme_toggle: () => void;
@@ -174,8 +173,7 @@
     on_vim_nav_cheatsheet,
     html_trust_level,
     on_html_trust_click,
-    bottom_panel_open,
-    bottom_panel_tab,
+    active_panel_tab,
     on_panel_tab_click,
     color_scheme,
     on_theme_toggle,
@@ -451,8 +449,7 @@
     <div class="StatusBar__panel-tabs">
       <Tooltip.Provider delayDuration={0}>
         {#each PANEL_TABS as panel_tab (panel_tab.id)}
-          {@const active =
-            bottom_panel_open && bottom_panel_tab === panel_tab.id}
+          {@const active = active_panel_tab === panel_tab.id}
           <Tooltip.Root>
             <Tooltip.Trigger>
               {#snippet child({ props })}

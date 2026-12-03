@@ -7,7 +7,7 @@ import {
   Bot,
   ShieldCheck,
 } from "@lucide/svelte";
-import type { BottomPanelTab } from "$lib/app/orchestration/ui_store.svelte";
+import type { BottomPanelTab } from "$lib/app/workbench/workbench_location";
 
 // One home for tab presentation, shared by the panel's tab strip and the
 // status bar's switcher. The Record makes adding an id to BOTTOM_PANEL_TABS

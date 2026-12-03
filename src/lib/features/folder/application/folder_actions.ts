@@ -726,7 +726,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
         const folder = parent_folder_path(note_path);
         stores.ui.set_selected_folder_path(folder);
         stores.ui.set_filetree_revealed_note_path(note_path);
-        stores.ui.set_sidebar_view(SIDEBAR_VIEWS.explorer);
+        stores.ui.show_view(SIDEBAR_VIEWS.explorer);
       },
     });
 
@@ -822,7 +822,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
 
         stores.ui.set_selected_folder_path(folder_path);
         stores.ui.set_filetree_revealed_note_path("");
-        stores.ui.set_sidebar_view(SIDEBAR_VIEWS.explorer);
+        stores.ui.show_view(SIDEBAR_VIEWS.explorer);
 
         if (folder_path && !is_linked_note_path(folder_path)) {
           await load_folder(input, folder_path);

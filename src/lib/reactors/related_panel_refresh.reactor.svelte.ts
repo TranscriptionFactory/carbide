@@ -35,8 +35,7 @@ export function create_related_panel_refresh_reactor(
   return $effect.root(() => {
     $effect(() => {
       const note_path = editor_store.open_note?.meta.path ?? null;
-      const panel_open =
-        ui_store.context_rail_open && ui_store.context_rail_tab === "related";
+      const panel_open = ui_store.is_view_visible("related");
       const limit = ui_store.editor_settings.semantic_suggested_links_limit;
       const threshold = ui_store.editor_settings.semantic_similarity_threshold;
       const include_linked_sources =

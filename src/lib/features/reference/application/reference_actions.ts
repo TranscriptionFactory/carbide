@@ -203,7 +203,7 @@ export function register_reference_actions(input: {
     id: "reference.open_picker",
     label: "References: Open Citation Picker",
     execute: async () => {
-      ui_store.set_sidebar_view("references");
+      ui_store.show_view("references");
     },
   });
 

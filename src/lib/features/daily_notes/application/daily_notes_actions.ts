@@ -13,10 +13,7 @@ export function register_daily_notes_actions(
     id: ACTION_IDS.daily_notes_open_today,
     label: "Daily Notes: Open Today",
     execute: async () => {
-      ui_store.sidebar_view = SIDEBAR_VIEWS.daily_notes;
-      if (!ui_store.sidebar_open) {
-        ui_store.sidebar_open = true;
-      }
+      ui_store.show_view(SIDEBAR_VIEWS.daily_notes);
       const settings = ui_store.editor_settings;
       const path = await service.ensure_daily_note(
         settings.daily_notes_folder,

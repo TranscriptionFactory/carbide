@@ -15,12 +15,7 @@ export function register_task_actions(
     label: "Tasks: Toggle Panel",
     shortcut: "CmdOrCtrl+Shift+T",
     execute: async () => {
-      if (ui_store.sidebar_view === "tasks" && ui_store.sidebar_open) {
-        ui_store.sidebar_open = false;
-      } else {
-        ui_store.sidebar_view = "tasks";
-        ui_store.sidebar_open = true;
-      }
+      ui_store.toggle_view("tasks");
     },
   });
 

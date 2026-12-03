@@ -6,7 +6,7 @@
   import {
     BOTTOM_PANEL_TABS,
     type BottomPanelTab,
-  } from "$lib/app/orchestration/ui_store.svelte";
+  } from "$lib/app/workbench/workbench_location";
   import { BOTTOM_PANEL_TAB_META } from "$lib/app/orchestration/bottom_panel_tabs";
 
   const { stores, action_registry } = use_app_context();

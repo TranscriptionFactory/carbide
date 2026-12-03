@@ -12,7 +12,7 @@ import { create_app_stores } from "$lib/app/bootstrap/create_app_stores";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { AppContext } from "$lib/app/di/create_app_context";
 import type { Diagnostic, DiagnosticSeverity } from "$lib/features/diagnostics";
-import type { BottomPanelTab } from "$lib/app/orchestration/ui_store.svelte";
+import type { BottomPanelTab } from "$lib/app/workbench/workbench_location";
 import BottomPanel from "$lib/app/bootstrap/ui/bottom_panel.svelte";
 import { render_with_app_context } from "../helpers/render_with_app_context";
 import { flushSync } from "../helpers/svelte_client_runtime";

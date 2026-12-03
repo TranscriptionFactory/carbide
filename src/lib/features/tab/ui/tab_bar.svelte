@@ -523,11 +523,13 @@
       <button
         type="button"
         class="TabBar__action-btn"
-        class:TabBar__action-btn--active={stores.ui.context_rail_open}
+        class:TabBar__action-btn--active={stores.ui.is_location_open(
+          "secondary",
+        )}
         data-testid="tab-bar-context-rail-toggle"
         onclick={() =>
           void action_registry.execute(ACTION_IDS.ui_toggle_context_rail)}
-        aria-pressed={stores.ui.context_rail_open}
+        aria-pressed={stores.ui.is_location_open("secondary")}
         aria-label="Toggle context panel"
       >
         <PanelRight class="TabBar__action-icon" />

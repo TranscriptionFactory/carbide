@@ -12,10 +12,7 @@ export function register_plugin_actions(
     id: ACTION_IDS.ui_open_plugins,
     label: "Open Plugins",
     execute: () => {
-      input.stores.ui.sidebar_view = "plugins";
-      if (!input.stores.ui.sidebar_open) {
-        input.stores.ui.sidebar_open = true;
-      }
+      input.stores.ui.show_view("plugins");
     },
   });
 

@@ -5,7 +5,7 @@ import type { SidebarView } from "$lib/app/sidebar_views";
 import {
   BOTTOM_PANEL_TABS,
   type BottomPanelTab,
-} from "$lib/app/orchestration/ui_store.svelte";
+} from "$lib/app/workbench/workbench_location";
 
 export function register_ui_actions(input: ActionRegistrationInput) {
   const { registry, stores, services } = input;
@@ -60,7 +60,7 @@ export function register_ui_actions(input: ActionRegistrationInput) {
     label: "Toggle Sidebar",
     shortcut: "CmdOrCtrl+B",
     execute: () => {
-      stores.ui.toggle_sidebar();
+      stores.ui.toggle_location("primary");
     },
   });
 
@@ -95,7 +95,7 @@ export function register_ui_actions(input: ActionRegistrationInput) {
     label: "Set Sidebar View",
     execute: (view: unknown) => {
       const next_view = parse_sidebar_view(view);
-      stores.ui.set_sidebar_view(next_view);
+      stores.ui.show_view(next_view);
       if (next_view === SIDEBAR_VIEWS.dashboard) {
         void services.vault.refresh_dashboard_stats();
       }
@@ -112,7 +112,7 @@ export function register_ui_actions(input: ActionRegistrationInput) {
         return;
       }
 
-      stores.ui.toggle_context_rail();
+      stores.ui.toggle_location("secondary");
     },
   });
 
@@ -120,24 +120,19 @@ export function register_ui_actions(input: ActionRegistrationInput) {
     id: ACTION_IDS.ui_toggle_outline_panel,
     label: "Toggle Outline Panel",
     execute: async () => {
-      if (stores.ui.editor_settings.outline_mode === "docked") {
-        stores.ui.toggle_docked_outline();
+      if (stores.ui.is_view_visible("outline")) {
+        stores.ui.hide_view("outline");
         return;
       }
-
       if (
-        stores.ui.context_rail_open &&
-        stores.ui.context_rail_tab === "outline"
+        stores.ui.editor_settings.outline_mode === "rail" &&
+        stores.graph.panel_open
       ) {
-        stores.ui.close_context_rail("outline");
-      } else {
-        if (stores.graph.panel_open) {
-          await registry.execute(ACTION_IDS.graph_close, {
-            preserve_context_rail: true,
-          });
-        }
-        stores.ui.set_context_rail_tab("outline");
+        await registry.execute(ACTION_IDS.graph_close, {
+          preserve_context_rail: true,
+        });
       }
+      stores.ui.show_view("outline");
     },
   });
 
@@ -146,14 +141,7 @@ export function register_ui_actions(input: ActionRegistrationInput) {
     label: "Toggle Tasks Panel",
     shortcut: "CmdOrCtrl+Alt+T",
     execute: () => {
-      if (
-        stores.ui.sidebar_open &&
-        stores.ui.sidebar_view === SIDEBAR_VIEWS.tasks
-      ) {
-        stores.ui.sidebar_open = false;
-        return;
-      }
-      stores.ui.set_sidebar_view(SIDEBAR_VIEWS.tasks);
+      stores.ui.toggle_view(SIDEBAR_VIEWS.tasks);
     },
   });
 
@@ -162,7 +150,7 @@ export function register_ui_actions(input: ActionRegistrationInput) {
     label: "Show Task List",
     execute: () => {
       stores.task.setViewMode("list");
-      stores.ui.set_sidebar_view(SIDEBAR_VIEWS.tasks);
+      stores.ui.show_view(SIDEBAR_VIEWS.tasks);
     },
   });
 
@@ -171,7 +159,7 @@ export function register_ui_actions(input: ActionRegistrationInput) {
     label: "Show Task Kanban",
     execute: () => {
       stores.task.setViewMode("kanban");
-      stores.ui.set_sidebar_view(SIDEBAR_VIEWS.tasks);
+      stores.ui.show_view(SIDEBAR_VIEWS.tasks);
     },
   });
 
@@ -180,7 +168,7 @@ export function register_ui_actions(input: ActionRegistrationInput) {
     label: "Show Task Schedule",
     execute: () => {
       stores.task.setViewMode("schedule");
-      stores.ui.set_sidebar_view(SIDEBAR_VIEWS.tasks);
+      stores.ui.show_view(SIDEBAR_VIEWS.tasks);
     },
   });
 
@@ -247,16 +235,7 @@ export function register_ui_actions(input: ActionRegistrationInput) {
         return;
       }
 
-      if (
-        stores.ui.bottom_panel_open &&
-        stores.ui.bottom_panel_tab === panel_tab
-      ) {
-        stores.ui.bottom_panel_open = false;
-        return;
-      }
-
-      stores.ui.bottom_panel_tab = panel_tab;
-      stores.ui.bottom_panel_open = true;
+      stores.ui.toggle_view(panel_tab);
     },
   });
 

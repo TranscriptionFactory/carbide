@@ -54,13 +54,17 @@ export function register_graph_actions(
     }
   }
 
+  function replace_graph_view_with_explorer() {
+    const location = stores.ui.view_location(SIDEBAR_VIEWS.graph);
+    if (stores.ui.active_view(location) === SIDEBAR_VIEWS.graph) {
+      stores.ui.set_active_view(location, SIDEBAR_VIEWS.explorer);
+    }
+  }
+
   function close_graph(options: GraphCloseOptions = {}) {
     graph_service.close_panel();
-    if (
-      !options.preserve_context_rail &&
-      stores.ui.sidebar_view === SIDEBAR_VIEWS.graph
-    ) {
-      stores.ui.sidebar_view = SIDEBAR_VIEWS.explorer;
+    if (!options.preserve_context_rail) {
+      replace_graph_view_with_explorer();
     }
   }
 
@@ -71,14 +75,13 @@ export function register_graph_actions(
     execute: async () => {
       if (
         graph_store.panel_open &&
-        stores.ui.sidebar_open &&
-        stores.ui.sidebar_view === SIDEBAR_VIEWS.graph
+        stores.ui.is_view_visible(SIDEBAR_VIEWS.graph)
       ) {
         close_graph();
         return;
       }
 
-      stores.ui.set_sidebar_view(SIDEBAR_VIEWS.graph);
+      stores.ui.show_view(SIDEBAR_VIEWS.graph);
       await graph_service.focus_active_note();
     },
   });
@@ -95,7 +98,7 @@ export function register_graph_actions(
     id: ACTION_IDS.graph_focus_active_note,
     label: "Focus Active Note in Graph",
     execute: async () => {
-      stores.ui.set_sidebar_view(SIDEBAR_VIEWS.graph);
+      stores.ui.show_view(SIDEBAR_VIEWS.graph);
       await graph_service.focus_active_note();
     },
   });
@@ -177,9 +180,7 @@ export function register_graph_actions(
     label: "Open Vault Graph",
     execute: () => {
       graph_service.close_panel();
-      if (stores.ui.sidebar_view === SIDEBAR_VIEWS.graph) {
-        stores.ui.sidebar_view = SIDEBAR_VIEWS.explorer;
-      }
+      replace_graph_view_with_explorer();
 
       graph_store.set_view_mode("vault");
       stores.tab.open_graph_tab(GRAPH_TAB_ID, GRAPH_TAB_TITLE);
@@ -192,7 +193,7 @@ export function register_graph_actions(
     label: "Load IWE Hierarchy",
     execute: async (root_key?: unknown) => {
       graph_store.set_view_mode("hierarchy");
-      stores.ui.set_sidebar_view(SIDEBAR_VIEWS.graph);
+      stores.ui.show_view(SIDEBAR_VIEWS.graph);
       await graph_service.load_hierarchy(
         typeof root_key === "string" ? root_key : null,
       );

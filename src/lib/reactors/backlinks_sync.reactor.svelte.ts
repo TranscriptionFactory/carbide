@@ -103,8 +103,7 @@ export function create_backlinks_sync_reactor(
     loaded_note_path: null,
   };
 
-  const links_panel_open = () =>
-    ui_store.context_rail_open && ui_store.context_rail_tab === "links";
+  const links_panel_open = () => ui_store.is_view_visible("links");
 
   const reload = create_debounced_task_controller<void>({
     run: () => {

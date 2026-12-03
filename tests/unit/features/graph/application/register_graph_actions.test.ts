@@ -5,7 +5,7 @@ import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { GraphStore } from "$lib/features/graph/state/graph_store.svelte";
 import type { GraphService } from "$lib/features/graph/application/graph_service";
 import type { ActionRegistry } from "$lib/app/action_registry/action_registry";
-import type { UIStore } from "$lib/app/orchestration/ui_store.svelte";
+import { UIStore } from "$lib/app/orchestration/ui_store.svelte";
 import type { SettingsService } from "$lib/features/settings";
 import { DEFAULT_EDITOR_SETTINGS } from "$lib/shared/types/editor_settings";
 
@@ -14,15 +14,10 @@ describe("register_graph_actions", () => {
     register: vi.fn(),
   } as unknown as ActionRegistry;
 
-  const mock_ui_store = {
-    set_sidebar_view: vi.fn(),
-    sidebar_view: "explorer",
-    sidebar_open: true,
-    editor_settings: { ...DEFAULT_EDITOR_SETTINGS },
-    set_editor_settings: vi.fn((settings) => {
-      (mock_ui_store as any).editor_settings = settings;
-    }),
-  } as unknown as UIStore;
+  const mock_ui_store = new UIStore();
+  const graph_location = () => mock_ui_store.view_location("graph");
+  const active_graph_location_view = () =>
+    mock_ui_store.active_view(graph_location());
 
   const mock_settings_service = {
     save_settings: vi.fn().mockResolvedValue({ status: "success" }),
@@ -53,9 +48,8 @@ describe("register_graph_actions", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    (mock_ui_store as any).sidebar_view = "explorer";
-    (mock_ui_store as any).sidebar_open = true;
-    (mock_ui_store as any).editor_settings = { ...DEFAULT_EDITOR_SETTINGS };
+    mock_ui_store.show_view("explorer");
+    mock_ui_store.editor_settings = { ...DEFAULT_EDITOR_SETTINGS };
     vi.mocked(mock_settings_service.save_settings).mockResolvedValue({
       status: "success",
     } as any);
@@ -89,9 +83,7 @@ describe("register_graph_actions", () => {
       : null;
 
     await toggle_action?.execute();
-    expect(vi.mocked(mock_ui_store.set_sidebar_view)).toHaveBeenCalledWith(
-      "graph",
-    );
+    expect(mock_ui_store.is_view_visible("graph")).toBe(true);
     expect(vi.mocked(mock_graph_service.focus_active_note)).toHaveBeenCalled();
   });
 
@@ -107,10 +99,11 @@ describe("register_graph_actions", () => {
       : null;
 
     graph_store.set_panel_open(true);
-    (mock_ui_store as any).sidebar_view = "graph";
-    (mock_ui_store as any).sidebar_open = true;
+    mock_ui_store.show_view("graph");
     await toggle_action?.execute();
     expect(vi.mocked(mock_graph_service.close_panel)).toHaveBeenCalled();
+    expect(active_graph_location_view()).toBe("explorer");
+    expect(mock_ui_store.is_location_open(graph_location())).toBe(true);
   });
 
   it("closes with preserve_context_rail keeping sidebar view", async () => {
@@ -123,10 +116,10 @@ describe("register_graph_actions", () => {
       ? (close_call[0] as { execute: (args: unknown) => Promise<void> })
       : null;
 
-    (mock_ui_store as any).sidebar_view = "graph";
+    mock_ui_store.show_view("graph");
     await close_action?.execute({ preserve_context_rail: true });
     expect(vi.mocked(mock_graph_service.close_panel)).toHaveBeenCalled();
-    expect((mock_ui_store as any).sidebar_view).toBe("graph");
+    expect(active_graph_location_view()).toBe("graph");
   });
 
   it("closes and resets sidebar to explorer by default", async () => {
@@ -139,10 +132,28 @@ describe("register_graph_actions", () => {
       ? (close_call[0] as { execute: (args: unknown) => Promise<void> })
       : null;
 
-    (mock_ui_store as any).sidebar_view = "graph";
+    mock_ui_store.show_view("graph");
     await close_action?.execute({});
     expect(vi.mocked(mock_graph_service.close_panel)).toHaveBeenCalled();
-    expect((mock_ui_store as any).sidebar_view).toBe("explorer");
+    expect(active_graph_location_view()).toBe("explorer");
+  });
+
+  it("closing the graph leaves a closed sidebar closed", async () => {
+    register_graph_actions(input);
+    const close_call = vi
+      .mocked(mock_registry.register)
+      .mock.calls.find(
+        (call) => (call[0] as { id: string }).id === ACTION_IDS.graph_close,
+      );
+    const close_action = close_call
+      ? (close_call[0] as { execute: (args: unknown) => Promise<void> })
+      : null;
+
+    mock_ui_store.show_view("graph");
+    mock_ui_store.set_location_open(graph_location(), false);
+    await close_action?.execute({});
+    expect(active_graph_location_view()).toBe("explorer");
+    expect(mock_ui_store.is_location_open(graph_location())).toBe(false);
   });
 
   function action_for(id: string) {
@@ -156,11 +167,11 @@ describe("register_graph_actions", () => {
   }
 
   function group_mode() {
-    return (mock_ui_store as any).editor_settings.graph_group_mode;
+    return mock_ui_store.editor_settings.graph_group_mode;
   }
 
   function group_order() {
-    return (mock_ui_store as any).editor_settings.graph_group_order;
+    return mock_ui_store.editor_settings.graph_group_order;
   }
 
   describe("graph_set_group_mode", () => {
