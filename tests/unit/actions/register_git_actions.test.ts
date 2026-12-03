@@ -18,6 +18,10 @@ import { ParsedNoteCache } from "$lib/features/note/state/parsed_note_cache.svel
 import { ReferenceStore } from "$lib/features/reference/state/reference_store.svelte";
 import { as_markdown_text, as_note_path } from "$lib/shared/types/ids";
 import { toast } from "svelte-sonner";
+import {
+  create_open_note_state,
+  create_test_note,
+} from "../helpers/test_fixtures";
 
 vi.mock("svelte-sonner", () => ({
   toast: {
@@ -640,5 +644,38 @@ describe("register_git_actions", () => {
       }),
     );
     expect(services.note.open_note).not.toHaveBeenCalled();
+  });
+
+  it("git_open_history_at_commit opens the dialog, loads history, then selects the commit", async () => {
+    const { registry, stores, services } = create_harness();
+    const note = create_test_note("a", "A");
+    stores.editor.set_open_note(create_open_note_state(note));
+    const order: string[] = [];
+    services.git.load_history.mockImplementation(async () => {
+      order.push("load_history");
+    });
+    const select = vi.fn(async () => {
+      order.push("select");
+    });
+    registry.register({
+      id: ACTION_IDS.git_select_commit,
+      label: "stub",
+      execute: select,
+    });
+
+    await registry.execute(ACTION_IDS.git_open_history_at_commit, {
+      hash: "abc",
+      short_hash: "ab",
+    });
+
+    expect(stores.ui.version_history_dialog.open).toBe(true);
+    expect(order).toEqual(["load_history", "select"]);
+    expect(select).toHaveBeenCalledWith({ hash: "abc", short_hash: "ab" });
+  });
+
+  it("git_open_history_at_commit ignores a payload without a hash", async () => {
+    const { registry, stores } = create_harness();
+    await registry.execute(ACTION_IDS.git_open_history_at_commit, {});
+    expect(stores.ui.version_history_dialog.open).toBe(false);
   });
 });
