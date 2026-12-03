@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { EditorSettings } from "$lib/shared/types/editor_settings";
 import {
-  EXTERNALLY_EDITED_SETTING_KEYS,
   SETTINGS_CATALOG,
   SETTINGS_GROUPS,
   group_sections,
@@ -140,6 +139,16 @@ const EVERY_SETTING_KEY: Record<keyof EditorSettings, true> = {
   memory_folder: true,
   sidebar_views_config: true,
 };
+
+const EXTERNALLY_EDITED_SETTING_KEYS: readonly (keyof EditorSettings)[] = [
+  "file_tree_mode",
+  "graph_group_mode",
+  "graph_group_order",
+  "pdf_export",
+  "recents_period",
+  "recents_show_non_markdown",
+  "recents_sort",
+];
 
 const ALL_KEYS = Object.keys(EVERY_SETTING_KEY) as (keyof EditorSettings)[];
 

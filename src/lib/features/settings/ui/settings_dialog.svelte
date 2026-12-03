@@ -29,6 +29,7 @@
   import SidebarViewsPicker from "$lib/features/settings/ui/sidebar_views_picker.svelte";
   import SettingsGroupView from "$lib/features/settings/ui/settings_group_view.svelte";
   import SettingsRow from "$lib/features/settings/ui/rows/settings_row.svelte";
+  import ScopeBadge from "$lib/features/settings/ui/rows/scope_badge.svelte";
   import AiProvidersSlot from "$lib/features/settings/ui/slots/ai_providers_slot.svelte";
   import AiInlineCommandsSlot from "$lib/features/settings/ui/slots/ai_inline_commands_slot.svelte";
   import AiQuestionRecipesSlot from "$lib/features/settings/ui/slots/ai_question_recipes_slot.svelte";
@@ -281,11 +282,13 @@
     }
   }
 
+  const can_save = $derived(has_unsaved_changes && !is_saving);
+
   const submit_on_enter = submit_keydown(
     () => {
       on_save();
     },
-    () => has_unsaved_changes && !is_saving,
+    () => can_save,
   );
 
   function is_find_shortcut(event: KeyboardEvent): boolean {
@@ -585,10 +588,7 @@
                   <span class="SettingsDialog__label">
                     {hit.setting.label}
                     {#if is_vault_scoped(hit.setting)}
-                      <span
-                        class="SettingsDialog__scope"
-                        title="Saved with this vault only">Vault</span
-                      >
+                      <ScopeBadge />
                     {/if}
                   </span>
                   <span class="SettingsDialog__result-location"
@@ -608,7 +608,7 @@
             <h2 class="SettingsDialog__content-header">{group.label}</h2>
             <p class="SettingsDialog__description SettingsDialog__scope-legend">
               Settings apply to every vault unless marked
-              <span class="SettingsDialog__scope">Vault</span>.
+              <ScopeBadge />.
             </p>
             <SettingsGroupView
               {group}
@@ -634,17 +634,13 @@
       >
         Cancel
       </Button>
-      <Button
-        class="transition-colors"
-        onclick={on_save}
-        disabled={!has_unsaved_changes || is_saving}
-      >
+      <Button class="transition-colors" onclick={on_save} disabled={!can_save}>
         {is_saving
           ? "Saving..."
           : has_unsaved_changes
             ? "Save Changes"
             : "Saved"}
-        {#if has_unsaved_changes && !is_saving}
+        {#if can_save}
           <KbdHint />
         {/if}
       </Button>

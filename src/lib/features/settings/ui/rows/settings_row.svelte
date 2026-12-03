@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import ScopeBadge from "$lib/features/settings/ui/rows/scope_badge.svelte";
 
   type Props = {
     label: string;
@@ -27,9 +28,7 @@
     <span class="SettingsDialog__label">
       {label}
       {#if vault_scoped}
-        <span class="SettingsDialog__scope" title="Saved with this vault only"
-          >Vault</span
-        >
+        <ScopeBadge />
       {/if}
     </span>
     <span class="SettingsDialog__description">{@render description()}</span>

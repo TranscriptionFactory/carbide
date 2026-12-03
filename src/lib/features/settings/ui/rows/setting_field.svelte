@@ -43,6 +43,12 @@
     options.findIndex((option) => option.value === value),
   );
 
+  const slider_value = $derived(
+    control.kind === "slider"
+      ? slider_display_value(control, value as number)
+      : 0,
+  );
+
   function update(next: unknown) {
     on_update(key, next);
   }
@@ -106,7 +112,7 @@
       {:else if control.kind === "slider"}
         <Slider
           type="single"
-          value={slider_display_value(control, value as number)}
+          value={slider_value}
           disabled={!enabled}
           onValueChange={(next: number | undefined) => {
             if (next !== undefined) update(slider_stored_value(control, next));
@@ -117,9 +123,7 @@
           class="w-24"
         />
         <span class="text-sm tabular-nums min-w-8 text-right"
-          >{slider_display_value(control, value as number).toFixed(
-            control.decimals,
-          )}{control.unit}</span
+          >{slider_value.toFixed(control.decimals)}{control.unit}</span
         >
       {:else if control.kind === "text"}
         <Input

@@ -23,12 +23,6 @@
 
   const ai_settings_disabled = $derived(!editor_settings.ai_enabled);
 
-  function update<K extends keyof EditorSettings>(
-    key: K,
-    value: EditorSettings[K],
-  ) {
-    on_update(key, value);
-  }
   let resolved_question_recipes = $derived(
     resolve_questions(editor_settings.ai_question_recipes),
   );
@@ -57,11 +51,11 @@
         );
       }
     }
-    update("ai_question_recipes", user_recipes);
+    on_update("ai_question_recipes", user_recipes);
   }
 
   function drop_question_recipe(id: string) {
-    update(
+    on_update(
       "ai_question_recipes",
       editor_settings.ai_question_recipes.filter((r) => r.id !== id),
     );
@@ -73,7 +67,7 @@
     const trimmed_id = new_question_recipe.id.trim();
     if (!trimmed_id || !new_question_recipe.label.trim()) return;
     if (resolved_question_recipes.some((r) => r.id === trimmed_id)) return;
-    update("ai_question_recipes", [
+    on_update("ai_question_recipes", [
       ...editor_settings.ai_question_recipes,
       {
         id: trimmed_id,

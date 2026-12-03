@@ -131,16 +131,6 @@ export const SETTINGS_CATALOG: readonly CatalogSetting[] =
     })),
   );
 
-export const EXTERNALLY_EDITED_SETTING_KEYS: readonly SettingKey[] = [
-  "file_tree_mode",
-  "graph_group_mode",
-  "graph_group_order",
-  "pdf_export",
-  "recents_period",
-  "recents_show_non_markdown",
-  "recents_sort",
-];
-
 const LEGACY_CATEGORY_GROUPS: Record<string, SettingsCategory> = {
   theme: "appearance",
   sidebar: "appearance",

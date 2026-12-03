@@ -24,12 +24,6 @@
 
   const ai_settings_disabled = $derived(!editor_settings.ai_enabled);
 
-  function update<K extends keyof EditorSettings>(
-    key: K,
-    value: EditorSettings[K],
-  ) {
-    on_update(key, value);
-  }
   let resolved_inline_commands = $derived(
     resolve_instructions(editor_settings.ai_inline_commands),
   );
@@ -60,14 +54,14 @@
         );
       }
     }
-    update("ai_inline_commands", user_commands);
+    on_update("ai_inline_commands", user_commands);
   }
 
   function drop_inline_command(id: string) {
     const user_commands = editor_settings.ai_inline_commands.filter(
       (c) => c.id !== id,
     );
-    update("ai_inline_commands", user_commands);
+    on_update("ai_inline_commands", user_commands);
     if (editing_inline_command_id === id) editing_inline_command_id = null;
   }
 
@@ -85,7 +79,7 @@
       is_builtin: false,
     };
     const user_commands = [...editor_settings.ai_inline_commands, cmd];
-    update("ai_inline_commands", user_commands);
+    on_update("ai_inline_commands", user_commands);
     new_inline_command = null;
   }
 </script>

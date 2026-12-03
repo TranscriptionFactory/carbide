@@ -52,12 +52,6 @@
 
   const ai_settings_disabled = $derived(!editor_settings.ai_enabled);
 
-  function update<K extends keyof EditorSettings>(
-    key: K,
-    value: EditorSettings[K],
-  ) {
-    on_update(key, value);
-  }
   const transport_kind_options = [
     { value: "cli", label: "CLI" },
     { value: "api", label: "API" },
@@ -126,14 +120,14 @@
       }
     }
     providers[idx] = merged;
-    update("ai_providers", providers);
+    on_update("ai_providers", providers);
   }
 
   function remove_provider(id: string) {
     const providers = editor_settings.ai_providers.filter((p) => p.id !== id);
-    update("ai_providers", providers);
+    on_update("ai_providers", providers);
     if (editor_settings.ai_default_provider_id === id) {
-      update("ai_default_provider_id", "auto");
+      on_update("ai_default_provider_id", "auto");
     }
   }
 
@@ -271,7 +265,7 @@
       };
     }
     const providers = [...editor_settings.ai_providers, provider];
-    update("ai_providers", providers);
+    on_update("ai_providers", providers);
     new_provider = null;
   }
 
@@ -283,7 +277,7 @@
     const tmp = providers[idx]!;
     providers[idx] = providers[target]!;
     providers[target] = tmp;
-    update("ai_providers", providers);
+    on_update("ai_providers", providers);
   }
 </script>
 
