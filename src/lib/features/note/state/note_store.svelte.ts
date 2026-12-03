@@ -312,8 +312,12 @@ export class NotesStore {
 
   capture_subtree(path: string): RemovedSubtree {
     return {
-      notes: this.notes.filter((note) => is_path_same_or_descendant(note.path, path)),
-      files: this.files.filter((file) => is_path_same_or_descendant(file.path, path)),
+      notes: this.notes.filter((note) =>
+        is_path_same_or_descendant(note.path, path),
+      ),
+      files: this.files.filter((file) =>
+        is_path_same_or_descendant(file.path, path),
+      ),
       folder_paths: this.folder_paths.filter((folder_path) =>
         is_path_same_or_descendant(folder_path, path),
       ),

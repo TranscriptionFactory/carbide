@@ -17,10 +17,7 @@ import {
 } from "$lib/features/ai/domain/ai_provider_capabilities";
 import type { AiService } from "$lib/features/ai/application/ai_service";
 import type { AgenticEditRunner } from "$lib/features/ai/application/agentic_edit_runner";
-import {
-  describe_error,
-  error_message,
-} from "$lib/shared/utils/error_message";
+import { describe_error, error_message } from "$lib/shared/utils/error_message";
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
 import { extract_frontmatter } from "$lib/features/reference";
 import {

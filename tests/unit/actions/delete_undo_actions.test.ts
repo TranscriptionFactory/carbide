@@ -174,7 +174,9 @@ function attach_disk(notes_port: NotesPortMock, paths: string[]) {
   const disk = new Map(paths.map((path) => [path, "on disk"]));
   const trashed = new Map<string, Map<string, string>>();
   const move_to_trash = (trash_id: string, root: string) => {
-    const moved = new Map([...disk].filter(([path]) => is_path_same_or_descendant(path, root)));
+    const moved = new Map(
+      [...disk].filter(([path]) => is_path_same_or_descendant(path, root)),
+    );
     for (const path of moved.keys()) disk.delete(path);
     trashed.set(trash_id, moved);
   };
