@@ -695,7 +695,13 @@ export class TabStore {
       active_pane: this.active_pane,
       mru_order: this.mru_order,
     };
-    for (const tab of closing) {
+    // The active tab closes last so its successor is picked from the survivors
+    // and is the only visit recorded in navigation history.
+    const active_last = [
+      ...closing.filter((tab) => tab.id !== this.active_tab_id),
+      ...closing.filter((tab) => tab.id === this.active_tab_id),
+    ];
+    for (const tab of active_last) {
       this.close_tab(tab.id);
     }
     return {

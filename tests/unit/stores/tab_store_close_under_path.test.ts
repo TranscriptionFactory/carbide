@@ -20,6 +20,21 @@ describe("TabStore.close_tabs_under_path", () => {
     expect(snapshot?.tabs).toHaveLength(5);
   });
 
+  it("records only the surviving successor in navigation history, not tabs closed in the same sweep", () => {
+    const store = new TabStore();
+    open_tabs(store, ["keep.md", "docs/a.md", "docs/b.md", "docs/c.md"]);
+    store.activate_tab("docs/a.md");
+    const before = store.navigation_history.entries.map((e) => e.tab_id);
+
+    store.close_tabs_under_path("docs");
+
+    expect(store.active_tab_id).toBe("keep.md");
+    expect(store.navigation_history.entries.map((e) => e.tab_id)).toEqual([
+      ...before,
+      "keep.md",
+    ]);
+  });
+
   it("returns null and changes nothing when no tab is under the path", () => {
     const store = new TabStore();
     open_tabs(store, ["a.md", "b.md"]);
