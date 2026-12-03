@@ -28,6 +28,7 @@ import {
 import type { NoteMeta } from "$lib/shared/types/note";
 import type { EditorService } from "$lib/features/editor/application/editor_service";
 import type { AssetsPort } from "$lib/features/note/ports";
+import type { SecondaryEditorManager } from "$lib/features/tab/application/secondary_editor_manager";
 import { toast } from "$lib/shared/ui/toast";
 import { is_path_same_or_descendant } from "$lib/shared/utils/path";
 import { create_test_vault } from "../helpers/test_fixtures";
@@ -103,6 +104,17 @@ function setup() {
     mark_clean: vi.fn(),
     rename_buffer: vi.fn(),
   } as unknown as EditorService;
+  const secondary_store = new EditorStore();
+  const secondary_editor_manager = {
+    get_open_note: () => secondary_store.open_note,
+    get_editor: () => editor_service,
+    get_editor_store: () => secondary_store,
+    propagate_mtime: (note_id: NotePath, mtime: number) => {
+      if (secondary_store.open_note?.meta.id === note_id) {
+        secondary_store.update_mtime(note_id, mtime);
+      }
+    },
+  } as unknown as SecondaryEditorManager;
 
   const note_service = new NoteService(
     notes_port,
@@ -114,6 +126,9 @@ function setup() {
     stores.op,
     editor_service,
     () => 1,
+    null,
+    undefined,
+    secondary_editor_manager,
   );
   vi.spyOn(note_service, "open_note").mockImplementation((note_path) => {
     stores.editor.set_open_note({
@@ -159,6 +174,7 @@ function setup() {
   return {
     registry,
     stores,
+    secondary_store,
     vault,
     notes_port,
     index_port,
@@ -229,6 +245,25 @@ function edit_background_note(ctx: ReturnType<typeof setup>, path: NotePath) {
     is_dirty: true,
   });
   ctx.stores.tab.set_dirty(path, true);
+}
+
+function edit_split_note(
+  ctx: ReturnType<typeof setup>,
+  path: NotePath,
+  markdown = `split edit ${path}`,
+) {
+  ctx.secondary_store.set_open_note({
+    meta: note_meta(path),
+    markdown: as_markdown_text(markdown),
+    buffer_id: path,
+    is_dirty: true,
+  });
+}
+
+function writes_to(ctx: ReturnType<typeof setup>, path: NotePath): string[] {
+  return ctx.notes_port._calls.write_note
+    .filter((call) => call.note_id === path)
+    .map((call) => call.markdown);
 }
 
 function last_undo_toast(): { message: string; options: UndoToastOptions } {
@@ -533,10 +568,13 @@ describe("undoable delete", () => {
         note_meta(ALPHA),
       );
 
-      expect(toast.error).toHaveBeenCalledWith("Couldn't delete alpha", {
-        description:
-          "Its unsaved changes could not be saved. Nothing was deleted.",
-      });
+      expect(toast.error).toHaveBeenCalledWith(
+        "Couldn't delete alpha",
+        expect.objectContaining({
+          description:
+            "Its unsaved changes could not be saved. Nothing was deleted.",
+        }),
+      );
       expect(toast).not.toHaveBeenCalled();
       expect(ctx.notes_port._calls.delete_note).toEqual([]);
       expect(disk.get(ALPHA)).toBe("on disk");
@@ -545,6 +583,105 @@ describe("undoable delete", () => {
       expect(
         ctx.stores.tab.tabs.find((tab) => tab.id === ALPHA)?.is_dirty,
       ).toBe(true);
+      expect(ctx.stores.notes.deleted_items).toEqual([]);
+    });
+  });
+
+  describe("with unsaved edits in the split pane", () => {
+    function open_alpha_only_in_split(ctx: ReturnType<typeof setup>) {
+      ctx.stores.tab.open_tab(ALPHA, "alpha");
+      ctx.stores.tab.open_tab(OTHER, "other");
+      ctx.stores.tab.open_to_side(ALPHA);
+    }
+
+    it.each([
+      ["the note", ACTION_IDS.note_request_delete, note_meta(ALPHA)],
+      ["its folder", ACTION_IDS.folder_request_delete, "docs"],
+    ])(
+      "writes the split buffer before trashing %s, so Undo restores the edits",
+      async (_target, action_id, arg) => {
+        const ctx = setup();
+        const disk = attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
+        open_alpha_only_in_split(ctx);
+        edit_split_note(ctx, ALPHA);
+
+        await ctx.registry.execute(action_id, arg);
+        expect(disk.has(ALPHA)).toBe(false);
+
+        await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+
+        expect(disk.get(ALPHA)).toBe(`split edit ${ALPHA}`);
+        expect(disk.get(OTHER)).toBe("on disk");
+      },
+    );
+
+    it("writes the split buffer, not the stale tab cache it was mounted from", async () => {
+      const ctx = setup();
+      const disk = attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
+      ctx.stores.tab.open_tab(ALPHA, "alpha");
+      edit_background_note(ctx, ALPHA);
+      ctx.stores.tab.open_tab(OTHER, "other");
+      ctx.stores.tab.open_to_side(ALPHA);
+      edit_split_note(ctx, ALPHA);
+
+      await ctx.registry.execute(
+        ACTION_IDS.note_request_delete,
+        note_meta(ALPHA),
+      );
+      await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+
+      expect(writes_to(ctx, ALPHA)).toEqual([`split edit ${ALPHA}`]);
+      expect(disk.get(ALPHA)).toBe(`split edit ${ALPHA}`);
+    });
+
+    it.each([
+      ["secondary", `split edit ${ALPHA}`],
+      ["primary", `edited ${ALPHA}`],
+    ] as const)(
+      "keeps the %s pane's buffer when the note is dirty in both panes and that pane has focus",
+      async (focused_pane, expected) => {
+        const ctx = setup();
+        const disk = attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
+        ctx.stores.tab.open_tab(ALPHA, "alpha");
+        edit_active_note(ctx, ALPHA);
+        ctx.stores.tab.open_to_side(ALPHA);
+        edit_split_note(ctx, ALPHA);
+        ctx.stores.tab.set_active_pane(focused_pane);
+
+        await ctx.registry.execute(
+          ACTION_IDS.note_request_delete,
+          note_meta(ALPHA),
+        );
+        await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+
+        expect(writes_to(ctx, ALPHA)).toHaveLength(2);
+        expect(disk.get(ALPHA)).toBe(expected);
+      },
+    );
+
+    it("deletes nothing when the split buffer cannot be written", async () => {
+      const ctx = setup();
+      const disk = attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
+      open_alpha_only_in_split(ctx);
+      edit_split_note(ctx, ALPHA);
+      ctx.notes_port.write_note = vi
+        .fn()
+        .mockRejectedValue(new Error("disk full"));
+
+      await ctx.registry.execute(ACTION_IDS.folder_request_delete, "docs");
+
+      expect(toast.error).toHaveBeenCalledWith(
+        "Couldn't delete docs",
+        expect.objectContaining({
+          description:
+            "Its unsaved changes could not be saved. Nothing was deleted.",
+        }),
+      );
+      expect(toast).not.toHaveBeenCalled();
+      expect(ctx.notes_port._calls.delete_folder).toEqual([]);
+      expect(disk.get(ALPHA)).toBe("on disk");
+      expect(ctx.tab_ids()).toEqual([ALPHA, OTHER]);
+      expect(ctx.secondary_store.open_note?.is_dirty).toBe(true);
       expect(ctx.stores.notes.deleted_items).toEqual([]);
     });
   });

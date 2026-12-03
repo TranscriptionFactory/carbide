@@ -3,9 +3,14 @@ import type { ActionRegistrationInput } from "$lib/app/action_registry/action_re
 import { clear_folder_filetree_state } from "$lib/features/folder/application/filetree_action_helpers";
 import type { DeletedItem, TrashDeleteResult } from "$lib/features/note";
 import { open_active_tab_note, save_dirty_tab } from "$lib/features/tab";
+import type { Tab } from "$lib/features/tab";
 import { toast } from "$lib/shared/ui/toast";
 import { toast_error } from "$lib/shared/ui/error_toast";
-import { parent_folder_path } from "$lib/shared/utils/path";
+import {
+  is_path_same_or_descendant,
+  normalize_path_key,
+  parent_folder_path,
+} from "$lib/shared/utils/path";
 
 const UNDO_TOAST_DURATION_MS = 10_000;
 
@@ -30,17 +35,82 @@ function announce_deleted_item(
   });
 }
 
+type BufferWrite = () => Promise<string | null>;
+
+function is_under(note_path: string, path: string): boolean {
+  return is_path_same_or_descendant(
+    normalize_path_key(note_path),
+    normalize_path_key(path),
+  );
+}
+
+function write_tab_buffer(
+  input: ActionRegistrationInput,
+  tab: Tab,
+): BufferWrite {
+  return async () => {
+    const result = await save_dirty_tab(input, tab.id, { raw: true });
+    return result === "saved" ? null : `${tab.title}: ${result}`;
+  };
+}
+
+function write_secondary_buffer(
+  input: ActionRegistrationInput,
+  note_path: string,
+): BufferWrite {
+  const { note } = input.services;
+  return async () => {
+    const result = await note.save_note(null, true, "secondary", { raw: true });
+    if (result.status === "saved") return null;
+    return `${note_path}: ${result.status === "failed" ? result.error : result.status}`;
+  };
+}
+
 // Trash moves the on-disk file, so unsaved buffers are written first or Undo
-// would restore a version without them.
-async function flush_dirty_tabs_under(
+// would restore a version without them. The two editor buffers are not synced,
+// so both are written and the focused pane goes last: its buffer is what Undo
+// restores. A note shown in the secondary editor is written from that editor,
+// never from the tab cache it was mounted from.
+function plan_buffer_writes(
   input: ActionRegistrationInput,
   path: string,
-): Promise<boolean> {
-  for (const tab of input.stores.tab.dirty_tabs_under_path(path)) {
-    const result = await save_dirty_tab(input, tab.id, { raw: true });
-    if (result !== "saved") return false;
+): BufferWrite[] {
+  const { stores, services } = input;
+  const secondary = services.note.secondary_open_note();
+  const secondary_path =
+    secondary && is_under(secondary.meta.path, path)
+      ? secondary.meta.path
+      : null;
+  const is_editor_tab = (tab: Tab) =>
+    tab.id === stores.tab.active_tab_id ||
+    (tab.kind === "note" && tab.note_path === secondary_path);
+
+  const dirty = stores.tab.dirty_tabs_under_path(path);
+  const background = dirty
+    .filter((tab) => !is_editor_tab(tab))
+    .map((tab) => write_tab_buffer(input, tab));
+  const active = dirty.find((tab) => tab.id === stores.tab.active_tab_id);
+  const primary_writes = active ? [write_tab_buffer(input, active)] : [];
+  const secondary_writes =
+    secondary_path && secondary?.is_dirty
+      ? [write_secondary_buffer(input, secondary_path)]
+      : [];
+  const editor_writes =
+    stores.tab.active_pane === "secondary"
+      ? [...primary_writes, ...secondary_writes]
+      : [...secondary_writes, ...primary_writes];
+  return [...background, ...editor_writes];
+}
+
+async function flush_dirty_buffers_under(
+  input: ActionRegistrationInput,
+  path: string,
+): Promise<string | null> {
+  for (const write of plan_buffer_writes(input, path)) {
+    const failure = await write();
+    if (failure) return failure;
   }
-  return true;
+  return null;
 }
 
 export async function delete_with_undo(
@@ -49,8 +119,9 @@ export async function delete_with_undo(
   run_delete: () => Promise<TrashDeleteResult>,
 ): Promise<boolean> {
   const { stores } = input;
-  if (!(await flush_dirty_tabs_under(input, target.path))) {
-    toast.error(`Couldn't delete ${target.label}`, {
+  const flush_failure = await flush_dirty_buffers_under(input, target.path);
+  if (flush_failure) {
+    toast_error(`Couldn't delete ${target.label}`, flush_failure, {
       description:
         "Its unsaved changes could not be saved. Nothing was deleted.",
     });

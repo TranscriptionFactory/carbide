@@ -866,6 +866,10 @@ export class NoteService {
     }
   }
 
+  secondary_open_note(): OpenEditorNote | null {
+    return this.secondary_editor_manager?.get_open_note() ?? null;
+  }
+
   private resolve_open_note_path(
     note_path: string,
     create_if_missing: boolean,
