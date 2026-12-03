@@ -122,7 +122,7 @@
 <div class="relative w-full">
   <textarea
     bind:this={textarea_ref}
-    class="SettingsDialog__textarea w-full"
+    class="SettingsView__textarea w-full"
     value={raw_text}
     oninput={handle_input}
     onkeydown={handle_keydown}
@@ -155,7 +155,7 @@
 </div>
 
 <style>
-  .SettingsDialog__textarea {
+  .SettingsView__textarea {
     display: block;
     width: 100%;
     padding: var(--space-2) var(--space-3);
@@ -171,7 +171,7 @@
       box-shadow var(--duration-fast) var(--ease-default);
   }
 
-  .SettingsDialog__textarea:focus {
+  .SettingsView__textarea:focus {
     outline: none;
     border-color: var(--interactive);
     box-shadow: 0 0 0 2px var(--interactive-bg);

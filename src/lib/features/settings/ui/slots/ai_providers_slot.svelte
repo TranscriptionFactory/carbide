@@ -288,9 +288,9 @@
 {/if}
 <div class="space-y-2">
   <div class="flex items-center justify-between">
-    <div class="SettingsDialog__label-group">
-      <span class="SettingsDialog__label">{setting.label}</span>
-      <span class="SettingsDialog__description">{setting.description}</span>
+    <div class="SettingsView__label-group">
+      <span class="SettingsView__label">{setting.label}</span>
+      <span class="SettingsView__description">{setting.description}</span>
     </div>
   </div>
 
@@ -372,7 +372,7 @@
           </Button>
           <button
             type="button"
-            class="SettingsDialog__reset"
+            class="SettingsView__reset"
             onclick={() => move_provider(provider.id, -1)}
             disabled={ai_settings_disabled || i === 0}
             title="Move up"
@@ -381,7 +381,7 @@
           </button>
           <button
             type="button"
-            class="SettingsDialog__reset"
+            class="SettingsView__reset"
             onclick={() => move_provider(provider.id, 1)}
             disabled={ai_settings_disabled ||
               i === editor_settings.ai_providers.length - 1}

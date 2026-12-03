@@ -1,4 +1,5 @@
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
+import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { Tab, TabId } from "$lib/features/tab/types/tab";
 import { is_draft_note_path } from "$lib/features/note";
 import type { NotePath } from "$lib/shared/types/ids";
@@ -41,14 +42,7 @@ function push_closed_tab_history(
   stores: ActionRegistrationInput["stores"],
   tab: Tab,
 ): void {
-  if (
-    tab.kind === "graph" ||
-    tab.kind === "search_graph" ||
-    tab.kind === "bases" ||
-    tab.kind === "assistant_session" ||
-    tab.kind === "assistant_proposals"
-  )
-    return;
+  if (tab.kind !== "note" && tab.kind !== "document") return;
   const snapshot = stores.tab.get_snapshot(tab.id);
   const base = {
     title: tab.title,
@@ -279,6 +273,15 @@ export function start_batch_close_confirm(
   };
 }
 
+async function save_settings_tab(
+  input: ActionRegistrationInput,
+): Promise<SaveDirtyTabResult> {
+  await input.registry.execute(ACTION_IDS.settings_save);
+  return input.stores.op.get("settings.save").status === "error"
+    ? "failed"
+    : "saved";
+}
+
 export async function save_dirty_tab(
   input: ActionRegistrationInput,
   tab_id: string,
@@ -290,6 +293,10 @@ export async function save_dirty_tab(
   if (!tab) return "failed";
   if (!tab.is_dirty) {
     return "saved";
+  }
+
+  if (tab.kind === "settings") {
+    return save_settings_tab(input);
   }
 
   if (tab.kind === "document") {

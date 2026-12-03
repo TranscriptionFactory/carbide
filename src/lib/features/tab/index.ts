@@ -33,3 +33,7 @@ export {
   ASSISTANT_PROPOSALS_TAB_ID,
   ASSISTANT_PROPOSALS_TAB_TITLE,
 } from "$lib/features/tab/domain/assistant_proposals_tab";
+export {
+  SETTINGS_TAB_ID,
+  SETTINGS_TAB_TITLE,
+} from "$lib/features/tab/domain/settings_tab";

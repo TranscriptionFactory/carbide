@@ -3,13 +3,13 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ComponentProps } from "svelte";
-import SettingsDialog from "$lib/features/settings/ui/settings_dialog.svelte";
+import SettingsView from "$lib/features/settings/ui/settings_view.svelte";
 import { DEFAULT_EDITOR_SETTINGS } from "$lib/shared/types/editor_settings";
 import type { Theme } from "$lib/shared/types/theme";
 import type { AssistantPermissionPort } from "$lib/features/assistant";
 import { flushSync, mount, unmount } from "../../helpers/svelte_client_runtime";
 
-type DialogProps = ComponentProps<typeof SettingsDialog>;
+type ViewProps = ComponentProps<typeof SettingsView>;
 
 class ResizeObserverStub {
   observe() {}
@@ -20,10 +20,9 @@ class ResizeObserverStub {
 const noop = () => {};
 const cleanups: (() => void)[] = [];
 
-function base_props(): DialogProps {
+function base_props(): ViewProps {
   const theme = { id: "light", name: "Light" } as Theme;
   return {
-    open: true,
     editor_settings: DEFAULT_EDITOR_SETTINGS,
     folder_paths: [],
     git_enabled: false,
@@ -39,8 +38,9 @@ function base_props(): DialogProps {
     on_update_settings: noop,
     on_git_remote_url_change: noop,
     on_category_change: noop,
+    on_focus_setting_consumed: noop,
     on_save: noop,
-    on_close: noop,
+    on_cancel: noop,
     on_hotkey_edit: noop,
     on_hotkey_clear: noop,
     on_hotkey_reset_single: noop,
@@ -81,11 +81,11 @@ function base_props(): DialogProps {
   };
 }
 
-function render_dialog(overrides: Partial<DialogProps> = {}) {
+function render_view(overrides: Partial<ViewProps> = {}) {
   const target = document.createElement("div");
   document.body.appendChild(target);
   const props = { ...base_props(), ...overrides };
-  const app = mount(SettingsDialog, { target, props });
+  const app = mount(SettingsView, { target, props });
   flushSync();
   cleanups.push(() => {
     void unmount(app);
@@ -119,7 +119,7 @@ function press(target: Element, init: KeyboardEventInit) {
 function result_labels(): string[] {
   return [...document.querySelectorAll('[role="option"]')].map(
     (option) =>
-      option.querySelector(".SettingsDialog__label")?.textContent.trim() ?? "",
+      option.querySelector(".SettingsView__label")?.textContent.trim() ?? "",
   );
 }
 
@@ -134,22 +134,20 @@ beforeEach(() => {
 afterEach(() => {
   for (const cleanup of cleanups.splice(0)) cleanup();
   flushSync();
-  // bits-ui restores body scroll on a timer after unmount; run it while jsdom still exists.
-  vi.runAllTimers();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
-describe("settings dialog search", () => {
+describe("settings view search", () => {
   it("shows the active group until something is typed", () => {
-    render_dialog();
+    render_view();
 
     expect(document.querySelector("h2")?.textContent).toBe("General");
     expect(result_labels()).toEqual([]);
   });
 
   it("lists matching settings from every group with their location", () => {
-    render_dialog({ active_category: "terminal" });
+    render_view({ active_category: "terminal" });
 
     type_query("autosave");
 
@@ -158,12 +156,12 @@ describe("settings dialog search", () => {
       "Autosave Delay",
     ]);
     expect(
-      document.querySelector(".SettingsDialog__result-location")?.textContent,
+      document.querySelector(".SettingsView__result-location")?.textContent,
     ).toBe("General ▸ Saving");
   });
 
   it("says so when nothing matches", () => {
-    render_dialog();
+    render_view();
 
     type_query("zzzzqqqq");
 
@@ -174,7 +172,7 @@ describe("settings dialog search", () => {
   it("opens the highlighted result's group on Enter and does not save", () => {
     const on_category_change = vi.fn();
     const on_save = vi.fn();
-    render_dialog({
+    render_view({
       active_category: "terminal",
       has_unsaved_changes: true,
       on_category_change,
@@ -191,7 +189,7 @@ describe("settings dialog search", () => {
 
   it("moves the selection with the arrow keys", () => {
     const on_category_change = vi.fn();
-    render_dialog({ on_category_change });
+    render_view({ on_category_change });
 
     type_query("autosave");
     const second = result_labels()[1];
@@ -201,13 +199,13 @@ describe("settings dialog search", () => {
       '[role="option"][aria-selected="true"]',
     );
     expect(
-      selected?.querySelector(".SettingsDialog__label")?.textContent.trim(),
+      selected?.querySelector(".SettingsView__label")?.textContent.trim(),
     ).toBe(second);
   });
 
   it("ignores Enter during IME composition", () => {
     const on_category_change = vi.fn();
-    render_dialog({ on_category_change });
+    render_view({ on_category_change });
 
     type_query("autosave");
     press(search_input(), { key: "Enter", isComposing: true });
@@ -217,7 +215,7 @@ describe("settings dialog search", () => {
 
   it("opens a result on click", () => {
     const on_category_change = vi.fn();
-    render_dialog({ on_category_change });
+    render_view({ on_category_change });
 
     type_query("shell path");
     document.querySelector<HTMLElement>('[role="option"]')?.click();
@@ -227,7 +225,7 @@ describe("settings dialog search", () => {
   });
 
   it("keeps the visited group mounted while searching", () => {
-    render_dialog({ active_category: "terminal" });
+    render_view({ active_category: "terminal" });
     const field = document.querySelector<HTMLInputElement>(
       '[data-setting-id="terminal_shell_path"] input',
     );
@@ -239,9 +237,9 @@ describe("settings dialog search", () => {
   });
 
   it("focuses the search box on Cmd/Ctrl+F", () => {
-    render_dialog();
-    const content = document.querySelector(".SettingsDialog");
-    if (!content) throw new Error("Dialog content did not render");
+    render_view();
+    const content = document.querySelector(".SettingsView");
+    if (!content) throw new Error("Settings view did not render");
     search_input().blur();
 
     press(content, { key: "f", ctrlKey: true });
@@ -250,38 +248,67 @@ describe("settings dialog search", () => {
   });
 });
 
-describe("settings dialog Escape", () => {
-  it("clears a search first and closes only on the next Escape", () => {
-    const on_close = vi.fn();
-    render_dialog({ on_close });
+describe("settings view Escape", () => {
+  it("clears a search and never closes the view", () => {
+    const on_cancel = vi.fn();
+    render_view({ on_cancel });
 
     type_query("autosave");
     press(search_input(), { key: "Escape" });
 
     expect(search_input().value).toBe("");
     expect(result_labels()).toEqual([]);
-    expect(on_close).not.toHaveBeenCalled();
 
     press(search_input(), { key: "Escape" });
 
-    expect(on_close).toHaveBeenCalledTimes(1);
+    expect(on_cancel).not.toHaveBeenCalled();
+    expect(document.querySelector(".SettingsView")).not.toBeNull();
   });
 });
 
-describe("settings dialog opened at a setting", () => {
+describe("settings view save bar", () => {
+  it("keeps Save and Cancel outside the scrolling settings list", () => {
+    render_view({ active_category: "terminal" });
+
+    const footer = document.querySelector(".SettingsView__footer");
+    const content = document.querySelector(".SettingsView__content");
+    expect(footer).not.toBeNull();
+    expect(content?.contains(footer)).toBe(false);
+    expect(footer?.textContent).toContain("Cancel");
+  });
+
+  it("asks the host to close the tab on Cancel", () => {
+    const on_cancel = vi.fn();
+    render_view({ on_cancel });
+
+    const cancel = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        ".SettingsView__footer button",
+      ),
+    ].find((button) => button.textContent.trim() === "Cancel");
+    cancel?.click();
+
+    expect(on_cancel).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("settings view opened at a setting", () => {
   it("highlights the requested row in its group", async () => {
     const on_category_change = vi.fn();
-    render_dialog({
+    const on_focus_setting_consumed = vi.fn();
+    render_view({
       active_category: "general",
       focus_setting_id: "autosave_delay_ms",
       on_category_change,
+      on_focus_setting_consumed,
     });
     await Promise.resolve();
     flushSync();
 
     expect(on_category_change).toHaveBeenCalledWith("general");
+    expect(on_focus_setting_consumed).toHaveBeenCalledTimes(1);
     const highlighted = document.querySelectorAll(
-      ".SettingsDialog__entry--highlighted",
+      ".SettingsView__entry--highlighted",
     );
     expect(highlighted).toHaveLength(1);
     expect((highlighted[0] as HTMLElement).dataset.settingId).toBe(
@@ -290,18 +317,18 @@ describe("settings dialog opened at a setting", () => {
   });
 
   it("highlights nothing when opened plainly", () => {
-    render_dialog();
+    render_view();
 
     expect(
-      document.querySelector(".SettingsDialog__entry--highlighted"),
+      document.querySelector(".SettingsView__entry--highlighted"),
     ).toBeNull();
   });
 });
 
-describe("settings dialog primary action", () => {
+describe("settings view primary action", () => {
   it("saves on Enter in a single-line field when there are changes", () => {
     const on_save = vi.fn();
-    render_dialog({
+    render_view({
       active_category: "terminal",
       has_unsaved_changes: true,
       on_save,
@@ -318,7 +345,7 @@ describe("settings dialog primary action", () => {
 
   it("leaves plain Enter to a bespoke editor and saves on Cmd/Ctrl+Enter there", () => {
     const on_save = vi.fn();
-    render_dialog({
+    render_view({
       active_category: "git",
       has_unsaved_changes: true,
       on_save,
@@ -337,7 +364,7 @@ describe("settings dialog primary action", () => {
 
   it("does not save on Enter when nothing changed", () => {
     const on_save = vi.fn();
-    render_dialog({ active_category: "terminal", on_save });
+    render_view({ active_category: "terminal", on_save });
     const field = document.querySelector<HTMLInputElement>(
       '[data-setting-id="terminal_shell_path"] input',
     );

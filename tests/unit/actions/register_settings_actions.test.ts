@@ -6,6 +6,8 @@ import { UIStore } from "$lib/app/orchestration/ui_store.svelte";
 import { OpStore } from "$lib/app/orchestration/op_store.svelte";
 import { GitStore } from "$lib/features/git/state/git_store.svelte";
 import { VaultStore } from "$lib/features/vault/state/vault_store.svelte";
+import { TabStore } from "$lib/features/tab/state/tab_store.svelte";
+import { SETTINGS_TAB_ID } from "$lib/features/tab/domain/settings_tab";
 import { register_settings_actions } from "$lib/features/settings";
 import { as_vault_id, as_vault_path } from "$lib/shared/types/ids";
 import {
@@ -22,6 +24,7 @@ function create_harness(
     op: new OpStore(),
     git: new GitStore(),
     vault: new VaultStore(),
+    tab: new TabStore(),
   };
 
   const services = {
@@ -73,7 +76,6 @@ function create_harness(
   stores.ui.editor_settings = { ...DEFAULT_EDITOR_SETTINGS };
   stores.ui.settings_dialog = {
     ...stores.ui.settings_dialog,
-    open: true,
     current_settings: { ...DEFAULT_EDITOR_SETTINGS },
     persisted_settings: { ...DEFAULT_EDITOR_SETTINGS },
     hotkey_draft_overrides: [],
@@ -183,6 +185,93 @@ describe("register_settings_actions", () => {
     expect(stores.ui.settings_dialog.has_unsaved_changes).toBe(false);
   });
 
+  describe("the Settings tab", () => {
+    it("opens one Settings tab and loads a fresh draft", async () => {
+      const { registry, stores, services } = create_harness();
+
+      await registry.execute(ACTION_IDS.settings_open);
+
+      expect(stores.tab.tabs.map((t) => t.id)).toEqual([SETTINGS_TAB_ID]);
+      expect(stores.tab.active_tab_id).toBe(SETTINGS_TAB_ID);
+      expect(stores.ui.settings_dialog.draft_loaded).toBe(true);
+      expect(services.settings.load_settings).toHaveBeenCalledTimes(1);
+    });
+
+    it("focuses the open tab and keeps its draft when opened again", async () => {
+      const { registry, stores, services } = create_harness();
+      await registry.execute(ACTION_IDS.settings_open);
+      const draft = { ...DEFAULT_EDITOR_SETTINGS, autosave_delay_ms: 4321 };
+      await registry.execute(ACTION_IDS.settings_update, draft);
+      stores.tab.open_bases_tab("__bases__", "Bases");
+
+      await registry.execute(ACTION_IDS.settings_open);
+
+      expect(stores.tab.active_tab_id).toBe(SETTINGS_TAB_ID);
+      expect(stores.tab.tabs.filter((t) => t.kind === "settings")).toHaveLength(
+        1,
+      );
+      expect(stores.ui.settings_dialog.current_settings.autosave_delay_ms).toBe(
+        4321,
+      );
+      expect(stores.ui.settings_dialog.has_unsaved_changes).toBe(true);
+      expect(services.settings.load_settings).toHaveBeenCalledTimes(1);
+    });
+
+    it("switches the open tab to a requested group and setting", async () => {
+      const { registry, stores } = create_harness();
+      await registry.execute(ACTION_IDS.settings_open, "terminal");
+
+      await registry.execute(ACTION_IDS.settings_open, "autosave_delay_ms");
+
+      expect(stores.ui.settings_dialog.active_category).toBe("general");
+      expect(stores.ui.settings_dialog.focus_setting_id).toBe(
+        "autosave_delay_ms",
+      );
+    });
+
+    it("keeps the current group when the open tab is focused plainly", async () => {
+      const { registry, stores } = create_harness();
+      await registry.execute(ACTION_IDS.settings_open, "terminal");
+
+      await registry.execute(ACTION_IDS.settings_open);
+
+      expect(stores.ui.settings_dialog.active_category).toBe("terminal");
+    });
+
+    it("opens the Keyboard group from the keyboard-shortcuts entry point", async () => {
+      const { registry, stores } = create_harness();
+
+      await registry.execute(ACTION_IDS.settings_open, "hotkeys");
+
+      expect(stores.tab.active_tab?.kind).toBe("settings");
+      expect(stores.ui.settings_dialog.active_category).toBe("keyboard");
+    });
+
+    it("discarding the draft restores persisted values and reverts the theme preview", async () => {
+      const { registry, stores } = create_harness();
+      const theme_revert = vi.fn();
+      registry.register({
+        id: ACTION_IDS.theme_revert,
+        label: "revert",
+        execute: theme_revert,
+      });
+      await registry.execute(ACTION_IDS.settings_open);
+      await registry.execute(ACTION_IDS.settings_update, {
+        ...DEFAULT_EDITOR_SETTINGS,
+        autosave_delay_ms: 4321,
+      });
+
+      await registry.execute(ACTION_IDS.settings_close);
+
+      expect(stores.ui.settings_dialog.draft_loaded).toBe(false);
+      expect(stores.ui.settings_dialog.current_settings).toEqual(
+        stores.ui.settings_dialog.persisted_settings,
+      );
+      expect(stores.ui.settings_draft_dirty).toBe(false);
+      expect(theme_revert).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("loads all folder paths when settings dialog opens", async () => {
     const { registry, stores, services } = create_harness();
 
@@ -268,7 +357,7 @@ describe("register_settings_actions", () => {
 
     await registry.execute(ACTION_IDS.settings_open, "autosave_delay_ms");
 
-    expect(stores.ui.settings_dialog.open).toBe(true);
+    expect(stores.tab.active_tab?.kind).toBe("settings");
     expect(stores.ui.settings_dialog.active_category).toBe("general");
     expect(stores.ui.settings_dialog.focus_setting_id).toBe(
       "autosave_delay_ms",

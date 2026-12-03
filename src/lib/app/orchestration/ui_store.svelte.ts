@@ -242,9 +242,24 @@ function initial_filetree() {
   };
 }
 
+function hotkey_overrides_equal(
+  a: HotkeyOverride[],
+  b: HotkeyOverride[],
+): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((override, index) => {
+    const other = b[index];
+    return (
+      other !== undefined &&
+      override.action_id === other.action_id &&
+      override.key === other.key
+    );
+  });
+}
+
 function initial_settings_dialog(settings: EditorSettings) {
   return {
-    open: false,
+    draft_loaded: false,
     current_settings: { ...settings },
     persisted_settings: { ...settings },
     git_remote_url: "",
@@ -385,7 +400,7 @@ export class UIStore {
   theme_has_draft = $state(false);
 
   settings_dialog = $state<{
-    open: boolean;
+    draft_loaded: boolean;
     current_settings: EditorSettings;
     persisted_settings: EditorSettings;
     git_remote_url: string;
@@ -397,6 +412,23 @@ export class UIStore {
     hotkey_draft_config: HotkeyConfig;
     all_folder_paths: string[];
   }>(initial_settings_dialog(DEFAULT_EDITOR_SETTINGS));
+
+  settings_draft_dirty = $derived.by(() => {
+    const {
+      draft_loaded,
+      has_unsaved_changes,
+      git_remote_url,
+      persisted_git_remote_url,
+      hotkey_draft_overrides,
+    } = this.settings_dialog;
+    if (!draft_loaded) return false;
+    return (
+      has_unsaved_changes ||
+      git_remote_url.trim() !== persisted_git_remote_url.trim() ||
+      !hotkey_overrides_equal(hotkey_draft_overrides, this.hotkey_overrides) ||
+      this.theme_has_draft
+    );
+  });
 
   omnibar = $state<typeof INITIAL_OMNIBAR>({ ...INITIAL_OMNIBAR });
 

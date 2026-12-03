@@ -117,12 +117,12 @@ describe("settings rows", () => {
 
     expect(
       entry_element(target, "max_open_tabs").querySelector(
-        ".SettingsDialog__scope",
+        ".SettingsView__scope",
       )?.textContent,
     ).toBe("Vault");
     expect(
       entry_element(target, "autosave_enabled").querySelector(
-        ".SettingsDialog__scope",
+        ".SettingsView__scope",
       ),
     ).toBeNull();
   });
@@ -134,11 +134,11 @@ describe("settings rows", () => {
     });
 
     const row = entry_element(target, "autosave_delay_ms");
-    expect(row.querySelector(".SettingsDialog__hint")?.textContent).toMatch(
+    expect(row.querySelector(".SettingsView__hint")?.textContent).toMatch(
       /Turn on Autosave/,
     );
     expect(
-      row.querySelector<HTMLButtonElement>(".SettingsDialog__reset")?.disabled,
+      row.querySelector<HTMLButtonElement>(".SettingsView__reset")?.disabled,
     ).toBe(true);
   });
 
@@ -164,7 +164,7 @@ describe("settings rows", () => {
     const reset = entry_element(
       target,
       "autosave_delay_ms",
-    ).querySelector<HTMLButtonElement>(".SettingsDialog__reset");
+    ).querySelector<HTMLButtonElement>(".SettingsView__reset");
     expect(reset?.disabled).toBe(false);
     reset?.click();
 
@@ -182,7 +182,7 @@ describe("settings rows", () => {
     );
 
     const highlighted = target.querySelectorAll(
-      ".SettingsDialog__entry--highlighted",
+      ".SettingsView__entry--highlighted",
     );
     expect(highlighted).toHaveLength(1);
     expect((highlighted[0] as HTMLElement).dataset.settingId).toBe(

@@ -22,6 +22,10 @@ import {
   ASSISTANT_PROPOSALS_TAB_ID,
   ASSISTANT_PROPOSALS_TAB_TITLE,
 } from "$lib/features/tab/domain/assistant_proposals_tab";
+import {
+  SETTINGS_TAB_ID,
+  SETTINGS_TAB_TITLE,
+} from "$lib/features/tab/domain/settings_tab";
 
 const log = create_logger("tab_service");
 const TABS_KEY = "open_tabs";
@@ -70,6 +74,8 @@ export class TabService {
     } else if (active_tab?.kind === "assistant_session") {
       active_tab_path = active_tab.id;
     } else if (active_tab?.kind === "assistant_proposals") {
+      active_tab_path = active_tab.id;
+    } else if (active_tab?.kind === "settings") {
       active_tab_path = active_tab.id;
     }
 
@@ -120,6 +126,13 @@ export class TabService {
           return {
             ...base,
             kind: "assistant_proposals" as const,
+            cursor: null,
+          };
+        }
+        if (tab.kind === "settings") {
+          return {
+            ...base,
+            kind: "settings" as const,
             cursor: null,
           };
         }
@@ -338,6 +351,18 @@ export class TabService {
             is_pinned: Boolean(t.is_pinned),
             is_dirty: false,
             pane,
+          },
+        ];
+      }
+      if (t.kind === "settings") {
+        return [
+          {
+            kind: "settings" as const,
+            id: SETTINGS_TAB_ID,
+            title: SETTINGS_TAB_TITLE,
+            is_pinned: Boolean(t.is_pinned),
+            is_dirty: false,
+            pane: "primary" as const,
           },
         ];
       }

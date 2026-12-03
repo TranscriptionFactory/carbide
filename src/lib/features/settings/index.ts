@@ -16,7 +16,7 @@ export {
   search_settings_catalog,
   setting_location,
 } from "$lib/features/settings/domain/settings_catalog";
-export { default as SettingsDialog } from "$lib/features/settings/ui/settings_dialog.svelte";
+export { default as SettingsTab } from "$lib/features/settings/ui/settings_tab.svelte";
 export type { EditorSettings } from "$lib/shared/types/editor_settings";
 export type {
   SettingsLoadResult,

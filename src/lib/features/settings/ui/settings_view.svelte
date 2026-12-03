@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { tick, untrack } from "svelte";
-  import * as Dialog from "$lib/components/ui/dialog/index.js";
+  import { onMount, tick, untrack } from "svelte";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
   import KbdHint from "$lib/components/ui/kbd_hint.svelte";
@@ -60,13 +59,10 @@
     SettingKey,
     SettingsSlotId,
   } from "$lib/features/settings/domain/settings_schema";
-  import { draggable } from "$lib/shared/utils/draggable";
-  import { resizable_element } from "$lib/shared/utils/resizable_element";
   import { is_mod_enter, submit_keydown } from "$lib/shared/utils/keyboard";
   import { is_mac } from "$lib/features/window";
 
   type Props = {
-    open: boolean;
     editor_settings: EditorSettings;
     folder_paths: string[];
     git_enabled: boolean;
@@ -83,8 +79,9 @@
     on_update_settings: (settings: EditorSettings) => void;
     on_git_remote_url_change: (url: string) => void;
     on_category_change: (category: SettingsCategory) => void;
+    on_focus_setting_consumed: () => void;
     on_save: () => void;
-    on_close: () => void;
+    on_cancel: () => void;
     on_hotkey_edit: (binding: HotkeyBinding) => void;
     on_hotkey_clear: (action_id: string) => void;
     on_hotkey_reset_single: (action_id: string) => void;
@@ -128,7 +125,6 @@
   };
 
   let {
-    open,
     editor_settings,
     folder_paths,
     git_enabled,
@@ -145,8 +141,9 @@
     on_update_settings,
     on_git_remote_url_change,
     on_category_change,
+    on_focus_setting_consumed,
     on_save,
-    on_close,
+    on_cancel,
     on_hotkey_edit,
     on_hotkey_clear,
     on_hotkey_reset_single,
@@ -204,17 +201,13 @@
 
   // A group stays mounted once visited, so drafts inside its bespoke editors
   // (a half-typed API key, an unsaved provider) survive a search or a look at
-  // another group. Closing the dialog drops them.
+  // another group. Leaving the Settings tab drops them.
   let visited_group_ids = $state<SettingsCategory[]>([]);
   const visited_groups = $derived(
     SETTINGS_GROUPS.filter((group) => visited_group_ids.includes(group.id)),
   );
 
   $effect(() => {
-    if (!open) {
-      visited_group_ids = [];
-      return;
-    }
     const current = active_category;
     untrack(() => {
       if (!visited_group_ids.includes(current)) {
@@ -230,7 +223,6 @@
     on_update_settings({ ...editor_settings, [key]: value });
   }
 
-  let dialog_element = $state<HTMLElement | null>(null);
   let content_element = $state<HTMLElement | null>(null);
   let search_input = $state<HTMLInputElement | null>(null);
   let search_query = $state("");
@@ -303,7 +295,12 @@
     );
   }
 
-  function handle_dialog_keydown(event: KeyboardEvent) {
+  function handle_view_keydown(event: KeyboardEvent) {
+    if (event.key === "Escape" && is_searching) {
+      event.preventDefault();
+      set_search_query("");
+      return;
+    }
     if (is_find_shortcut(event)) {
       event.preventDefault();
       search_input?.focus();
@@ -314,17 +311,13 @@
     submit_on_enter(event);
   }
 
-  let revealed_focus_id: string | null = null;
-
   $effect(() => {
-    if (!open) {
-      revealed_focus_id = null;
-      return;
-    }
-    if (!focus_setting_id || focus_setting_id === revealed_focus_id) return;
-    revealed_focus_id = focus_setting_id;
+    if (!focus_setting_id) return;
     const setting = find_setting(focus_setting_id);
-    if (setting) void reveal_setting(setting);
+    untrack(() => {
+      on_focus_setting_consumed();
+      if (setting) void reveal_setting(setting);
+    });
   });
 
   $effect(() => {
@@ -333,51 +326,8 @@
     };
   });
 
-  function reset_drag_styles() {
-    if (!dialog_element) return;
-    dialog_element.style.left = "";
-    dialog_element.style.top = "";
-    dialog_element.style.width = "";
-    dialog_element.style.height = "";
-    dialog_element.style.maxWidth = "";
-    dialog_element.style.maxHeight = "";
-    dialog_element.style.transform = "";
-    dialog_element.style.translate = "";
-    dialog_element.style.transition = "";
-    dialog_element.style.cursor = "";
-  }
-
-  function request_close() {
-    if (is_saving) return;
-    reset_drag_styles();
-    on_close();
-  }
-
-  $effect(() => {
-    if (!dialog_element) return;
-
-    const element = dialog_element;
-    const drag_action = draggable(element, {
-      handle_selector: ".SettingsDialog__drag-handle",
-    });
-    const resize_action = resizable_element(element, {
-      min_width: 550,
-      min_height: 320,
-      max_width: window.innerWidth - 40,
-      max_height: window.innerHeight - 40,
-    });
-
-    return () => {
-      drag_action.destroy();
-      resize_action.destroy();
-    };
-  });
-
-  $effect(() => {
-    if (!open) {
-      reset_drag_styles();
-      search_query = "";
-    }
+  onMount(() => {
+    search_input?.focus();
   });
 </script>
 
@@ -499,179 +449,146 @@
   {/if}
 {/snippet}
 
-<Dialog.Root
-  {open}
-  onOpenChange={(value: boolean) => {
-    if (!value) {
-      request_close();
-    }
-  }}
->
-  <Dialog.Content
-    bind:ref={dialog_element}
-    class="SettingsDialog"
-    onkeydown={handle_dialog_keydown}
-    onOpenAutoFocus={(event: Event) => {
-      event.preventDefault();
-      search_input?.focus();
-    }}
-    onEscapeKeydown={(event: KeyboardEvent) => {
-      if (!is_searching) return;
-      event.preventDefault();
-      set_search_query("");
-    }}
-  >
-    <Dialog.Header class="sr-only">
-      <Dialog.Title>Settings</Dialog.Title>
-      <Dialog.Description>Customize your editor experience</Dialog.Description>
-    </Dialog.Header>
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="SettingsView" onkeydown={handle_view_keydown}>
+  <div class="SettingsView__search">
+    <div class="SettingsView__search-field">
+      <SearchIcon />
+      <Input
+        bind:ref={search_input}
+        type="search"
+        value={search_query}
+        oninput={(e: Event & { currentTarget: HTMLInputElement }) => {
+          set_search_query(e.currentTarget.value);
+        }}
+        onkeydown={handle_search_keydown}
+        placeholder="Search settings"
+        aria-label="Search settings"
+        class="h-8 pl-7"
+      />
+    </div>
+  </div>
 
-    <div class="SettingsDialog__panels">
-      <nav class="SettingsDialog__nav">
-        <div class="SettingsDialog__nav-header SettingsDialog__drag-handle">
-          Settings
-        </div>
-        <div class="SettingsDialog__search">
-          <SearchIcon />
-          <Input
-            bind:ref={search_input}
-            type="search"
-            value={search_query}
-            oninput={(e: Event & { currentTarget: HTMLInputElement }) => {
-              set_search_query(e.currentTarget.value);
-            }}
-            onkeydown={handle_search_keydown}
-            placeholder="Search settings"
-            aria-label="Search settings"
-            class="h-8 pl-7"
+  <div class="SettingsView__panels">
+    <nav class="SettingsView__nav" aria-label="Setting groups">
+      {#each SETTINGS_GROUPS as group (group.id)}
+        {@const GroupIcon = group_icons[group.id]}
+        <button
+          class="SettingsView__nav-item"
+          class:SettingsView__nav-item--selected={!is_searching &&
+            active_category === group.id}
+          onclick={() => {
+            set_search_query("");
+            on_category_change(group.id);
+          }}
+        >
+          <GroupIcon />
+          <span>{group.label}</span>
+        </button>
+      {/each}
+    </nav>
+
+    <div class="SettingsView__content" bind:this={content_element}>
+      {#if is_searching}
+        <h2 class="SettingsView__content-header">Search Results</h2>
+        {#if search_hits.length === 0}
+          <p class="SettingsView__description">
+            No settings match "{search_query.trim()}".
+          </p>
+        {:else}
+          <div class="SettingsView__results" role="listbox">
+            {#each search_hits as hit, index (hit.setting.id)}
+              <button
+                type="button"
+                role="option"
+                aria-selected={index === selected_hit_index}
+                class="SettingsView__result"
+                class:SettingsView__result--selected={index ===
+                  selected_hit_index}
+                onmouseenter={() => {
+                  selected_hit_index = index;
+                }}
+                onclick={() => void reveal_setting(hit.setting)}
+              >
+                <span class="SettingsView__label">
+                  {hit.setting.label}
+                  {#if is_vault_scoped(hit.setting)}
+                    <ScopeBadge />
+                  {/if}
+                </span>
+                <span class="SettingsView__result-location"
+                  >{setting_location(hit.setting)}</span
+                >
+                <span class="SettingsView__description"
+                  >{hit.setting.description}</span
+                >
+              </button>
+            {/each}
+          </div>
+          <ListKeyHints />
+        {/if}
+      {/if}
+      {#each visited_groups as group (group.id)}
+        <div hidden={is_searching || group.id !== active_category}>
+          <h2 class="SettingsView__content-header">{group.label}</h2>
+          <p class="SettingsView__description SettingsView__scope-legend">
+            Settings apply to every vault unless marked
+            <ScopeBadge />.
+          </p>
+          <SettingsGroupView
+            {group}
+            settings={editor_settings}
+            {highlighted_id}
+            on_update={update}
+            {slot_content}
           />
         </div>
-        {#each SETTINGS_GROUPS as group (group.id)}
-          {@const GroupIcon = group_icons[group.id]}
-          <button
-            class="SettingsDialog__nav-item"
-            class:SettingsDialog__nav-item--selected={!is_searching &&
-              active_category === group.id}
-            onclick={() => {
-              set_search_query("");
-              on_category_change(group.id);
-            }}
-          >
-            <GroupIcon />
-            <span>{group.label}</span>
-          </button>
-        {/each}
-      </nav>
-
-      <div class="SettingsDialog__content" bind:this={content_element}>
-        {#if is_searching}
-          <h2 class="SettingsDialog__content-header">Search Results</h2>
-          {#if search_hits.length === 0}
-            <p class="SettingsDialog__description">
-              No settings match "{search_query.trim()}".
-            </p>
-          {:else}
-            <div class="SettingsDialog__results" role="listbox">
-              {#each search_hits as hit, index (hit.setting.id)}
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={index === selected_hit_index}
-                  class="SettingsDialog__result"
-                  class:SettingsDialog__result--selected={index ===
-                    selected_hit_index}
-                  onmouseenter={() => {
-                    selected_hit_index = index;
-                  }}
-                  onclick={() => void reveal_setting(hit.setting)}
-                >
-                  <span class="SettingsDialog__label">
-                    {hit.setting.label}
-                    {#if is_vault_scoped(hit.setting)}
-                      <ScopeBadge />
-                    {/if}
-                  </span>
-                  <span class="SettingsDialog__result-location"
-                    >{setting_location(hit.setting)}</span
-                  >
-                  <span class="SettingsDialog__description"
-                    >{hit.setting.description}</span
-                  >
-                </button>
-              {/each}
-            </div>
-            <ListKeyHints />
-          {/if}
-        {/if}
-        {#each visited_groups as group (group.id)}
-          <div hidden={is_searching || group.id !== active_category}>
-            <h2 class="SettingsDialog__content-header">{group.label}</h2>
-            <p class="SettingsDialog__description SettingsDialog__scope-legend">
-              Settings apply to every vault unless marked
-              <ScopeBadge />.
-            </p>
-            <SettingsGroupView
-              {group}
-              settings={editor_settings}
-              {highlighted_id}
-              on_update={update}
-              {slot_content}
-            />
-          </div>
-        {/each}
-      </div>
+      {/each}
     </div>
+  </div>
 
-    <Dialog.Footer class="SettingsDialog__footer">
-      {#if error}
-        <span class="text-destructive text-sm mr-auto">{error}</span>
+  <div class="SettingsView__footer">
+    {#if error}
+      <span class="text-destructive text-sm mr-auto">{error}</span>
+    {/if}
+    <Button
+      variant="outline"
+      class="transition-colors"
+      onclick={on_cancel}
+      disabled={is_saving}
+    >
+      Cancel
+    </Button>
+    <Button class="transition-colors" onclick={on_save} disabled={!can_save}>
+      {is_saving ? "Saving..." : has_unsaved_changes ? "Save Changes" : "Saved"}
+      {#if can_save}
+        <KbdHint />
       {/if}
-      <Button
-        variant="outline"
-        class="transition-colors"
-        onclick={request_close}
-        disabled={is_saving}
-      >
-        Cancel
-      </Button>
-      <Button class="transition-colors" onclick={on_save} disabled={!can_save}>
-        {is_saving
-          ? "Saving..."
-          : has_unsaved_changes
-            ? "Save Changes"
-            : "Saved"}
-        {#if can_save}
-          <KbdHint />
-        {/if}
-      </Button>
-    </Dialog.Footer>
-  </Dialog.Content>
-</Dialog.Root>
+    </Button>
+  </div>
+</div>
 
 <style>
-  :global(.SettingsDialog) {
-    max-width: 60rem;
-    width: 50rem;
-    height: 80vh;
-    max-height: 80vh;
+  .SettingsView {
     display: flex;
     flex-direction: column;
-    padding: 0;
-    gap: 0;
+    height: 100%;
+    min-height: 0;
     overflow: hidden;
+    background: var(--background);
   }
 
-  .SettingsDialog__panels {
+  .SettingsView__panels {
     display: flex;
     flex: 1;
     min-height: 0;
     overflow: hidden;
   }
 
-  .SettingsDialog__nav {
+  .SettingsView__nav {
     display: flex;
     flex-direction: column;
-    width: 12rem;
+    width: 14rem;
     min-width: 12rem;
     padding: var(--space-3);
     gap: var(--space-0-5);
@@ -679,19 +596,7 @@
     overflow-y: auto;
   }
 
-  .SettingsDialog__nav-header {
-    font-size: var(--text-sm);
-    font-weight: 600;
-    color: var(--foreground);
-    padding: var(--space-2) var(--space-2) var(--space-3);
-    user-select: none;
-  }
-
-  .SettingsDialog__drag-handle {
-    cursor: grab;
-  }
-
-  .SettingsDialog__nav-item {
+  .SettingsView__nav-item {
     display: flex;
     align-items: center;
     gap: var(--space-2-5);
@@ -709,82 +614,87 @@
       color var(--duration-fast) var(--ease-default);
   }
 
-  .SettingsDialog__nav-item:hover {
+  .SettingsView__nav-item:hover {
     background-color: var(--muted);
     color: var(--foreground);
   }
 
-  .SettingsDialog__nav-item--selected {
+  .SettingsView__nav-item--selected {
     background-color: var(--interactive-bg);
     color: var(--interactive);
   }
 
-  .SettingsDialog__nav-item--selected:hover {
+  .SettingsView__nav-item--selected:hover {
     background-color: var(--interactive-bg-hover);
     color: var(--interactive);
   }
 
-  .SettingsDialog__nav-item :global(svg) {
+  .SettingsView__nav-item :global(svg) {
     width: var(--size-icon);
     height: var(--size-icon);
     flex-shrink: 0;
   }
 
-  .SettingsDialog__content {
+  .SettingsView__content {
     flex: 1;
+    min-width: 0;
     padding: var(--space-6);
     overflow-y: auto;
     min-height: 0;
   }
 
-  .SettingsDialog__content-header {
+  .SettingsView__content > :global(*) {
+    max-width: 47.5rem;
+  }
+
+  .SettingsView__content-header {
     font-size: var(--text-lg);
     font-weight: 600;
     color: var(--foreground);
     margin-bottom: var(--space-6);
   }
 
-  :global(.SettingsDialog__section-content) {
+  :global(.SettingsView__section-content) {
     display: flex;
     flex-direction: column;
     gap: var(--space-5);
   }
 
-  :global(.SettingsDialog__row) {
+  :global(.SettingsView__row) {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--space-4);
   }
 
-  :global(.SettingsDialog__row--top-aligned) {
+  :global(.SettingsView__row--top-aligned) {
     align-items: flex-start;
   }
 
-  :global(.SettingsDialog__row--column) {
+  :global(.SettingsView__row--column) {
     flex-direction: column;
     align-items: stretch;
   }
 
-  :global(.SettingsDialog__label) {
+  :global(.SettingsView__label) {
     font-size: var(--text-sm);
     font-weight: 500;
     color: var(--foreground);
   }
 
-  :global(.SettingsDialog__label-group) {
+  :global(.SettingsView__label-group) {
     display: flex;
     flex-direction: column;
     gap: var(--space-0-5);
   }
 
-  :global(.SettingsDialog__description) {
+  :global(.SettingsView__description) {
     font-size: var(--text-xs);
     color: var(--muted-foreground);
     line-height: 1.4;
   }
 
-  :global(.SettingsDialog__reset) {
+  :global(.SettingsView__reset) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -799,44 +709,55 @@
       color var(--duration-fast) var(--ease-default);
   }
 
-  :global(.SettingsDialog__reset:hover:not(:disabled)) {
+  :global(.SettingsView__reset:hover:not(:disabled)) {
     background: var(--muted);
     color: var(--foreground);
   }
 
-  :global(.SettingsDialog__reset:disabled) {
+  :global(.SettingsView__reset:disabled) {
     opacity: 0.4;
     cursor: not-allowed;
   }
 
-  :global(.SettingsDialog__reset) :global(svg) {
+  :global(.SettingsView__reset) :global(svg) {
     width: 0.9rem;
     height: 0.9rem;
   }
 
-  :global(.SettingsDialog__footer) {
+  .SettingsView__footer {
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--space-2);
     padding: var(--space-3) var(--space-6);
     border-top: 1px solid var(--border);
   }
 
-  :global(.SettingsDialog__section-divider) {
+  :global(.SettingsView__section-divider) {
     border-top: 1px solid var(--border);
     margin-block: var(--space-4);
   }
 
-  :global(.SettingsDialog__section-subheader) {
+  :global(.SettingsView__section-subheader) {
     font-size: var(--text-sm);
     font-weight: 600;
     color: var(--foreground);
     margin-block-end: var(--space-3);
   }
 
-  .SettingsDialog__search {
+  .SettingsView__search-field {
     position: relative;
-    margin-bottom: var(--space-2);
+    max-width: 47.5rem;
   }
 
-  .SettingsDialog__search :global(svg) {
+  .SettingsView__search {
+    flex: none;
+    padding: var(--space-3) var(--space-6);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .SettingsView__search-field :global(svg) {
     position: absolute;
     inset-inline-start: var(--space-2);
     top: 50%;
@@ -847,18 +768,18 @@
     pointer-events: none;
   }
 
-  .SettingsDialog__scope-legend {
+  .SettingsView__scope-legend {
     margin-top: calc(-1 * var(--space-4));
     margin-bottom: var(--space-5);
   }
 
-  .SettingsDialog__results {
+  .SettingsView__results {
     display: flex;
     flex-direction: column;
     gap: var(--space-1);
   }
 
-  .SettingsDialog__result {
+  .SettingsView__result {
     display: flex;
     flex-direction: column;
     gap: var(--space-0-5);
@@ -869,17 +790,17 @@
     text-align: start;
   }
 
-  .SettingsDialog__result--selected {
+  .SettingsView__result--selected {
     background-color: var(--interactive-bg);
   }
 
-  .SettingsDialog__result-location {
+  .SettingsView__result-location {
     font-size: var(--text-xs);
     font-weight: 500;
     color: var(--interactive);
   }
 
-  :global(.SettingsDialog__scope) {
+  :global(.SettingsView__scope) {
     margin-inline-start: var(--space-1);
     padding: 0 var(--space-1);
     border: 1px solid var(--border);
@@ -889,12 +810,12 @@
     color: var(--muted-foreground);
   }
 
-  :global(.SettingsDialog__hint) {
+  :global(.SettingsView__hint) {
     display: block;
     font-style: italic;
   }
 
-  :global(.SettingsDialog__entry) {
+  :global(.SettingsView__entry) {
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
@@ -902,7 +823,7 @@
     transition: background-color var(--duration-fast) var(--ease-default);
   }
 
-  :global(.SettingsDialog__entry--highlighted) {
+  :global(.SettingsView__entry--highlighted) {
     background-color: var(--interactive-bg);
     box-shadow: 0 0 0 var(--space-2) var(--interactive-bg);
   }

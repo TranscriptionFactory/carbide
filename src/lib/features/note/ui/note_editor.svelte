@@ -18,6 +18,7 @@
     to_vault_relative_path,
   } from "$lib/features/assistant";
   import { EditorContextMenu } from "$lib/features/editor";
+  import { SettingsTab } from "$lib/features/settings";
   import { as_markdown_text } from "$lib/shared/types/ids";
 
   const { stores, action_registry, services } = use_app_context();
@@ -176,6 +177,8 @@
           confirmed,
         )}
     />
+  {:else if active_tab?.kind === "settings"}
+    <SettingsTab />
   {:else if active_tab?.kind === "document" && document_viewer_state}
     <DocumentViewer
       viewer_state={document_viewer_state}

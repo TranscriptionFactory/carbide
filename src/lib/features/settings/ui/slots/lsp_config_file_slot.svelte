@@ -27,7 +27,7 @@
   {#snippet description()}
     {#if !has_config}
       {setting.description}
-      <span class="SettingsDialog__hint"
+      <span class="SettingsView__hint"
         >The selected language server provider has no config file.</span
       >
     {:else if config_exists}

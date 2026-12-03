@@ -36,7 +36,7 @@ describe("UIStore", () => {
     const store = new UIStore();
     store.settings_dialog = {
       ...store.settings_dialog,
-      open: true,
+      draft_loaded: true,
       current_settings: {
         ...DEFAULT_EDITOR_SETTINGS,
         autosave_delay_ms: 3500,
