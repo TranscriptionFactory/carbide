@@ -617,6 +617,7 @@ describe("register_tab_actions", () => {
         null,
         true,
         "primary",
+        { raw: false },
       );
       expect(stores.tab.tabs).toHaveLength(0);
     });
@@ -679,6 +680,7 @@ describe("register_tab_actions", () => {
         null,
         true,
         "primary",
+        { raw: false },
       );
       expect(stores.tab.tabs).toHaveLength(0);
     });
