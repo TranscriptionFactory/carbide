@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { submit_keydown } from "$lib/shared/utils/keyboard";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
@@ -89,6 +90,10 @@
   }
 
   const is_busy = $derived(is_saving || is_checking);
+
+  function can_submit(): boolean {
+    return is_valid() && !is_busy && !error && !show_overwrite_confirm;
+  }
 </script>
 
 <Dialog.Root
@@ -97,7 +102,10 @@
     if (!value && !is_busy) on_cancel();
   }}
 >
-  <Dialog.Content class="max-w-md">
+  <Dialog.Content
+    class="max-w-md"
+    onkeydown={submit_keydown(on_confirm, can_submit)}
+  >
     <Dialog.Header>
       <Dialog.Title>{get_title()}</Dialog.Title>
       <Dialog.Description>
@@ -113,7 +121,6 @@
             value={folder_path}
             {folder_paths}
             on_change={on_update_folder}
-            on_shift_enter={() => input_el?.focus()}
             disabled={is_busy}
             placeholder="(vault root)"
           />
@@ -128,12 +135,6 @@
             }}
             oninput={(e: Event & { currentTarget: HTMLInputElement }) => {
               update_filename(e.currentTarget.value);
-            }}
-            onkeydown={(e: KeyboardEvent) => {
-              if (e.key === "Enter" && is_valid() && !is_busy) {
-                e.preventDefault();
-                on_confirm();
-              }
             }}
             placeholder="e.g., my-note"
             disabled={is_busy}

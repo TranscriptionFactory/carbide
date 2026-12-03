@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { submit_keydown } from "$lib/shared/utils/keyboard";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
@@ -81,7 +82,10 @@
     if (!value && !is_clipping) on_cancel();
   }}
 >
-  <Dialog.Content class="max-w-md">
+  <Dialog.Content
+    class="max-w-md"
+    onkeydown={submit_keydown(on_confirm, () => is_valid && !is_clipping)}
+  >
     <Dialog.Header>
       <Dialog.Title>Clip Web Page</Dialog.Title>
       <Dialog.Description>
@@ -99,12 +103,6 @@
           disabled={is_clipping}
           oninput={(event: Event) =>
             on_update_url((event.currentTarget as HTMLInputElement).value)}
-          onkeydown={(event: KeyboardEvent) => {
-            if (event.key === "Enter" && is_valid && !is_clipping) {
-              event.preventDefault();
-              on_confirm();
-            }
-          }}
         />
       </div>
       <div>
@@ -123,7 +121,6 @@
           value={folder_path}
           {folder_paths}
           on_change={on_update_folder}
-          on_shift_enter={() => input_el?.focus()}
           disabled={is_clipping}
           placeholder="(vault root)"
         />

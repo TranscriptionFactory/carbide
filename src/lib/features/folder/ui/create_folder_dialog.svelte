@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { submit_keydown } from "$lib/shared/utils/keyboard";
   import { tick } from "svelte";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { Button } from "$lib/components/ui/button";
@@ -52,7 +53,10 @@
     if (!value) on_cancel();
   }}
 >
-  <Dialog.Content class="max-w-md">
+  <Dialog.Content
+    class="max-w-md"
+    onkeydown={submit_keydown(on_confirm, () => is_valid && !is_creating)}
+  >
     <Dialog.Header>
       <Dialog.Title>New folder</Dialog.Title>
       <Dialog.Description>
@@ -67,12 +71,6 @@
         value={folder_name}
         oninput={(e: Event & { currentTarget: HTMLInputElement }) => {
           on_folder_name_change(e.currentTarget.value);
-        }}
-        onkeydown={(e: KeyboardEvent) => {
-          if (e.key === "Enter" && is_valid && !is_creating) {
-            e.preventDefault();
-            on_confirm();
-          }
         }}
         placeholder="Folder name"
         disabled={is_creating}

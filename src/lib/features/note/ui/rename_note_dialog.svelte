@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { submit_keydown } from "$lib/shared/utils/keyboard";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
@@ -86,6 +87,18 @@
       });
     }
   });
+
+  const is_unchanged = $derived(new_name.trim() === current_name);
+
+  function can_submit(): boolean {
+    if (error || show_overwrite_confirm || is_busy) return false;
+    return is_unchanged || is_input_valid();
+  }
+
+  function submit() {
+    if (is_unchanged) on_cancel();
+    else on_confirm();
+  }
 </script>
 
 <Dialog.Root
@@ -94,7 +107,10 @@
     if (!value) on_cancel();
   }}
 >
-  <Dialog.Content class="max-w-md">
+  <Dialog.Content
+    class="max-w-md"
+    onkeydown={submit_keydown(submit, can_submit)}
+  >
     <Dialog.Header>
       <Dialog.Title>{get_display_title()}</Dialog.Title>
       <Dialog.Description>
@@ -122,12 +138,6 @@
           }}
           oninput={(e: Event & { currentTarget: HTMLInputElement }) => {
             on_update_name(e.currentTarget.value);
-          }}
-          onkeydown={(e: KeyboardEvent) => {
-            if (e.key === "Enter" && is_input_valid() && !is_busy) {
-              e.preventDefault();
-              on_confirm();
-            }
           }}
           placeholder="new-title"
           disabled={is_busy}
