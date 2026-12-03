@@ -509,11 +509,6 @@ export const EDITOR_CODE_BLOCK_RADIUS_OPTIONS: {
   { value: "soft", label: "Soft" },
 ];
 
-export const EDITOR_BLOCKQUOTE_BORDER_WIDTH_OPTIONS = [2, 3, 4].map((n) => ({
-  value: String(n),
-  label: `${String(n)} px`,
-}));
-
 export const EDITOR_LINK_UNDERLINE_STYLE_OPTIONS: {
   value: EditorLinkUnderlineStyle;
   label: string;

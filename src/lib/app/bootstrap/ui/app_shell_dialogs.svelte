@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import {
     VaultDialog,
     VaultDashboardDialog,
@@ -63,10 +64,7 @@
   import type { VaultId } from "$lib/shared/types/ids";
   import type { HotkeyBinding, HotkeyOverride } from "$lib/features/hotkey";
   import type { Theme, ColorSchemePreference } from "$lib/shared/types/theme";
-  import type {
-    IweConfigStatus,
-    LspProviderConfigStatus,
-  } from "$lib/features/markdown_lsp";
+  import type { LspProviderConfigStatus } from "$lib/features/markdown_lsp";
 
   type Props = {
     hide_choose_vault_button?: boolean;
@@ -153,26 +151,6 @@
   //   { id: string; name: string; is_default: boolean }[]
   // >([]);
 
-  let iwe_config_status: IweConfigStatus | null = $state(null);
-  let iwe_fetch_seq = 0;
-
-  async function fetch_iwe_config_status() {
-    const seq = ++iwe_fetch_seq;
-    const vault_id = stores.vault.vault?.id;
-    if (!vault_id) {
-      iwe_config_status = null;
-      return;
-    }
-    try {
-      const result = await ports.markdown_lsp.iwe_config_status(vault_id);
-      if (seq !== iwe_fetch_seq) return;
-      iwe_config_status = result;
-    } catch {
-      if (seq !== iwe_fetch_seq) return;
-      iwe_config_status = null;
-    }
-  }
-
   let lsp_config_status: LspProviderConfigStatus | null = $state(null);
   let lsp_config_fetch_seq = 0;
 
@@ -218,23 +196,28 @@
     ),
   );
 
+  const settings_open = $derived(stores.ui.settings_dialog.open);
+  const settings_category = $derived(
+    stores.ui.settings_dialog.active_category,
+  );
+  const settings_lsp_provider = $derived(
+    stores.ui.settings_dialog.current_settings.markdown_lsp_provider,
+  );
+  const active_vault_id = $derived(stores.vault.vault?.id);
+
   $effect(() => {
-    const is_open = stores.ui.settings_dialog.open;
-    const provider =
-      stores.ui.settings_dialog.current_settings.markdown_lsp_provider;
-    if (is_open && provider === "iwes") {
-      void fetch_iwe_config_status();
-    }
-    if (is_open && provider) {
-      void fetch_lsp_config_status();
+    void active_vault_id;
+    if (settings_open && settings_lsp_provider) {
+      untrack(() => void fetch_lsp_config_status());
     }
   });
 
   $effect(() => {
-    const is_open = stores.ui.settings_dialog.open;
-    const category = stores.ui.settings_dialog.active_category;
-    if (is_open && (category === "tools" || category === "links")) {
-      void fetch_storage_stats();
+    if (
+      settings_open &&
+      (settings_category === "tools" || settings_category === "links")
+    ) {
+      untrack(() => void fetch_storage_stats());
     }
   });
 
@@ -594,13 +577,6 @@
     services.ai.delete_api_key(provider_id)}
   on_ai_key_hint={(provider_id: string) =>
     services.ai.get_api_key_hint(provider_id)}
-  {iwe_config_status}
-  on_iwe_open_config={() =>
-    void action_registry.execute(ACTION_IDS.iwe_open_config)}
-  on_iwe_reset_config={async () => {
-    await action_registry.execute(ACTION_IDS.iwe_reset_config);
-    void fetch_iwe_config_status();
-  }}
   {lsp_config_status}
   on_lsp_open_config={() => {
     if (lsp_config_status?.exists && lsp_config_status.config_path) {

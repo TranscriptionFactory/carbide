@@ -41,10 +41,7 @@
     EditorSettings,
     SettingsCategory,
   } from "$lib/shared/types/editor_settings";
-  import type {
-    IweConfigStatus,
-    LspProviderConfigStatus,
-  } from "$lib/features/markdown_lsp";
+  import type { LspProviderConfigStatus } from "$lib/features/markdown_lsp";
   import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
   import type { Theme, ColorSchemePreference } from "$lib/shared/types/theme";
   import type { HotkeyConfig, HotkeyBinding } from "$lib/features/hotkey";
@@ -105,9 +102,6 @@
       light_id?: string;
       dark_id?: string;
     }) => void;
-    iwe_config_status: IweConfigStatus | null;
-    on_iwe_open_config: () => void;
-    on_iwe_reset_config: () => void;
     lsp_config_status: LspProviderConfigStatus | null;
     on_lsp_open_config: () => void;
     on_lsp_reset_config: () => void;
@@ -167,9 +161,6 @@
     system_dark_theme_id,
     on_theme_set_color_scheme_preference,
     on_theme_set_system_themes,
-    iwe_config_status,
-    on_iwe_open_config,
-    on_iwe_reset_config,
     lsp_config_status,
     on_lsp_open_config,
     on_lsp_reset_config,
