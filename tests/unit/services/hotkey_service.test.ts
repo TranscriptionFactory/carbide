@@ -339,7 +339,7 @@ describe("HotkeyService", () => {
       );
       expect(conflict).not.toBeNull();
       expect(conflict?.existing_action_id).toBe("ui.toggle_sidebar");
-      expect(conflict?.existing_label).toBe("Toggle Sidebar");
+      expect(conflict?.existing_label).toBe("Toggle Primary Side Bar");
     });
 
     it("excludes the current action from conflict check", () => {

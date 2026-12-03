@@ -35,14 +35,21 @@ import type {
   HotkeyRecorderState,
 } from "$lib/features/hotkey";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
-import type { SidebarView } from "$lib/app/sidebar_views";
 import {
-  default_view_location,
-  type BottomPanelTab,
-  type ContextRailTab,
+  resolve_view_location,
   type WorkbenchLocation,
   type WorkbenchViewId,
 } from "$lib/app/workbench/workbench_location";
+
+type LocationState = { open: boolean; active_view: WorkbenchViewId | null };
+
+function initial_locations(): Record<WorkbenchLocation, LocationState> {
+  return {
+    primary: { open: true, active_view: "explorer" },
+    secondary: { open: true, active_view: "outline" },
+    panel: { open: false, active_view: "terminal" },
+  };
+}
 
 // Settings values are JSON-shaped, so a structural compare is what tells an
 // unchanged nested value (a freshly rebuilt `recents_sort`, say) apart from a
@@ -276,7 +283,7 @@ export class UIStore {
     resolve_theme(get_all_themes(this.user_themes), this.resolved_theme_id),
   );
 
-  sidebar_open = $state(true);
+  locations = $state(initial_locations());
   explorer_open_editors_expanded = $state(false);
   explorer_timeline_expanded = $state(false);
 
@@ -288,9 +295,6 @@ export class UIStore {
   } | null>(null);
   sidebar_pane_size = $state(25);
   zen_mode = $state(false);
-  outline_docked_open = $state(true);
-  outline_pane_size = $state(20);
-  sidebar_view = $state<SidebarView>("explorer");
   selected_folder_path = $state("");
   filetree_revealed_note_path = $state("");
   selected_items = $state(new SvelteSet<string>());
@@ -495,13 +499,9 @@ export class UIStore {
   quick_capture_open = $state(false);
   query_builder_open = $state(false);
 
-  bottom_panel_open = $state(false);
-  bottom_panel_tab = $state<BottomPanelTab>("terminal");
   bottom_panel_pane_size = $state(30);
   editor_split_pane_size = $state(50);
 
-  context_rail_open = $state(false);
-  context_rail_tab = $state<ContextRailTab>("links");
   context_rail_pane_size = $state(20);
 
   hotkeys_config = $state<HotkeyConfig>({ bindings: [] });
@@ -608,69 +608,24 @@ export class UIStore {
     this.vault_switcher_open = !this.vault_switcher_open;
   }
 
-  open_context_rail(tab: ContextRailTab = this.context_rail_tab) {
-    this.context_rail_tab = tab;
-    this.context_rail_open = true;
-    this.outline_docked_open = false;
-  }
-
-  set_context_rail_tab(tab: ContextRailTab) {
-    this.open_context_rail(tab);
-  }
-
   view_location(id: WorkbenchViewId): WorkbenchLocation {
-    return default_view_location(id);
+    return resolve_view_location(id, this.editor_settings.view_locations);
   }
 
-  active_view(location: WorkbenchLocation): WorkbenchViewId {
-    switch (location) {
-      case "primary":
-        return this.sidebar_view;
-      case "secondary":
-        return this.context_rail_tab;
-      case "panel":
-        return this.bottom_panel_tab;
-    }
+  active_view(location: WorkbenchLocation): WorkbenchViewId | null {
+    return this.locations[location].active_view;
   }
 
-  set_active_view(location: WorkbenchLocation, id: WorkbenchViewId) {
-    switch (location) {
-      case "primary":
-        this.sidebar_view = id;
-        return;
-      case "secondary":
-        this.context_rail_tab = id as ContextRailTab;
-        return;
-      case "panel":
-        this.bottom_panel_tab = id as BottomPanelTab;
-        return;
-    }
+  set_active_view(location: WorkbenchLocation, id: WorkbenchViewId | null) {
+    this.locations[location].active_view = id;
   }
 
   is_location_open(location: WorkbenchLocation): boolean {
-    switch (location) {
-      case "primary":
-        return this.sidebar_open;
-      case "secondary":
-        return this.context_rail_open;
-      case "panel":
-        return this.bottom_panel_open;
-    }
+    return this.locations[location].open;
   }
 
   set_location_open(location: WorkbenchLocation, open: boolean) {
-    switch (location) {
-      case "primary":
-        this.sidebar_open = open;
-        return;
-      case "secondary":
-        if (open) this.open_context_rail();
-        else this.context_rail_open = false;
-        return;
-      case "panel":
-        this.bottom_panel_open = open;
-        return;
-    }
+    this.locations[location].open = open;
   }
 
   toggle_location(location: WorkbenchLocation) {
@@ -678,27 +633,17 @@ export class UIStore {
   }
 
   is_view_visible(id: WorkbenchViewId): boolean {
-    if (this.is_docked_outline(id)) return this.outline_docked_open;
     const location = this.view_location(id);
     return this.is_location_open(location) && this.active_view(location) === id;
   }
 
   show_view(id: WorkbenchViewId) {
-    if (this.is_docked_outline(id)) {
-      this.outline_docked_open = true;
-      this.context_rail_open = false;
-      return;
-    }
     const location = this.view_location(id);
     this.set_active_view(location, id);
     this.set_location_open(location, true);
   }
 
   hide_view(id: WorkbenchViewId) {
-    if (this.is_docked_outline(id)) {
-      this.outline_docked_open = false;
-      return;
-    }
     const location = this.view_location(id);
     if (this.active_view(location) === id) {
       this.set_location_open(location, false);
@@ -710,18 +655,7 @@ export class UIStore {
     else this.show_view(id);
   }
 
-  private is_docked_outline(id: WorkbenchViewId): boolean {
-    return id === "outline" && this.editor_settings.outline_mode === "docked";
-  }
-
   set_editor_settings(settings: EditorSettings) {
-    if (
-      settings.outline_mode === "docked" &&
-      this.editor_settings.outline_mode !== "docked"
-    ) {
-      this.outline_docked_open = true;
-      this.context_rail_open = false;
-    }
     // Reassigning the whole object invalidates every reactor that reads any
     // editor_settings field, so one unrelated change (a file-tree tab switch)
     // restarted the LSPs, git timers and terminals. Merge field-wise so only
@@ -806,8 +740,7 @@ export class UIStore {
     this.vault_switcher_open = false;
     this.query_builder_open = false;
     this.zen_mode = false;
-    this.context_rail_open = false;
-    this.context_rail_tab = "links";
+    this.locations.secondary = initial_locations().secondary;
     this.editor_settings_loaded = false;
   }
 }

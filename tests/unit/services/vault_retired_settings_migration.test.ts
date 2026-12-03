@@ -54,3 +54,20 @@ describe("retired layout_preset setting", () => {
     },
   );
 });
+
+describe("retired outline_mode setting", () => {
+  it.each(["rail", "docked"])(
+    "drops a stored outline_mode of %s on load",
+    async (outline_mode) => {
+      const service = create_service({
+        outline_mode,
+        show_hidden_files: true,
+      });
+
+      const settings = await service.load_editor_settings(as_vault_id("v1"));
+
+      expect(settings).not.toHaveProperty("outline_mode");
+      expect(settings.show_hidden_files).toBe(true);
+    },
+  );
+});

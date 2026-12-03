@@ -218,8 +218,9 @@ const BASE_COMMANDS: CommandDefinition[] = [
   },
   {
     id: "toggle_links_panel",
-    label: "Toggle Links Panel",
-    description: "Show or hide backlinks and outlinks panel",
+    label: "Toggle Secondary Side Bar",
+    description:
+      "Show or hide the side bar with the Assistant, Links and Outline",
     keywords: ["links", "backlinks", "outlinks", "context", "panel", "sidebar"],
     icon: "link",
   },

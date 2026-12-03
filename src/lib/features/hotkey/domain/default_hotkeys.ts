@@ -53,8 +53,8 @@ export const DEFAULT_HOTKEYS: HotkeyBinding[] = [
     action_id: ACTION_IDS.ui_toggle_sidebar,
     key: "CmdOrCtrl+Shift+B",
     phase: "capture",
-    label: "Toggle Sidebar",
-    description: "Show or hide the sidebar",
+    label: "Toggle Primary Side Bar",
+    description: "Show or hide the primary side bar",
     category: "navigation",
   },
   {
@@ -165,8 +165,8 @@ export const DEFAULT_HOTKEYS: HotkeyBinding[] = [
     action_id: ACTION_IDS.ui_toggle_context_rail,
     key: "CmdOrCtrl+Shift+L",
     phase: "capture",
-    label: "Toggle Links Panel",
-    description: "Show or hide the links panel",
+    label: "Toggle Secondary Side Bar",
+    description: "Show or hide the secondary side bar",
     category: "navigation",
   },
   {

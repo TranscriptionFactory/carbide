@@ -1,12 +1,16 @@
 <script lang="ts">
   import { Settings, CircleHelp } from "@lucide/svelte";
-  import type { SidebarView, SidebarViewMeta } from "$lib/app";
+  import ViewLocationMenu from "$lib/app/bootstrap/ui/view_location_menu.svelte";
+  import type { WorkbenchViewDef } from "$lib/app/workbench/workbench_views";
+  import type { WorkbenchLocation } from "$lib/app/workbench/workbench_location";
 
   type Props = {
     sidebar_open: boolean;
-    active_view: SidebarView;
-    configured_views: SidebarViewMeta[];
+    active_view: string | null;
+    configured_views: Pick<WorkbenchViewDef, "id" | "label" | "icon">[];
     on_open_view: (id: string) => void;
+    on_move_view: (id: string, location: WorkbenchLocation) => void;
+    on_reset_view_locations: () => void;
     on_open_help: () => void;
     on_open_settings: () => void;
   };
@@ -16,6 +20,8 @@
     active_view,
     configured_views,
     on_open_view,
+    on_move_view,
+    on_reset_view_locations,
     on_open_help,
     on_open_settings,
   }: Props = $props();
@@ -26,19 +32,28 @@
 <div class="ActivityBar" data-testid="activity-bar" data-tauri-drag-region>
   <div class="ActivityBar__section">
     {#each configured_views as view (view.id)}
-      <button
-        type="button"
-        class="ActivityBar__button"
-        class:ActivityBar__button--active={sidebar_open &&
-          active_view === view.id}
-        data-testid="activity-bar-button"
-        data-view-id={view.id}
-        onclick={() => on_open_view(view.id)}
-        aria-pressed={sidebar_open && active_view === view.id}
-        aria-label={view.label}
+      <ViewLocationMenu
+        current_location="primary"
+        on_move={(location) => on_move_view(view.id, location)}
+        on_reset={on_reset_view_locations}
       >
-        <view.icon class="ActivityBar__icon" />
-      </button>
+        {#snippet trigger(props)}
+          <button
+            {...props}
+            type="button"
+            class="ActivityBar__button"
+            class:ActivityBar__button--active={sidebar_open &&
+              active_view === view.id}
+            data-testid="activity-bar-button"
+            data-view-id={view.id}
+            onclick={() => on_open_view(view.id)}
+            aria-pressed={sidebar_open && active_view === view.id}
+            aria-label={view.label}
+          >
+            <view.icon class="ActivityBar__icon" />
+          </button>
+        {/snippet}
+      </ViewLocationMenu>
     {/each}
   </div>
 

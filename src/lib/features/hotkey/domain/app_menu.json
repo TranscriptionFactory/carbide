@@ -84,7 +84,7 @@
       {
         "kind": "action",
         "id": "ui.toggle_sidebar",
-        "label": "Toggle Sidebar"
+        "label": "Toggle Primary Side Bar"
       },
       {
         "kind": "action",
@@ -94,7 +94,7 @@
       {
         "kind": "action",
         "id": "ui.toggle_context_rail",
-        "label": "Toggle Links Panel"
+        "label": "Toggle Secondary Side Bar"
       },
       {
         "kind": "action",

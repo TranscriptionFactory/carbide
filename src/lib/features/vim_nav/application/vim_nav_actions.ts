@@ -246,7 +246,7 @@ export function register_vim_nav_actions(input: VimNavActionInput) {
     id: ACTION_IDS.vim_nav_focus_outline,
     label: "Vim Nav: Focus Outline",
     execute: () => {
-      ui_store.open_context_rail("outline");
+      ui_store.show_view("outline");
       vim_nav_store.set_context("outline");
       requestAnimationFrame(() => {
         const el = document.querySelector<HTMLElement>(

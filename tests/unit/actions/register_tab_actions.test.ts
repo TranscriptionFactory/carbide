@@ -1029,7 +1029,7 @@ describe("register_tab_actions", () => {
         "docs/specs/note.md",
       );
 
-      expect(stores.ui.sidebar_view).toBe("explorer");
+      expect(stores.ui.active_view("primary")).toBe("explorer");
       expect(stores.ui.selected_folder_path).toBe("docs/specs");
       expect(stores.ui.filetree_revealed_note_path).toBe("docs/specs/note.md");
       expect(stores.ui.filetree.expanded_paths.has("docs")).toBe(true);
@@ -1045,7 +1045,7 @@ describe("register_tab_actions", () => {
         note_path: "root.md",
       });
 
-      expect(stores.ui.sidebar_view).toBe("explorer");
+      expect(stores.ui.active_view("primary")).toBe("explorer");
       expect(stores.ui.selected_folder_path).toBe("");
       expect(stores.ui.filetree_revealed_note_path).toBe("root.md");
       expect(stores.ui.filetree.expanded_paths.size).toBe(0);

@@ -74,14 +74,42 @@ function create_harness() {
 }
 
 describe("register_terminal_actions", () => {
+  it("terminal.open shows the terminal view and opens the terminal store", async () => {
+    const { registry, terminal_store, ui_store } = create_harness();
+
+    await registry.execute(ACTION_IDS.terminal_open);
+    await registry.execute(ACTION_IDS.terminal_open);
+
+    expect(ui_store.is_view_visible("terminal")).toBe(true);
+    expect(terminal_store.panel_open).toBe(true);
+  });
+
+  it("keeps toggle and close behaviour after the terminal moves to the secondary side bar", async () => {
+    const { registry, terminal_store, ui_store } = create_harness();
+    ui_store.editor_settings = {
+      ...ui_store.editor_settings,
+      view_locations: { terminal: "secondary" },
+    };
+
+    await registry.execute(ACTION_IDS.terminal_toggle);
+    expect(ui_store.active_view("secondary")).toBe("terminal");
+    expect(ui_store.is_location_open("secondary")).toBe(true);
+    expect(ui_store.is_location_open("panel")).toBe(false);
+    expect(terminal_store.panel_open).toBe(true);
+
+    await registry.execute(ACTION_IDS.terminal_close);
+    expect(ui_store.is_location_open("secondary")).toBe(false);
+    expect(terminal_store.panel_open).toBe(false);
+  });
+
   it("opens the terminal panel on toggle when closed", async () => {
     const { registry, terminal_store, terminal_service, ui_store } =
       create_harness();
 
     await registry.execute(ACTION_IDS.terminal_toggle);
 
-    expect(ui_store.bottom_panel_open).toBe(true);
-    expect(ui_store.bottom_panel_tab).toBe("terminal");
+    expect(ui_store.is_location_open("panel")).toBe(true);
+    expect(ui_store.active_view("panel")).toBe("terminal");
     expect(terminal_store.panel_open).toBe(true);
     expect(terminal_service.close_all_sessions).not.toHaveBeenCalled();
   });
@@ -89,8 +117,8 @@ describe("register_terminal_actions", () => {
   it("hides the panel on toggle when already open on terminal tab (sessions preserved)", async () => {
     const { registry, terminal_store, terminal_service, ui_store } =
       create_harness();
-    ui_store.bottom_panel_open = true;
-    ui_store.bottom_panel_tab = "terminal";
+    ui_store.set_location_open("panel", true);
+    ui_store.set_active_view("panel", "terminal");
     terminal_store.open();
     terminal_store.ensure_session({
       id: "terminal:session:1",
@@ -103,7 +131,7 @@ describe("register_terminal_actions", () => {
     await registry.execute(ACTION_IDS.terminal_toggle);
 
     expect(terminal_service.close_all_sessions).not.toHaveBeenCalled();
-    expect(ui_store.bottom_panel_open).toBe(false);
+    expect(ui_store.is_location_open("panel")).toBe(false);
     expect(terminal_store.panel_open).toBe(false);
     expect(terminal_store.session_ids).toEqual(["terminal:session:1"]);
   });
@@ -111,13 +139,13 @@ describe("register_terminal_actions", () => {
   it("switches to terminal tab when panel open on different tab", async () => {
     const { registry, terminal_store, terminal_service, ui_store } =
       create_harness();
-    ui_store.bottom_panel_open = true;
-    ui_store.bottom_panel_tab = "problems";
+    ui_store.set_location_open("panel", true);
+    ui_store.set_active_view("panel", "problems");
 
     await registry.execute(ACTION_IDS.terminal_toggle);
 
-    expect(ui_store.bottom_panel_tab).toBe("terminal");
-    expect(ui_store.bottom_panel_open).toBe(true);
+    expect(ui_store.active_view("panel")).toBe("terminal");
+    expect(ui_store.is_location_open("panel")).toBe(true);
     expect(terminal_store.panel_open).toBe(true);
     expect(terminal_service.close_all_sessions).not.toHaveBeenCalled();
   });
@@ -125,8 +153,8 @@ describe("register_terminal_actions", () => {
   it("hides the terminal explicitly without killing sessions", async () => {
     const { registry, terminal_store, terminal_service, ui_store } =
       create_harness();
-    ui_store.bottom_panel_open = true;
-    ui_store.bottom_panel_tab = "terminal";
+    ui_store.set_location_open("panel", true);
+    ui_store.set_active_view("panel", "terminal");
     terminal_store.open();
     terminal_store.ensure_session({
       id: "terminal:session:1",
@@ -139,7 +167,7 @@ describe("register_terminal_actions", () => {
     await registry.execute(ACTION_IDS.terminal_close);
 
     expect(terminal_service.close_all_sessions).not.toHaveBeenCalled();
-    expect(ui_store.bottom_panel_open).toBe(false);
+    expect(ui_store.is_location_open("panel")).toBe(false);
     expect(terminal_store.panel_open).toBe(false);
     expect(terminal_store.session_ids).toEqual(["terminal:session:1"]);
   });
@@ -210,8 +238,8 @@ describe("register_terminal_actions", () => {
     const { registry, terminal_store, terminal_service, ui_store } =
       create_harness();
 
-    ui_store.bottom_panel_open = true;
-    ui_store.bottom_panel_tab = "terminal";
+    ui_store.set_location_open("panel", true);
+    ui_store.set_active_view("panel", "terminal");
     terminal_store.open();
     terminal_store.ensure_session({
       id: "terminal:session:1",
@@ -233,7 +261,7 @@ describe("register_terminal_actions", () => {
       "terminal:session:1",
     );
     expect(terminal_store.panel_open).toBe(false);
-    expect(ui_store.bottom_panel_open).toBe(false);
+    expect(ui_store.is_location_open("panel")).toBe(false);
     expect(terminal_store.session_ids).toEqual([]);
   });
 });

@@ -3,9 +3,12 @@ import type { ActionRegistrationInput } from "$lib/app/action_registry/action_re
 import { SIDEBAR_VIEWS } from "$lib/app/sidebar_views";
 import type { SidebarView } from "$lib/app/sidebar_views";
 import {
-  BOTTOM_PANEL_TABS,
-  type BottomPanelTab,
+  is_workbench_location,
+  with_view_location,
+  type WorkbenchLocation,
 } from "$lib/app/workbench/workbench_location";
+import { view_hooks } from "$lib/app/workbench/view_hooks";
+import type { EditorSettings } from "$lib/shared/types/editor_settings";
 
 export function register_ui_actions(input: ActionRegistrationInput) {
   const { registry, stores, services } = input;
@@ -14,6 +17,58 @@ export function register_ui_actions(input: ActionRegistrationInput) {
     const value = String(input_view).trim();
     if (!value) return SIDEBAR_VIEWS.explorer;
     return value;
+  }
+
+  function parse_move(
+    payload: unknown,
+  ): { view_id: string; location: WorkbenchLocation } | null {
+    if (typeof payload !== "object" || payload === null) return null;
+    const { view_id, location } = payload as Record<string, unknown>;
+    if (typeof view_id !== "string" || !view_id) return null;
+    if (!is_workbench_location(location)) return null;
+    return { view_id, location };
+  }
+
+  async function persist_settings(
+    patch: Partial<EditorSettings>,
+  ): Promise<boolean> {
+    const updated: EditorSettings = { ...stores.ui.editor_settings, ...patch };
+    const result = await services.settings.save_settings(updated);
+    if (result.status !== "success") return false;
+    stores.ui.set_editor_settings(updated);
+    return true;
+  }
+
+  function shown_in_activity_bar(
+    config: EditorSettings["sidebar_views_config"],
+    view_id: string,
+  ): EditorSettings["sidebar_views_config"] {
+    return config.map((entry) =>
+      entry.id === view_id ? { ...entry, visible: true } : entry,
+    );
+  }
+
+  async function close_location(location: WorkbenchLocation) {
+    const close = view_hooks(stores.ui.active_view(location)).close;
+    if (close) {
+      await registry.execute(close);
+      return;
+    }
+    stores.ui.set_location_open(location, false);
+  }
+
+  async function open_location(location: WorkbenchLocation) {
+    const show = view_hooks(stores.ui.active_view(location)).show;
+    if (show) {
+      await registry.execute(show);
+      return;
+    }
+    stores.ui.set_location_open(location, true);
+  }
+
+  async function toggle_location(location: WorkbenchLocation) {
+    if (stores.ui.is_location_open(location)) await close_location(location);
+    else await open_location(location);
   }
 
   function set_vault_dashboard_open(open: boolean) {
@@ -57,11 +112,9 @@ export function register_ui_actions(input: ActionRegistrationInput) {
 
   registry.register({
     id: ACTION_IDS.ui_toggle_sidebar,
-    label: "Toggle Sidebar",
+    label: "Toggle Primary Side Bar",
     shortcut: "CmdOrCtrl+B",
-    execute: () => {
-      stores.ui.toggle_location("primary");
-    },
+    execute: () => toggle_location("primary"),
   });
 
   registry.register({
@@ -92,10 +145,12 @@ export function register_ui_actions(input: ActionRegistrationInput) {
 
   registry.register({
     id: ACTION_IDS.ui_set_sidebar_view,
-    label: "Set Sidebar View",
-    execute: (view: unknown) => {
+    label: "Show View",
+    execute: async (view: unknown) => {
       const next_view = parse_sidebar_view(view);
-      stores.ui.show_view(next_view);
+      const show = view_hooks(next_view).show;
+      if (show) await registry.execute(show);
+      else stores.ui.show_view(next_view);
       if (next_view === SIDEBAR_VIEWS.dashboard) {
         void services.vault.refresh_dashboard_stats();
       }
@@ -104,35 +159,58 @@ export function register_ui_actions(input: ActionRegistrationInput) {
 
   registry.register({
     id: ACTION_IDS.ui_toggle_context_rail,
-    label: "Toggle Context Panel",
+    label: "Toggle Secondary Side Bar",
     shortcut: "CmdOrCtrl+Shift+L",
-    execute: async () => {
-      if (stores.graph.panel_open) {
-        await registry.execute(ACTION_IDS.graph_close);
-        return;
-      }
+    execute: () => toggle_location("secondary"),
+  });
 
-      stores.ui.toggle_location("secondary");
+  registry.register({
+    id: ACTION_IDS.ui_close_location,
+    label: "Close Side Bar or Panel",
+    execute: (location: unknown) => {
+      if (!is_workbench_location(location)) return;
+      return close_location(location);
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.ui_move_view,
+    label: "Move View",
+    execute: async (payload: unknown) => {
+      const move = parse_move(payload);
+      if (!move) return;
+      const { view_id, location } = move;
+      if (stores.ui.view_location(view_id) === location) return;
+      const settings = stores.ui.editor_settings;
+      const saved = await persist_settings({
+        view_locations: with_view_location(
+          settings.view_locations,
+          view_id,
+          location,
+        ),
+        sidebar_views_config:
+          location === "primary"
+            ? shown_in_activity_bar(settings.sidebar_views_config, view_id)
+            : settings.sidebar_views_config,
+      });
+      if (!saved) return;
+      await registry.execute(ACTION_IDS.ui_set_sidebar_view, view_id);
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.ui_reset_view_locations,
+    label: "Reset View Locations",
+    execute: async () => {
+      await persist_settings({ view_locations: {} });
     },
   });
 
   registry.register({
     id: ACTION_IDS.ui_toggle_outline_panel,
     label: "Toggle Outline Panel",
-    execute: async () => {
-      if (stores.ui.is_view_visible("outline")) {
-        stores.ui.hide_view("outline");
-        return;
-      }
-      if (
-        stores.ui.editor_settings.outline_mode === "rail" &&
-        stores.graph.panel_open
-      ) {
-        await registry.execute(ACTION_IDS.graph_close, {
-          preserve_context_rail: true,
-        });
-      }
-      stores.ui.show_view("outline");
+    execute: () => {
+      stores.ui.toggle_view("outline");
     },
   });
 
@@ -227,15 +305,14 @@ export function register_ui_actions(input: ActionRegistrationInput) {
     id: ACTION_IDS.ui_toggle_bottom_panel_tab,
     label: "Toggle Bottom Panel Tab",
     execute: async (tab: unknown) => {
-      if (!BOTTOM_PANEL_TABS.includes(tab as BottomPanelTab)) return;
-      const panel_tab = tab as BottomPanelTab;
+      if (typeof tab !== "string" || !tab) return;
 
-      if (panel_tab === "terminal") {
+      if (tab === "terminal") {
         await registry.execute(ACTION_IDS.terminal_toggle);
         return;
       }
 
-      stores.ui.toggle_view(panel_tab);
+      stores.ui.toggle_view(tab);
     },
   });
 

@@ -5,4 +5,3 @@ export {
 } from "./domain/outline_view";
 export type { OutlineHeading } from "./types/outline";
 export { default as OutlinePanel } from "./ui/outline_panel.svelte";
-export { default as DockedOutline } from "./ui/docked_outline.svelte";

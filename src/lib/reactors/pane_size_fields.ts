@@ -13,11 +13,6 @@ export const PANE_SIZE_FIELDS: PaneSizeField[] = [
     set: (ui, size) => (ui.sidebar_pane_size = size),
   },
   {
-    key: "outline_pane_size",
-    get: (ui) => ui.outline_pane_size,
-    set: (ui, size) => (ui.outline_pane_size = size),
-  },
-  {
     key: "context_rail_pane_size",
     get: (ui) => ui.context_rail_pane_size,
     set: (ui, size) => (ui.context_rail_pane_size = size),

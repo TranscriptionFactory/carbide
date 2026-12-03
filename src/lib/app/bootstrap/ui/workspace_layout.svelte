@@ -6,28 +6,28 @@
   import { PathBreadcrumb } from "$lib/features/folder";
   import { NoteEditor, NoteDetailsDialog } from "$lib/features/note";
   import { SecondaryNoteEditor, SplitDropZone } from "$lib/features/tab";
-  import BottomPanel from "$lib/app/bootstrap/ui/bottom_panel.svelte";
-  import { BOTTOM_PANEL_TABS } from "$lib/app/workbench/workbench_location";
+  import WorkbenchTabHost from "$lib/app/bootstrap/ui/workbench_tab_host.svelte";
+  import {
+    PANEL_DEFAULT_VIEWS,
+    WORKBENCH_LOCATIONS,
+    type WorkbenchLocation,
+  } from "$lib/app/workbench/workbench_location";
+  import {
+    location_views,
+    reconcile_location,
+  } from "$lib/app/workbench/workbench_views";
   import { TabBar } from "$lib/features/tab";
   import { FindInFileBar } from "$lib/features/search";
   import {
     EditorStatusBar,
     resolve_note_width_mode,
   } from "$lib/features/editor";
-  import { ContextRail, ContextRailPanel } from "$lib/features/links";
   import { is_editable_target } from "$lib/shared/utils/editable_target";
-  import { DockedOutline } from "$lib/features/outline";
   import { PluginRuntimeContainer } from "$lib/features/plugin";
   import { NoteDiffService, GitDiffView } from "$lib/features/git";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import { px_to_min_size } from "$lib/app/bootstrap/pane_min_size";
-  import {
-    ACTION_IDS,
-    SIDEBAR_VIEWS,
-    resolve_sidebar_views_config,
-    sidebar_view_meta,
-  } from "$lib/app";
-  import type { SidebarViewMeta } from "$lib/app";
+  import { ACTION_IDS, SIDEBAR_VIEWS } from "$lib/app";
 
   const { stores, action_registry, services } = use_app_context();
 
@@ -46,10 +46,8 @@
   /* paneforge sizes are percentage-only; convert px floors into live
      minSize percentages so side panels aren't crushed at narrow widths.
      Percent caps stay within the panes' maxSize and keep worst-case
-     minSize sums under 100 — the docked outline and the rail are mutually
-     exclusive, so the rail's 45 only ever adds to sidebar 15 + editor 25. */
-  const RAIL_MIN_PX = 220;
-  const OUTLINE_MIN_PX = 200;
+     minSize sums under 100: secondary 45 + primary 15 + editor 25. */
+  const SECONDARY_MIN_PX = 220;
   let pane_group_el = $state<HTMLElement | null>(null);
   let pane_group_width = $state(0);
 
@@ -63,28 +61,21 @@
     return () => observer.disconnect();
   });
 
-  const rail_min_size = $derived(
-    px_to_min_size(RAIL_MIN_PX, pane_group_width, 12, 45),
-  );
-  const outline_min_size = $derived(
-    px_to_min_size(OUTLINE_MIN_PX, pane_group_width, 10, 25),
+  const secondary_min_size = $derived(
+    px_to_min_size(SECONDARY_MIN_PX, pane_group_width, 12, 45),
   );
 
   const split_view_active = $derived(stores.tab.is_split);
-  const bottom_panel_open = $derived(stores.ui.bottom_panel_open);
+  const bottom_panel_open = $derived(stores.ui.is_location_open("panel"));
   const is_vault_mode = $derived(stores.vault.is_vault_mode);
 
   const zen_mode = $derived(stores.ui.zen_mode);
   const show_chrome = $derived(!stores.ui.zen_mode);
-  const show_sidebar = $derived(stores.ui.sidebar_open && show_chrome);
-  const show_context_rail_panel = $derived(
-    show_chrome && stores.ui.context_rail_open,
+  const show_sidebar = $derived(
+    stores.ui.is_location_open("primary") && show_chrome,
   );
-  const outline_docked = $derived(
-    stores.ui.editor_settings.outline_mode === "docked" &&
-      stores.ui.outline_docked_open &&
-      stores.outline.headings.length > 0 &&
-      show_chrome,
+  const show_secondary = $derived(
+    stores.ui.is_location_open("secondary") && show_chrome,
   );
 
   const word_count = $derived(stores.editor.cursor?.total_words ?? 0);
@@ -110,37 +101,47 @@
 
   let details_dialog_open = $state(false);
 
-  const dynamic_sidebar_views = $derived(stores.plugin.sidebar_views);
+  function views_at(location: WorkbenchLocation) {
+    return location_views(location, {
+      dynamic_sidebar_views: stores.plugin.sidebar_views,
+      sidebar_views_config: stores.ui.editor_settings.sidebar_views_config,
+      view_location: (id) => stores.ui.view_location(id),
+      vault_mode: is_vault_mode,
+    });
+  }
 
-  const configured_views = $derived(
-    resolve_sidebar_views_config(
-      stores.ui.editor_settings.sidebar_views_config,
-      dynamic_sidebar_views,
-    )
-      .filter((entry) => entry.visible)
-      .map((entry) => sidebar_view_meta(entry.id, dynamic_sidebar_views))
-      .filter((meta): meta is SidebarViewMeta => meta !== undefined)
-      .filter((meta) => !meta.vault_only || is_vault_mode),
-  );
+  const primary_views = $derived(views_at("primary"));
+  const secondary_views = $derived(views_at("secondary"));
+  const panel_views = $derived(views_at("panel"));
+
+  const views_by_location = $derived({
+    primary: primary_views,
+    secondary: secondary_views,
+    panel: panel_views,
+  });
 
   $effect(() => {
-    const active = stores.ui.sidebar_view;
-    if (configured_views.some((view) => view.id === active)) return;
-    const fallback = configured_views[0]?.id ?? SIDEBAR_VIEWS.explorer;
-    void action_registry.execute(ACTION_IDS.ui_set_sidebar_view, fallback);
+    for (const location of WORKBENCH_LOCATIONS) {
+      const change = reconcile_location(
+        stores.ui.active_view(location),
+        views_by_location[location].map((view) => view.id),
+      );
+      if (!change) continue;
+      stores.ui.set_active_view(location, change.active_view);
+      if (change.close) stores.ui.set_location_open(location, false);
+    }
   });
 
   function toggle_sidebar_view(view: string) {
-    if (view === SIDEBAR_VIEWS.daily_notes) {
-      if (stores.ui.sidebar_open && stores.ui.sidebar_view === view) {
-        void action_registry.execute(ACTION_IDS.ui_toggle_sidebar);
-        return;
-      }
-      void action_registry.execute(ACTION_IDS.daily_notes_open_today);
+    if (
+      stores.ui.is_location_open("primary") &&
+      stores.ui.active_view("primary") === view
+    ) {
+      void action_registry.execute(ACTION_IDS.ui_toggle_sidebar);
       return;
     }
-    if (stores.ui.sidebar_open && stores.ui.sidebar_view === view) {
-      void action_registry.execute(ACTION_IDS.ui_toggle_sidebar);
+    if (view === SIDEBAR_VIEWS.daily_notes) {
+      void action_registry.execute(ACTION_IDS.daily_notes_open_today);
       return;
     }
     void action_registry.execute(ACTION_IDS.ui_set_sidebar_view, view);
@@ -152,7 +153,7 @@
   <div
     class="WorkspaceLayout flex h-screen flex-col"
     class:WorkspaceLayout--zen={zen_mode}
-    data-sidebar-open={stores.ui.sidebar_open}
+    data-sidebar-open={stores.ui.is_location_open("primary")}
     onpointerdown={(e) => {
       if (stores.ui.selected_items.size <= 1) return;
       const target = e.target as HTMLElement;
@@ -182,10 +183,17 @@
     <div class="flex min-h-0 min-w-0 flex-1 overflow-hidden">
       {#if show_chrome}
         <ActivityBar
-          sidebar_open={stores.ui.sidebar_open}
-          active_view={stores.ui.sidebar_view}
-          {configured_views}
+          sidebar_open={stores.ui.is_location_open("primary")}
+          active_view={stores.ui.active_view("primary")}
+          configured_views={primary_views}
           on_open_view={toggle_sidebar_view}
+          on_move_view={(view_id, location) =>
+            void action_registry.execute(ACTION_IDS.ui_move_view, {
+              view_id,
+              location,
+            })}
+          on_reset_view_locations={() =>
+            void action_registry.execute(ACTION_IDS.ui_reset_view_locations)}
           on_open_help={() =>
             void action_registry.execute(ACTION_IDS.help_open)}
           on_open_settings={() =>
@@ -193,15 +201,9 @@
         />
       {/if}
       {#snippet sidebar_body()}
-        <WorkspaceSidebar />
+        <WorkspaceSidebar views={primary_views} />
       {/snippet}
-      {#snippet rail_body()}
-        <ContextRailPanel />
-      {/snippet}
-      <Sidebar.Provider
-        open={stores.ui.sidebar_open && show_chrome}
-        class="flex-1 min-h-0"
-      >
+      <Sidebar.Provider open={show_sidebar} class="flex-1 min-h-0">
         <div class="WorkspaceLayout__panes">
           <div class="WorkspaceLayout__pane-group" bind:this={pane_group_el}>
             <Resizable.PaneGroup direction="horizontal" class="flex-1 min-w-0">
@@ -400,46 +402,33 @@
                         onResize={(size) =>
                           (stores.ui.bottom_panel_pane_size = size)}
                       >
-                        <BottomPanel />
+                        <WorkbenchTabHost
+                          location="panel"
+                          views={panel_views}
+                        />
                       </Resizable.Pane>
                     {/if}
                   </Resizable.PaneGroup>
                 </Sidebar.Inset>
               </Resizable.Pane>
-              {#if outline_docked}
-                <Resizable.Handle />
-                <Resizable.Pane
-                  class="WorkspaceLayout__card"
-                  defaultSize={stores.ui.outline_pane_size}
-                  minSize={outline_min_size}
-                  maxSize={40}
-                  order={3}
-                  onResize={(size) => (stores.ui.outline_pane_size = size)}
-                >
-                  <DockedOutline />
-                </Resizable.Pane>
-              {/if}
-              {#if show_context_rail_panel}
+              {#if show_secondary}
                 <Resizable.Handle />
                 <Resizable.Pane
                   class="WorkspaceLayout__card"
                   defaultSize={stores.ui.context_rail_pane_size}
-                  minSize={rail_min_size}
+                  minSize={secondary_min_size}
                   maxSize={45}
-                  order={4}
+                  order={3}
                   onResize={(size) => (stores.ui.context_rail_pane_size = size)}
                 >
-                  {@render rail_body()}
+                  <WorkbenchTabHost
+                    location="secondary"
+                    views={secondary_views}
+                  />
                 </Resizable.Pane>
               {/if}
             </Resizable.PaneGroup>
           </div>
-
-          {#if show_chrome}
-            <div class="WorkspaceLayout__context-rail">
-              <ContextRail />
-            </div>
-          {/if}
         </div>
       </Sidebar.Provider>
     </div>
@@ -548,7 +537,7 @@
           void action_registry.execute(ACTION_IDS.vim_nav_cheatsheet_toggle)}
         {html_trust_level}
         on_html_trust_click={open_trust_panel}
-        active_panel_tab={BOTTOM_PANEL_TABS.find((id) =>
+        active_panel_tab={PANEL_DEFAULT_VIEWS.find((id) =>
           stores.ui.is_view_visible(id),
         ) ?? null}
         on_panel_tab_click={(tab) =>
@@ -675,13 +664,6 @@
     height: var(--space-1-5);
   }
 
-  .WorkspaceLayout__context-rail {
-    position: relative;
-    width: var(--context-rail-strip-width);
-    flex-shrink: 0;
-    overflow: visible;
-  }
-
   .WorkspaceLayout__panes {
     position: relative;
     display: flex;
@@ -690,8 +672,6 @@
     min-height: 0;
   }
 
-  /* Keeps the fixed-width icon strip out of the PaneGroup so paneforge's
-     %-based math measures only the resizable panes. */
   .WorkspaceLayout__pane-group {
     display: flex;
     flex: 1;
