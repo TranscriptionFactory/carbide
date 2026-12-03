@@ -13,6 +13,7 @@ vi.mock(
   async () => import("../../../helpers/ui_stubs/tooltip"),
 );
 
+import { NotificationStore } from "$lib/features/notification";
 import EditorStatusBar from "$lib/features/editor/ui/editor_status_bar.svelte";
 
 function render_editor_status_bar(overrides?: {
@@ -86,8 +87,9 @@ function render_editor_status_bar(overrides?: {
       on_vim_nav_cheatsheet: vi.fn(),
       html_trust_level: null,
       on_html_trust_click: vi.fn(),
-      active_panel_tab: null,
-      on_panel_tab_click: vi.fn(),
+      hidden_items: [],
+      on_hidden_items_change: vi.fn(),
+      notification_store: new NotificationStore(),
       color_scheme: "dark",
       on_theme_toggle: overrides?.on_theme_toggle ?? vi.fn(),
       assistant_runs: [],
@@ -142,11 +144,10 @@ describe("editor_status_bar.svelte keyboard", () => {
       expect(el.tabIndex).toBe(0);
     }
     expect(
-      zoom.compareDocumentPosition(conflict) & Node.DOCUMENT_POSITION_FOLLOWING,
+      conflict.compareDocumentPosition(zoom) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(
-      conflict.compareDocumentPosition(theme) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
+      zoom.compareDocumentPosition(theme) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 
     view.cleanup();

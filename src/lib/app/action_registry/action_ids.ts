@@ -136,6 +136,7 @@ export const ACTION_IDS = {
   ui_toggle_context_rail: "ui.toggle_context_rail",
   ui_move_view: "ui.move_view",
   ui_reset_view_locations: "ui.reset_view_locations",
+  ui_set_status_bar_hidden_items: "ui.set_status_bar_hidden_items",
   ui_close_location: "ui.close_location",
   ui_toggle_outline_panel: "ui.toggle_outline_panel",
   ui_toggle_tasks_panel: "ui.toggle_tasks_panel",

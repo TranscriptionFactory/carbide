@@ -98,6 +98,11 @@ export function is_workbench_location(
   return (WORKBENCH_LOCATIONS as readonly unknown[]).includes(value);
 }
 
+export function coerce_status_bar_hidden_items(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((id): id is string => typeof id === "string");
+}
+
 export function coerce_view_locations(value: unknown): ViewLocations {
   if (typeof value !== "object" || value === null || Array.isArray(value))
     return {};
@@ -359,6 +364,7 @@ export type EditorSettings = {
   memory_folder: string;
   sidebar_views_config: { id: string; visible: boolean }[];
   view_locations: ViewLocations;
+  status_bar_hidden_items: string[];
 };
 
 export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
@@ -513,6 +519,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
     { id: "source_control", visible: true },
   ],
   view_locations: {},
+  status_bar_hidden_items: ["theme_mode"],
 };
 
 export const SETTINGS_KEY = "editor" as const;
@@ -678,6 +685,7 @@ export const GLOBAL_ONLY_SETTING_KEYS: readonly (keyof EditorSettings)[] = [
   "graph_group_order",
   "panel_style",
   "view_locations",
+  "status_bar_hidden_items",
   "tab_style",
   "editor_toolbar_visibility",
   "show_inline_frontmatter",
@@ -731,6 +739,7 @@ const GLOBAL_ONLY_VALUE_SANITIZERS: Partial<
   recents_period: coerce_recents_period,
   pdf_export: coerce_pdf_export_options,
   view_locations: coerce_view_locations,
+  status_bar_hidden_items: coerce_status_bar_hidden_items,
 };
 
 export function omit_global_only_keys(

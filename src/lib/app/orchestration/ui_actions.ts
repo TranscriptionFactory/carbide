@@ -8,7 +8,10 @@ import {
   type WorkbenchLocation,
 } from "$lib/app/workbench/workbench_location";
 import { view_hooks } from "$lib/app/workbench/view_hooks";
-import type { EditorSettings } from "$lib/shared/types/editor_settings";
+import {
+  coerce_status_bar_hidden_items,
+  type EditorSettings,
+} from "$lib/shared/types/editor_settings";
 
 export function register_ui_actions(input: ActionRegistrationInput) {
   const { registry, stores, services } = input;
@@ -203,6 +206,15 @@ export function register_ui_actions(input: ActionRegistrationInput) {
     label: "Reset View Locations",
     execute: async () => {
       await persist_settings({ view_locations: {} });
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.ui_set_status_bar_hidden_items,
+    label: "Set Hidden Status Bar Items",
+    execute: async (payload: unknown) => {
+      const status_bar_hidden_items = coerce_status_bar_hidden_items(payload);
+      await persist_settings({ status_bar_hidden_items });
     },
   });
 
