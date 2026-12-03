@@ -25,20 +25,6 @@ export type FolderMoveResult =
       error: string;
     };
 
-export type FolderDeleteStatsResult =
-  | {
-      status: "ready";
-      affected_note_count: number;
-      affected_folder_count: number;
-    }
-  | {
-      status: "skipped";
-    }
-  | {
-      status: "failed";
-      error: string;
-    };
-
 export type FolderLoadResult =
   | {
       status: "stale";

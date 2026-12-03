@@ -259,7 +259,6 @@ describe("undoable delete", () => {
         note_meta(ALPHA),
       );
 
-      expect(ctx.stores.ui.delete_note_dialog.open).toBe(false);
       expect(ctx.vault_notes()).toEqual([BETA, OTHER]);
       expect(ctx.store_notes()).toEqual([BETA, OTHER]);
       expect(ctx.tab_ids()).toEqual([OTHER]);
@@ -408,7 +407,6 @@ describe("undoable delete", () => {
       await ctx.registry.execute(ACTION_IDS.folder_request_delete, "docs");
       await flush_background_work();
 
-      expect(ctx.stores.ui.delete_folder_dialog.open).toBe(false);
       expect(ctx.vault_notes()).toEqual([OTHER]);
       expect(ctx.store_notes()).toEqual([OTHER]);
       expect(ctx.stores.notes.folder_paths).toEqual([]);

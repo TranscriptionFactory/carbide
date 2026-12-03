@@ -44,12 +44,10 @@
       stores.ui.change_vault.open ||
       stores.ui.change_vault.confirm_discard_open ||
       stores.ui.file_dialog.mode !== null ||
-      stores.ui.delete_note_dialog.open ||
       stores.ui.rename_note_dialog.open ||
       stores.ui.save_note_dialog.open ||
       stores.ui.settings_dialog.open ||
       stores.ui.create_folder_dialog.open ||
-      stores.ui.delete_folder_dialog.open ||
       stores.ui.rename_folder_dialog.open ||
       stores.ui.image_paste_dialog.open ||
       stores.ui.tab_close_confirm.open ||

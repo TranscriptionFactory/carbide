@@ -64,8 +64,6 @@ export const BOTTOM_PANEL_TABS = [
 ] as const;
 export type BottomPanelTab = (typeof BOTTOM_PANEL_TABS)[number];
 
-const INITIAL_DELETE_NOTE_DIALOG = { open: false, note: null } as const;
-
 const INITIAL_RENAME_NOTE_DIALOG = {
   open: false,
   note: null,
@@ -102,14 +100,6 @@ const INITIAL_CREATE_CANVAS_DIALOG = {
   open: false,
   folder_path: "",
   canvas_name: "",
-} as const;
-
-const INITIAL_DELETE_FOLDER_DIALOG = {
-  open: false,
-  folder_path: null,
-  affected_note_count: 0,
-  affected_folder_count: 0,
-  status: "idle",
 } as const;
 
 const INITIAL_RENAME_FOLDER_DIALOG = {
@@ -328,10 +318,6 @@ export class UIStore {
     error: string | null;
   }>({ mode: null, path: "", new_name: "", pending: false, error: null });
 
-  delete_note_dialog = $state<{ open: boolean; note: NoteMeta | null }>({
-    ...INITIAL_DELETE_NOTE_DIALOG,
-  });
-
   rename_note_dialog = $state<{
     open: boolean;
     note: NoteMeta | null;
@@ -372,14 +358,6 @@ export class UIStore {
     folder_path: string;
     canvas_name: string;
   }>({ ...INITIAL_CREATE_CANVAS_DIALOG });
-
-  delete_folder_dialog = $state<{
-    open: boolean;
-    folder_path: string | null;
-    affected_note_count: number;
-    affected_folder_count: number;
-    status: "idle" | "fetching_stats" | "confirming" | "error";
-  }>({ ...INITIAL_DELETE_FOLDER_DIALOG });
 
   rename_folder_dialog = $state<{
     open: boolean;
@@ -717,7 +695,6 @@ export class UIStore {
       pending: false,
       error: null,
     };
-    this.delete_note_dialog = { ...INITIAL_DELETE_NOTE_DIALOG };
     this.rename_note_dialog = { ...INITIAL_RENAME_NOTE_DIALOG };
     this.save_note_dialog = { ...INITIAL_SAVE_NOTE_DIALOG };
     this.clip_web_page_dialog = {
@@ -726,7 +703,6 @@ export class UIStore {
     };
     this.create_folder_dialog = { ...INITIAL_CREATE_FOLDER_DIALOG };
     this.create_canvas_dialog = { ...INITIAL_CREATE_CANVAS_DIALOG };
-    this.delete_folder_dialog = { ...INITIAL_DELETE_FOLDER_DIALOG };
     this.rename_folder_dialog = { ...INITIAL_RENAME_FOLDER_DIALOG };
     this.settings_dialog = initial_settings_dialog(this.editor_settings);
     this.omnibar = { ...INITIAL_OMNIBAR };
