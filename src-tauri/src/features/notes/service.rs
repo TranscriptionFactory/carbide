@@ -1477,11 +1477,7 @@ pub struct FolderStats {
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_note(args: NoteDeleteArgs, app: AppHandle) -> Result<TrashedEntry, String> {
-    crate::shared::blocking::blocking("delete_note", move || trash_note_inner(args, app)).await
-}
-
-pub fn delete_note_inner(args: NoteDeleteArgs, app: AppHandle) -> Result<(), String> {
-    trash_note_inner(args, app).map(|_| ())
+    crate::shared::blocking::blocking("delete_note", move || delete_note_inner(args, app)).await
 }
 
 fn vault_and_trash_roots(app: &AppHandle, vault_id: &str) -> Result<(PathBuf, PathBuf), String> {
@@ -1497,7 +1493,7 @@ fn vault_and_trash_roots(app: &AppHandle, vault_id: &str) -> Result<(PathBuf, Pa
     Ok((vault_root, trash_root))
 }
 
-pub fn trash_note_inner(args: NoteDeleteArgs, app: AppHandle) -> Result<TrashedEntry, String> {
+pub fn delete_note_inner(args: NoteDeleteArgs, app: AppHandle) -> Result<TrashedEntry, String> {
     log::info!(
         "Deleting note vault_id={} note_id={}",
         args.vault_id,
@@ -1995,7 +1991,7 @@ pub async fn restore_trashed_entry(
     .await
 }
 
-pub fn restore_trashed_entry_inner(
+fn restore_trashed_entry_inner(
     args: TrashRestoreArgs,
     app: AppHandle,
 ) -> Result<RestoredEntry, String> {

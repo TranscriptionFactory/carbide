@@ -647,6 +647,7 @@ pub fn delete_note(app: &AppHandle, vault_id: &str, path: &str) -> Result<(), Op
         },
         app.clone(),
     )
+    .map(|_| ())
     .map_err(OpError::Internal)
 }
 
