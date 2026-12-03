@@ -154,8 +154,8 @@ export function local_shortcut_sections(): ShortcutSection[] {
     {
       title: "Omnibar",
       shortcuts: [
-        { label: "Show Filters", key: `Alt+${OMNIBAR_FILTERS_KEY.letter}` },
-        { label: "Toggle Search / Ask", key: `Alt+${OMNIBAR_MODE_KEY.letter}` },
+        { label: "Show Filters", key: OMNIBAR_FILTERS_KEY },
+        { label: "Toggle Search / Ask", key: OMNIBAR_MODE_KEY },
       ],
     },
     {

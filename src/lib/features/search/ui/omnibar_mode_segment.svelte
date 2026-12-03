@@ -1,10 +1,7 @@
 <script lang="ts">
   import SparklesIcon from "@lucide/svelte/icons/sparkles";
-  import { is_mac } from "$lib/features/window";
-  import {
-    OMNIBAR_MODE_KEY,
-    omnibar_key_label,
-  } from "$lib/features/search/ui/omnibar_keys";
+  import { format_hotkey_for_display } from "$lib/features/hotkey";
+  import { OMNIBAR_MODE_KEY } from "$lib/features/search/ui/omnibar_keys";
 
   type Props = {
     ask_mode: boolean;
@@ -13,7 +10,7 @@
 
   let { ask_mode, on_mode_change }: Props = $props();
 
-  const mode_key_label = omnibar_key_label(OMNIBAR_MODE_KEY, is_mac());
+  const mode_key_label = format_hotkey_for_display(OMNIBAR_MODE_KEY);
 </script>
 
 <div

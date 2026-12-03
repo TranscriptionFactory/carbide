@@ -25,15 +25,11 @@ function alt_press(code: string): KeyboardEvent {
 describe("help dialog local shortcuts", () => {
   it("documents the omnibar keys with the keys the omnibar matches", () => {
     expect(section("Omnibar")).toEqual([
-      {
-        label: "Show Filters",
-        key: normalize_event_to_key(alt_press(OMNIBAR_FILTERS_KEY.code)),
-      },
-      {
-        label: "Toggle Search / Ask",
-        key: normalize_event_to_key(alt_press(OMNIBAR_MODE_KEY.code)),
-      },
+      { label: "Show Filters", key: OMNIBAR_FILTERS_KEY },
+      { label: "Toggle Search / Ask", key: OMNIBAR_MODE_KEY },
     ]);
+    expect(normalize_event_to_key(alt_press("KeyF"))).toBe(OMNIBAR_FILTERS_KEY);
+    expect(normalize_event_to_key(alt_press("KeyA"))).toBe(OMNIBAR_MODE_KEY);
   });
 
   it("documents Cmd/Ctrl+Z as Undo Delete outside text fields", () => {

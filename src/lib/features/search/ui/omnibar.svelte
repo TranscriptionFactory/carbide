@@ -33,12 +33,10 @@
   import ArrowUpAZIcon from "@lucide/svelte/icons/arrow-up-a-z";
   import ArrowDownAZIcon from "@lucide/svelte/icons/arrow-down-a-z";
   import ListFilterIcon from "@lucide/svelte/icons/list-filter";
-  import { is_mac } from "$lib/features/window";
   import {
     OMNIBAR_FILTERS_KEY,
     OMNIBAR_MODE_KEY,
     is_omnibar_key,
-    omnibar_key_label,
   } from "$lib/features/search/ui/omnibar_keys";
   import type {
     OmnibarItem,
@@ -66,7 +64,7 @@
   import type { CommandIcon as CommandIconType } from "$lib/features/search/types/command_palette";
   import { COMMANDS_REGISTRY } from "$lib/features/search/domain/search_commands";
   import { COMMAND_TO_ACTION_ID } from "$lib/features/search/application/omnibar_actions";
-  import { HotkeyKey } from "$lib/features/hotkey";
+  import { HotkeyKey, format_hotkey_for_display } from "$lib/features/hotkey";
   import type { HotkeyConfig } from "$lib/features/hotkey";
   import type { CommandDefinition } from "$lib/features/search/types/command_palette";
   import type { Component } from "svelte";
@@ -291,7 +289,7 @@
   }
 
   const is_command_mode = $derived(query.startsWith(">"));
-  const filters_key_label = omnibar_key_label(OMNIBAR_FILTERS_KEY, is_mac());
+  const filters_key_label = format_hotkey_for_display(OMNIBAR_FILTERS_KEY);
   const has_query = $derived(
     query.trim().length > 0 && (!is_command_mode || query.trim().length > 1),
   );
