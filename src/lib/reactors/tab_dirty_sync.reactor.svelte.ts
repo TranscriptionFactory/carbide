@@ -4,6 +4,7 @@ import type { TabService } from "$lib/features/tab";
 import { is_draft_note_path } from "$lib/features/note";
 import type { OpenNoteState } from "$lib/shared/types/editor";
 import type { Tab } from "$lib/features/tab";
+import type { SecondaryEditorManager } from "$lib/features/tab";
 
 export function resolve_tab_dirty_sync(
   open_note: OpenNoteState | null,
@@ -22,14 +23,34 @@ export function create_tab_dirty_sync_reactor(
   editor_store: EditorStore,
   tab_store: TabStore,
   tab_service: TabService,
+  secondary_editor_manager: SecondaryEditorManager,
 ): () => void {
   return $effect.root(() => {
     $effect(() => {
-      const open_note = editor_store.open_note;
       const active_tab = tab_store.active_tab;
-      const sync_target = resolve_tab_dirty_sync(open_note, active_tab);
+      if (active_tab?.pane !== "primary") return;
+      const sync_target = resolve_tab_dirty_sync(
+        editor_store.open_note,
+        active_tab,
+      );
       if (!sync_target) return;
       tab_service.sync_dirty_state(sync_target.tab_id, sync_target.is_dirty);
+    });
+    $effect(() => {
+      const secondary_tab = tab_store.secondary_tab;
+      const sync_target = resolve_tab_dirty_sync(
+        secondary_editor_manager.get_open_note(),
+        secondary_tab,
+      );
+      if (!sync_target) return;
+      const primary_copy = resolve_tab_dirty_sync(
+        editor_store.open_note,
+        secondary_tab,
+      );
+      tab_service.sync_dirty_state(
+        sync_target.tab_id,
+        sync_target.is_dirty || (primary_copy?.is_dirty ?? false),
+      );
     });
   });
 }

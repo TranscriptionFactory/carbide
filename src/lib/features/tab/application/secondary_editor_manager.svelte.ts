@@ -11,7 +11,7 @@ const log = create_logger("secondary_editor_manager");
 
 export class SecondaryEditorManager {
   private editor: EditorService | null = null;
-  private store: EditorStore | null = null;
+  private store = $state.raw<EditorStore | null>(null);
 
   constructor(
     private readonly editor_port: EditorPort,

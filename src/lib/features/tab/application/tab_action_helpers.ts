@@ -2,6 +2,7 @@ import type { ActionRegistrationInput } from "$lib/app/action_registry/action_re
 import type { Tab, TabId } from "$lib/features/tab/types/tab";
 import { is_draft_note_path } from "$lib/features/note";
 import type { NotePath } from "$lib/shared/types/ids";
+import type { OpenNoteState } from "$lib/shared/types/editor";
 import {
   parent_folder_path,
   paths_equal_ignore_case,
@@ -148,6 +149,37 @@ export async function capture_active_tab_snapshot(
   }
 }
 
+function secondary_note_for(
+  input: ActionRegistrationInput,
+  tab: Tab,
+): OpenNoteState | null {
+  if (tab.kind !== "note" || tab.pane !== "secondary") return null;
+  const open_note = input.services.note.secondary_open_note();
+  if (!open_note || open_note.meta.path !== tab.note_path) return null;
+  return open_note;
+}
+
+export async function capture_secondary_tab_note(
+  input: ActionRegistrationInput,
+) {
+  const { stores, services } = input;
+  const secondary = stores.tab.secondary_tab;
+  if (!secondary) return;
+  const open_note = secondary_note_for(input, secondary);
+  if (!open_note) return;
+
+  if (open_note.is_dirty && stores.ui.editor_settings.autosave_enabled) {
+    await services.note.save_note(null, true, "secondary");
+  }
+  const latest_note = services.note.secondary_open_note() ?? open_note;
+  if (latest_note.is_dirty) {
+    stores.tab.set_cached_note(secondary.id, latest_note);
+  } else {
+    stores.tab.clear_cached_note(secondary.id);
+  }
+  stores.tab.set_dirty(secondary.id, latest_note.is_dirty);
+}
+
 export async function open_active_tab_note(input: ActionRegistrationInput) {
   const { stores, services } = input;
   const active_tab = stores.tab.active_tab;
@@ -270,6 +302,11 @@ export async function save_dirty_tab(
     }
   }
 
+  const secondary_note = secondary_note_for(input, tab);
+  if (secondary_note && !is_draft_note_path(secondary_note.meta.path)) {
+    return save_secondary_tab(input, secondary_note, options);
+  }
+
   const open_note = stores.editor.open_note;
   const is_active_untitled =
     stores.tab.active_tab_id === tab_id &&
@@ -331,6 +368,48 @@ export async function save_dirty_tab(
   }
 
   return "failed";
+}
+
+// The secondary tab's note can also be open in the primary editor as a
+// separate buffer. Both dirty buffers are written and the focused pane goes
+// last, so its version is the one left on disk.
+function list_secondary_tab_writes(
+  input: ActionRegistrationInput,
+  secondary_note: OpenNoteState,
+): Array<"primary" | "secondary"> {
+  const { stores } = input;
+  const primary_note = stores.editor.open_note;
+  const primary_dirty =
+    primary_note?.meta.path === secondary_note.meta.path &&
+    primary_note.is_dirty;
+  const panes: Array<"primary" | "secondary"> = [];
+  if (secondary_note.is_dirty) panes.push("secondary");
+  if (primary_dirty) panes.push("primary");
+  return stores.tab.active_pane === "secondary" ? panes.reverse() : panes;
+}
+
+async function save_secondary_tab(
+  input: ActionRegistrationInput,
+  secondary_note: OpenNoteState,
+  options: { overwrite_disk?: boolean; raw?: boolean },
+): Promise<SaveDirtyTabResult> {
+  const { services } = input;
+  const note_path = secondary_note.meta.path;
+  for (const pane of list_secondary_tab_writes(input, secondary_note)) {
+    if (options.overwrite_disk) {
+      services.note.skip_mtime_guard(note_path);
+    }
+    const result = await services.note.save_note(null, true, pane, {
+      raw: options.raw ?? false,
+    });
+    if (result.status === "conflict") {
+      services.tab.mark_conflict(note_path);
+      return "conflict";
+    }
+    if (result.status !== "saved") return "failed";
+  }
+  services.tab.clear_conflict(note_path);
+  return "saved";
 }
 
 export async function confirm_window_close(): Promise<void> {

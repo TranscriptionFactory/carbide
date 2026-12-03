@@ -61,13 +61,14 @@ function write_tab_buffer(
   };
 }
 
-function write_secondary_buffer(
+function write_editor_buffer(
   input: ActionRegistrationInput,
+  pane: "primary" | "secondary",
   note_path: string,
 ): BufferWrite {
   const { note } = input.services;
   return async () => {
-    const result = await note.save_note(null, true, "secondary", { raw: true });
+    const result = await note.save_note(null, true, pane, { raw: true });
     if (result.status === "saved") return null;
     return `${note_path}: ${result.status === "failed" ? result.error : result.status}`;
   };
@@ -83,24 +84,29 @@ function plan_buffer_writes(
   path: string,
 ): BufferWrite[] {
   const { stores, services } = input;
+  const primary = stores.editor.open_note;
   const secondary = services.note.secondary_open_note();
+  const primary_path =
+    primary && is_under(primary.meta.path, path) ? primary.meta.path : null;
   const secondary_path =
     secondary && is_under(secondary.meta.path, path)
       ? secondary.meta.path
       : null;
   const is_editor_tab = (tab: Tab) =>
-    tab.id === stores.tab.active_tab_id ||
-    (tab.kind === "note" && tab.note_path === secondary_path);
+    tab.kind === "note" &&
+    (tab.note_path === primary_path || tab.note_path === secondary_path);
 
   const dirty = stores.tab.dirty_tabs_under_path(path);
   const background = dirty
     .filter((tab) => !is_editor_tab(tab))
     .map((tab) => write_tab_buffer(input, tab));
-  const active = dirty.find((tab) => tab.id === stores.tab.active_tab_id);
-  const primary_writes = active ? [write_tab_buffer(input, active)] : [];
+  const primary_writes =
+    primary_path && primary?.is_dirty
+      ? [write_editor_buffer(input, "primary", primary_path)]
+      : [];
   const secondary_writes =
     secondary_path && secondary?.is_dirty
-      ? [write_secondary_buffer(input, secondary_path)]
+      ? [write_editor_buffer(input, "secondary", secondary_path)]
       : [];
   const editor_writes =
     stores.tab.active_pane === "secondary"

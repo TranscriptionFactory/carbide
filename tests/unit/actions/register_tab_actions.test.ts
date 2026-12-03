@@ -100,6 +100,7 @@ function create_tab_actions_harness() {
         selected_folder_path: "",
       }),
       save_note: vi.fn().mockResolvedValue({ status: "saved" }),
+      secondary_open_note: vi.fn().mockReturnValue(null),
       skip_mtime_guard: vi.fn(),
       write_note_content: vi.fn().mockResolvedValue(undefined),
       list_all_folders: vi.fn().mockResolvedValue([]),
@@ -1251,6 +1252,157 @@ describe("register_tab_actions", () => {
       await registry.execute(ACTION_IDS.tab_activate, "a.md");
 
       expect(stores.tab.get_cached_note("b.md")).toBeNull();
+    });
+  });
+
+  describe("secondary pane edits", () => {
+    function edited_note(path: string): OpenNoteState {
+      return {
+        ...mock_open_note(path),
+        markdown: as_markdown_text("edited in the side pane"),
+        is_dirty: true,
+      };
+    }
+
+    function setup_dirty_secondary() {
+      const harness = create_tab_actions_harness();
+      const { stores, services } = harness;
+      stores.tab.open_tab(np("a.md"), "A");
+      stores.tab.open_tab(np("b.md"), "B");
+      stores.tab.set_cached_note("b.md", mock_open_note("b.md"));
+      stores.tab.open_to_side("b.md");
+      stores.tab.activate_tab("a.md");
+      stores.tab.set_active_pane("secondary");
+      stores.editor.set_open_note(mock_open_note("a.md"));
+      stores.tab.set_dirty("b.md", true);
+      let secondary: OpenNoteState | null = edited_note("b.md");
+      services.note.secondary_open_note.mockImplementation(() => secondary);
+      services.note.save_note.mockImplementation(
+        (_path: unknown, _overwrite: unknown, target: unknown) => {
+          if (target === "secondary" && secondary) {
+            secondary = { ...secondary, is_dirty: false };
+          }
+          return Promise.resolve({ status: "saved" });
+        },
+      );
+      return harness;
+    }
+
+    it("asks before closing a dirty secondary tab from the keyboard", async () => {
+      const { registry, stores } = setup_dirty_secondary();
+
+      await registry.execute(ACTION_IDS.tab_close);
+
+      expect(stores.tab.secondary_tab?.id).toBe("b.md");
+      expect(stores.ui.tab_close_confirm.open).toBe(true);
+      expect(stores.ui.tab_close_confirm.tab_id).toBe("b.md");
+    });
+
+    it("saves the secondary editor's buffer when the close prompt says save", async () => {
+      const { registry, stores, services } = setup_dirty_secondary();
+      await registry.execute(ACTION_IDS.tab_close, "b.md");
+
+      await registry.execute(ACTION_IDS.tab_confirm_close_save);
+
+      expect(services.note.save_note).toHaveBeenCalledWith(
+        null,
+        true,
+        "secondary",
+        { raw: false },
+      );
+      expect(services.note.write_note_content).not.toHaveBeenCalled();
+      expect(stores.tab.find_tab_by_path(np("b.md"))).toBeNull();
+    });
+
+    it("saves the secondary edit before unsplitting when autosave is on", async () => {
+      const { registry, stores, services } = setup_dirty_secondary();
+
+      await registry.execute(ACTION_IDS.tab_toggle_split);
+
+      expect(services.note.save_note).toHaveBeenCalledWith(
+        null,
+        true,
+        "secondary",
+      );
+      expect(stores.tab.is_split).toBe(false);
+      expect(stores.tab.tabs.find((t) => t.id === "b.md")?.is_dirty).toBe(
+        false,
+      );
+      expect(stores.tab.get_cached_note("b.md")).toBeNull();
+    });
+
+    it("keeps the secondary edit in the tab when unsplitting with autosave off", async () => {
+      const { registry, stores } = setup_dirty_secondary();
+      stores.ui.editor_settings.autosave_enabled = false;
+
+      await registry.execute(ACTION_IDS.tab_toggle_split);
+
+      expect(stores.tab.is_split).toBe(false);
+      expect(stores.tab.get_cached_note("b.md")?.markdown).toBe(
+        "edited in the side pane",
+      );
+      expect(stores.tab.tabs.find((t) => t.id === "b.md")?.is_dirty).toBe(true);
+    });
+
+    it("keeps the displaced secondary edit when another note opens to the side", async () => {
+      const { registry, stores } = setup_dirty_secondary();
+      stores.ui.editor_settings.autosave_enabled = false;
+
+      await registry.execute(ACTION_IDS.tab_open_to_side, "c.md");
+
+      expect(stores.tab.secondary_tab?.id).toBe("c.md");
+      expect(stores.tab.get_cached_note("b.md")?.markdown).toBe(
+        "edited in the side pane",
+      );
+      expect(stores.tab.tabs.find((t) => t.id === "b.md")?.is_dirty).toBe(true);
+    });
+
+    it.each([
+      ["secondary", ["primary", "secondary"]],
+      ["primary", ["secondary", "primary"]],
+    ] as const)(
+      "writes both buffers of a note open in both panes, focused pane (%s) last",
+      async (focused_pane, expected_order) => {
+        const { registry, stores, services } = setup_dirty_secondary();
+        stores.tab.open_to_side("a.md");
+        stores.editor.set_open_note({
+          ...mock_open_note("a.md"),
+          is_dirty: true,
+        });
+        services.note.secondary_open_note.mockReturnValue(edited_note("a.md"));
+        stores.tab.set_dirty("a.md", true);
+        stores.tab.set_active_pane(focused_pane);
+        await registry.execute(ACTION_IDS.tab_close, "a.md");
+        services.note.save_note.mockClear();
+
+        await registry.execute(ACTION_IDS.tab_confirm_close_save);
+
+        expect(
+          services.note.save_note.mock.calls.map((call: unknown[]) => call[2]),
+        ).toEqual(expected_order);
+      },
+    );
+
+    it("saves the primary copy when only it is dirty", async () => {
+      const { registry, stores, services } = setup_dirty_secondary();
+      stores.tab.open_to_side("a.md");
+      stores.editor.set_open_note({
+        ...mock_open_note("a.md"),
+        is_dirty: true,
+      });
+      services.note.secondary_open_note.mockReturnValue(mock_open_note("a.md"));
+      stores.tab.set_dirty("a.md", true);
+      await registry.execute(ACTION_IDS.tab_close, "a.md");
+      services.note.save_note.mockClear();
+
+      await registry.execute(ACTION_IDS.tab_confirm_close_save);
+
+      expect(services.note.save_note).toHaveBeenCalledExactlyOnceWith(
+        null,
+        true,
+        "primary",
+        { raw: false },
+      );
     });
   });
 });
