@@ -18,6 +18,10 @@ import {
   is_sidebar_view_command,
   SIDEBAR_VIEW_COMMAND_PREFIX,
 } from "$lib/features/search/domain/search_commands";
+import {
+  build_heading_items,
+  build_line_items,
+} from "$lib/features/search/domain/omnibar_prefix_items";
 import { parse_search_query } from "$lib/features/search/domain/search_query_parser";
 import { as_note_path, type VaultId } from "$lib/shared/types/ids";
 import { filter_folder_paths } from "$lib/shared/utils/filter_folder_paths";
@@ -283,12 +287,53 @@ function mark_vault_unavailable(
   );
 }
 
+function set_prefix_items(
+  input: ActionRegistrationInput,
+  items: OmnibarItem[],
+) {
+  input.stores.search.set_omnibar_items_raw(items);
+  input.stores.search.set_omnibar_items(items);
+}
+
+function active_note_headings(input: ActionRegistrationInput) {
+  const { stores } = input;
+  if (stores.tab.active_tab === null) return null;
+  return stores.outline.headings;
+}
+
+function has_active_note(input: ActionRegistrationInput): boolean {
+  return input.stores.tab.active_tab?.kind === "note";
+}
+
+function search_local_prefix(
+  input: ActionRegistrationInput,
+  parsed_query: ReturnType<typeof parse_search_query>,
+): boolean {
+  switch (parsed_query.domain) {
+    case "headings":
+      set_prefix_items(
+        input,
+        build_heading_items(active_note_headings(input), parsed_query.text),
+      );
+      return true;
+    case "line":
+      set_prefix_items(
+        input,
+        build_line_items(has_active_note(input), parsed_query.text),
+      );
+      return true;
+    default:
+      return false;
+  }
+}
+
 async function search_omnibar_query(
   input: ActionRegistrationInput,
   query: string,
   scope: OmnibarScope,
 ) {
   const parsed_query = parse_search_query(query);
+  if (search_local_prefix(input, parsed_query)) return;
   const include_linked =
     input.stores.ui.editor_settings.reference_include_sources_in_search;
 
@@ -324,6 +369,10 @@ async function search_omnibar_query(
     return;
   }
   if (input.stores.search.folder_scope !== folder_scope) {
+    return;
+  }
+  if (parsed_query.domain === "tags") {
+    set_prefix_items(input, result.items);
     return;
   }
   input.stores.search.set_omnibar_items_raw(result.items);
@@ -430,6 +479,22 @@ async function confirm_item(input: ActionRegistrationInput, item: OmnibarItem) {
         as_note_path(item.target_path),
       );
       break;
+    case "heading":
+      close_omnibar(input);
+      await registry.execute(
+        ACTION_IDS.outline_scroll_to_heading,
+        item.heading_id,
+      );
+      break;
+    case "line":
+      close_omnibar(input);
+      await registry.execute(ACTION_IDS.editor_scroll_to_line, item.line - 1);
+      break;
+    case "tag":
+      await registry.execute(ACTION_IDS.omnibar_set_query, `#${item.tag}`);
+      break;
+    case "hint":
+      break;
   }
 }
 
@@ -445,6 +510,14 @@ export function register_omnibar_actions(input: ActionRegistrationInput) {
       search_debounce_timer = null;
     }
   }
+
+  registry.register({
+    id: ACTION_IDS.editor_scroll_to_line,
+    label: "Scroll Editor to Line",
+    execute: (line: unknown) => {
+      if (typeof line === "number") services.editor.scroll_to_line(line);
+    },
+  });
 
   registry.register({
     id: ACTION_IDS.omnibar_toggle,

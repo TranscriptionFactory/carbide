@@ -1,4 +1,8 @@
-import type { SearchQuery, SearchScope } from "$lib/shared/types/search";
+import type {
+  SearchDomain,
+  SearchQuery,
+  SearchScope,
+} from "$lib/shared/types/search";
 
 const PATH_TOKEN = "path:";
 const PATH_VALUE_AND_TEXT = /^(?:"([^"]*)"?|(\S*))\s*(.*)$/s;
@@ -6,6 +10,12 @@ const PATH_VALUE_AND_TEXT = /^(?:"([^"]*)"?|(\S*))\s*(.*)$/s;
 const scope_tokens: Array<{ token: string; scope: SearchScope }> = [
   { token: "content:", scope: "content" },
   { token: "title:", scope: "title" },
+];
+
+const prefix_domains: Array<{ prefix: string; domain: SearchDomain }> = [
+  { prefix: "@", domain: "headings" },
+  { prefix: "#", domain: "tags" },
+  { prefix: ":", domain: "line" },
 ];
 
 function parse_path_operator(raw: string, remainder: string): SearchQuery {
@@ -42,6 +52,17 @@ export function parse_search_query(raw: string): SearchQuery {
       scope: "all",
       domain: "planned",
     };
+  }
+
+  for (const { prefix, domain } of prefix_domains) {
+    if (trimmed.startsWith(prefix)) {
+      return {
+        raw,
+        text: trimmed.slice(prefix.length).trim(),
+        scope: "all",
+        domain,
+      };
+    }
   }
 
   if (lower.startsWith(PATH_TOKEN)) {

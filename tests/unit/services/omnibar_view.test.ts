@@ -226,6 +226,7 @@ describe("sort_omnibar_items", () => {
         if (i.kind === "setting") return i.setting.key;
         if (i.kind === "planned_note") return i.target_path;
         if (i.kind === "folder") return i.path;
+        if (!("note" in i)) throw new Error(`unexpected ${i.kind} item`);
         return i.note.id as string;
       }),
     ).toEqual([

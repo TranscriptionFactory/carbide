@@ -22,6 +22,7 @@ import type {
   SearchPipelineResult,
 } from "$lib/features/search/types/search_service_result";
 import { parse_search_query } from "$lib/features/search/domain/search_query_parser";
+import { build_tag_items } from "$lib/features/search/domain/omnibar_prefix_items";
 import { search_within_text } from "$lib/features/search/domain/search_within_text";
 import { dedupe_commands_by_id } from "$lib/features/search/domain/omnibar_view";
 import {
@@ -405,6 +406,38 @@ export class SearchService {
     }
   }
 
+  private async search_tag_omnibar_items(
+    text: string,
+  ): Promise<OmnibarSearchResult> {
+    const vault_id = this.get_active_vault_id();
+    const backends = this.get_query_backends();
+    if (!vault_id || !backends) {
+      return { domain: "tags", items: [] };
+    }
+
+    try {
+      if (!text) {
+        const tags = await backends.tags.list_all_tags(vault_id);
+        return { domain: "tags", items: build_tag_items(tags) };
+      }
+      const parse_result = parse_query(`with #${text}`);
+      if (!parse_result.ok) {
+        return { domain: "tags", items: [] };
+      }
+      const result = await solve_query(vault_id, parse_result.query, backends);
+      const items: OmnibarItem[] = result.items.map((item, i) => ({
+        kind: "note" as const,
+        note: item.note,
+        score: result.items.length - i,
+      }));
+      return { domain: "tags", items };
+    } catch (error) {
+      const message = error_message(error);
+      log.error("Tag search failed", { error: message });
+      return { domain: "tags", items: [], status: "failed" };
+    }
+  }
+
   async search_notes_all_vaults(
     query: string,
     include_linked = true,
@@ -653,6 +686,10 @@ export class SearchService {
 
     if (parsed.domain === "planned") {
       return this.search_planned_omnibar_items(parsed.text);
+    }
+
+    if (parsed.domain === "tags") {
+      return this.search_tag_omnibar_items(parsed.text);
     }
 
     const vault_id = this.get_active_vault_id();

@@ -12,7 +12,13 @@ export type SearchSettingDefinition = {
 };
 
 export type SearchScope = "all" | "path" | "title" | "content";
-export type SearchDomain = "notes" | "commands" | "planned";
+export type SearchDomain =
+  | "notes"
+  | "commands"
+  | "planned"
+  | "headings"
+  | "tags"
+  | "line";
 export type OmnibarScope = "current_vault" | "all_vaults";
 export type OmnibarFileTypeFilter =
   | "markdown"
@@ -224,4 +230,8 @@ export type OmnibarItem =
   | { kind: "command"; command: CommandDefinition; score: number }
   | { kind: "setting"; setting: SearchSettingDefinition; score: number }
   | { kind: "recent_note"; note: NoteMeta }
-  | { kind: "folder"; path: string };
+  | { kind: "folder"; path: string }
+  | { kind: "heading"; heading_id: string; text: string; level: number }
+  | { kind: "tag"; tag: string; count: number }
+  | { kind: "line"; line: number }
+  | { kind: "hint"; message: string };
