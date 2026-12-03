@@ -72,6 +72,7 @@
     is_vault_switcher_open: () => stores.ui.change_vault.open,
     is_terminal_focused: () => stores.terminal.focused,
     has_tabs: () => stores.tab.has_tabs,
+    can_undo_delete: () => stores.notes.deleted_items.length > 0,
     vim_nav_enabled: () => stores.ui.editor_settings.vim_nav_enabled,
     vim_nav_store: () => stores.vim_nav,
     action_registry,
@@ -83,6 +84,9 @@
     },
     on_switch_to_tab: (index) => {
       void action_registry.execute(ACTION_IDS.tab_activate_by_index, index);
+    },
+    on_undo_delete: () => {
+      void action_registry.execute(ACTION_IDS.note_undo_delete);
     },
   });
 

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { use_keyboard_shortcuts } from "$lib/hooks/use_keyboard_shortcuts.svelte";
 import { DEFAULT_HOTKEYS } from "$lib/features/hotkey";
@@ -42,12 +43,14 @@ describe("use_keyboard_shortcuts", () => {
       is_vault_switcher_open: () => false,
       is_terminal_focused: () => false,
       has_tabs: () => false,
+      can_undo_delete: () => false,
       vim_nav_enabled: () => false,
       vim_nav_store: () => create_mock_vim_nav_store(),
       action_registry: registry,
       on_close_vault_switcher: vi.fn(),
       on_select_pinned_vault: vi.fn(),
       on_switch_to_tab: vi.fn(),
+      on_undo_delete: vi.fn(),
     });
 
     shortcuts.handle_keydown_capture({
@@ -74,12 +77,14 @@ describe("use_keyboard_shortcuts", () => {
       is_vault_switcher_open: () => false,
       is_terminal_focused: () => false,
       has_tabs: () => false,
+      can_undo_delete: () => false,
       vim_nav_enabled: () => false,
       vim_nav_store: () => create_mock_vim_nav_store(),
       action_registry: registry,
       on_close_vault_switcher: vi.fn(),
       on_select_pinned_vault: vi.fn(),
       on_switch_to_tab: vi.fn(),
+      on_undo_delete: vi.fn(),
     });
 
     shortcuts.handle_keydown_capture({
@@ -106,12 +111,14 @@ describe("use_keyboard_shortcuts", () => {
       is_vault_switcher_open: () => false,
       is_terminal_focused: () => false,
       has_tabs: () => false,
+      can_undo_delete: () => false,
       vim_nav_enabled: () => false,
       vim_nav_store: () => create_mock_vim_nav_store(),
       action_registry: registry,
       on_close_vault_switcher: vi.fn(),
       on_select_pinned_vault: vi.fn(),
       on_switch_to_tab: vi.fn(),
+      on_undo_delete: vi.fn(),
     });
 
     shortcuts.handle_keydown_capture({
@@ -139,12 +146,14 @@ describe("use_keyboard_shortcuts", () => {
       is_vault_switcher_open: () => true,
       is_terminal_focused: () => false,
       has_tabs: () => false,
+      can_undo_delete: () => false,
       vim_nav_enabled: () => false,
       vim_nav_store: () => create_mock_vim_nav_store(),
       action_registry: registry,
       on_close_vault_switcher,
       on_select_pinned_vault: vi.fn(),
       on_switch_to_tab: vi.fn(),
+      on_undo_delete: vi.fn(),
     });
 
     shortcuts.handle_keydown_capture({
@@ -173,12 +182,14 @@ describe("use_keyboard_shortcuts", () => {
       is_vault_switcher_open: () => false,
       is_terminal_focused: () => false,
       has_tabs: () => true,
+      can_undo_delete: () => false,
       vim_nav_enabled: () => false,
       vim_nav_store: () => create_mock_vim_nav_store(),
       action_registry: registry,
       on_close_vault_switcher: vi.fn(),
       on_select_pinned_vault: vi.fn(),
       on_switch_to_tab,
+      on_undo_delete: vi.fn(),
     });
 
     shortcuts.handle_keydown_capture({
@@ -206,12 +217,14 @@ describe("use_keyboard_shortcuts", () => {
       is_vault_switcher_open: () => false,
       is_terminal_focused: () => false,
       has_tabs: () => false,
+      can_undo_delete: () => false,
       vim_nav_enabled: () => false,
       vim_nav_store: () => create_mock_vim_nav_store(),
       action_registry: registry,
       on_close_vault_switcher: vi.fn(),
       on_select_pinned_vault,
       on_switch_to_tab: vi.fn(),
+      on_undo_delete: vi.fn(),
     });
 
     shortcuts.handle_keydown_capture({
@@ -238,12 +251,14 @@ describe("use_keyboard_shortcuts", () => {
       is_vault_switcher_open: () => false,
       is_terminal_focused: () => false,
       has_tabs: () => false,
+      can_undo_delete: () => false,
       vim_nav_enabled: () => false,
       vim_nav_store: () => create_mock_vim_nav_store(),
       action_registry: registry,
       on_close_vault_switcher: vi.fn(),
       on_select_pinned_vault: vi.fn(),
       on_switch_to_tab: vi.fn(),
+      on_undo_delete: vi.fn(),
     });
 
     shortcuts.handle_keydown({
@@ -270,12 +285,14 @@ describe("use_keyboard_shortcuts", () => {
       is_vault_switcher_open: () => false,
       is_terminal_focused: () => false,
       has_tabs: () => false,
+      can_undo_delete: () => false,
       vim_nav_enabled: () => false,
       vim_nav_store: () => create_mock_vim_nav_store(),
       action_registry: registry,
       on_close_vault_switcher: vi.fn(),
       on_select_pinned_vault: vi.fn(),
       on_switch_to_tab: vi.fn(),
+      on_undo_delete: vi.fn(),
     });
 
     shortcuts.handle_keydown({
@@ -314,12 +331,14 @@ describe("use_keyboard_shortcuts", () => {
       is_vault_switcher_open: () => false,
       is_terminal_focused: () => false,
       has_tabs: () => false,
+      can_undo_delete: () => false,
       vim_nav_enabled: () => false,
       vim_nav_store: () => create_mock_vim_nav_store(),
       action_registry: registry,
       on_close_vault_switcher: vi.fn(),
       on_select_pinned_vault: vi.fn(),
       on_switch_to_tab: vi.fn(),
+      on_undo_delete: vi.fn(),
     });
 
     shortcuts.handle_keydown_capture({
@@ -348,12 +367,14 @@ describe("use_keyboard_shortcuts", () => {
       is_vault_switcher_open: () => false,
       is_terminal_focused: () => false,
       has_tabs: () => true,
+      can_undo_delete: () => false,
       vim_nav_enabled: () => false,
       vim_nav_store: () => create_mock_vim_nav_store(),
       action_registry: registry,
       on_close_vault_switcher: vi.fn(),
       on_select_pinned_vault,
       on_switch_to_tab,
+      on_undo_delete: vi.fn(),
     });
 
     shortcuts.handle_keydown_capture({
@@ -382,12 +403,14 @@ describe("use_keyboard_shortcuts", () => {
       is_vault_switcher_open: () => false,
       is_terminal_focused: () => false,
       has_tabs: () => false,
+      can_undo_delete: () => false,
       vim_nav_enabled: () => false,
       vim_nav_store: () => create_mock_vim_nav_store(),
       action_registry: registry,
       on_close_vault_switcher: vi.fn(),
       on_select_pinned_vault,
       on_switch_to_tab: vi.fn(),
+      on_undo_delete: vi.fn(),
     });
 
     shortcuts.handle_keydown_capture({
@@ -414,12 +437,14 @@ describe("use_keyboard_shortcuts", () => {
       is_vault_switcher_open: () => false,
       is_terminal_focused: () => false,
       has_tabs: () => false,
+      can_undo_delete: () => false,
       vim_nav_enabled: () => false,
       vim_nav_store: () => create_mock_vim_nav_store(),
       action_registry: registry,
       on_close_vault_switcher: vi.fn(),
       on_select_pinned_vault: vi.fn(),
       on_switch_to_tab: vi.fn(),
+      on_undo_delete: vi.fn(),
     });
 
     shortcuts.handle_keydown_capture({
@@ -453,12 +478,14 @@ describe("use_keyboard_shortcuts", () => {
       is_vault_switcher_open: () => false,
       is_terminal_focused: () => false,
       has_tabs: () => false,
+      can_undo_delete: () => false,
       vim_nav_enabled: () => false,
       vim_nav_store: () => create_mock_vim_nav_store(),
       action_registry: registry,
       on_close_vault_switcher: vi.fn(),
       on_select_pinned_vault: vi.fn(),
       on_switch_to_tab: vi.fn(),
+      on_undo_delete: vi.fn(),
     });
 
     shortcuts.handle_keydown({
@@ -492,12 +519,14 @@ describe("use_keyboard_shortcuts", () => {
       is_vault_switcher_open: () => false,
       is_terminal_focused: () => false,
       has_tabs: () => false,
+      can_undo_delete: () => false,
       vim_nav_enabled: () => false,
       vim_nav_store: () => create_mock_vim_nav_store(),
       action_registry: registry,
       on_close_vault_switcher: vi.fn(),
       on_select_pinned_vault: vi.fn(),
       on_switch_to_tab: vi.fn(),
+      on_undo_delete: vi.fn(),
     });
 
     shortcuts.handle_keydown({
@@ -529,12 +558,14 @@ describe("use_keyboard_shortcuts", () => {
       is_vault_switcher_open: () => false,
       is_terminal_focused: () => false,
       has_tabs: () => false,
+      can_undo_delete: () => false,
       vim_nav_enabled: () => false,
       vim_nav_store: () => create_mock_vim_nav_store(),
       action_registry: registry,
       on_close_vault_switcher: vi.fn(),
       on_select_pinned_vault: vi.fn(),
       on_switch_to_tab: vi.fn(),
+      on_undo_delete: vi.fn(),
     });
 
     shortcuts.handle_keydown_capture({
@@ -575,12 +606,14 @@ describe("use_keyboard_shortcuts", () => {
       is_vault_switcher_open: () => false,
       is_terminal_focused: () => false,
       has_tabs: () => false,
+      can_undo_delete: () => false,
       vim_nav_enabled: () => false,
       vim_nav_store: () => create_mock_vim_nav_store(),
       action_registry: registry,
       on_close_vault_switcher: vi.fn(),
       on_select_pinned_vault: vi.fn(),
       on_switch_to_tab: vi.fn(),
+      on_undo_delete: vi.fn(),
     });
 
     shortcuts.handle_keydown({
@@ -617,5 +650,130 @@ describe("use_keyboard_shortcuts", () => {
       stopPropagation: vi.fn(),
     } as unknown as KeyboardEvent);
     expect(execute).toHaveBeenCalledWith("ui.toggle_sidebar");
+  });
+});
+
+describe("Cmd/Ctrl+Z undo delete", () => {
+  function setup(options: { can_undo_delete: boolean; is_blocked?: boolean }) {
+    const { registry, execute } = create_mock_registry();
+    const on_undo_delete = vi.fn();
+    const shortcuts = use_keyboard_shortcuts({
+      hotkeys_config: () => default_config,
+      is_enabled: () => true,
+      is_blocked: () => options.is_blocked ?? false,
+      is_omnibar_open: () => false,
+      is_vault_switcher_open: () => false,
+      is_terminal_focused: () => false,
+      has_tabs: () => true,
+      can_undo_delete: () => options.can_undo_delete,
+      vim_nav_enabled: () => false,
+      vim_nav_store: () => create_mock_vim_nav_store(),
+      action_registry: registry,
+      on_close_vault_switcher: vi.fn(),
+      on_select_pinned_vault: vi.fn(),
+      on_switch_to_tab: vi.fn(),
+      on_undo_delete,
+    });
+    return { shortcuts, execute, on_undo_delete };
+  }
+
+  function undo_key_on(target: HTMLElement, overrides = {}) {
+    document.body.append(target);
+    const event = new KeyboardEvent("keydown", {
+      key: "z",
+      code: "KeyZ",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+      ...overrides,
+    });
+    target.dispatchEvent(event);
+    target.remove();
+    return event;
+  }
+
+  function editor_element() {
+    const element = document.createElement("div");
+    element.contentEditable = "true";
+    // jsdom does not implement isContentEditable.
+    Object.defineProperty(element, "isContentEditable", { value: true });
+    return element;
+  }
+
+  function tree_row() {
+    const element = document.createElement("div");
+    element.tabIndex = 0;
+    return element;
+  }
+
+  function dispatch(
+    shortcuts: ReturnType<typeof setup>["shortcuts"],
+    target: HTMLElement,
+    overrides = {},
+  ) {
+    const listener = (event: Event) => {
+      shortcuts.handle_keydown(event as KeyboardEvent);
+    };
+    document.addEventListener("keydown", listener);
+    const event = undo_key_on(target, overrides);
+    document.removeEventListener("keydown", listener);
+    return event;
+  }
+
+  it("leaves the key to the editor's own undo when focus is in an editor", () => {
+    const { shortcuts, on_undo_delete } = setup({ can_undo_delete: true });
+
+    const event = dispatch(shortcuts, editor_element());
+
+    expect(on_undo_delete).not.toHaveBeenCalled();
+    expect(event.defaultPrevented).toBe(false);
+  });
+
+  it.each(["input", "textarea"])("leaves the key to a focused %s", (tag) => {
+    const { shortcuts, on_undo_delete } = setup({ can_undo_delete: true });
+
+    const event = dispatch(shortcuts, document.createElement(tag));
+
+    expect(on_undo_delete).not.toHaveBeenCalled();
+    expect(event.defaultPrevented).toBe(false);
+  });
+
+  it("restores the last delete when focus is in the file tree", () => {
+    const { shortcuts, on_undo_delete, execute } = setup({
+      can_undo_delete: true,
+    });
+
+    const event = dispatch(shortcuts, tree_row());
+
+    expect(on_undo_delete).toHaveBeenCalledTimes(1);
+    expect(event.defaultPrevented).toBe(true);
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("restores with Cmd+Z too", () => {
+    const { shortcuts, on_undo_delete } = setup({ can_undo_delete: true });
+
+    dispatch(shortcuts, tree_row(), { ctrlKey: false, metaKey: true });
+
+    expect(on_undo_delete).toHaveBeenCalledTimes(1);
+  });
+
+  it("does nothing when there is no delete to undo", () => {
+    const { shortcuts, on_undo_delete } = setup({ can_undo_delete: false });
+
+    const event = dispatch(shortcuts, tree_row());
+
+    expect(on_undo_delete).not.toHaveBeenCalled();
+    expect(event.defaultPrevented).toBe(false);
+  });
+
+  it("does nothing for redo (Shift) or while a dialog blocks shortcuts", () => {
+    const redo = setup({ can_undo_delete: true });
+    dispatch(redo.shortcuts, tree_row(), { shiftKey: true });
+    expect(redo.on_undo_delete).not.toHaveBeenCalled();
+
+    const blocked = setup({ can_undo_delete: true, is_blocked: true });
+    dispatch(blocked.shortcuts, tree_row());
+    expect(blocked.on_undo_delete).not.toHaveBeenCalled();
   });
 });

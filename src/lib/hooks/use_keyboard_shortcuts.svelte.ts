@@ -17,12 +17,14 @@ export function use_keyboard_shortcuts(input: {
   is_vault_switcher_open: () => boolean;
   is_terminal_focused: () => boolean;
   has_tabs: () => boolean;
+  can_undo_delete: () => boolean;
   vim_nav_enabled: () => boolean;
   vim_nav_store: () => VimNavStore;
   action_registry: ActionRegistry;
   on_close_vault_switcher: () => void;
   on_select_pinned_vault: (slot: number) => void;
   on_switch_to_tab: (index: number) => void;
+  on_undo_delete: () => void;
 }): KeyboardShortcuts {
   const {
     hotkeys_config,
@@ -32,12 +34,14 @@ export function use_keyboard_shortcuts(input: {
     is_vault_switcher_open,
     is_terminal_focused,
     has_tabs,
+    can_undo_delete,
     vim_nav_enabled,
     vim_nav_store,
     action_registry,
     on_close_vault_switcher,
     on_select_pinned_vault,
     on_switch_to_tab,
+    on_undo_delete,
   } = input;
 
   const vim_seq = create_key_sequence_state();
@@ -77,6 +81,15 @@ export function use_keyboard_shortcuts(input: {
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
     return target.isContentEditable;
   };
+
+  // Cmd/Ctrl+Z outside any text field restores the last delete; inside one it
+  // stays the field's own undo. The hotkey table has no focus condition, so
+  // this lives here instead of as a binding.
+  const is_undo_delete_key = (event: KeyboardEvent): boolean =>
+    !event.defaultPrevented &&
+    normalize_event_to_key(event) === "CmdOrCtrl+Z" &&
+    !is_input_element(event.target) &&
+    can_undo_delete();
 
   const try_vim_nav = (event: KeyboardEvent): boolean => {
     if (!vim_nav_enabled()) return false;
@@ -173,6 +186,12 @@ export function use_keyboard_shortcuts(input: {
     // Vim nav for bubble phase (bare keys not caught in capture)
     if (is_bare_key(event) && !is_blocked()) {
       if (try_vim_nav(event)) return;
+    }
+
+    if (!is_blocked() && is_undo_delete_key(event)) {
+      event.preventDefault();
+      on_undo_delete();
+      return;
     }
 
     const { bubble_map } = build_key_maps();

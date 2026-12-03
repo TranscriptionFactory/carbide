@@ -56,6 +56,7 @@
     "items": [
       { "kind": "native", "role": "undo" },
       { "kind": "native", "role": "redo" },
+      { "kind": "action", "id": "note.undo_delete", "label": "Undo Delete" },
       { "kind": "separator" },
       { "kind": "native", "role": "cut" },
       { "kind": "native", "role": "copy" },

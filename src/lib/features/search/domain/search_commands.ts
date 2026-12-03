@@ -559,6 +559,13 @@ const BASE_COMMANDS: CommandDefinition[] = [
     when: (ctx) => ctx.has_open_note,
   },
   {
+    id: "undo_delete",
+    label: "Undo Delete",
+    description: "Restore the most recently deleted note or folder",
+    keywords: ["undo", "restore", "delete", "trash", "note", "folder"],
+    icon: "rotate-ccw",
+  },
+  {
     id: "duplicate_note",
     label: "Duplicate Note",
     description: "Create a copy of the current note",
