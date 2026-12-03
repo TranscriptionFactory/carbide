@@ -12,6 +12,7 @@ import {
   type SettingEntry,
   type SettingOption,
 } from "$lib/features/settings/domain/settings_schema";
+import { is_output_file_provider } from "$lib/features/markdown_lsp";
 
 const LINT_FORMATTER_OPTIONS: SettingOption<LintFormatter>[] = [
   { value: "prettier", label: "Prettier" },
@@ -39,10 +40,13 @@ function iwe_provider_options(
 ): SettingOption<string>[] {
   return [
     { value: "auto", label: "Auto (use default)" },
-    ...settings.ai_providers.map((provider) => ({
-      value: provider.id,
-      label: provider.name,
-    })),
+    ...settings.ai_providers
+      .filter(
+        (provider) =>
+          provider.transport.kind === "cli" &&
+          !is_output_file_provider(provider),
+      )
+      .map((provider) => ({ value: provider.id, label: provider.name })),
   ];
 }
 

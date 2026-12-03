@@ -12,6 +12,7 @@ import {
   slider_stored_value,
 } from "$lib/features/settings/domain/setting_values";
 import type { SettingControl } from "$lib/features/settings/domain/settings_schema";
+import { make_provider } from "../../helpers/assistant_fixtures";
 
 function setting(id: string) {
   const found = find_setting(id);
@@ -83,6 +84,31 @@ describe("select options", () => {
     expect(options.slice(1).map((option) => option.value)).toEqual(
       DEFAULT_EDITOR_SETTINGS.ai_providers.map((provider) => provider.id),
     );
+  });
+
+  it("offers IWE only CLI providers that answer on stdout", () => {
+    const control = control_of("iwe_ai_provider_id", "select");
+    const settings = with_settings({
+      ai_providers: [
+        make_provider({ id: "stdout_cli" }),
+        make_provider({
+          id: "file_cli",
+          transport: {
+            kind: "cli",
+            command: "tool",
+            args: ["--out", "{output_file}"],
+          },
+        }),
+        make_provider({
+          id: "api",
+          transport: { kind: "api", base_url: "http://localhost:11434" },
+        }),
+      ],
+    });
+
+    expect(
+      setting_options(control, settings).map((option) => option.value),
+    ).toEqual(["auto", "stdout_cli"]);
   });
 });
 
