@@ -1757,7 +1757,11 @@ describe("register_ai_actions", () => {
 
       expect(services.note.write_note_indexed).not.toHaveBeenCalled();
       expect(toast.error).toHaveBeenCalledWith(
-        "Claude Code is not installed - install it, then try again.",
+        "Couldn't generate a description",
+        expect.objectContaining({
+          description:
+            "Claude Code is not installed - install it, then try again.",
+        }),
       );
     });
 

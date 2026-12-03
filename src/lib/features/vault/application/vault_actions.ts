@@ -6,6 +6,7 @@ import { PAGE_SIZE } from "$lib/shared/constants/pagination";
 import type { EditorSettings } from "$lib/shared/types/editor_settings";
 import type { VaultId } from "$lib/shared/types/ids";
 import { toast } from "$lib/shared/ui/toast";
+import { toast_error } from "$lib/shared/ui/error_toast";
 import { announce } from "$lib/shared/a11y/live_announcer.svelte";
 
 async function apply_opened_vault(
@@ -481,7 +482,7 @@ export function register_vault_actions(input: ActionRegistrationInput) {
       if (result.status === "skipped") {
         toast.info("Embedding rebuild already in progress");
       } else if (result.status === "failed") {
-        toast.error(`Embedding rebuild failed: ${result.error}`);
+        toast_error("Couldn't rebuild the embedding index", result.error);
       } else {
         toast.success("Embedding index rebuild complete");
         announce("Embedding index rebuild complete");

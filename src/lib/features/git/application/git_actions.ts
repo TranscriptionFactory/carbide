@@ -2,6 +2,7 @@ import type { ActionRegistrationInput } from "$lib/app/action_registry/action_re
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { GitDiff } from "$lib/features/git/types/git";
 import { toast } from "$lib/shared/ui/toast";
+import { toast_error } from "$lib/shared/ui/error_toast";
 import { as_note_path } from "$lib/shared/types/ids";
 
 type CommitSelectionPayload = {
@@ -213,7 +214,7 @@ export function register_git_actions(input: ActionRegistrationInput) {
         toast.success("Git repository initialized");
         return;
       }
-      toast.error(result.error || "Failed to initialize repository");
+      toast_error("Couldn't initialize the git repository", result.error);
     },
   });
 
@@ -371,7 +372,9 @@ export function register_git_actions(input: ActionRegistrationInput) {
         toast.info("No changes to checkpoint", { id: toast_id });
         return;
       }
-      toast.error(result.error || "Checkpoint failed", { id: toast_id });
+      toast_error("Couldn't create a checkpoint", result.error, {
+        id: toast_id,
+      });
     },
   });
 
@@ -394,7 +397,7 @@ export function register_git_actions(input: ActionRegistrationInput) {
           id: toast_id,
         });
       } else {
-        toast.error(result.error || "Push failed", { id: toast_id });
+        toast_error("Couldn't push", result.error, { id: toast_id });
       }
     },
   });
@@ -410,7 +413,7 @@ export function register_git_actions(input: ActionRegistrationInput) {
           id: toast_id,
         });
       } else {
-        toast.error(result.error || "Fetch failed", { id: toast_id });
+        toast_error("Couldn't fetch", result.error, { id: toast_id });
       }
     },
   });
@@ -428,7 +431,7 @@ export function register_git_actions(input: ActionRegistrationInput) {
           id: toast_id,
         });
       } else {
-        toast.error(result.error || "Pull failed", { id: toast_id });
+        toast_error("Couldn't pull", result.error, { id: toast_id });
       }
     },
   });
@@ -444,7 +447,7 @@ export function register_git_actions(input: ActionRegistrationInput) {
       if (result.success) {
         toast.success("Synced successfully", { id: toast_id });
       } else {
-        toast.error(result.error || "Sync failed", { id: toast_id });
+        toast_error("Couldn't sync", result.error, { id: toast_id });
       }
     },
   });
@@ -483,7 +486,7 @@ export function register_git_actions(input: ActionRegistrationInput) {
         close_add_remote_dialog();
         toast.success(result.message ?? "Remote added", { id: toast_id });
       } else {
-        toast.error(result.error ?? "Failed to add remote", { id: toast_id });
+        toast_error("Couldn't add the remote", result.error, { id: toast_id });
       }
     },
   });
@@ -561,7 +564,7 @@ export function register_git_actions(input: ActionRegistrationInput) {
       } else if (result.status === "skipped") {
         toast.info("Nothing to commit", { id: toast_id });
       } else if (result.status === "failed") {
-        toast.error(result.error, { id: toast_id });
+        toast_error("Couldn't commit", result.error, { id: toast_id });
       } else {
         toast.error("No git repository found", { id: toast_id });
       }
@@ -641,7 +644,7 @@ export function register_git_actions(input: ActionRegistrationInput) {
       close_discard_dialog();
 
       if (result.status === "failed") {
-        toast.error(result.error || "Discard failed", { id: toast_id });
+        toast_error("Couldn't discard changes", result.error, { id: toast_id });
         return;
       }
 

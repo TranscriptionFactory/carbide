@@ -4,6 +4,7 @@
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import type { McpSetupStatus } from "$lib/features/mcp";
   import { toast } from "$lib/shared/ui/toast";
+  import { toast_error } from "$lib/shared/ui/error_toast";
   import CheckCircle from "@lucide/svelte/icons/check-circle";
   import XCircle from "@lucide/svelte/icons/x-circle";
   import RefreshCw from "@lucide/svelte/icons/refresh-cw";
@@ -116,9 +117,7 @@
       await services.clipboard.copy_text(token);
       toast.success("Token copied");
     } catch (e) {
-      toast.error(
-        `Failed to copy token: ${e instanceof Error ? e.message : String(e)}`,
-      );
+      toast_error("Couldn't copy the MCP token", e);
     } finally {
       token_copying = false;
     }

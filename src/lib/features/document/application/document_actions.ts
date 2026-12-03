@@ -17,6 +17,7 @@ import { resolve_note_asset_path } from "$lib/features/document/domain/note_expo
 import { carbide_asset_url, carbide_file_asset_url } from "$lib/features/note";
 import { parent_folder_path } from "$lib/shared/utils/path";
 import { toast } from "$lib/shared/ui/toast";
+import { toast_error } from "$lib/shared/ui/error_toast";
 import type { EditorSettings } from "$lib/shared/types/editor_settings";
 import type { PdfExportOptions } from "$lib/shared/types/pdf_export";
 
@@ -116,7 +117,7 @@ async function run_export(
   try {
     await export_note();
   } catch (error) {
-    toast.error(`Failed to export as ${label}: ${String(error)}`);
+    toast_error(`Couldn't export as ${label}`, error);
   }
 }
 
@@ -467,7 +468,7 @@ export function register_document_actions(
           }
         }
       } catch (e) {
-        toast.error(`Failed to read clipboard: ${String(e)}`);
+        toast_error("Couldn't read the clipboard", e);
         return;
       }
       if (!html) {

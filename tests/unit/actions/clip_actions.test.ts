@@ -233,10 +233,11 @@ describe("clip actions capture flow", () => {
 
     await confirm(harness);
 
-    const options = mocked_toast.error.mock.calls[0]?.[1] as
-      | ToastOptions
-      | undefined;
-    expect(options?.action).toBeUndefined();
+    const [title, options] = mocked_toast.error.mock.calls[0] ?? [];
+    expect(title).toBe("Couldn't clip the page");
+    expect((options as ToastOptions | undefined)?.action?.label).toBe(
+      "Copy details",
+    );
   });
 
   it("skips the fetch when the dialog capture checkbox is set", async () => {

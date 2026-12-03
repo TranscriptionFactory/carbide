@@ -1,4 +1,5 @@
 import { toast } from "$lib/shared/ui/toast";
+import { toast_error } from "$lib/shared/ui/error_toast";
 import { create_logger } from "$lib/shared/utils/logger";
 import YAML from "yaml";
 import type { ActionRegistrationInput } from "$lib/app";
@@ -8,6 +9,7 @@ import type {
   VaultContextSettings,
 } from "$lib/features/ai/domain/ai_types";
 import { find_provider } from "$lib/features/ai/domain/ai_types";
+import { recognise_ai_error } from "$lib/features/ai/domain/ai_error_messages";
 import { resolve_auto_ai_backend } from "$lib/features/ai/domain/ai_backend_selection";
 import {
   agent_capability,
@@ -85,6 +87,18 @@ const SIMILARITY_THRESHOLD_MAX = 1;
 // unmediated, and the failures are silent rather than loud: a negative
 // threshold returns zero similar notes, and a huge limit asks the search port
 // for every note in the vault.
+// A recognised AI failure gets the provider-aware explanation; anything else
+// shows the cleaned message. Copy details keeps the raw error either way.
+function toast_ai_error(
+  title: string,
+  error: unknown,
+  provider: AiProviderConfig,
+) {
+  const raw = strip_invoke_prefix(error_message(error));
+  const explanation = recognise_ai_error(raw, provider);
+  toast_error(title, error, explanation ? { description: explanation } : {});
+}
+
 function vault_context_settings(
   settings: EditorSettings,
   enabled: boolean,
@@ -469,7 +483,9 @@ export function register_ai_actions(
           output += chunk.text;
         } else if (chunk.type === "error") {
           finish_inline_session(run, output, { error: chunk.error });
-          toast.error(chunk.error);
+          toast_error("Couldn't run inline AI", chunk.error, {
+            description: chunk.error,
+          });
           dispatch_ai_menu(view, { action: "close" });
           return;
         }
@@ -477,7 +493,7 @@ export function register_ai_actions(
     } catch (err) {
       const message = error_message(err);
       finish_inline_session(run, output, { error: message });
-      toast.error(message);
+      toast_ai_error("Couldn't run inline AI", err, config);
       dispatch_ai_menu(view, { action: "close" });
       return;
     }
@@ -895,7 +911,11 @@ export function register_ai_actions(
       try {
         await ai_service.open_vault_in_agent(provider, String(vault.path));
       } catch (e) {
-        toast.error(strip_invoke_prefix(error_message(e)));
+        toast_ai_error(
+          "Couldn't open the vault in the agent terminal",
+          e,
+          provider,
+        );
       }
     },
   });
@@ -980,7 +1000,10 @@ export function register_ai_actions(
 
         if (!result.success) {
           toast.dismiss(generating);
-          toast.error(result.error ?? "AI failed to generate description");
+          const reason = result.error ?? "The AI returned no description.";
+          toast_error("Couldn't generate a description", reason, {
+            description: reason,
+          });
           return;
         }
 
@@ -1005,7 +1028,7 @@ export function register_ai_actions(
         toast.success("Description generated");
       } catch (err) {
         toast.dismiss(generating);
-        toast.error(error_message(err));
+        toast_ai_error("Couldn't generate a description", err, config);
       }
     },
   });

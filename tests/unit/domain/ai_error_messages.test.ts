@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { humanize_ai_error } from "$lib/features/ai/domain/ai_error_messages";
+import {
+  humanize_ai_error,
+  recognise_ai_error,
+} from "$lib/features/ai/domain/ai_error_messages";
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
 
 const cli_provider: AiProviderConfig = {
@@ -95,5 +98,24 @@ describe("humanize_ai_error", () => {
       "LM Studio request failed — see logs for details.",
     );
     expect(result.detail).toBe(raw);
+  });
+});
+
+describe("recognise_ai_error", () => {
+  it("returns the explanation humanize_ai_error shows for a known failure", () => {
+    const raw = "failed to spawn claude: No such file or directory";
+
+    expect(recognise_ai_error(raw, cli_provider)).toBe(
+      humanize_ai_error(raw, cli_provider).message,
+    );
+  });
+
+  it("returns null where humanize_ai_error falls back to see logs", () => {
+    const raw = "Carbide MCP server unavailable: boom";
+
+    expect(recognise_ai_error(raw, cli_provider)).toBeNull();
+    expect(humanize_ai_error(raw, cli_provider).message).toBe(
+      "Claude Code request failed — see logs for details.",
+    );
   });
 });

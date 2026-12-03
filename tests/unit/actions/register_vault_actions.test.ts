@@ -550,7 +550,8 @@ describe("vault index and embedding feedback", () => {
     await registry.execute(ACTION_IDS.vault_rebuild_embeddings);
 
     expect(toast.error).toHaveBeenCalledWith(
-      "Embedding rebuild failed: model unavailable",
+      "Couldn't rebuild the embedding index",
+      expect.objectContaining({ description: "model unavailable" }),
     );
     expect(toast.success).not.toHaveBeenCalled();
   });

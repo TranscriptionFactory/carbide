@@ -456,9 +456,10 @@ describe("register_git_actions", () => {
     await registry.execute(ACTION_IDS.git_confirm_add_remote);
 
     expect(stores.ui.add_remote_dialog.open).toBe(true);
-    expect(toast.error).toHaveBeenCalledWith("remote failed", {
-      id: "toast-id",
-    });
+    expect(toast.error).toHaveBeenCalledWith(
+      "Couldn't add the remote",
+      expect.objectContaining({ id: "toast-id", description: "remote failed" }),
+    );
   });
 
   it("git_cancel_add_remote resets dialog state", async () => {
@@ -632,8 +633,11 @@ describe("register_git_actions", () => {
     await registry.execute(ACTION_IDS.git_confirm_discard);
 
     expect(toast.error).toHaveBeenCalledWith(
-      "notes/a.md has unresolved merge conflicts.",
-      { id: "toast-id" },
+      "Couldn't discard changes",
+      expect.objectContaining({
+        id: "toast-id",
+        description: "notes/a.md has unresolved merge conflicts.",
+      }),
     );
     expect(services.note.open_note).not.toHaveBeenCalled();
   });

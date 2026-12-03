@@ -45,6 +45,7 @@ import { find_frontmatter_span } from "$lib/shared/domain/frontmatter_parser";
 import { inject_initial_frontmatter } from "$lib/features/metadata";
 import { is_session_link } from "$lib/features/assistant";
 import { toast } from "$lib/shared/ui/toast";
+import { toast_error } from "$lib/shared/ui/error_toast";
 
 type WikiLinkPayload = {
   raw_path: string;
@@ -594,7 +595,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
           }
         }
         if (result.status === "failed") {
-          toast.error(result.error);
+          toast_error("Couldn't open the linked note", result.error);
         }
       },
     });
@@ -657,7 +658,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
           const markdown = html_to_markdown(html).replace(/\r\n/g, "\n");
           services.editor.insert_text(markdown);
         } catch (e) {
-          toast.error(`Failed to paste HTML: ${String(e)}`);
+          toast_error("Couldn't paste HTML", e);
         }
       },
     });

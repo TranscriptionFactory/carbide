@@ -47,6 +47,7 @@
   import type { ToolInfo } from "$lib/features/toolchain";
   import { format_bytes } from "$lib/shared/utils/format_bytes";
   import { toast } from "$lib/shared/ui/toast";
+  import { toast_error } from "$lib/shared/ui/error_toast";
   import type { OmnibarItem } from "$lib/shared/types/search";
   import type {
     OmnibarScope,
@@ -633,9 +634,7 @@
       );
       void fetch_storage_stats();
     } catch (e) {
-      toast.error(
-        `Failed to clean up: ${e instanceof Error ? e.message : String(e)}`,
-      );
+      toast_error("Couldn't clean up orphaned databases", e);
     }
   }}
   on_clear_embedding_cache={async () => {
@@ -646,9 +645,7 @@
       );
       void fetch_storage_stats();
     } catch (e) {
-      toast.error(
-        `Failed to clear cache: ${e instanceof Error ? e.message : String(e)}`,
-      );
+      toast_error("Couldn't clear the embedding model cache", e);
     }
   }}
   on_purge_asset_caches={async () => {
@@ -656,9 +653,7 @@
       await ports.storage.purge_all_asset_caches();
       toast.success("Asset caches purged");
     } catch (e) {
-      toast.error(
-        `Failed to purge: ${e instanceof Error ? e.message : String(e)}`,
-      );
+      toast_error("Couldn't purge asset caches", e);
     }
   }}
   on_reindex_vault={async () => {

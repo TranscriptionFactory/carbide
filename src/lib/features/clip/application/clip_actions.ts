@@ -7,6 +7,10 @@ import type {
 } from "$lib/features/clip/application/clip_service";
 import { is_valid_clip_url } from "$lib/features/clip/domain/clip_note";
 import { toast } from "$lib/shared/ui/toast";
+import {
+  error_toast_description,
+  toast_error,
+} from "$lib/shared/ui/error_toast";
 
 function success_message(result: ClipResult & { status: "clipped" }): string {
   const base =
@@ -47,7 +51,8 @@ export function register_clip_actions(input: ActionRegistrationInput) {
   async function handle_clip_result(result: ClipResult, request: ClipRequest) {
     if (result.status === "failed") {
       if (result.kind === "blocked" && request.source !== "capture") {
-        toast.error(`Clip failed: ${result.error}`, {
+        toast.error("Couldn't clip the page", {
+          description: error_toast_description(result.error),
           duration: 15000,
           action: {
             label: "Open in capture window",
@@ -56,7 +61,7 @@ export function register_clip_actions(input: ActionRegistrationInput) {
         });
         return;
       }
-      toast.error(`Clip failed: ${result.error}`);
+      toast_error("Couldn't clip the page", result.error);
       return;
     }
     if (result.status === "skipped") {
@@ -71,7 +76,7 @@ export function register_clip_actions(input: ActionRegistrationInput) {
     try {
       await services.clip.capture_start(request.url);
     } catch (error) {
-      toast.error(`Capture failed: ${String(error)}`);
+      toast_error("Couldn't open the capture window", error);
       return;
     }
 

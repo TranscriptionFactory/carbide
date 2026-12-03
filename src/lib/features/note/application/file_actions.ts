@@ -5,6 +5,7 @@ import { detect_file_type } from "$lib/features/document";
 import { as_note_path } from "$lib/shared/types/ids";
 import { error_message } from "$lib/shared/utils/error_message";
 import { toast } from "$lib/shared/ui/toast";
+import { toast_error } from "$lib/shared/ui/error_toast";
 import { build_file_path_from_name } from "$lib/features/note/application/note_action_helpers";
 
 export function register_file_actions(input: ActionRegistrationInput) {
@@ -29,7 +30,12 @@ export function register_file_actions(input: ActionRegistrationInput) {
       await services.note[action](path);
       await input.workspace_reconcile?.({ refresh_tree: true });
     } catch (error) {
-      toast.error(error_message(error));
+      toast_error(
+        action === "save_file_as"
+          ? "Couldn't save the file as a copy"
+          : "Couldn't duplicate the file",
+        error,
+      );
     } finally {
       stores.ui.system_dialog_open = false;
     }

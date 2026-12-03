@@ -137,7 +137,8 @@ describe("document export actions", () => {
     await registry.execute(ACTION_IDS.document_export_html);
 
     expect(toast.error).toHaveBeenCalledWith(
-      expect.stringContaining("Failed to export as HTML"),
+      "Couldn't export as HTML",
+      expect.objectContaining({ description: "disk full" }),
     );
   });
 });

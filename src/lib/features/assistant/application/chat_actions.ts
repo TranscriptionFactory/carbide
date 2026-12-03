@@ -1,4 +1,5 @@
 import { toast } from "$lib/shared/ui/toast";
+import { toast_error } from "$lib/shared/ui/error_toast";
 import type { ActionRegistrationInput } from "$lib/app";
 import { ACTION_IDS } from "$lib/app";
 import { error_message } from "$lib/shared/utils/error_message";
@@ -431,7 +432,7 @@ export function register_chat_actions(
       try {
         await permissions.respond(request_id, response as PermissionResponse);
       } catch (e) {
-        toast.error(error_message(e));
+        toast_error("Couldn't send the permission answer to the agent", e);
       }
     },
   });
@@ -471,7 +472,7 @@ export function register_chat_actions(
           toast.error("This agent run has ended — answer it from a new turn");
         }
       } catch (e) {
-        toast.error(error_message(e));
+        toast_error("Couldn't change auto-approve for this agent run", e);
       }
     },
   });

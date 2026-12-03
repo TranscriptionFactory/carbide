@@ -116,11 +116,14 @@ describe("ai.open_vault_in_agent", () => {
     );
     await registry.execute(ACTION_IDS.ai_open_vault_in_agent);
     expect(toast.error).toHaveBeenCalledWith(
-      "Carbide MCP server unavailable: boom",
+      "Couldn't open the vault in the agent terminal",
+      expect.objectContaining({
+        description: "Carbide MCP server unavailable: boom",
+      }),
     );
   });
 
-  it("strips the tauri invoke prefix from the CLI-missing error", async () => {
+  it("explains a missing CLI instead of showing the raw invoke error", async () => {
     const { registry, ai_service } = create_harness();
     ai_service.open_vault_in_agent.mockRejectedValueOnce(
       new Error(
@@ -129,7 +132,11 @@ describe("ai.open_vault_in_agent", () => {
     );
     await registry.execute(ACTION_IDS.ai_open_vault_in_agent);
     expect(toast.error).toHaveBeenCalledWith(
-      "Claude Code CLI not found — install it or set an absolute command path in AI settings",
+      "Couldn't open the vault in the agent terminal",
+      expect.objectContaining({
+        description:
+          "Claude Code CLI not found — install it or choose another provider in Settings.",
+      }),
     );
   });
 });
