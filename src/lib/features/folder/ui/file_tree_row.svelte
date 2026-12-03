@@ -1,4 +1,5 @@
 <script lang="ts">
+  import InlineRenameField from "$lib/features/folder/ui/inline_rename_field.svelte";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import { ACTION_IDS } from "$lib/app";
   import type { FlatTreeNode } from "$lib/shared/types/filetree";
@@ -71,6 +72,7 @@
     on_select_file?: ((path: string) => void) | undefined;
     on_select_folder: (path: string) => void;
     on_request_delete?: ((note: NoteMeta) => void) | undefined;
+    git_status?: "modified" | "untracked" | undefined;
     on_request_rename?: ((note: NoteMeta) => void) | undefined;
     on_request_delete_folder?: ((folder_path: string) => void) | undefined;
     on_request_rename_folder?: ((folder_path: string) => void) | undefined;
@@ -116,6 +118,7 @@
     on_select_file,
     on_select_folder,
     on_request_delete,
+    git_status,
     on_request_rename,
     on_request_delete_folder,
     on_request_rename_folder,
@@ -138,7 +141,50 @@
   }: Props = $props();
 
   const is_linked = $derived(is_linked_note_path(node.path));
-  const { action_registry } = use_app_context();
+  const { action_registry, stores } = use_app_context();
+
+  const inline_rename = $derived(
+    stores.ui.inline_rename?.path === node.path &&
+      stores.ui.inline_rename.kind === (node.is_folder ? "folder" : "note")
+      ? stores.ui.inline_rename
+      : null,
+  );
+  const git_badge = $derived(
+    git_status === "modified"
+      ? { letter: "M", label: "Modified" }
+      : git_status === "untracked"
+        ? { letter: "U", label: "Untracked" }
+        : null,
+  );
+
+  function start_inline_rename() {
+    void action_registry.execute(
+      ACTION_IDS.file_start_inline_rename,
+      node.is_folder ? "folder" : "note",
+      node.path,
+      node.name,
+    );
+  }
+
+  function keep_inline_rename_focus(event: Event) {
+    if (inline_rename) event.preventDefault();
+  }
+
+  function update_inline_rename(draft: string) {
+    void action_registry.execute(ACTION_IDS.file_update_inline_rename, draft);
+  }
+
+  function cancel_inline_rename() {
+    void action_registry.execute(ACTION_IDS.file_cancel_inline_rename);
+  }
+
+  function commit_inline_rename() {
+    return action_registry.execute(
+      node.is_folder
+        ? ACTION_IDS.folder_commit_inline_rename
+        : ACTION_IDS.note_commit_inline_rename,
+    );
+  }
 
   const visual_note = $derived(node.note ?? node.folder_note);
   const note_color = $derived(
@@ -246,6 +292,8 @@
     class:TreeRow--drag-source={is_drag_source}
     class:TreeRow--drag-over={drag_over_state === "valid"}
     class:TreeRow--drag-invalid={drag_over_state === "invalid"}
+    class:TreeRow--git-modified={git_status === "modified"}
+    class:TreeRow--git-untracked={git_status === "untracked"}
     style="--tree-depth: {node.depth};{note_color
       ? ` --note-color: ${note_color};`
       : ''}"
@@ -299,7 +347,11 @@
           aria-hidden="true">{note_icon}</span
         >
       {/if}
-      <span class="TreeRow__label">{node.name}</span>
+      {#if inline_rename}
+        {@render rename_field(inline_rename)}
+      {:else}
+        <span class="TreeRow__label">{node.name}</span>
+      {/if}
       {#if is_starred}
         <Star class="TreeRow__star-icon" />
       {/if}
@@ -326,7 +378,9 @@
       {:else}
         <FileText class="TreeRow__type-icon" />
       {/if}
-      {#if has_blurb}
+      {#if inline_rename}
+        {@render rename_field(inline_rename)}
+      {:else if has_blurb}
         <span class="TreeRow__label-group">
           <span class="TreeRow__label TreeRow__label--primary"
             >{primary_text}</span
@@ -341,8 +395,27 @@
       {#if is_starred}
         <Star class="TreeRow__star-icon" />
       {/if}
+      {#if git_badge}
+        <span
+          class="TreeRow__git TreeRow__git--{git_status}"
+          role="img"
+          aria-label={git_badge.label}
+          title={git_badge.label}>{git_badge.letter}</span
+        >
+      {/if}
     {/if}
   </div>
+{/snippet}
+
+{#snippet rename_field(rename: NonNullable<typeof inline_rename>)}
+  <InlineRenameField
+    draft={rename.draft}
+    original={node.name}
+    error={rename.error}
+    on_input={update_inline_rename}
+    on_commit={commit_inline_rename}
+    on_cancel={cancel_inline_rename}
+  />
 {/snippet}
 
 {#snippet note_visual_menu(
@@ -424,7 +497,7 @@
       {@render row_content()}
     </ContextMenu.Trigger>
     <ContextMenu.Portal>
-      <ContextMenu.Content>
+      <ContextMenu.Content onCloseAutoFocus={keep_inline_rename_focus}>
         {#if selection_count > 1 && is_multi_selected}
           <ContextMenu.Item onSelect={() => on_toggle_star?.(node.path)}>
             {#if all_selected_starred}
@@ -515,11 +588,7 @@
           {#if !is_linked && (on_request_rename_folder || on_request_delete_folder)}
             <ContextMenu.Separator />
             {#if on_request_rename_folder}
-              <ContextMenu.Item
-                onSelect={() => {
-                  on_request_rename_folder(node.path);
-                }}
-              >
+              <ContextMenu.Item onSelect={start_inline_rename}>
                 <Pencil class="mr-2 h-4 w-4" />
                 <span>Rename</span>
               </ContextMenu.Item>
@@ -625,7 +694,7 @@
       {@render row_content()}
     </ContextMenu.Trigger>
     <ContextMenu.Portal>
-      <ContextMenu.Content>
+      <ContextMenu.Content onCloseAutoFocus={keep_inline_rename_focus}>
         <ContextMenu.Item
           data-testid="note-menu-save-as"
           onSelect={() =>
@@ -708,13 +777,7 @@
           {#if !is_linked && (on_request_rename || on_request_delete)}
             <ContextMenu.Separator />
             {#if on_request_rename}
-              <ContextMenu.Item
-                onSelect={() => {
-                  if (node.note) {
-                    on_request_rename(node.note);
-                  }
-                }}
-              >
+              <ContextMenu.Item onSelect={start_inline_rename}>
                 <Pencil class="mr-2 h-4 w-4" />
                 <span>Rename</span>
               </ContextMenu.Item>
@@ -812,6 +875,22 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .TreeRow__git {
+    flex-shrink: 0;
+    font-size: var(--text-xs);
+    font-weight: 600;
+  }
+
+  .TreeRow--git-modified .TreeRow__label,
+  .TreeRow__git--modified {
+    color: var(--warning, var(--foreground));
+  }
+
+  .TreeRow--git-untracked .TreeRow__label,
+  .TreeRow__git--untracked {
+    color: var(--success, var(--foreground));
   }
 
   .TreeRow__label--muted {

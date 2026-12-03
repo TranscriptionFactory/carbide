@@ -12,6 +12,7 @@
     FileTreeStyle,
     FileTreeBlurbPosition,
   } from "$lib/shared/types/editor_settings";
+  import { use_app_context } from "$lib/app/context/app_context.svelte";
   import FileTreeRow from "$lib/features/folder/ui/file_tree_row.svelte";
   import { fuzzy_score } from "$lib/shared/utils/fuzzy_score";
 
@@ -109,6 +110,19 @@
     on_move_items,
     on_import_external_files,
   }: Props = $props();
+
+  const { stores } = use_app_context();
+
+  const git_status_by_path = $derived.by(() => {
+    const statuses = new Map<string, "modified" | "untracked">();
+    if (!stores.git.enabled) return statuses;
+    for (const file of stores.git.changed_files) {
+      if (file.status === "modified" || file.status === "untracked") {
+        statuses.set(file.path, file.status);
+      }
+    }
+    return statuses;
+  });
 
   const TREE_STYLE_ROW_HEIGHTS: Record<FileTreeStyle, number> = {
     default: 30,
@@ -576,6 +590,9 @@
                 : "valid"
               : "none"}
             is_drag_source={drag_source_paths.has(node.path)}
+            git_status={node.is_folder
+              ? undefined
+              : git_status_by_path.get(node.path)}
             on_row_pointer={handle_row_pointer}
             on_row_keydown={handle_row_keydown}
             on_drag_start_row={handle_drag_start_row}

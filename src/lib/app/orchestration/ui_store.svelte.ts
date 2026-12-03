@@ -282,6 +282,13 @@ export class UIStore {
   sidebar_open = $state(true);
   explorer_open_editors_expanded = $state(false);
   explorer_timeline_expanded = $state(false);
+
+  inline_rename = $state<{
+    kind: "note" | "folder";
+    path: string;
+    draft: string;
+    error: string | null;
+  } | null>(null);
   sidebar_pane_size = $state(25);
   zen_mode = $state(false);
   outline_docked_open = $state(true);
@@ -708,6 +715,7 @@ export class UIStore {
     this.create_folder_dialog = { ...INITIAL_CREATE_FOLDER_DIALOG };
     this.create_canvas_dialog = { ...INITIAL_CREATE_CANVAS_DIALOG };
     this.rename_folder_dialog = { ...INITIAL_RENAME_FOLDER_DIALOG };
+    this.inline_rename = null;
     this.settings_dialog = initial_settings_dialog(this.editor_settings);
     this.omnibar = { ...INITIAL_OMNIBAR };
     this.find_in_file = { ...INITIAL_FIND_IN_FILE };
