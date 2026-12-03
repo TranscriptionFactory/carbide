@@ -179,8 +179,11 @@ function attach_disk(notes_port: NotesPortMock, paths: string[]) {
     for (const path of moved.keys()) disk.delete(path);
     trashed.set(trash_id, moved);
   };
-  const { write_note, delete_note, delete_folder, restore_trashed_entry } =
-    notes_port;
+  const write_note = notes_port.write_note.bind(notes_port);
+  const delete_note = notes_port.delete_note.bind(notes_port);
+  const delete_folder = notes_port.delete_folder.bind(notes_port);
+  const restore_trashed_entry =
+    notes_port.restore_trashed_entry.bind(notes_port);
   notes_port.write_note = async (vault_id, note_id, markdown, mtime) => {
     const mtime_ms = await write_note(vault_id, note_id, markdown, mtime);
     disk.set(note_id, markdown);
