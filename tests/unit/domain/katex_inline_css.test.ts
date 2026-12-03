@@ -18,7 +18,7 @@ const WOFF2_BYTES = new Uint8Array([0x77, 0x4f, 0x46, 0x32, 1, 2, 3]);
 const WOFF2_BASE64 = btoa(String.fromCharCode(...WOFF2_BYTES));
 
 const load = vi.fn((_url: string) =>
-  Promise.resolve(WOFF2_BYTES.buffer as ArrayBuffer),
+  Promise.resolve(WOFF2_BYTES.buffer),
 );
 
 function urls_with(make_url: (name: string) => string) {
