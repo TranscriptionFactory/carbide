@@ -185,8 +185,8 @@
       <span class="font-medium"
         >{restore_candidate.short_hash} "{restore_candidate.message}"</span
       >
-      ({format_relative_time(restore_candidate.timestamp_ms, Date.now())}). Changes that
-      are not committed or checkpointed are lost.
+      ({format_relative_time(restore_candidate.timestamp_ms, Date.now())}).
+      Changes that are not committed or checkpointed are lost.
     {/if}
   {/snippet}
 </ConfirmDialog>

@@ -66,9 +66,9 @@ function type(text: string) {
   flushSync();
 }
 
-function press_enter() {
+function press_enter(modifiers: KeyboardEventInit = {}) {
   textarea().dispatchEvent(
-    new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+    new KeyboardEvent("keydown", { key: "Enter", bubbles: true, ...modifiers }),
   );
   flushSync();
 }
@@ -222,6 +222,32 @@ describe("chat_input.svelte", () => {
       "Folder not found: missing/",
     );
     expect(view.props.on_submit).not.toHaveBeenCalled();
+    view.cleanup();
+  });
+
+  it.each([{ metaKey: true }, { ctrlKey: true }])(
+    "sends on Mod+Enter (%o) as well as Enter",
+    (modifier) => {
+      const view = render_chat_input();
+
+      type("send me");
+      press_enter(modifier);
+
+      expect(view.props.on_submit).toHaveBeenCalledWith("send me");
+
+      view.cleanup();
+    },
+  );
+
+  it("keeps Shift+Enter for a newline and ignores Enter during composition", () => {
+    const view = render_chat_input();
+
+    type("draft");
+    press_enter({ shiftKey: true });
+    press_enter({ isComposing: true });
+
+    expect(view.props.on_submit).not.toHaveBeenCalled();
+
     view.cleanup();
   });
 

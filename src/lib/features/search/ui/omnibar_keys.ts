@@ -3,10 +3,7 @@ export type OmnibarKey = { code: string; letter: string };
 export const OMNIBAR_FILTERS_KEY: OmnibarKey = { code: "KeyF", letter: "F" };
 export const OMNIBAR_MODE_KEY: OmnibarKey = { code: "KeyA", letter: "A" };
 
-export function is_omnibar_key(
-  event: KeyboardEvent,
-  key: OmnibarKey,
-): boolean {
+export function is_omnibar_key(event: KeyboardEvent, key: OmnibarKey): boolean {
   return (
     event.code === key.code &&
     event.altKey &&

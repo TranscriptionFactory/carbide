@@ -94,6 +94,12 @@
   function can_submit(): boolean {
     return is_valid() && !is_busy && !error && !show_overwrite_confirm;
   }
+
+  let overwrite_cancel_el = $state<HTMLElement | null>(null);
+
+  $effect(() => {
+    if (open && show_overwrite_confirm) overwrite_cancel_el?.focus();
+  });
 </script>
 
 <Dialog.Root
@@ -151,7 +157,12 @@
 
     <Dialog.Footer>
       {#if show_overwrite_confirm}
-        <Button variant="outline" onclick={on_cancel} disabled={is_saving}>
+        <Button
+          bind:ref={overwrite_cancel_el}
+          variant="outline"
+          onclick={on_cancel}
+          disabled={is_saving}
+        >
           Cancel
         </Button>
         <Button

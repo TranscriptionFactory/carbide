@@ -1,5 +1,6 @@
 <script lang="ts">
   import { submit_keydown } from "$lib/shared/utils/keyboard";
+  import KbdHint from "$lib/components/ui/kbd_hint.svelte";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import * as Select from "$lib/components/ui/select/index.js";
   import * as Switch from "$lib/components/ui/switch/index.js";
@@ -134,7 +135,10 @@
 
     <Dialog.Footer>
       <Button variant="outline" onclick={on_cancel}>Cancel</Button>
-      <Button variant="default" onclick={on_confirm}>Export</Button>
+      <Button variant="default" onclick={on_confirm}>
+        Export
+        <KbdHint />
+      </Button>
     </Dialog.Footer>
   </Dialog.Content>
 </Dialog.Root>

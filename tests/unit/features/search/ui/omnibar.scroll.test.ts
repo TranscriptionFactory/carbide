@@ -181,16 +181,14 @@ describe("omnibar sort direction control", () => {
       sort_mode: "name",
       on_toggle_sort_order,
     });
-    target
-      .querySelector("input")
-      ?.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "f",
-          code: "KeyF",
-          altKey: true,
-          bubbles: true,
-        }),
-      );
+    target.querySelector("input")?.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "f",
+        code: "KeyF",
+        altKey: true,
+        bubbles: true,
+      }),
+    );
     flushSync();
 
     const toggle = target.querySelector<HTMLButtonElement>(

@@ -22,6 +22,7 @@ import AddRemoteDialog from "$lib/features/git/ui/add_remote_dialog.svelte";
 
 type DialogCase = {
   name: string;
+  // oxlint-disable-next-line typescript/no-explicit-any -- nine prop shapes share one table
   component: Component<any>;
   valid: Record<string, unknown>;
   invalid: Record<string, unknown>;
@@ -157,6 +158,12 @@ const CASES: DialogCase[] = [
   },
 ];
 
+function case_named(name: string): DialogCase {
+  const found = CASES.find((test_case) => test_case.name === name);
+  if (!found) throw new Error(`no dialog case named ${name}`);
+  return found;
+}
+
 type Mounted = { app: ReturnType<typeof mount>; target: HTMLElement };
 let mounted: Mounted[] = [];
 let document_keys: KeyboardEvent[] = [];
@@ -175,7 +182,7 @@ function callback_proxy(overrides: Record<string, unknown>) {
       return spies.get(key);
     },
     has: () => true,
-  }) as Record<string, any>;
+  }) as unknown as Record<string, ReturnType<typeof vi.fn>>;
 }
 
 function render(test_case: DialogCase, patch: Record<string, unknown> = {}) {
@@ -373,7 +380,7 @@ describe.each(CASES)("$name dialog keys", (test_case) => {
 });
 
 describe("save note dialog: name, then location, then save", () => {
-  const save_note = CASES[0]!;
+  const save_note = case_named("save note");
 
   it("saves on Enter from the location field without touching the list", () => {
     const { props, target } = render(save_note);
@@ -422,12 +429,34 @@ describe("save note dialog: name, then location, then save", () => {
 
 describe("rename dialogs with an unchanged name", () => {
   it.each([
-    { test_case: CASES[2]!, patch: { new_name: "old" } },
-    { test_case: CASES[3]!, patch: { new_name: "old" } },
-  ])("$test_case.name: Enter closes without renaming", ({ test_case, patch }) => {
-    const { props, target } = render(test_case, patch);
-    press(field_of(target, test_case.field), { key: "Enter" });
-    expect(props.on_cancel).toHaveBeenCalledTimes(1);
-    expect(props.on_confirm).not.toHaveBeenCalled();
-  });
+    { test_case: case_named("rename note"), patch: { new_name: "old" } },
+    { test_case: case_named("rename folder"), patch: { new_name: "old" } },
+  ])(
+    "$test_case.name: Enter closes without renaming",
+    ({ test_case, patch }) => {
+      const { props, target } = render(test_case, patch);
+      press(field_of(target, test_case.field), { key: "Enter" });
+      expect(props.on_cancel).toHaveBeenCalledTimes(1);
+      expect(props.on_confirm).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe("overwrite confirmation inside an input dialog", () => {
+  it.each([case_named("save note"), case_named("rename note")])(
+    "$name: focuses Cancel and ignores submit keys",
+    (test_case) => {
+      const { props, target } = render(test_case, {
+        show_overwrite_confirm: true,
+      });
+      const cancel = [...target.querySelectorAll("button")].find(
+        (b) => b.textContent?.trim() === "Cancel",
+      );
+      if (!cancel) throw new Error("no Cancel button");
+      expect(document.activeElement).toBe(cancel);
+      press(cancel, { key: "Enter", metaKey: true });
+      expect(props.on_confirm).not.toHaveBeenCalled();
+      expect(props.on_confirm_overwrite).not.toHaveBeenCalled();
+    },
+  );
 });

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ListKeyHints from "$lib/components/ui/list_key_hints.svelte";
   import type { Vault } from "$lib/shared/types/vault";
   import type { VaultId } from "$lib/shared/types/ids";
   import { Button } from "$lib/components/ui/button";
@@ -147,6 +148,7 @@
       return;
     }
     if (event.key === "Enter") {
+      if (event.isComposing) return;
       event.preventDefault();
       open_selected_vault();
       return;
@@ -349,6 +351,7 @@
       {#if filtered_recent_vaults.length === 0}
         <div class="VaultPanel__empty-filter">No vaults match your search</div>
       {/if}
+      <ListKeyHints show_escape={on_close !== undefined} />
     </div>
   {:else}
     <div class="VaultPanel__empty">

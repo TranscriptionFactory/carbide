@@ -435,6 +435,7 @@ describe("bases panel folder picker", () => {
     const input = input_by_placeholder(view.target, "Folder...");
     focus_input(input);
     press_key(input, "ArrowDown");
+    press_key(input, "ArrowDown");
     press_key(input, "Enter");
 
     expect(view.stores.bases.query.filters).toContainEqual({

@@ -38,8 +38,8 @@
     {:else}
       Discard your uncommitted changes to <span class="font-medium"
         >{paths.length} files</span
-      >? They will be reset to the last committed version, and any file that
-      was never committed will be deleted. This cannot be undone.
+      >? They will be reset to the last committed version, and any file that was
+      never committed will be deleted. This cannot be undone.
     {/if}
   {/snippet}
   {#if !single_path}
