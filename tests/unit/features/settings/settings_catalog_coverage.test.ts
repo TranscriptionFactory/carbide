@@ -41,6 +41,7 @@ const EVERY_SETTING_KEY: Record<keyof EditorSettings, true> = {
   source_editor_line_numbers: true,
   editor_spellcheck: true,
   editor_heading_markers: true,
+  sticky_headings: true,
   editor_syntax_reveal: true,
   terminal_shell_path: true,
   terminal_font_size_px: true,

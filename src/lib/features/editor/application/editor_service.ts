@@ -14,6 +14,11 @@ import type {
 } from "$lib/features/editor/domain/find_types";
 import { find_scroll_container } from "$lib/features/editor/domain/scroll_container";
 import { md_offset_from_line_character } from "$lib/features/editor/adapters/lsp_plugin_utils";
+import {
+  measure_rendered_heading_tops,
+  measure_source_line_tops,
+  scroll_source_to_line,
+} from "$lib/features/editor/adapters/heading_geometry";
 import type { CiteSuggestionItem } from "$lib/features/editor/adapters/cite_suggest_plugin";
 import type { AtPaletteItem } from "$lib/features/editor/adapters/at_palette_types";
 import { rank_note_suggestions } from "./rank_note_suggestions";
@@ -542,10 +547,6 @@ export class EditorService {
     return find_scroll_container(this.host_root?.parentElement ?? null);
   }
 
-  get_scroll_container(): HTMLElement | null {
-    return this.resolve_scroll_container();
-  }
-
   get_scroll_fraction(): number {
     const container = this.resolve_scroll_container();
     if (!container) return 0;
@@ -719,6 +720,47 @@ export class EditorService {
   // position can lag the document; the session resolves the live one.
   heading_position(heading: OutlineHeading): number {
     return this.session?.heading_position?.(heading.id) ?? heading.pos;
+  }
+
+  // Source-only mode hides the visual editor, and its headings carry
+  // markdown line numbers, so geometry comes from the CodeMirror view.
+  private is_source_only(): boolean {
+    return (
+      this.editor_store.editor_mode === "source" &&
+      !this.editor_store.split_view
+    );
+  }
+
+  private source_only_view() {
+    if (!this.is_source_only()) return null;
+    return this.editor_store.source_view_getter?.() ?? null;
+  }
+
+  heading_scroll_container(): HTMLElement | null {
+    if (!this.is_source_only()) return this.resolve_scroll_container();
+    return this.source_only_view()?.scrollDOM ?? null;
+  }
+
+  measure_heading_tops(headings: OutlineHeading[]): number[] {
+    if (!this.is_source_only()) {
+      const container = this.resolve_scroll_container();
+      return container ? measure_rendered_heading_tops(container) : [];
+    }
+    const source_view = this.source_only_view();
+    if (!source_view) return [];
+    return measure_source_line_tops(
+      source_view,
+      headings.map((h) => h.pos),
+    );
+  }
+
+  scroll_to_heading(heading: OutlineHeading) {
+    const source_view = this.source_only_view();
+    if (source_view) {
+      scroll_source_to_line(source_view, heading.pos);
+      return;
+    }
+    this.scroll_to_position(this.heading_position(heading));
   }
 
   /** `line` is a 0-based markdown line, the index's own section coordinate. */

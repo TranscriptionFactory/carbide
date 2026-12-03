@@ -2,31 +2,19 @@
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import { ACTION_IDS } from "$lib/app";
   import type { OutlineHeading } from "$lib/features/outline/types/outline";
-  import {
-    compute_active_heading_id,
-    compute_visible_headings,
-  } from "$lib/features/outline/domain/outline_view";
+  import { compute_visible_headings } from "$lib/features/outline/domain/outline_view";
   import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
   import ListTreeIcon from "@lucide/svelte/icons/list-tree";
-  import { onDestroy } from "svelte";
 
   const { stores, action_registry, services } = use_app_context();
 
   const headings = $derived(stores.outline.headings);
   const active_heading_id = $derived(stores.outline.active_heading_id);
   const collapsed_ids = $derived(stores.outline.collapsed_ids);
-  const document_active = $derived(stores.tab.active_tab?.kind === "document");
-  /* In source mode the ProseMirror headings are display:none (zero rects) and
-     heading.pos is a markdown line number, so geometry and PM navigation are
-     both meaningless. */
-  const scroll_spy_enabled = $derived(
-    !document_active &&
-      (stores.editor.editor_mode !== "source" || stores.editor.split_view),
+  const visual_editor_visible = $derived(
+    stores.editor.editor_mode !== "source" || stores.editor.split_view,
   );
 
-  let scroll_raf: number | undefined;
-  let cached_heading_tops: number[] = [];
-  let heading_tops_raf: number | undefined;
   let list_element = $state<HTMLElement>();
   let marker_top = $state(0);
   let marker_height = $state(0);
@@ -49,103 +37,6 @@
     item.scrollIntoView({ block: "nearest" });
   });
 
-  function find_editor_scroll_container(): HTMLElement | null {
-    return services.editor.get_scroll_container();
-  }
-
-  function compute_heading_tops() {
-    heading_tops_raf = undefined;
-    const container = find_editor_scroll_container();
-    if (!container || headings.length === 0 || !scroll_spy_enabled) {
-      cached_heading_tops = [];
-      return;
-    }
-
-    const heading_elements = container.querySelectorAll(
-      "h1, h2, h3, h4, h5, h6",
-    );
-    const container_rect = container.getBoundingClientRect();
-    const scroll_top = container.scrollTop;
-
-    cached_heading_tops = Array.from(heading_elements).map((el) => {
-      const rect = el.getBoundingClientRect();
-      return rect.top - container_rect.top + scroll_top;
-    });
-  }
-
-  function update_active_heading() {
-    const container = find_editor_scroll_container();
-    if (!container || !scroll_spy_enabled) {
-      stores.outline.set_active_heading(null);
-      return;
-    }
-
-    stores.outline.set_active_heading(
-      compute_active_heading_id(
-        headings,
-        cached_heading_tops,
-        container.scrollTop,
-        container.scrollHeight - container.clientHeight,
-      ),
-    );
-  }
-
-  function handle_scroll() {
-    if (scroll_raf) return;
-    scroll_raf = requestAnimationFrame(() => {
-      scroll_raf = undefined;
-      update_active_heading();
-    });
-  }
-
-  let current_scroll_container: HTMLElement | null = null;
-  let resize_observer: ResizeObserver | undefined;
-
-  function queue_heading_tops() {
-    if (heading_tops_raf) cancelAnimationFrame(heading_tops_raf);
-    heading_tops_raf = requestAnimationFrame(() => {
-      compute_heading_tops();
-      update_active_heading();
-    });
-  }
-
-  $effect(() => {
-    void headings.length;
-    void scroll_spy_enabled;
-    queue_heading_tops();
-  });
-
-  $effect(() => {
-    void headings.length;
-    const container = find_editor_scroll_container();
-    if (container !== current_scroll_container) {
-      current_scroll_container?.removeEventListener("scroll", handle_scroll);
-      current_scroll_container = container;
-      container?.addEventListener("scroll", handle_scroll, { passive: true });
-      resize_observer?.disconnect();
-      if (container) {
-        resize_observer = new ResizeObserver(queue_heading_tops);
-        resize_observer.observe(container);
-        const content = container.querySelector(".NoteEditor__content");
-        if (content) resize_observer.observe(content);
-      }
-    }
-
-    return () => {
-      current_scroll_container?.removeEventListener("scroll", handle_scroll);
-      current_scroll_container = null;
-      resize_observer?.disconnect();
-      resize_observer = undefined;
-    };
-  });
-
-  onDestroy(() => {
-    if (scroll_raf) cancelAnimationFrame(scroll_raf);
-    if (heading_tops_raf) cancelAnimationFrame(heading_tops_raf);
-    current_scroll_container?.removeEventListener("scroll", handle_scroll);
-    resize_observer?.disconnect();
-  });
-
   const visible_headings = $derived(
     compute_visible_headings(headings, collapsed_ids),
   );
@@ -158,7 +49,6 @@
   }
 
   function handle_click(heading: OutlineHeading) {
-    if (!scroll_spy_enabled && !document_active) return;
     void action_registry.execute(
       ACTION_IDS.outline_scroll_to_heading,
       heading.id,
@@ -171,7 +61,8 @@
   ) {
     event.stopPropagation();
     stores.outline.toggle_collapsed(heading.id);
-    if (event.altKey && scroll_spy_enabled && !document_active) {
+    const document_active = stores.tab.active_tab?.kind === "document";
+    if (event.altKey && visual_editor_visible && !document_active) {
       void action_registry.execute(
         ACTION_IDS.editor_fold_toggle,
         services.editor.heading_position(heading),
@@ -180,10 +71,7 @@
   }
 </script>
 
-<div
-  class="OutlinePanel"
-  class:OutlinePanel--static={!scroll_spy_enabled && !document_active}
->
+<div class="OutlinePanel">
   {#if headings.length === 0}
     <div class="OutlinePanel__empty">
       <div class="OutlinePanel__empty-icon">
@@ -332,10 +220,6 @@
   .OutlinePanel__item:hover {
     color: var(--foreground);
     background-color: var(--accent);
-  }
-
-  .OutlinePanel--static .OutlinePanel__item {
-    cursor: default;
   }
 
   .OutlinePanel__item.OutlinePanel__item--active {

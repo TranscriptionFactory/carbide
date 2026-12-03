@@ -176,3 +176,27 @@ describe("OutlineStore", () => {
     expect(store.collapsed_ids.has(h.id)).toBe(true);
   });
 });
+
+describe("OutlineStore.holds_headings_for", () => {
+  it("is true only for the path whose headings it holds", () => {
+    const store = new OutlineStore();
+    store.set_headings([heading(1, "a", 0)], "notes/a.md");
+
+    expect(store.holds_headings_for("notes/a.md")).toBe(true);
+    expect(store.holds_headings_for("notes/b.md")).toBe(false);
+    expect(store.holds_headings_for(null)).toBe(false);
+    expect(store.holds_headings_for(undefined)).toBe(false);
+  });
+
+  it("follows a switch to another path and is false after clear", () => {
+    const store = new OutlineStore();
+    store.set_headings([heading(1, "a", 0)], "notes/a.md");
+    store.set_headings([heading(1, "doc", 0)], "doc.html");
+
+    expect(store.holds_headings_for("notes/a.md")).toBe(false);
+    expect(store.holds_headings_for("doc.html")).toBe(true);
+
+    store.clear();
+    expect(store.holds_headings_for("doc.html")).toBe(false);
+  });
+});

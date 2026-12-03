@@ -209,6 +209,7 @@ export type EditorSettings = {
   source_editor_line_numbers: boolean;
   editor_spellcheck: boolean;
   editor_heading_markers: boolean;
+  sticky_headings: boolean;
   editor_syntax_reveal: boolean;
   terminal_shell_path: string;
   terminal_font_size_px: number;
@@ -369,6 +370,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   source_editor_line_numbers: false,
   editor_spellcheck: true,
   editor_heading_markers: false,
+  sticky_headings: true,
   editor_syntax_reveal: true,
   terminal_shell_path: "/bin/zsh",
   terminal_font_size_px: 13,
@@ -604,6 +606,7 @@ export const GLOBAL_ONLY_SETTING_KEYS: readonly (keyof EditorSettings)[] = [
   "source_editor_line_numbers",
   "editor_spellcheck",
   "editor_heading_markers",
+  "sticky_headings",
   "editor_syntax_reveal",
   "terminal_shell_path",
   "terminal_font_size_px",

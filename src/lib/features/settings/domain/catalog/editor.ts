@@ -86,6 +86,13 @@ export const EDITOR_SETTINGS: SettingEntry[] = [
       "visual",
     ],
   }),
+  toggle("sticky_headings", {
+    section: "Markdown display",
+    label: "Sticky Headings",
+    description:
+      "Pin the current section's headings at the top of the editor while scrolling",
+    keywords: ["heading", "sticky", "scroll", "pin", "section", "outline"],
+  }),
   toggle("show_inline_frontmatter", {
     section: "Markdown display",
     label: "Inline Frontmatter",

@@ -16,6 +16,7 @@
   import { ContextRail, ContextRailPanel } from "$lib/features/links";
   import { is_editable_target } from "$lib/shared/utils/editable_target";
   import { DockedOutline } from "$lib/features/outline";
+  import { HeadingTracker, compute_heading_path } from "$lib/features/outline";
   import { PluginRuntimeContainer } from "$lib/features/plugin";
   import { NoteDiffService, GitDiffView } from "$lib/features/git";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
@@ -240,10 +241,26 @@
                           </div>
                         {/if}
                         {#if show_chrome && stores.editor.open_note}
+                          {@const note_headings =
+                            stores.outline.holds_headings_for(
+                              stores.editor.open_note.meta.path,
+                            )
+                              ? stores.outline.headings
+                              : []}
                           <PathBreadcrumb
                             note_path={stores.editor.open_note.meta.path}
                             note_title={stores.editor.open_note.meta.title}
                             vault_name={stores.vault.vault?.name ?? null}
+                            headings={note_headings}
+                            heading_path={compute_heading_path(
+                              note_headings,
+                              stores.outline.active_heading_id,
+                            )}
+                            on_select_heading={(heading_id) =>
+                              void action_registry.execute(
+                                ACTION_IDS.outline_scroll_to_heading,
+                                heading_id,
+                              )}
                             on_select_folder={(folder_path) =>
                               void action_registry.execute(
                                 ACTION_IDS.filetree_reveal_folder,
@@ -354,6 +371,9 @@
                                 }}
                               >
                                 <NoteEditor />
+                                {#if stores.editor.open_note}
+                                  <HeadingTracker />
+                                {/if}
                                 {#if note_diff.diff_mode}
                                   <div
                                     class="NoteDiffOverlay"
