@@ -120,8 +120,7 @@ export function register_assistant_actions(
         stores.ui.editor_settings,
       );
 
-      stores.ui.bottom_panel_tab = "assistant";
-      stores.ui.bottom_panel_open = true;
+      stores.ui.show_view("assistant");
 
       // SEED only an untouched conversation: never re-scope one in progress,
       // and a user-set scope or attachment always wins.

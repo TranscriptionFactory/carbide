@@ -22,11 +22,11 @@ export type BottomPanelTab = (typeof BOTTOM_PANEL_TABS)[number];
 
 export type WorkbenchViewId = SidebarView | ContextRailTab | BottomPanelTab;
 
-export function is_context_rail_tab(id: string): id is ContextRailTab {
+function is_context_rail_tab(id: string): id is ContextRailTab {
   return (CONTEXT_RAIL_TABS as readonly string[]).includes(id);
 }
 
-export function is_bottom_panel_tab(id: string): id is BottomPanelTab {
+function is_bottom_panel_tab(id: string): id is BottomPanelTab {
   return (BOTTOM_PANEL_TABS as readonly string[]).includes(id);
 }
 

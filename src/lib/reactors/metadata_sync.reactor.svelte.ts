@@ -100,9 +100,7 @@ export function create_metadata_sync_reactor(
     $effect(() => {
       const decision = resolve_metadata_sync_decision(state, {
         open_note_path: editor_store.open_note?.meta.path ?? null,
-        panel_open:
-          ui_store.context_rail_open &&
-          ui_store.context_rail_tab === "metadata",
+        panel_open: ui_store.is_view_visible("metadata"),
         inline_widget_enabled: ui_store.editor_settings.show_inline_frontmatter,
         visual_mode: editor_store.editor_mode !== "source",
         markdown: editor_store.open_note?.markdown ?? null,

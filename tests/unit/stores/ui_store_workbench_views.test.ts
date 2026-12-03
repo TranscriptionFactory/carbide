@@ -101,19 +101,16 @@ describe("show_view / hide_view / toggle_view", () => {
     ["graph", "primary"],
     ["metadata", "secondary"],
     ["problems", "panel"],
-  ] as const)(
-    "show_view(%s) opens %s on that view",
-    (id, location) => {
-      const ui = new UIStore();
-      ui.set_location_open(location, false);
+  ] as const)("show_view(%s) opens %s on that view", (id, location) => {
+    const ui = new UIStore();
+    ui.set_location_open(location, false);
 
-      ui.show_view(id);
+    ui.show_view(id);
 
-      expect(ui.is_location_open(location)).toBe(true);
-      expect(ui.active_view(location)).toBe(id);
-      expect(ui.is_view_visible(id)).toBe(true);
-    },
-  );
+    expect(ui.is_location_open(location)).toBe(true);
+    expect(ui.active_view(location)).toBe(id);
+    expect(ui.is_view_visible(id)).toBe(true);
+  });
 
   it("shows a plugin view in the primary location", () => {
     const ui = new UIStore();
@@ -245,5 +242,33 @@ describe("outline under outline_mode", () => {
     ui.toggle_view("outline");
 
     expect(layout(ui).secondary).toEqual([false, "outline"]);
+  });
+});
+
+describe("set_active_view", () => {
+  it.each([
+    ["primary", "graph"],
+    ["secondary", "related"],
+    ["panel", "trust"],
+  ] as const)(
+    "changes the active %s view without opening the location",
+    (location, id) => {
+      const ui = new UIStore();
+      ui.set_location_open(location, false);
+
+      ui.set_active_view(location, id);
+
+      expect(ui.active_view(location)).toBe(id);
+      expect(ui.is_location_open(location)).toBe(false);
+    },
+  );
+
+  it("keeps an open location open", () => {
+    const ui = new UIStore();
+    ui.show_view("graph");
+
+    ui.set_active_view("primary", "explorer");
+
+    expect(layout(ui).primary).toEqual([true, "explorer"]);
   });
 });

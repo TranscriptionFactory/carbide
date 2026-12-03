@@ -105,7 +105,7 @@ export function register_types_actions(
         offset: 0,
       };
       bases_store.active_view_name = name;
-      ui_store.set_sidebar_view("bases");
+      ui_store.show_view("bases");
       await bases_service.run_query(vault_id);
     },
   });

@@ -28,14 +28,7 @@ export function register_metadata_actions(
     id: ACTION_IDS.metadata_toggle_panel,
     label: "Toggle Metadata Panel",
     execute: () => {
-      if (
-        ui_store.context_rail_open &&
-        ui_store.context_rail_tab === "metadata"
-      ) {
-        ui_store.close_context_rail("metadata");
-      } else {
-        ui_store.set_context_rail_tab("metadata");
-      }
+      ui_store.toggle_view("metadata");
     },
   });
 

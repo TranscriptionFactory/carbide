@@ -38,8 +38,7 @@ export function register_lsp_actions(input: {
     id: ACTION_IDS.lsp_code_actions,
     label: "Code Actions",
     execute: async () => {
-      ui_store.bottom_panel_open = true;
-      ui_store.bottom_panel_tab = "lsp_results";
+      ui_store.show_view("lsp_results");
     },
   });
 
@@ -88,15 +87,7 @@ export function register_lsp_actions(input: {
     id: ACTION_IDS.lsp_toggle_results,
     label: "Toggle LSP Results Panel",
     execute: () => {
-      if (
-        ui_store.bottom_panel_open &&
-        ui_store.bottom_panel_tab === "lsp_results"
-      ) {
-        ui_store.bottom_panel_open = false;
-      } else {
-        ui_store.bottom_panel_open = true;
-        ui_store.bottom_panel_tab = "lsp_results";
-      }
+      ui_store.toggle_view("lsp_results");
     },
   });
 

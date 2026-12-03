@@ -44,11 +44,11 @@
 
   function open_view(view: SavedViewInfo) {
     void action_registry.execute(ACTION_IDS.bases_load_view, view.path);
-    stores.ui.set_sidebar_view("bases");
+    stores.ui.show_view("bases");
   }
 
   function create_view() {
-    stores.ui.set_sidebar_view("bases");
+    stores.ui.show_view("bases");
   }
 
   function delete_view(view: SavedViewInfo) {

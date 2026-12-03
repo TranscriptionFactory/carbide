@@ -8,10 +8,8 @@ import type {
 import type { LintService } from "$lib/features/lint/application/lint_service";
 import type { LintStore } from "$lib/features/lint/state/lint_store.svelte";
 import type { EditorStore, EditorService } from "$lib/features/editor";
-import type { UIStore } from "$lib/app/orchestration/ui_store.svelte";
-import type { BottomPanelTab } from "$lib/app/workbench/workbench_location";
+import { UIStore } from "$lib/app/orchestration/ui_store.svelte";
 import type { DiagnosticsStore } from "$lib/features/diagnostics";
-import { DEFAULT_EDITOR_SETTINGS } from "$lib/shared/types/editor_settings";
 
 function create_mock_registry() {
   const actions = new Map<string, AppAction>();
@@ -46,17 +44,6 @@ function create_mock_diagnostics_store(
   } as DiagnosticsStore;
 }
 
-function create_mock_ui_store() {
-  return {
-    bottom_panel_open: false,
-    bottom_panel_tab: "terminal" as BottomPanelTab,
-    editor_settings: { ...DEFAULT_EDITOR_SETTINGS },
-  } as unknown as Pick<
-    UIStore,
-    "bottom_panel_open" | "bottom_panel_tab" | "editor_settings"
-  >;
-}
-
 function expect_defined<T>(value: T | undefined, label: string): T {
   expect(value, label).toBeDefined();
   return value as T;
@@ -64,15 +51,12 @@ function expect_defined<T>(value: T | undefined, label: string): T {
 
 describe("register_lint_actions", () => {
   let actions: Map<string, AppAction>;
-  let ui_store: Pick<
-    UIStore,
-    "bottom_panel_open" | "bottom_panel_tab" | "editor_settings"
-  >;
+  let ui_store: UIStore;
 
   beforeEach(() => {
     const mock = create_mock_registry();
     actions = mock.actions;
-    ui_store = create_mock_ui_store();
+    ui_store = new UIStore();
     register_lint_actions({
       registry: mock.registry,
       lint_service: {} as LintService,
@@ -81,7 +65,7 @@ describe("register_lint_actions", () => {
       editor_service: {
         sync_visual_from_markdown: vi.fn(),
       } as unknown as EditorService,
-      ui_store: ui_store as UIStore,
+      ui_store,
       diagnostics_store: create_mock_diagnostics_store(),
     });
   });
@@ -103,8 +87,7 @@ describe("register_lint_actions", () => {
     );
 
     await action.execute();
-    expect(ui_store.bottom_panel_open).toBe(true);
-    expect(ui_store.bottom_panel_tab).toBe("problems");
+    expect(ui_store.is_view_visible("problems")).toBe(true);
   });
 
   it("toggle_problems closes panel when already on problems tab", async () => {
@@ -113,11 +96,13 @@ describe("register_lint_actions", () => {
       "toggle problems action",
     );
 
-    ui_store.bottom_panel_open = true;
-    ui_store.bottom_panel_tab = "problems";
+    ui_store.show_view("problems");
 
     await action.execute();
-    expect(ui_store.bottom_panel_open).toBe(false);
+    expect(ui_store.is_view_visible("problems")).toBe(false);
+    expect(ui_store.is_location_open(ui_store.view_location("problems"))).toBe(
+      false,
+    );
   });
 
   it("toggle_problems switches tab when panel open on different tab", async () => {
@@ -126,12 +111,10 @@ describe("register_lint_actions", () => {
       "toggle problems action",
     );
 
-    ui_store.bottom_panel_open = true;
-    ui_store.bottom_panel_tab = "terminal";
+    ui_store.show_view("terminal");
 
     await action.execute();
-    expect(ui_store.bottom_panel_open).toBe(true);
-    expect(ui_store.bottom_panel_tab).toBe("problems");
+    expect(ui_store.is_view_visible("problems")).toBe(true);
   });
 
   it("next_diagnostic opens problems tab", async () => {
@@ -141,8 +124,7 @@ describe("register_lint_actions", () => {
     );
 
     await action.execute();
-    expect(ui_store.bottom_panel_open).toBe(true);
-    expect(ui_store.bottom_panel_tab).toBe("problems");
+    expect(ui_store.is_view_visible("problems")).toBe(true);
   });
 
   it("prev_diagnostic opens problems tab", async () => {
@@ -152,8 +134,7 @@ describe("register_lint_actions", () => {
     );
 
     await action.execute();
-    expect(ui_store.bottom_panel_open).toBe(true);
-    expect(ui_store.bottom_panel_tab).toBe("problems");
+    expect(ui_store.is_view_visible("problems")).toBe(true);
   });
 
   it("next_diagnostic has F8 shortcut", () => {

@@ -40,17 +40,13 @@ export function register_terminal_actions(
     id: ACTION_IDS.terminal_toggle,
     label: "Toggle Terminal",
     execute: () => {
-      if (
-        ui_store.bottom_panel_open &&
-        ui_store.bottom_panel_tab === "terminal"
-      ) {
+      if (ui_store.is_view_visible("terminal")) {
         terminal_store.hide();
-        ui_store.bottom_panel_open = false;
+        ui_store.hide_view("terminal");
         return;
       }
 
-      ui_store.bottom_panel_tab = "terminal";
-      ui_store.bottom_panel_open = true;
+      ui_store.show_view("terminal");
       terminal_store.open();
     },
   });
@@ -60,9 +56,7 @@ export function register_terminal_actions(
     label: "Close Terminal",
     execute: () => {
       terminal_store.hide();
-      if (ui_store.bottom_panel_tab === "terminal") {
-        ui_store.bottom_panel_open = false;
-      }
+      ui_store.hide_view("terminal");
     },
   });
 
@@ -91,9 +85,7 @@ export function register_terminal_actions(
       terminal_service.close_session(session_id as string);
       if (terminal_store.session_ids.length === 0) {
         terminal_store.hide();
-        if (ui_store.bottom_panel_tab === "terminal") {
-          ui_store.bottom_panel_open = false;
-        }
+        ui_store.hide_view("terminal");
       }
     },
   });

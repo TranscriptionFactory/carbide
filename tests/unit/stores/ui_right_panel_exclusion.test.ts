@@ -23,7 +23,7 @@ describe("right panel exclusion", () => {
     ui.outline_docked_open = false;
     ui.open_context_rail();
 
-    ui.toggle_docked_outline();
+    ui.toggle_view("outline");
 
     expect(open_panels(ui)).toEqual({ outline: true, rail: false });
   });
@@ -42,7 +42,7 @@ describe("right panel exclusion", () => {
     const ui = new UIStore();
     ui.open_context_rail();
 
-    ui.toggle_context_rail();
+    ui.toggle_location("secondary");
 
     expect(open_panels(ui)).toEqual({ outline: false, rail: false });
   });
@@ -51,7 +51,7 @@ describe("right panel exclusion", () => {
     const ui = new UIStore();
     ui.outline_docked_open = true;
 
-    ui.toggle_docked_outline();
+    ui.toggle_view("outline");
 
     expect(open_panels(ui)).toEqual({ outline: false, rail: false });
   });
@@ -59,13 +59,13 @@ describe("right panel exclusion", () => {
   it("never leaves the docked outline and context rail open together", () => {
     const ui = new UIStore();
 
-    ui.toggle_docked_outline();
+    ui.toggle_view("outline");
     expect(ui.outline_docked_open && ui.context_rail_open).toBe(false);
 
-    ui.toggle_context_rail();
+    ui.toggle_location("secondary");
     expect(ui.outline_docked_open && ui.context_rail_open).toBe(false);
 
-    ui.toggle_docked_outline();
+    ui.toggle_view("outline");
     expect(ui.outline_docked_open && ui.context_rail_open).toBe(false);
   });
 });

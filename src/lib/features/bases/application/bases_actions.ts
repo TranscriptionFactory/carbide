@@ -27,11 +27,7 @@ export function register_bases_actions(
     id: ACTION_IDS.bases_toggle_panel,
     label: "Toggle Bases Panel",
     execute: () => {
-      if (ui_store.sidebar_open && ui_store.sidebar_view === "bases") {
-        ui_store.toggle_sidebar();
-      } else {
-        ui_store.set_sidebar_view("bases");
-      }
+      ui_store.toggle_view("bases");
     },
   });
 
@@ -116,9 +112,7 @@ export function register_bases_actions(
     id: ACTION_IDS.bases_open_as_tab,
     label: "Open Bases in Tab",
     execute: () => {
-      if (ui_store.sidebar_open && ui_store.sidebar_view === "bases") {
-        ui_store.toggle_sidebar();
-      }
+      ui_store.hide_view("bases");
       tab_store.open_bases_tab(BASES_TAB_ID, BASES_TAB_TITLE);
     },
   });

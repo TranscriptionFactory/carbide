@@ -102,15 +102,7 @@ export function register_lint_actions(input: {
     label: "Toggle Problems Panel",
     shortcut: "CmdOrCtrl+Shift+M",
     execute: () => {
-      if (
-        ui_store.bottom_panel_open &&
-        ui_store.bottom_panel_tab === "problems"
-      ) {
-        ui_store.bottom_panel_open = false;
-        return;
-      }
-      ui_store.bottom_panel_tab = "problems";
-      ui_store.bottom_panel_open = true;
+      ui_store.toggle_view("problems");
     },
   });
 
@@ -121,8 +113,7 @@ export function register_lint_actions(input: {
     when: () =>
       lint_store.is_running && diagnostics_store.active_diagnostics.length > 0,
     execute: () => {
-      ui_store.bottom_panel_tab = "problems";
-      ui_store.bottom_panel_open = true;
+      ui_store.show_view("problems");
     },
   });
 
@@ -133,8 +124,7 @@ export function register_lint_actions(input: {
     when: () =>
       lint_store.is_running && diagnostics_store.active_diagnostics.length > 0,
     execute: () => {
-      ui_store.bottom_panel_tab = "problems";
-      ui_store.bottom_panel_open = true;
+      ui_store.show_view("problems");
     },
   });
 }

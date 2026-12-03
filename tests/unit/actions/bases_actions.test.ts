@@ -4,7 +4,7 @@ import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import type { BasesService } from "$lib/features/bases/application/bases_service";
 import { BasesStore } from "$lib/features/bases/state/bases_store.svelte";
-import type { UIStore } from "$lib/app/orchestration/ui_store.svelte";
+import { UIStore } from "$lib/app/orchestration/ui_store.svelte";
 import type { VaultStore } from "$lib/features/vault";
 import type { TabStore } from "$lib/features/tab/state/tab_store.svelte";
 
@@ -33,16 +33,11 @@ function create_mock_registry() {
   return { registry, actions };
 }
 
-function create_mock_ui_store(
-  overrides: Partial<{ sidebar_open: boolean; sidebar_view: string }> = {},
-) {
-  return {
-    sidebar_open: false,
-    sidebar_view: "explorer",
-    toggle_sidebar: vi.fn(),
-    set_sidebar_view: vi.fn(),
-    ...overrides,
-  } as unknown as UIStore;
+function create_ui_store(visible_view: string | null = null): UIStore {
+  const ui_store = new UIStore();
+  if (visible_view) ui_store.show_view(visible_view);
+  else ui_store.set_location_open(ui_store.view_location("bases"), false);
+  return ui_store;
 }
 
 function create_mock_vault_store(vault_id: string | null = "vault-1") {
@@ -63,7 +58,7 @@ describe("register_bases_actions", () => {
   it("registers toggle_panel and refresh actions", () => {
     const { registry, actions } = create_mock_registry();
     const store = new BasesStore();
-    const ui_store = create_mock_ui_store();
+    const ui_store = create_ui_store();
     const vault_store = create_mock_vault_store();
     const service = create_mock_bases_service();
 
@@ -82,7 +77,7 @@ describe("register_bases_actions", () => {
 
   it("toggle_panel opens sidebar to bases when closed", () => {
     const { registry, actions } = create_mock_registry();
-    const ui_store = create_mock_ui_store({ sidebar_open: false });
+    const ui_store = create_ui_store();
     register_bases_actions(
       registry,
       create_mock_bases_service(),
@@ -94,15 +89,12 @@ describe("register_bases_actions", () => {
 
     run(actions, ACTION_IDS.bases_toggle_panel);
 
-    expect(ui_store.set_sidebar_view).toHaveBeenCalledWith("bases");
+    expect(ui_store.is_view_visible("bases")).toBe(true);
   });
 
   it("toggle_panel closes sidebar when already showing bases", () => {
     const { registry, actions } = create_mock_registry();
-    const ui_store = create_mock_ui_store({
-      sidebar_open: true,
-      sidebar_view: "bases",
-    });
+    const ui_store = create_ui_store("bases");
     register_bases_actions(
       registry,
       create_mock_bases_service(),
@@ -114,7 +106,10 @@ describe("register_bases_actions", () => {
 
     run(actions, ACTION_IDS.bases_toggle_panel);
 
-    expect(ui_store.toggle_sidebar).toHaveBeenCalled();
+    expect(ui_store.is_view_visible("bases")).toBe(false);
+    expect(ui_store.is_location_open(ui_store.view_location("bases"))).toBe(
+      false,
+    );
   });
 
   it("refresh calls service methods with vault_id", async () => {
@@ -125,7 +120,7 @@ describe("register_bases_actions", () => {
       service,
       new BasesStore(),
       create_mock_vault_store("v1"),
-      create_mock_ui_store(),
+      create_ui_store(),
       create_mock_tab_store(),
     );
 
@@ -143,7 +138,7 @@ describe("register_bases_actions", () => {
       service,
       new BasesStore(),
       create_mock_vault_store("v1"),
-      create_mock_ui_store(),
+      create_ui_store(),
       create_mock_tab_store(),
     );
 
@@ -161,7 +156,7 @@ describe("register_bases_actions", () => {
       service,
       new BasesStore(),
       create_mock_vault_store(null),
-      create_mock_ui_store(),
+      create_ui_store(),
       create_mock_tab_store(),
     );
 

@@ -230,8 +230,7 @@ export function register_vim_nav_actions(input: VimNavActionInput) {
     id: ACTION_IDS.vim_nav_focus_explorer,
     label: "Vim Nav: Focus Explorer",
     execute: () => {
-      ui_store.sidebar_open = true;
-      ui_store.set_sidebar_view(SIDEBAR_VIEWS.explorer);
+      ui_store.show_view(SIDEBAR_VIEWS.explorer);
       vim_nav_store.set_context("file_tree");
       requestAnimationFrame(() => {
         const el = document.querySelector<HTMLElement>(
@@ -247,8 +246,7 @@ export function register_vim_nav_actions(input: VimNavActionInput) {
     id: ACTION_IDS.vim_nav_focus_outline,
     label: "Vim Nav: Focus Outline",
     execute: () => {
-      ui_store.context_rail_open = true;
-      ui_store.set_context_rail_tab("outline");
+      ui_store.open_context_rail("outline");
       vim_nav_store.set_context("outline");
       requestAnimationFrame(() => {
         const el = document.querySelector<HTMLElement>(

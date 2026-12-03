@@ -30,6 +30,7 @@ function render_editor_status_bar(props?: {
   on_conflicts_click?: () => void;
   color_scheme?: "light" | "dark";
   on_theme_toggle?: () => void;
+  active_panel_tab?: "terminal" | "problems" | null;
   embedding_progress?: {
     status: "idle" | "embedding" | "completed" | "failed";
     phase: "blocks" | "notes" | null;
@@ -103,8 +104,7 @@ function render_editor_status_bar(props?: {
       on_vim_nav_cheatsheet: vi.fn(),
       html_trust_level: null,
       on_html_trust_click: vi.fn(),
-      bottom_panel_open: false,
-      bottom_panel_tab: "terminal",
+      active_panel_tab: props?.active_panel_tab ?? null,
       on_panel_tab_click: vi.fn(),
       color_scheme: props?.color_scheme ?? "dark",
       on_theme_toggle: props?.on_theme_toggle ?? vi.fn(),
@@ -390,6 +390,34 @@ describe("editor_status_bar.svelte", () => {
     expect(
       document.querySelector('[title="Embedding model unavailable: offline"]'),
     ).not.toBeNull();
+
+    view.cleanup();
+  });
+
+  it("marks only the visible panel tab as pressed", () => {
+    const view = render_editor_status_bar({ active_panel_tab: "problems" });
+
+    expect(
+      get_by_testid("status-panel-tab-problems")?.getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(
+      get_by_testid("status-panel-tab-terminal")?.getAttribute("aria-pressed"),
+    ).toBe("false");
+
+    view.cleanup();
+  });
+
+  it("marks no panel tab as pressed when the panel is hidden", () => {
+    const view = render_editor_status_bar({ active_panel_tab: null });
+
+    expect(
+      document.querySelectorAll('[data-testid^="status-panel-tab-"]'),
+    ).toHaveLength(6);
+    expect(
+      document.querySelectorAll(
+        '[data-testid^="status-panel-tab-"][aria-pressed="true"]',
+      ),
+    ).toHaveLength(0);
 
     view.cleanup();
   });

@@ -138,7 +138,7 @@ describe("register_ui_actions", () => {
 
     const close_graph = vi.fn().mockImplementation(() => {
       stores.graph.clear();
-      stores.ui.close_context_rail("links");
+      stores.ui.set_location_open("secondary", false);
     });
 
     registry.register({
@@ -427,7 +427,7 @@ describe("register_ui_actions", () => {
     it("reopens the tasks view when another sidebar view is showing", async () => {
       const stores = create_ui_stores();
       const registry = register(stores);
-      stores.ui.set_sidebar_view(SIDEBAR_VIEWS.explorer);
+      stores.ui.show_view(SIDEBAR_VIEWS.explorer);
 
       await registry.execute(ACTION_IDS.ui_toggle_tasks_panel);
 

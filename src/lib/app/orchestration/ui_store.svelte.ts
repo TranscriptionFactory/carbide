@@ -38,8 +38,6 @@ import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import type { SidebarView } from "$lib/app/sidebar_views";
 import {
   default_view_location,
-  is_bottom_panel_tab,
-  is_context_rail_tab,
   type BottomPanelTab,
   type ContextRailTab,
   type WorkbenchLocation,
@@ -529,21 +527,12 @@ export class UIStore {
     this.user_themes = themes;
   }
 
-  toggle_sidebar() {
-    this.sidebar_open = !this.sidebar_open;
-  }
-
   toggle_zen_mode() {
     this.zen_mode = !this.zen_mode;
   }
 
   set_zen_mode(value: boolean) {
     this.zen_mode = value;
-  }
-
-  set_sidebar_view(view: SidebarView) {
-    this.sidebar_view = view;
-    this.sidebar_open = true;
   }
 
   set_selected_folder_path(path: string) {
@@ -610,36 +599,14 @@ export class UIStore {
     this.vault_switcher_open = !this.vault_switcher_open;
   }
 
-  toggle_context_rail() {
-    if (this.context_rail_open) {
-      this.context_rail_open = false;
-    } else {
-      this.open_context_rail();
-    }
-  }
-
   open_context_rail(tab: ContextRailTab = this.context_rail_tab) {
     this.context_rail_tab = tab;
     this.context_rail_open = true;
     this.outline_docked_open = false;
   }
 
-  close_context_rail(tab: ContextRailTab = this.context_rail_tab) {
-    this.context_rail_tab = tab;
-    this.context_rail_open = false;
-  }
-
   set_context_rail_tab(tab: ContextRailTab) {
     this.open_context_rail(tab);
-  }
-
-  toggle_docked_outline() {
-    if (this.outline_docked_open) {
-      this.outline_docked_open = false;
-    } else {
-      this.outline_docked_open = true;
-      this.context_rail_open = false;
-    }
   }
 
   view_location(id: WorkbenchViewId): WorkbenchLocation {
@@ -654,6 +621,20 @@ export class UIStore {
         return this.context_rail_tab;
       case "panel":
         return this.bottom_panel_tab;
+    }
+  }
+
+  set_active_view(location: WorkbenchLocation, id: WorkbenchViewId) {
+    switch (location) {
+      case "primary":
+        this.sidebar_view = id;
+        return;
+      case "secondary":
+        this.context_rail_tab = id as ContextRailTab;
+        return;
+      case "panel":
+        this.bottom_panel_tab = id as BottomPanelTab;
+        return;
     }
   }
 
@@ -699,17 +680,9 @@ export class UIStore {
       this.context_rail_open = false;
       return;
     }
-    if (is_context_rail_tab(id)) {
-      this.open_context_rail(id);
-      return;
-    }
-    if (is_bottom_panel_tab(id)) {
-      this.bottom_panel_tab = id;
-      this.bottom_panel_open = true;
-      return;
-    }
-    this.sidebar_view = id;
-    this.sidebar_open = true;
+    const location = this.view_location(id);
+    this.set_active_view(location, id);
+    this.set_location_open(location, true);
   }
 
   hide_view(id: WorkbenchViewId) {

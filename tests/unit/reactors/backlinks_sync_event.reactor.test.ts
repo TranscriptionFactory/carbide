@@ -82,8 +82,7 @@ describe("backlinks_sync reactor index-commit refresh", () => {
   it("reloads the open note's links when an index commit lands and the panel is open", async () => {
     const { editor_store, ui_store, links_service, unmount, emit } = setup();
     editor_store.set_open_note(create_open_note_state(note));
-    ui_store.context_rail_open = true;
-    ui_store.context_rail_tab = "links";
+    ui_store.show_view("links");
     await flush_effects();
     links_service.load_note_links.mockClear();
 
@@ -98,8 +97,7 @@ describe("backlinks_sync reactor index-commit refresh", () => {
   it("coalesces an event burst into one reload", async () => {
     const { editor_store, ui_store, links_service, unmount, emit } = setup();
     editor_store.set_open_note(create_open_note_state(note));
-    ui_store.context_rail_open = true;
-    ui_store.context_rail_tab = "links";
+    ui_store.show_view("links");
     await flush_effects();
     links_service.load_note_links.mockClear();
 
@@ -116,8 +114,7 @@ describe("backlinks_sync reactor index-commit refresh", () => {
   it("ignores commits from another vault", async () => {
     const { editor_store, ui_store, links_service, unmount, emit } = setup();
     editor_store.set_open_note(create_open_note_state(note));
-    ui_store.context_rail_open = true;
-    ui_store.context_rail_tab = "links";
+    ui_store.show_view("links");
     await flush_effects();
     links_service.load_note_links.mockClear();
 
@@ -132,10 +129,9 @@ describe("backlinks_sync reactor index-commit refresh", () => {
   it("does not reload while the panel is closed, but reloads on reopen", async () => {
     const { editor_store, ui_store, links_service, unmount, emit } = setup();
     editor_store.set_open_note(create_open_note_state(note));
-    ui_store.context_rail_open = true;
-    ui_store.context_rail_tab = "links";
+    ui_store.show_view("links");
     await flush_effects();
-    ui_store.context_rail_open = false;
+    ui_store.hide_view("links");
     await flush_effects();
     links_service.load_note_links.mockClear();
 
@@ -143,7 +139,7 @@ describe("backlinks_sync reactor index-commit refresh", () => {
     await drain_debounce();
     expect(links_service.load_note_links).not.toHaveBeenCalled();
 
-    ui_store.context_rail_open = true;
+    ui_store.show_view("links");
     await flush_effects();
     expect(links_service.load_note_links).toHaveBeenCalledWith(note.path);
 
@@ -167,8 +163,7 @@ describe("backlinks_sync reactor index-commit refresh", () => {
     const { editor_store, ui_store, links_service, unmount, unlisten, emit } =
       setup();
     editor_store.set_open_note(create_open_note_state(note));
-    ui_store.context_rail_open = true;
-    ui_store.context_rail_tab = "links";
+    ui_store.show_view("links");
     await flush_effects();
     links_service.load_note_links.mockClear();
 

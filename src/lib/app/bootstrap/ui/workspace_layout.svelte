@@ -7,6 +7,7 @@
   import { NoteEditor, NoteDetailsDialog } from "$lib/features/note";
   import { SecondaryNoteEditor, SplitDropZone } from "$lib/features/tab";
   import BottomPanel from "$lib/app/bootstrap/ui/bottom_panel.svelte";
+  import { BOTTOM_PANEL_TABS } from "$lib/app/workbench/workbench_location";
   import { TabBar } from "$lib/features/tab";
   import { FindInFileBar } from "$lib/features/search";
   import {
@@ -118,8 +119,7 @@
   });
 
   function open_trust_panel(): void {
-    stores.ui.bottom_panel_tab = "trust";
-    stores.ui.bottom_panel_open = true;
+    stores.ui.show_view("trust");
   }
 
   let details_dialog_open = $state(false);
@@ -576,8 +576,9 @@
           void action_registry.execute(ACTION_IDS.vim_nav_cheatsheet_toggle)}
         {html_trust_level}
         on_html_trust_click={open_trust_panel}
-        bottom_panel_open={stores.ui.bottom_panel_open}
-        bottom_panel_tab={stores.ui.bottom_panel_tab}
+        active_panel_tab={BOTTOM_PANEL_TABS.find((id) =>
+          stores.ui.is_view_visible(id),
+        ) ?? null}
         on_panel_tab_click={(tab) =>
           void action_registry.execute(
             ACTION_IDS.ui_toggle_bottom_panel_tab,
