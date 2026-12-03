@@ -4,10 +4,16 @@ import remarkGfm from "remark-gfm";
 import remarkRehype from "remark-rehype";
 import rehypeStringify from "rehype-stringify";
 import rehypeSanitize from "rehype-sanitize";
+import { OMNIBAR_FILTERS_KEY, OMNIBAR_MODE_KEY } from "$lib/features/search";
 
 export type EditorShortcut = {
   label: string;
   key: string;
+};
+
+export type ShortcutSection = {
+  title: string;
+  shortcuts: EditorShortcut[];
 };
 
 export type MarkdownSyntaxEntry = {
@@ -136,6 +142,23 @@ export const EDITOR_SHORTCUTS: EditorShortcut[] = [
   { label: "Indent", key: "Tab" },
   { label: "Outdent", key: "Shift+Tab" },
   { label: "Line Break", key: "Shift+Enter" },
+];
+
+// Shortcuts that act only in one place, so they live outside the global
+// hotkey table and are not rebindable.
+export const LOCAL_SHORTCUT_SECTIONS: ShortcutSection[] = [
+  { title: "Editor", shortcuts: EDITOR_SHORTCUTS },
+  {
+    title: "Omnibar",
+    shortcuts: [
+      { label: "Show Filters", key: `Alt+${OMNIBAR_FILTERS_KEY.letter}` },
+      { label: "Toggle Search / Ask", key: `Alt+${OMNIBAR_MODE_KEY.letter}` },
+    ],
+  },
+  {
+    title: "Outside Text Fields",
+    shortcuts: [{ label: "Undo Delete", key: "CmdOrCtrl+Z" }],
+  },
 ];
 
 export const MARKDOWN_SYNTAX: MarkdownSyntaxEntry[] = [

@@ -8,7 +8,7 @@
   import ArrowLeftIcon from "@lucide/svelte/icons/arrow-left";
   import SearchIcon from "@lucide/svelte/icons/search";
   import {
-    EDITOR_SHORTCUTS,
+    LOCAL_SHORTCUT_SECTIONS,
     MARKDOWN_SYNTAX,
     GUIDES,
     render_guide,
@@ -103,17 +103,20 @@
     return groups;
   });
 
-  const filtered_editor_shortcuts = $derived.by(() => {
+  const filtered_local_sections = $derived.by(() => {
     const q = search_query.toLowerCase().trim();
-    if (!q) return EDITOR_SHORTCUTS;
-    return EDITOR_SHORTCUTS.filter((s) => {
-      const display_key = format_hotkey_for_display(s.key).toLowerCase();
-      return (
-        s.label.toLowerCase().includes(q) ||
-        s.key.toLowerCase().includes(q) ||
-        display_key.includes(q)
-      );
-    });
+    if (!q) return LOCAL_SHORTCUT_SECTIONS;
+    return LOCAL_SHORTCUT_SECTIONS.map((section) => ({
+      ...section,
+      shortcuts: section.shortcuts.filter((s) => {
+        const display_key = format_hotkey_for_display(s.key).toLowerCase();
+        return (
+          s.label.toLowerCase().includes(q) ||
+          s.key.toLowerCase().includes(q) ||
+          display_key.includes(q)
+        );
+      }),
+    })).filter((section) => section.shortcuts.length > 0);
   });
 
   const filtered_markdown = $derived.by(() => {
@@ -205,11 +208,11 @@
               {/if}
             {/each}
 
-            {#if filtered_editor_shortcuts.length > 0}
+            {#each filtered_local_sections as section (section.title)}
               <div class="HelpDialog__section">
-                <div class="HelpDialog__section-header">Editor</div>
+                <div class="HelpDialog__section-header">{section.title}</div>
                 <div class="HelpDialog__section-content">
-                  {#each filtered_editor_shortcuts as shortcut (shortcut.label)}
+                  {#each section.shortcuts as shortcut (shortcut.label)}
                     <div class="HelpDialog__shortcut-row">
                       <span class="HelpDialog__shortcut-label"
                         >{shortcut.label}</span
@@ -219,9 +222,9 @@
                   {/each}
                 </div>
               </div>
-            {/if}
+            {/each}
 
-            {#if filtered_app_bindings.length === 0 && filtered_editor_shortcuts.length === 0}
+            {#if filtered_app_bindings.length === 0 && filtered_local_sections.length === 0}
               <div class="HelpDialog__empty">
                 No shortcuts matching "{search_query}"
               </div>
