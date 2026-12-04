@@ -30,10 +30,15 @@ describe("status_bar_items", () => {
     expect(right.at(-1)).toBe("notifications");
   });
 
-  it("hides the theme toggle by default", () => {
-    expect(DEFAULT_EDITOR_SETTINGS.status_bar_hidden_items).toEqual([
-      "theme_mode",
-    ]);
+  it("shows every item by default, with the theme toggle beside the notification bell", () => {
+    const state = {
+      present: all_present,
+      failing: none,
+      hidden: DEFAULT_EDITOR_SETTINGS.status_bar_hidden_items,
+    };
+    const right = visible_status_bar_item_ids(defs, "right", state);
+    expect(DEFAULT_EDITOR_SETTINGS.status_bar_hidden_items).toEqual([]);
+    expect(right.slice(-2)).toEqual(["theme_mode", "notifications"]);
   });
 
   it("drops a hidden item and an absent item", () => {

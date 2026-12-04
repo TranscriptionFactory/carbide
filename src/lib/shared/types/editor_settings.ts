@@ -519,7 +519,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
     { id: "source_control", visible: true },
   ],
   view_locations: {},
-  status_bar_hidden_items: ["theme_mode"],
+  status_bar_hidden_items: [],
 };
 
 export const SETTINGS_KEY = "editor" as const;
