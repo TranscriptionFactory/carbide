@@ -295,14 +295,12 @@ function set_prefix_items(
   input.stores.search.set_omnibar_items(items);
 }
 
-function active_note_headings(input: ActionRegistrationInput) {
-  const { stores } = input;
-  if (stores.tab.active_tab === null) return null;
-  return stores.outline.headings;
-}
-
 function has_active_note(input: ActionRegistrationInput): boolean {
   return input.stores.tab.active_tab?.kind === "note";
+}
+
+function active_note_headings(input: ActionRegistrationInput) {
+  return has_active_note(input) ? input.stores.outline.headings : null;
 }
 
 function search_local_prefix(
