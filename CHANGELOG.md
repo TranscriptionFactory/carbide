@@ -1,5 +1,27 @@
 # carbide
 
+## 2.48.0
+
+### Minor Changes
+
+- 014cd47: The note breadcrumb now continues into the heading you are in, following the cursor and scroll position. Its last heading opens a filterable list of every heading in the note. While you scroll, the headings of the current section stay pinned at the top of the editor (up to three levels); click one to jump back to it. Turn this off with the new Sticky Headings setting under Editor. Fix jumping to a heading from the Outline panel, the command palette or vim navigation in source mode, which did nothing.
+- dd43283: Rename notes and folders in place from the file tree: the row's label becomes a text field (Enter or clicking away commits, Escape cancels, and a name that collides or is invalid stays open with the reason). Notes that git reports as modified or untracked now show an `M` or `U` at the right edge of their row.
+- 13337e3: Add a notification center: every toast is kept for the session in a list opened from a bell, with an unread count, Undo and other actions that still work from the list, Clear all, and a Do not disturb switch that hides non-error toasts.
+- a04a364: The omnibar gains three prefixes: `@` jumps to a heading in the open note, `#` lists tags and finds notes by tag, and `:42` jumps to a line. An empty omnibar now shows a legend of every prefix.
+- 4e19bae: Add Panel Style (floating cards or flush) and Tab Style (connected or pill) settings under Appearance, and make the status bar neutral so only the vault button keeps the accent colour.
+- 7d7ba57: Add a secondary side bar on the right with tabs for the Assistant, Links, Outline, Metadata and Related. It replaces the context rail icon strip and the docked outline, and opens on the Outline. Every view can move between the primary side bar, the secondary side bar and the bottom panel: right-click its tab, its activity bar icon or the side bar header and choose "Move view to". The choice persists across restarts, and "Reset view locations" restores the defaults. The Assistant now lives in the secondary side bar instead of the bottom panel, and the separate Chat side bar view is gone; move the Assistant to the primary side bar if you prefer it there. The "Outline Position" setting is removed.
+- cc6bcb9: Settings now opens as a tab in the editor area instead of a dialog. Opening Settings again focuses the existing tab, the tab comes back after a restart, and Keyboard Shortcuts opens the same tab on the Keyboard group. Edits stay a draft until you save: the tab shows the unsaved dot, Cmd/Ctrl+S saves the draft while the tab is active, and closing the tab with unsaved changes asks before discarding them. Escape clears the search box and no longer closes Settings.
+- 2c191eb: Retire the Spotlight and Theater layout presets. Carbide now has a single layout, and the Workspace Layout setting is gone. The Spotlight and Theater colour themes are unchanged.
+- 0da58c3: Right-click the status bar to hide or show any of its items; hidden items stay hidden after a restart, and an item that is reporting a failure still shows. The status bar also gains a cursor position item and a notification bell, drops its panel tab icons, and hides the theme toggle by default.
+- 59cbc9c: Each split pane now has its own tab strip and can hold several tabs, each with its own active tab. Notes open in the focused pane, and "Open to Side" opens them in the other pane. A tab can be dragged between strips or moved with "Move to Other Pane". Closing the side pane's last tab closes the split. Each pane's tabs and active tab are restored after a restart. A "+" button at the end of each strip offers New Note, Today's Daily Note, New Drawing and Reopen Closed Tab, showing each one's shortcut. A note shown only in the side pane now reloads when its file changes on disk, as a note in the main pane does.
+- 82ffae7: The title bar is now a toolbar: Back and Forward buttons, a command-center button that opens the note switcher, and toggles for the primary side bar, bottom panel and secondary side bar, with tooltips that show your current hotkeys. On Linux and Windows the controls sit beside the window buttons and the workspace starts below the bar; on macOS they sit in the drag strip beside the traffic lights. The right-hand toggle moved out of the tab bar.
+- 5615025: Add collapsible Open editors and Timeline sections to the Explorer's Tree view. Open editors lists every open tab with its pinned and unsaved marks and a close button. Timeline lists the active note's commits and checkpoints, and opens Version History at the one you click.
+
+### Patch Changes
+
+- bff0da3: A note open in both split panes is now one document. Typing in either pane shows up in the other at once, and each pane keeps its own cursor and scroll position. Saving from either pane writes the same content, so one pane can no longer overwrite the other's edits. Source mode in one pane and the visual editor in the other stay in step, and undo in a pane reverts only that pane's own edits.
+- e8307ac: Fix lost edits in the split pane. A note edited in the secondary pane now shows the unsaved dot on its tab, autosaves on the same delay as the main editor, and asks before Cmd+W closes it with unsaved changes. Choosing Save in that prompt writes what you typed in the split pane. Closing the split or opening another note to the side saves the edit, or keeps it in the tab when autosave is off.
+
 ## 2.47.0
 
 ### Minor Changes
