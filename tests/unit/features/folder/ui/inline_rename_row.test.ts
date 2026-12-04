@@ -91,19 +91,24 @@ function render_row(
   };
   const field = () =>
     view.target.querySelector<HTMLInputElement>("input[aria-label='Name']");
+  const required_field = () => {
+    const el = field();
+    if (!el) throw new Error("rename field is not rendered");
+    return el;
+  };
   const type = (value: string) => {
-    const el = field()!;
+    const el = required_field();
     el.value = value;
     el.dispatchEvent(new Event("input", { bubbles: true }));
     flushSync();
   };
   const key = (name: string) => {
-    field()!.dispatchEvent(
+    required_field().dispatchEvent(
       new KeyboardEvent("keydown", { key: name, bubbles: true }),
     );
     flushSync();
   };
-  return { ...view, ui, execute, begin, field, type, key };
+  return { ...view, ui, execute, begin, field, required_field, type, key };
 }
 
 const commit_id = (kind: Kind) =>
@@ -158,7 +163,7 @@ describe.each(["note", "folder"] as const)(
       const row = render_row(kind);
       row.begin();
       row.type("renamed");
-      row.field()!.dispatchEvent(new FocusEvent("blur"));
+      row.required_field().dispatchEvent(new FocusEvent("blur"));
       expect(row.execute).toHaveBeenCalledWith(commit_id(kind));
       row.cleanup();
     });
@@ -169,8 +174,8 @@ describe.each(["note", "folder"] as const)(
     ])("blur cancels when the name is %s", (_label, next) => {
       const row = render_row(kind);
       row.begin();
-      row.type(next(row.field()!.value));
-      row.field()!.dispatchEvent(new FocusEvent("blur"));
+      row.type(next(row.required_field().value));
+      row.required_field().dispatchEvent(new FocusEvent("blur"));
       expect(row.execute).not.toHaveBeenCalledWith(commit_id(kind));
       expect(row.execute).toHaveBeenCalledWith(
         ACTION_IDS.file_cancel_inline_rename,

@@ -68,7 +68,7 @@ describe("git_timeline.reactor", () => {
     unmount = h.unmount;
     h.ui.explorer_timeline_expanded = true;
     open(h.editor, "a.md");
-    const note_id = h.editor.open_note!.meta.id;
+    const note_id = as_note_path("a.md");
     h.editor.set_markdown(note_id, as_markdown_text("edited"));
     h.editor.set_dirty(note_id, true);
     flushSync();
