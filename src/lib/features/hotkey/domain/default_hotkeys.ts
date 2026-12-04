@@ -46,7 +46,7 @@ export const DEFAULT_HOTKEYS: HotkeyBinding[] = [
     key: "CmdOrCtrl+,",
     phase: "capture",
     label: "Open Settings",
-    description: "Open the settings dialog",
+    description: "Open Settings in a tab",
     category: "general",
   },
   {
