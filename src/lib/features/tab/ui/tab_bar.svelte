@@ -16,6 +16,7 @@
   import { DRAG_MIME } from "$lib/shared/constants/drag_types";
   import { can_open_in_secondary } from "$lib/features/tab/state/tab_store.svelte";
   import NewTabMenu from "$lib/features/tab/ui/new_tab_menu.svelte";
+  import { tab_display_title } from "$lib/features/tab/domain/tab_display_title";
   import {
     can_drop_on,
     tab_drag,
@@ -40,8 +41,10 @@
   // I4: the session is the single live object, so a rename shows in the tab
   // without the tab holding its own copy of the title.
   function display_title(tab: Tab): string {
-    if (tab.kind !== "assistant_session") return tab.title;
-    return stores.assistant_sessions.get(tab.session_id)?.title ?? tab.title;
+    return tab_display_title(
+      tab,
+      (id) => stores.assistant_sessions.get(id)?.title,
+    );
   }
 
   const tabs = $derived(stores.tab.pane_tabs(pane));
