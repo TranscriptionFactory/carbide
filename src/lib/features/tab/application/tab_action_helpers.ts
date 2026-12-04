@@ -1,6 +1,6 @@
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
-import type { Tab, TabId } from "$lib/features/tab/types/tab";
+import type { Pane, Tab, TabId } from "$lib/features/tab/types/tab";
 import { is_draft_note_path } from "$lib/features/note";
 import type { NotePath } from "$lib/shared/types/ids";
 import type { OpenNoteState } from "$lib/shared/types/editor";
@@ -46,6 +46,7 @@ function push_closed_tab_history(
   const snapshot = stores.tab.get_snapshot(tab.id);
   const base = {
     title: tab.title,
+    pane: tab.pane,
     scroll_fraction: snapshot?.scroll_fraction ?? 0,
     cursor: snapshot?.cursor ?? null,
     draft_note: resolve_closed_tab_draft(stores, tab.id),
@@ -67,7 +68,7 @@ function push_closed_tab_history(
 }
 
 export function ensure_tab_capacity(input: ActionRegistrationInput): boolean {
-  const { stores, services } = input;
+  const { stores } = input;
   const max = stores.ui.editor_settings.max_open_tabs;
   if (stores.tab.tabs.length < max) return true;
 
@@ -79,9 +80,7 @@ export function ensure_tab_capacity(input: ActionRegistrationInput): boolean {
 
   push_closed_tab_history(stores, victim);
   stores.tab.close_tab(victim.id);
-  if (victim.kind === "note") {
-    services.editor.close_buffer?.(victim.note_path);
-  }
+  close_unused_note_buffers(input, [victim]);
   return true;
 }
 
@@ -89,15 +88,16 @@ export function try_open_tab(
   input: ActionRegistrationInput,
   note_path: NotePath,
   title: string,
+  pane: Pane = "primary",
 ): Tab | null {
   const { stores } = input;
-  const existing = stores.tab.find_tab_by_path(note_path);
+  const existing = stores.tab.find_tab_in_pane(pane, note_path);
   if (existing) {
     stores.tab.activate_tab(existing.id);
     return existing;
   }
   if (!ensure_tab_capacity(input)) return null;
-  return stores.tab.open_tab(note_path, title);
+  return stores.tab.open_tab(note_path, title, pane);
 }
 
 export async function capture_active_tab_snapshot(
@@ -180,26 +180,6 @@ export async function open_active_tab_note(input: ActionRegistrationInput) {
   if (!active_tab || active_tab.kind !== "note") {
     stores.editor.clear_open_note();
     stores.outline.clear();
-    return;
-  }
-
-  if (active_tab.pane === "secondary") {
-    // The primary editor keeps rendering `open_note` while the secondary pane
-    // is active; if no primary tab owns that note anymore (its tab closed),
-    // clear it so the pane doesn't ghost the closed note.
-    const open_path = stores.editor.open_note?.meta.path;
-    const has_primary_owner =
-      open_path != null &&
-      stores.tab.tabs.some(
-        (t) =>
-          t.kind === "note" &&
-          t.pane === "primary" &&
-          paths_equal_ignore_case(t.note_path, open_path),
-      );
-    if (open_path && !has_primary_owner) {
-      stores.editor.clear_open_note();
-      stores.outline.clear();
-    }
     return;
   }
 
@@ -467,12 +447,7 @@ export async function execute_batch_close(
     }
   }
 
-  close_editor_buffers(
-    input,
-    tabs_to_close
-      .filter((tab): tab is Tab & { kind: "note" } => tab.kind === "note")
-      .map((tab) => tab.note_path),
-  );
+  close_unused_note_buffers(input, tabs_to_close);
 }
 
 export function point_dialog_at_conflict(
@@ -534,6 +509,9 @@ export async function close_tab_immediate(
 
   push_closed_tab_history(stores, tab);
 
+  if (promotes_secondary_on_close(stores, tab)) {
+    await capture_secondary_tab_note(input);
+  }
   stores.tab.close_tab(tab_id);
   const no_tabs_remain = !stores.tab.has_tabs;
 
@@ -542,9 +520,7 @@ export async function close_tab_immediate(
     stores.outline.clear();
   }
 
-  if (tab.kind === "note") {
-    services.editor.close_buffer?.(tab.note_path);
-  }
+  close_unused_note_buffers(input, [tab]);
   if (tab.kind === "graph") {
     stores.graph.set_view_mode("neighborhood");
   }
@@ -562,14 +538,19 @@ export function list_tabs_for_batch_close(
   switch (close_mode) {
     case "all":
       return tabs;
-    case "other":
-      if (!keep_tab_id) return [];
-      return tabs.filter((tab) => tab.id !== keep_tab_id && !tab.is_pinned);
-    case "right": {
-      if (!keep_tab_id) return [];
-      const index = tabs.findIndex((tab) => tab.id === keep_tab_id);
-      if (index === -1) return [];
+    case "other": {
+      const keep = tabs.find((tab) => tab.id === keep_tab_id);
+      if (!keep) return [];
       return tabs.filter(
+        (tab) => tab.pane === keep.pane && tab.id !== keep.id && !tab.is_pinned,
+      );
+    }
+    case "right": {
+      const keep = tabs.find((tab) => tab.id === keep_tab_id);
+      if (!keep) return [];
+      const pane_tabs = tabs.filter((tab) => tab.pane === keep.pane);
+      const index = pane_tabs.indexOf(keep);
+      return pane_tabs.filter(
         (tab, tab_index) => tab_index > index && !tab.is_pinned,
       );
     }
@@ -585,11 +566,74 @@ export function record_closed_tabs(
   }
 }
 
-export function close_editor_buffers(
+// The primary editor keeps a buffer per note; a note still open in the
+// primary pane keeps its buffer.
+export function close_unused_note_buffers(
   input: ActionRegistrationInput,
-  note_paths: NotePath[],
+  tabs: Tab[],
 ): void {
-  for (const note_path of note_paths) {
-    input.services.editor.close_buffer?.(note_path);
+  for (const tab of tabs) {
+    if (tab.kind !== "note") continue;
+    if (input.stores.tab.find_tab_in_pane("primary", tab.note_path)) continue;
+    input.services.editor.close_buffer?.(tab.note_path);
   }
+}
+
+function promotes_secondary_on_close(
+  stores: ActionRegistrationInput["stores"],
+  tab: Tab,
+): boolean {
+  return (
+    tab.pane === "primary" &&
+    stores.tab.is_split &&
+    stores.tab.pane_tabs("primary").length === 1
+  );
+}
+
+// Seeds the secondary cache from the primary editor so the side pane opens on
+// the live buffer instead of re-reading the file.
+export function seed_secondary_cache(
+  stores: ActionRegistrationInput["stores"],
+  tab: Tab,
+): void {
+  if (tab.kind !== "note" || tab.pane !== "secondary") return;
+  if (stores.tab.get_cached_note(tab.id)) return;
+  const open_note = stores.editor.open_note;
+  if (
+    open_note &&
+    paths_equal_ignore_case(open_note.meta.path, tab.note_path)
+  ) {
+    stores.tab.set_cached_note(tab.id, { ...open_note });
+  }
+}
+
+export async function activate_secondary_tab(
+  input: ActionRegistrationInput,
+  tab_id: TabId,
+): Promise<void> {
+  const { stores } = input;
+  if (stores.tab.secondary_active_tab_id !== tab_id) {
+    await capture_secondary_tab_note(input);
+  }
+  stores.tab.activate_tab(tab_id);
+}
+
+export async function open_note_in_secondary(
+  input: ActionRegistrationInput,
+  note_path: NotePath,
+  title: string,
+  cached_note: OpenNoteState | null = null,
+): Promise<Tab | null> {
+  const { stores } = input;
+  const existing = stores.tab.find_tab_in_pane("secondary", note_path);
+  if (existing) {
+    await activate_secondary_tab(input, existing.id);
+    return existing;
+  }
+  await capture_secondary_tab_note(input);
+  const tab = try_open_tab(input, note_path, title, "secondary");
+  if (!tab) return null;
+  if (cached_note) stores.tab.set_cached_note(tab.id, cached_note);
+  seed_secondary_cache(stores, tab);
+  return tab;
 }

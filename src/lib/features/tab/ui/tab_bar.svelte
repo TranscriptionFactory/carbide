@@ -6,17 +6,26 @@
     X,
     ChevronLeft,
     ChevronRight,
-    PanelRight,
     Columns2,
     AppWindow,
   } from "@lucide/svelte";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import { ACTION_IDS } from "$lib/app";
-  import type { Tab, TabId } from "$lib/features/tab/types/tab";
+  import type { Pane, Tab, TabId } from "$lib/features/tab/types/tab";
   import type { NoteMeta } from "$lib/shared/types/note";
   import { DRAG_MIME } from "$lib/shared/constants/drag_types";
+  import { can_open_in_secondary } from "$lib/features/tab/state/tab_store.svelte";
+  import NewTabMenu from "$lib/features/tab/ui/new_tab_menu.svelte";
+  import {
+    can_drop_on,
+    tab_drag,
+  } from "$lib/features/tab/ui/tab_drag_state.svelte";
 
+  const { pane = "primary" }: { pane?: Pane } = $props();
   const { stores, action_registry } = use_app_context();
+
+  const NOTES_ONLY_REASON = "Only notes can open in the side pane";
+  const ONLY_TAB_REASON = "Open another tab in this pane first";
 
   function find_note_meta(tab: Tab): NoteMeta | null {
     if (tab.kind !== "note") return null;
@@ -35,15 +44,16 @@
     return stores.assistant_sessions.get(tab.session_id)?.title ?? tab.title;
   }
 
-  const tabs = $derived(stores.tab.tabs);
-  const active_tab_id = $derived(stores.tab.active_tab_id);
+  const tabs = $derived(stores.tab.pane_tabs(pane));
+  const active_tab_id = $derived(stores.tab.active_tab_id_of(pane));
+  const is_focused = $derived(
+    stores.tab.is_split && stores.tab.active_pane === pane,
+  );
 
   let scroll_container: HTMLDivElement | undefined = $state();
   let can_scroll_left = $state(false);
   let can_scroll_right = $state(false);
 
-  let drag_source_id: TabId | null = $state(null);
-  let drag_source_pinned = $state(false);
   let drag_over_id: TabId | null = $state(null);
 
   function check_scroll() {
@@ -95,8 +105,28 @@
   }
 
   function activate(tab_id: TabId) {
-    if (tab_id === active_tab_id) return;
+    if (tab_id === active_tab_id) {
+      if (stores.tab.active_pane !== pane) {
+        void action_registry.execute(ACTION_IDS.tab_set_active_pane, pane);
+      }
+      return;
+    }
     void action_registry.execute(ACTION_IDS.tab_activate, tab_id);
+  }
+
+  function side_reason(tab: Tab): string | null {
+    return can_open_in_secondary(tab) ? null : NOTES_ONLY_REASON;
+  }
+
+  function move_reason(tab: Tab): string | null {
+    if (pane === "primary" && tabs.length === 1) return ONLY_TAB_REASON;
+    return side_reason(tab);
+  }
+
+  function open_to_side(tab: Tab) {
+    if (tab.kind !== "note") return;
+    void action_registry.execute(ACTION_IDS.tab_set_active_pane, pane);
+    void action_registry.execute(ACTION_IDS.tab_open_to_side, tab.note_path);
   }
 
   function close(event: MouseEvent, tab_id: TabId) {
@@ -112,47 +142,49 @@
     if (tab.kind === "note") {
       event.dataTransfer.setData(DRAG_MIME.NOTE_PATH, tab.note_path);
     }
-    drag_source_id = tab.id;
-    drag_source_pinned = tab.is_pinned;
+    tab_drag.tab = tab;
     stores.ui.tab_drag_active = true;
   }
 
-  function handle_dragover(event: DragEvent, tab: Tab) {
-    if (!event.dataTransfer) return;
-    if (drag_source_id && drag_source_pinned !== tab.is_pinned) {
+  function handle_dragover(event: DragEvent, target: Tab | null) {
+    if (!event.dataTransfer || !tab_drag.tab) return;
+    event.stopPropagation();
+    if (!can_drop_on(pane, target)) {
       event.dataTransfer.dropEffect = "none";
       drag_over_id = null;
       return;
     }
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
-    drag_over_id = tab.id;
+    drag_over_id = target?.id ?? null;
   }
 
   function handle_dragleave() {
     drag_over_id = null;
   }
 
-  function handle_drop(event: DragEvent, target_tab: Tab) {
+  function handle_drop(event: DragEvent, target: Tab | null) {
     event.preventDefault();
+    event.stopPropagation();
     drag_over_id = null;
+    const source = tab_drag.tab;
+    if (!source || source.id === target?.id) return;
+    if (!can_drop_on(pane, target)) return;
 
-    if (!drag_source_id || drag_source_id === target_tab.id) {
-      drag_source_id = null;
-      return;
+    if (source.pane !== pane) {
+      void action_registry.execute(
+        ACTION_IDS.tab_move_to_pane,
+        source.id,
+        pane,
+        target?.id ?? null,
+      );
+    } else if (target) {
+      stores.tab.reorder_tab(source.id, target.id);
     }
-
-    const from_index = tabs.findIndex((t) => t.id === drag_source_id);
-    const to_index = tabs.findIndex((t) => t.id === target_tab.id);
-    if (from_index !== -1 && to_index !== -1) {
-      stores.tab.reorder_tab(from_index, to_index);
-    }
-    drag_source_id = null;
   }
 
   function handle_dragend() {
-    drag_source_id = null;
-    drag_source_pinned = false;
+    tab_drag.tab = null;
     drag_over_id = null;
     stores.ui.tab_drag_active = false;
   }
@@ -170,8 +202,10 @@
     class="TabBar"
     role="tablist"
     tabindex="0"
-    aria-label="Open tabs"
+    aria-label={pane === "primary" ? "Open tabs" : "Open tabs in side pane"}
     data-testid="tab-bar"
+    data-pane={pane}
+    data-focused={is_focused}
   >
     {#if can_scroll_left}
       <button
@@ -185,20 +219,22 @@
       </button>
     {/if}
 
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div
       class="TabBar__tabs"
       bind:this={scroll_container}
       onscroll={check_scroll}
+      ondragover={(e: DragEvent) => handle_dragover(e, null)}
+      ondrop={(e: DragEvent) => handle_drop(e, null)}
     >
       {#each tabs as tab, i (tab.id)}
         {#if i > 0 && !tab.is_pinned && tabs[i - 1]?.is_pinned}
           <div class="TabBar__pin-divider" aria-hidden="true"></div>
         {/if}
         {@const is_active = tab.id === active_tab_id}
-        {@const is_secondary = tab.pane === "secondary"}
-        {@const is_dragging = tab.id === drag_source_id}
+        {@const is_dragging = tab.id === tab_drag.tab?.id}
         {@const is_drag_over =
-          tab.id === drag_over_id && drag_source_id !== tab.id}
+          tab.id === drag_over_id && tab_drag.tab?.id !== tab.id}
         <ContextMenu.Root>
           <ContextMenu.Trigger>
             {#snippet child({ props })}
@@ -214,7 +250,6 @@
                       class:TabBar__tab--dragging={is_dragging}
                       class:TabBar__tab--drag-over={is_drag_over}
                       class:TabBar__tab--pinned={tab.is_pinned}
-                      class:TabBar__tab--secondary={is_secondary}
                       data-tab-id={tab.id}
                       data-testid="tab-bar-tab"
                       aria-selected={is_active}
@@ -237,13 +272,6 @@
                       {#if tab.is_pinned}
                         <span class="TabBar__tab-icon">
                           <Pin class="TabBar__icon TabBar__icon--pin" />
-                        </span>
-                      {/if}
-                      {#if is_secondary}
-                        <span class="TabBar__tab-icon">
-                          <PanelRight
-                            class="TabBar__icon TabBar__icon--secondary"
-                          />
                         </span>
                       {/if}
                       <span class="TabBar__tab-title">{display_title(tab)}</span
@@ -355,30 +383,38 @@
               >
                 Reveal in File Tree
               </ContextMenu.Item>
-              {#if is_secondary}
+              {@const side_block = side_reason(tab)}
+              {@const move_block = move_reason(tab)}
+              <div title={side_block ?? undefined}>
                 <ContextMenu.Item
                   data-testid="tab-menu-split"
-                  onSelect={() =>
-                    void action_registry.execute(ACTION_IDS.tab_toggle_split)}
-                >
-                  <Columns2 class="mr-2 h-4 w-4" />
-                  Unsplit
-                </ContextMenu.Item>
-              {:else}
-                <ContextMenu.Item
-                  data-testid="tab-menu-split"
-                  disabled={tab.kind !== "note"}
-                  onSelect={() => {
-                    if (tab.kind === "note") {
-                      void action_registry.execute(
-                        ACTION_IDS.tab_open_to_side,
-                        tab.note_path,
-                      );
-                    }
-                  }}
+                  disabled={side_block !== null}
+                  onSelect={() => open_to_side(tab)}
                 >
                   <Columns2 class="mr-2 h-4 w-4" />
                   Open to Side
+                </ContextMenu.Item>
+              </div>
+              <div title={move_block ?? undefined}>
+                <ContextMenu.Item
+                  data-testid="tab-menu-move-pane"
+                  disabled={move_block !== null}
+                  onSelect={() =>
+                    void action_registry.execute(
+                      ACTION_IDS.tab_move_to_pane,
+                      tab.id,
+                    )}
+                >
+                  Move to Other Pane
+                </ContextMenu.Item>
+              </div>
+              {#if stores.tab.is_split}
+                <ContextMenu.Item
+                  data-testid="tab-menu-unsplit"
+                  onSelect={() =>
+                    void action_registry.execute(ACTION_IDS.tab_toggle_split)}
+                >
+                  Unsplit
                 </ContextMenu.Item>
               {/if}
               {#if stores.tab.is_split}
@@ -518,6 +554,7 @@
         <ChevronRight class="TabBar__scroll-icon" />
       </button>
     {/if}
+    <NewTabMenu {pane} />
   </div>
 {/if}
 
@@ -654,15 +691,6 @@
 
   :global(.TabBar__icon--pin) {
     color: var(--interactive-muted);
-  }
-
-  :global(.TabBar__icon--secondary) {
-    color: var(--interactive-muted);
-  }
-
-  .TabBar__tab--secondary {
-    border-inline-end: 1px solid
-      color-mix(in oklch, var(--interactive) 30%, var(--border));
   }
 
   .TabBar__tab-title {

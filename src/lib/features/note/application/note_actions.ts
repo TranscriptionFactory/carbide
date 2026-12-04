@@ -3,6 +3,7 @@ import type { ActionRegistrationInput } from "$lib/app/action_registry/action_re
 import {
   capture_active_tab_snapshot,
   ensure_tab_capacity,
+  open_note_in_secondary,
   try_open_tab,
 } from "$lib/features/tab";
 import {
@@ -417,6 +418,22 @@ export function register_note_actions(input: ActionRegistrationInput) {
     }
   }
 
+  async function try_open_in_secondary_pane(
+    note_path: string,
+  ): Promise<boolean> {
+    const opens_there =
+      stores.tab.active_pane === "secondary" &&
+      note_path.endsWith(".md") &&
+      stores.notes.notes.some((note) => note.path === note_path);
+    if (!opens_there) return false;
+    await open_note_in_secondary(
+      input,
+      note_path as NotePath,
+      note_name_from_path(note_path),
+    );
+    return true;
+  }
+
   function register_open_actions() {
     registry.register({
       id: ACTION_IDS.note_create,
@@ -497,7 +514,12 @@ export function register_note_actions(input: ActionRegistrationInput) {
           return;
         }
 
-        const existing_tab = stores.tab.find_tab_by_path(note_path as NotePath);
+        if (await try_open_in_secondary_pane(note_path)) return;
+
+        const existing_tab = stores.tab.find_tab_in_pane(
+          "primary",
+          note_path as NotePath,
+        );
         if (existing_tab) {
           if (stores.tab.active_tab_id !== existing_tab.id) {
             await capture_active_tab_snapshot(input);
@@ -606,7 +628,12 @@ export function register_note_actions(input: ActionRegistrationInput) {
           return;
         }
 
-        const existing_tab = stores.tab.find_tab_by_path(resolved as NotePath);
+        if (await try_open_in_secondary_pane(resolved)) return;
+
+        const existing_tab = stores.tab.find_tab_in_pane(
+          "primary",
+          resolved as NotePath,
+        );
         if (!existing_tab && !can_open_more_tabs()) {
           return;
         }

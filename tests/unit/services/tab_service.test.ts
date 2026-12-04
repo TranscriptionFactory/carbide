@@ -1,12 +1,33 @@
 import { describe, expect, it, vi } from "vitest";
 import { TabService } from "$lib/features/tab/application/tab_service";
 import { VaultStore } from "$lib/features/vault/state/vault_store.svelte";
-import { TabStore } from "$lib/features/tab/state/tab_store.svelte";
+import {
+  TabStore,
+  pane_tab_id,
+} from "$lib/features/tab/state/tab_store.svelte";
 import { NotesStore } from "$lib/features/note/state/note_store.svelte";
 import { as_note_path, as_vault_id } from "$lib/shared/types/ids";
 import type { CursorInfo } from "$lib/shared/types/editor";
 import type { PersistedTabState } from "$lib/features/tab";
 import { create_test_vault } from "../helpers/test_fixtures";
+
+function side(path: string): string {
+  return pane_tab_id("secondary", path);
+}
+
+function note_meta(path: string) {
+  return {
+    id: as_note_path(path),
+    path: as_note_path(path),
+    name: path,
+    title: path,
+    blurb: "",
+    mtime_ms: 0,
+    ctime_ms: 0,
+    size_bytes: 0,
+    file_type: null,
+  };
+}
 
 function create_setup() {
   const vault_settings_port = {
@@ -91,6 +112,7 @@ describe("TabService", () => {
             { kind: "note", note_path: alpha, is_pinned: false, cursor: null },
           ],
           active_tab_path: beta,
+          secondary_active_tab_path: null,
         },
       );
     });
@@ -177,6 +199,7 @@ describe("TabService", () => {
             },
           ],
           active_tab_path: beta,
+          secondary_active_tab_path: null,
         },
       );
     });
@@ -216,6 +239,7 @@ describe("TabService", () => {
             { kind: "note", note_path: known, is_pinned: false, cursor: null },
           ],
           active_tab_path: null,
+          secondary_active_tab_path: null,
         },
       );
     });
@@ -268,6 +292,7 @@ describe("TabService", () => {
             { kind: "note", note_path: beta, is_pinned: false, cursor: null },
           ],
           active_tab_path: alpha,
+          secondary_active_tab_path: null,
         },
       );
     });
@@ -586,8 +611,8 @@ describe("TabService", () => {
     it("loads the secondary note into the tab cache", async () => {
       const { service, tab_store, note_service } = create_setup();
       const alpha = as_note_path("docs/alpha.md");
-      tab_store.open_tab(alpha, "alpha");
-      tab_store.open_to_side(alpha);
+      tab_store.open_tab(as_note_path("docs/main.md"), "main");
+      tab_store.open_tab(alpha, "alpha", "secondary");
       note_service.read_note.mockResolvedValueOnce(mock_note_doc(alpha));
 
       await service.load_secondary_note();
@@ -596,7 +621,7 @@ describe("TabService", () => {
         as_vault_id("vault-a"),
         alpha,
       );
-      const cached = tab_store.get_cached_note(alpha);
+      const cached = tab_store.get_cached_note(side(alpha));
       expect(cached?.markdown).toBe("# hello");
       expect(cached?.is_dirty).toBe(false);
     });
@@ -604,9 +629,9 @@ describe("TabService", () => {
     it("skips loading when the secondary note is already cached", async () => {
       const { service, tab_store, note_service } = create_setup();
       const alpha = as_note_path("docs/alpha.md");
-      tab_store.open_tab(alpha, "alpha");
-      tab_store.open_to_side(alpha);
-      tab_store.set_cached_note(alpha, {
+      tab_store.open_tab(as_note_path("docs/main.md"), "main");
+      tab_store.open_tab(alpha, "alpha", "secondary");
+      tab_store.set_cached_note(side(alpha), {
         ...mock_note_doc(alpha),
         buffer_id: alpha,
         is_dirty: true,
@@ -615,7 +640,7 @@ describe("TabService", () => {
       await service.load_secondary_note();
 
       expect(note_service.read_note).not.toHaveBeenCalled();
-      expect(tab_store.get_cached_note(alpha)?.is_dirty).toBe(true);
+      expect(tab_store.get_cached_note(side(alpha))?.is_dirty).toBe(true);
     });
 
     it("does nothing without a secondary note tab", async () => {
@@ -627,17 +652,17 @@ describe("TabService", () => {
       expect(note_service.read_note).not.toHaveBeenCalled();
     });
 
-    it("unseats the secondary pane when the note cannot be read", async () => {
+    it("closes an unreadable secondary tab, unsplitting when it was the last", async () => {
       const { service, tab_store, note_service } = create_setup();
       const alpha = as_note_path("docs/alpha.md");
-      tab_store.open_tab(alpha, "alpha");
-      tab_store.open_to_side(alpha);
+      tab_store.open_tab(as_note_path("docs/main.md"), "main");
+      tab_store.open_tab(alpha, "alpha", "secondary");
       note_service.read_note.mockRejectedValueOnce(new Error("not found"));
 
       await service.load_secondary_note();
 
       expect(tab_store.is_split).toBe(false);
-      expect(tab_store.get_cached_note(alpha)).toBeNull();
+      expect(tab_store.tabs.map((tab) => tab.id)).toEqual(["docs/main.md"]);
     });
   });
 
@@ -674,6 +699,115 @@ describe("TabService", () => {
       const result = await service.load_tabs();
 
       expect(result).toBeNull();
+    });
+  });
+
+  describe("split panes", () => {
+    const a = as_note_path("a.md");
+    const b = as_note_path("b.md");
+    const c = as_note_path("c.md");
+
+    it("persists each pane's tabs and active tab and restores them", async () => {
+      const first = create_setup();
+      first.notes_store.set_notes([a, b, c].map(note_meta));
+      first.tab_store.open_tab(a, "a");
+      first.tab_store.open_tab(b, "b", "secondary");
+      first.tab_store.open_tab(c, "c", "secondary");
+      first.tab_store.activate_tab(side(b));
+      await first.service.save_tabs();
+      const persisted = first.vault_settings_port.set_local_setting.mock
+        .calls[0]?.[2] as PersistedTabState;
+
+      expect(persisted.secondary_active_tab_path).toBe(b);
+      expect(persisted.active_pane).toBe("secondary");
+
+      const second = create_setup();
+      await second.service.restore_tabs(persisted);
+
+      expect(second.tab_store.pane_tabs("primary").map((t) => t.id)).toEqual([
+        a,
+      ]);
+      expect(second.tab_store.pane_tabs("secondary").map((t) => t.id)).toEqual([
+        side(b),
+        side(c),
+      ]);
+      expect(second.tab_store.secondary_active_tab_id).toBe(side(b));
+      expect(second.tab_store.active_pane).toBe("secondary");
+    });
+
+    it("restores the old layout with its single secondary tab", async () => {
+      const { service, tab_store } = create_setup();
+
+      await service.restore_tabs({
+        tabs: [
+          { kind: "note", note_path: a, is_pinned: false, cursor: null },
+          {
+            kind: "note",
+            note_path: b,
+            is_pinned: false,
+            cursor: null,
+            pane: "secondary",
+          },
+        ],
+        active_tab_path: a,
+        active_pane: "secondary",
+        split_direction: "vertical",
+      });
+
+      expect(tab_store.active_tab_id).toBe(a);
+      expect(tab_store.secondary_active_tab_id).toBe(side(b));
+      expect(tab_store.active_pane).toBe("secondary");
+      expect(tab_store.split_direction).toBe("vertical");
+    });
+
+    it("restores unsplit when the secondary pane's notes no longer exist", async () => {
+      const { service, tab_store, note_service } = create_setup();
+      note_service.read_note.mockRejectedValue(new Error("not found"));
+
+      await service.restore_tabs({
+        tabs: [
+          { kind: "note", note_path: a, is_pinned: false, cursor: null },
+          {
+            kind: "note",
+            note_path: b,
+            is_pinned: false,
+            cursor: null,
+            pane: "secondary",
+          },
+          {
+            kind: "note",
+            note_path: c,
+            is_pinned: false,
+            cursor: null,
+            pane: "secondary",
+          },
+        ],
+        active_tab_path: a,
+        secondary_active_tab_path: b,
+        active_pane: "secondary",
+      });
+      await service.load_secondary_note();
+      await service.load_secondary_note();
+
+      expect(tab_store.is_split).toBe(false);
+      expect(tab_store.active_pane).toBe("primary");
+      expect(tab_store.tabs.map((t) => t.id)).toEqual([a]);
+    });
+
+    it("reloads the secondary pane's note from disk into its tab cache", async () => {
+      const { service, tab_store, note_service } = create_setup();
+      tab_store.open_tab(a, "a");
+      tab_store.open_tab(b, "b", "secondary");
+      note_service.read_note.mockResolvedValueOnce({
+        meta: { ...note_meta(b), mtime_ms: 5 },
+        markdown: "# fresh",
+      });
+
+      await service.reload_secondary_note(b);
+
+      const cached = tab_store.get_cached_note(side(b));
+      expect(cached?.markdown).toBe("# fresh");
+      expect(cached?.meta.mtime_ms).toBe(5);
     });
   });
 });

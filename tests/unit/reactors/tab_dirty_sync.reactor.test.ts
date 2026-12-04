@@ -116,10 +116,11 @@ describe("tab_dirty_sync.reactor", () => {
         },
       };
       tab_store.open_tab(as_note_path(primary_path), primary_path);
-      if (secondary_path !== primary_path) {
-        tab_store.open_tab(as_note_path(secondary_path), secondary_path);
-      }
-      tab_store.open_to_side(secondary_path);
+      tab_store.open_tab(
+        as_note_path(secondary_path),
+        secondary_path,
+        "secondary",
+      );
       editor_store.set_open_note(mock_open_note(primary_path));
       const unmount = create_tab_dirty_sync_reactor(
         editor_store,
@@ -165,7 +166,6 @@ describe("tab_dirty_sync.reactor", () => {
       t.secondary_store.set_dirty(as_note_path("a.md"), true);
       await flush_effects();
 
-      expect(t.tab_store.active_tab?.pane).toBe("secondary");
       expect(t.tab_store.secondary_tab?.is_dirty).toBe(true);
       t.unmount();
     });

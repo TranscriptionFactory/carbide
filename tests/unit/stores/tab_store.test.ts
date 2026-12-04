@@ -196,9 +196,8 @@ describe("TabStore", () => {
       store.open_tab(np("a.md"), "a");
       store.open_tab(np("c.md"), "c");
       store.open_tab(np("b.md"), "b");
-      store.open_to_side("b.md");
+      store.move_tab_to_pane("b.md", "secondary");
       store.activate_tab("a.md");
-      store.set_active_pane("primary");
 
       store.close_tab("a.md");
 
@@ -206,18 +205,18 @@ describe("TabStore", () => {
       expect(store.active_pane).toBe("primary");
     });
 
-    it("hands activation and pane focus to the secondary tab when the last primary tab closes", () => {
+    it("promotes the secondary pane when the last primary tab closes", () => {
       const store = new TabStore();
       store.open_tab(np("a.md"), "a");
       store.open_tab(np("b.md"), "b");
-      store.open_to_side("b.md");
+      store.move_tab_to_pane("b.md", "secondary");
       store.activate_tab("a.md");
-      store.set_active_pane("primary");
 
       store.close_tab("a.md");
 
       expect(store.active_tab_id).toBe("b.md");
-      expect(store.active_pane).toBe("secondary");
+      expect(store.is_split).toBe(false);
+      expect(store.active_pane).toBe("primary");
     });
   });
 
@@ -459,7 +458,7 @@ describe("TabStore", () => {
       store.open_tab(np("b.md"), "b");
       store.open_tab(np("c.md"), "c");
 
-      store.reorder_tab(2, 0);
+      store.reorder_tab("c.md", "a.md");
 
       expect(store.tabs.map((t) => t.id)).toEqual(["c.md", "a.md", "b.md"]);
     });
@@ -470,17 +469,17 @@ describe("TabStore", () => {
       store.open_tab(np("b.md"), "b");
       store.pin_tab("a.md");
 
-      store.reorder_tab(0, 1);
+      store.reorder_tab("a.md", "b.md");
 
       expect(store.tabs.map((t) => t.id)).toEqual(["a.md", "b.md"]);
     });
 
-    it("ignores out-of-bounds indices", () => {
+    it("ignores unknown tab ids", () => {
       const store = new TabStore();
       store.open_tab(np("a.md"), "a");
 
-      store.reorder_tab(-1, 0);
-      store.reorder_tab(0, 5);
+      store.reorder_tab("missing.md", "a.md");
+      store.reorder_tab("a.md", "missing.md");
 
       expect(store.tabs).toHaveLength(1);
     });
@@ -712,6 +711,7 @@ describe("TabStore", () => {
         kind: "note",
         note_path: np("a.md"),
         title: "a",
+        pane: "primary",
         scroll_fraction: 0.1,
         cursor: null,
         draft_note: null,
@@ -720,6 +720,7 @@ describe("TabStore", () => {
         kind: "note",
         note_path: np("b.md"),
         title: "b",
+        pane: "primary",
         scroll_fraction: 0.2,
         cursor: null,
         draft_note: null,
@@ -744,6 +745,7 @@ describe("TabStore", () => {
           kind: "note",
           note_path: np(`${String(i)}.md`),
           title: String(i),
+          pane: "primary",
           scroll_fraction: 0,
           cursor: null,
           draft_note: null,
@@ -846,14 +848,6 @@ describe("TabStore", () => {
       expect(store.active_tab?.id).toBe("b.md");
     });
 
-    it("active_tab_index returns correct index", () => {
-      const store = new TabStore();
-      store.open_tab(np("a.md"), "a");
-      store.open_tab(np("b.md"), "b");
-
-      expect(store.active_tab_index).toBe(1);
-    });
-
     it("find_tab_by_path returns tab or null", () => {
       const store = new TabStore();
       store.open_tab(np("a.md"), "a");
@@ -946,6 +940,7 @@ describe("TabStore", () => {
         kind: "note",
         note_path: np("b.md"),
         title: "b",
+        pane: "primary",
         scroll_fraction: 0,
         cursor: null,
         draft_note: null,

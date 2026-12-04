@@ -57,12 +57,19 @@ export class SecondaryEditorManager {
       return;
     }
 
-    const current_path = this.store?.open_note?.meta.path;
-    if (current_path === note.meta.path) return;
+    if (this.shows_same_or_newer(note)) return;
 
     log.info("Switching secondary editor note", { note_id: note.meta.id });
     this.store?.set_open_note(note);
     await this.editor.mount({ root, note });
+  }
+
+  // A newer copy of the same note is a reload from disk; anything else with
+  // the same path is the buffer the pane already shows.
+  private shows_same_or_newer(note: OpenNoteState): boolean {
+    const current = this.store?.open_note;
+    if (current?.meta.path !== note.meta.path) return false;
+    return note.meta.mtime_ms <= current.meta.mtime_ms;
   }
 
   unmount(): void {

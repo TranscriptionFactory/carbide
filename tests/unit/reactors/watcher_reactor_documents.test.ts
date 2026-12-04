@@ -57,7 +57,10 @@ function mount() {
     new EditorStore(),
     new TabStore(),
     { mark_conflict: vi.fn(), invalidate_cache: vi.fn() } as never,
-    { invalidate_asset_cache: vi.fn() } as never,
+    {
+      invalidate_asset_cache: vi.fn(),
+      secondary_open_note: () => null,
+    } as never,
     watcher_service,
     { execute: vi.fn() } as never,
     { invalidate_cache: vi.fn().mockResolvedValue(undefined) } as never,

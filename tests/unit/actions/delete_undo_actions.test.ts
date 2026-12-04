@@ -11,7 +11,10 @@ import { NotesStore } from "$lib/features/note/state/note_store.svelte";
 import { EditorStore } from "$lib/features/editor/state/editor_store.svelte";
 import { OpStore } from "$lib/app/orchestration/op_store.svelte";
 import { SearchStore } from "$lib/features/search/state/search_store.svelte";
-import { TabStore } from "$lib/features/tab/state/tab_store.svelte";
+import {
+  TabStore,
+  pane_tab_id,
+} from "$lib/features/tab/state/tab_store.svelte";
 import { GitStore } from "$lib/features/git/state/git_store.svelte";
 import { GraphStore } from "$lib/features/graph";
 import { BasesStore } from "$lib/features/bases/state/bases_store.svelte";
@@ -668,9 +671,8 @@ describe("undoable delete", () => {
 
   describe("with unsaved edits in the split pane", () => {
     function open_alpha_only_in_split(ctx: ReturnType<typeof setup>) {
-      ctx.stores.tab.open_tab(ALPHA, "alpha");
       ctx.stores.tab.open_tab(OTHER, "other");
-      ctx.stores.tab.open_to_side(ALPHA);
+      ctx.stores.tab.open_tab(ALPHA, "alpha", "secondary");
     }
 
     it.each([
@@ -700,7 +702,7 @@ describe("undoable delete", () => {
       ctx.stores.tab.open_tab(ALPHA, "alpha");
       edit_background_note(ctx, ALPHA);
       ctx.stores.tab.open_tab(OTHER, "other");
-      ctx.stores.tab.open_to_side(ALPHA);
+      ctx.stores.tab.move_tab_to_pane(ALPHA, "secondary");
       edit_split_note(ctx, ALPHA);
 
       await ctx.registry.execute(
@@ -723,7 +725,7 @@ describe("undoable delete", () => {
         const disk = attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
         ctx.stores.tab.open_tab(ALPHA, "alpha");
         edit_active_note(ctx, ALPHA);
-        ctx.stores.tab.open_to_side(ALPHA);
+        ctx.stores.tab.open_tab(ALPHA, "alpha", "secondary");
         edit_split_note(ctx, ALPHA);
         ctx.stores.tab.set_active_pane(focused_pane);
 
@@ -759,7 +761,7 @@ describe("undoable delete", () => {
       expect(toast).not.toHaveBeenCalled();
       expect(ctx.notes_port._calls.delete_folder).toEqual([]);
       expect(disk.get(ALPHA)).toBe("on disk");
-      expect(ctx.tab_ids()).toEqual([ALPHA, OTHER]);
+      expect(ctx.tab_ids()).toEqual([OTHER, pane_tab_id("secondary", ALPHA)]);
       expect(ctx.secondary_store.open_note?.is_dirty).toBe(true);
       expect(ctx.stores.notes.deleted_items).toEqual([]);
     });

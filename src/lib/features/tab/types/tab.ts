@@ -36,6 +36,7 @@ export type NavigationEntry = {
 
 export type ClosedTabEntry = {
   title: string;
+  pane: Pane;
   scroll_fraction: number;
   cursor: CursorInfo | null;
   draft_note: OpenNoteState | null;
@@ -62,6 +63,7 @@ export type PersistedTab = {
 export type PersistedTabState = {
   tabs: PersistedTab[];
   active_tab_path: string | null;
+  secondary_active_tab_path?: string | null;
   active_pane?: Pane;
   split_direction?: SplitDirection;
 };

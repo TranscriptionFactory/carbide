@@ -79,6 +79,7 @@ function mount_reactor(options: { is_dirty: boolean; note_path?: string }) {
   const note_service = {
     open_note: vi.fn(),
     clear_open_note: vi.fn(),
+    secondary_open_note: () => null,
   };
   const tab_service = {
     invalidate_cache: vi.fn(),
@@ -531,6 +532,7 @@ describe("watcher_reactor", () => {
     const note_service = {
       open_note: vi.fn(),
       clear_open_note: vi.fn(),
+      secondary_open_note: () => null,
     };
     const tab_service = {
       invalidate_cache: vi.fn(),
@@ -727,6 +729,7 @@ describe("watcher_reactor", () => {
     const note_service = {
       open_note: vi.fn(),
       clear_open_note: vi.fn(),
+      secondary_open_note: () => null,
     };
     const tab_service = {
       invalidate_cache: vi.fn(),
@@ -805,6 +808,7 @@ describe("watcher_reactor", () => {
     const note_service = {
       open_note: vi.fn(),
       clear_open_note: vi.fn(),
+      secondary_open_note: () => null,
       invalidate_asset_cache: vi.fn(),
     };
     const tab_service = {
