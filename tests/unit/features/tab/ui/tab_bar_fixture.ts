@@ -1,7 +1,7 @@
 import { vi } from "vitest";
 import type { AppContext } from "$lib/app/di/create_app_context";
 import { create_app_stores } from "$lib/app/bootstrap/create_app_stores";
-import type { Tab } from "$lib/features/tab/types/tab";
+import type { Pane, Tab } from "$lib/features/tab/types/tab";
 import type { NoteMeta } from "$lib/shared/types/note";
 import type { NoteId, NotePath } from "$lib/shared/types/ids";
 import TabBar from "$lib/features/tab/ui/tab_bar.svelte";
@@ -61,15 +61,17 @@ export function make_note_meta(path: string): NoteMeta {
 export function render_tab_bar(options: {
   tabs: Tab[];
   active_tab_id?: string | null;
+  secondary_active_tab_id?: string | null;
+  pane?: Pane;
   notes?: NoteMeta[];
   starred_paths?: string[];
 }) {
   const stores = create_app_stores();
-  stores.tab.tabs = options.tabs;
-  stores.tab.active_tab_id =
-    options.active_tab_id !== undefined
-      ? options.active_tab_id
-      : (options.tabs[0]?.id ?? null);
+  stores.tab.restore_tabs(
+    options.tabs,
+    options.active_tab_id ?? null,
+    options.secondary_active_tab_id ?? null,
+  );
   stores.notes.notes = options.notes ?? [];
   stores.notes.starred_paths = options.starred_paths ?? [];
 
@@ -79,7 +81,10 @@ export function render_tab_bar(options: {
     action_registry: { execute },
   } as unknown as Partial<AppContext>;
 
-  const view = render_with_app_context(TabBar, { app_context, props: {} });
+  const view = render_with_app_context(TabBar, {
+    app_context,
+    props: options.pane ? { pane: options.pane } : {},
+  });
 
   return { ...view, stores, execute };
 }

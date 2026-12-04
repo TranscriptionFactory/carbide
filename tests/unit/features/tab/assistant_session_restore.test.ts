@@ -173,7 +173,7 @@ describe("restore_tabs for assistant_session tabs", () => {
     expect(tab_store.active_tab_id).toBe(tab_id);
   });
 
-  it("preserves pin state and pane across a save/restore round trip", async () => {
+  it("preserves pin state and restores a persisted side-pane entry into the primary pane", async () => {
     const { service, tab_store } = create_setup();
 
     await service.restore_tabs(
@@ -190,7 +190,7 @@ describe("restore_tabs for assistant_session tabs", () => {
 
     expect(tab_store.tabs[0]).toMatchObject({
       is_pinned: true,
-      pane: "secondary",
+      pane: "primary",
     });
   });
 

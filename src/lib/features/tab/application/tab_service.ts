@@ -1,11 +1,18 @@
 import type { VaultSettingsPort } from "$lib/features/vault";
 import type { VaultStore } from "$lib/features/vault";
-import type { TabStore } from "$lib/features/tab/state/tab_store.svelte";
+import {
+  pane_tab_id,
+  tab_file_path,
+  type TabStore,
+} from "$lib/features/tab/state/tab_store.svelte";
 import type { NotesStore } from "$lib/features/note";
 import type { NoteService } from "$lib/features/note";
 import type { Tab, PersistedTabState } from "$lib/features/tab/types/tab";
 import type { NotePath, VaultId } from "$lib/shared/types/ids";
-import { note_name_from_path } from "$lib/shared/utils/path";
+import {
+  note_name_from_path,
+  paths_equal_ignore_case,
+} from "$lib/shared/utils/path";
 import { to_open_note_state } from "$lib/shared/types/editor";
 import { create_logger } from "$lib/shared/utils/logger";
 import {
@@ -29,6 +36,15 @@ import {
 
 const log = create_logger("tab_service");
 const TABS_KEY = "open_tabs";
+
+function persisted_active_path(
+  tab: Tab | null,
+  known_paths: Set<string>,
+): string | null {
+  if (!tab) return null;
+  if (tab.kind === "note" && !known_paths.has(tab.note_path)) return null;
+  return tab_file_path(tab) ?? tab.id;
+}
 
 export class TabService {
   private secondary_load_path: NotePath | null = null;
@@ -56,28 +72,6 @@ export class TabService {
       if (tab.kind === "note") return known_paths.has(tab.note_path);
       return true;
     });
-
-    const active_tab = this.tab_store.active_tab;
-    let active_tab_path: string | null = null;
-    if (active_tab?.kind === "note") {
-      active_tab_path = known_paths.has(active_tab.note_path)
-        ? active_tab.note_path
-        : null;
-    } else if (active_tab?.kind === "document") {
-      active_tab_path = active_tab.file_path;
-    } else if (active_tab?.kind === "graph") {
-      active_tab_path = active_tab.id;
-    } else if (active_tab?.kind === "search_graph") {
-      active_tab_path = active_tab.id;
-    } else if (active_tab?.kind === "bases") {
-      active_tab_path = active_tab.id;
-    } else if (active_tab?.kind === "assistant_session") {
-      active_tab_path = active_tab.id;
-    } else if (active_tab?.kind === "assistant_proposals") {
-      active_tab_path = active_tab.id;
-    } else if (active_tab?.kind === "settings") {
-      active_tab_path = active_tab.id;
-    }
 
     return {
       tabs: persistable_tabs.map((tab) => {
@@ -143,7 +137,14 @@ export class TabService {
           file_type: tab.file_type,
         };
       }),
-      active_tab_path,
+      active_tab_path: persisted_active_path(
+        this.tab_store.active_tab,
+        known_paths,
+      ),
+      secondary_active_tab_path: persisted_active_path(
+        this.tab_store.secondary_tab,
+        known_paths,
+      ),
       active_pane: this.tab_store.active_pane,
       split_direction: this.tab_store.split_direction,
     };
@@ -156,11 +157,14 @@ export class TabService {
     for (const persisted_tab of persisted_tabs) {
       if (!persisted_tab.cursor) continue;
 
+      const pane = persisted_tab.pane ?? "primary";
       const tab =
         persisted_tab.kind === "note"
           ? tabs.find(
               (t) =>
-                t.kind === "note" && t.note_path === persisted_tab.note_path,
+                t.kind === "note" &&
+                t.pane === pane &&
+                t.note_path === persisted_tab.note_path,
             )
           : persisted_tab.kind === "document"
             ? tabs.find(
@@ -179,16 +183,6 @@ export class TabService {
         markdown_cursor_offset: 0,
       });
     }
-  }
-
-  private resolve_active_tab_id(
-    tabs: Tab[],
-    active_tab_path: string | null,
-  ): string | null {
-    if (active_tab_path && tabs.some((tab) => tab.id === active_tab_path)) {
-      return active_tab_path;
-    }
-    return tabs[0]?.id ?? null;
   }
 
   async save_tabs(): Promise<void> {
@@ -257,9 +251,23 @@ export class TabService {
         note_path: secondary.note_path,
         error,
       });
-      this.tab_store.unseat_secondary();
+      this.tab_store.close_tab(secondary.id);
     } finally {
       this.secondary_load_path = null;
+    }
+  }
+
+  async reload_secondary_note(note_path: NotePath): Promise<void> {
+    const vault_id = this.get_active_vault_id();
+    const secondary = this.tab_store.secondary_tab;
+    if (!vault_id || secondary?.kind !== "note") return;
+    if (!paths_equal_ignore_case(secondary.note_path, note_path)) return;
+    try {
+      const doc = await this.note_service.read_note(vault_id, note_path);
+      this.tab_store.invalidate_cache_by_path(note_path);
+      this.tab_store.set_cached_note(secondary.id, to_open_note_state(doc));
+    } catch (error) {
+      log.error("Reload secondary note failed", { note_path, error });
     }
   }
 
@@ -387,7 +395,7 @@ export class TabService {
       return [
         {
           kind: "note" as const,
-          id: t.note_path,
+          id: pane_tab_id(pane, t.note_path),
           note_path: t.note_path,
           title: note_name_from_path(t.note_path),
           is_pinned: Boolean(t.is_pinned),
@@ -399,11 +407,13 @@ export class TabService {
 
     if (restored_tabs.length === 0) return;
 
-    const active_id = this.resolve_active_tab_id(
+    this.tab_store.restore_tabs(
       restored_tabs,
       persisted.active_tab_path,
+      persisted.secondary_active_tab_path
+        ? pane_tab_id("secondary", persisted.secondary_active_tab_path)
+        : null,
     );
-    this.tab_store.restore_tabs(restored_tabs, active_id);
     if (persisted.active_pane) {
       this.tab_store.set_active_pane(persisted.active_pane);
     }
@@ -412,16 +422,8 @@ export class TabService {
     }
     this.restore_cursor_snapshots(restored_tabs, persisted.tabs);
 
-    if (!active_id) return;
-
-    const active_tab = restored_tabs.find((tab) => tab.id === active_id);
-    if (!active_tab) return;
-    if (active_tab.kind === "graph") return;
-    if (active_tab.kind === "search_graph") return;
-    if (active_tab.kind === "bases") return;
-    if (active_tab.kind === "assistant_session") return;
-    if (active_tab.kind === "assistant_proposals") return;
-    if (active_tab.kind !== "note") return;
+    const active_tab = this.tab_store.active_tab;
+    if (active_tab?.kind !== "note") return;
 
     const result = await this.note_service.open_note(
       active_tab.note_path,

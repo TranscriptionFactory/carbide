@@ -14,6 +14,8 @@ import { create_debounced_task_controller } from "$lib/reactors/debounced_task";
 import { create_logger } from "$lib/shared/utils/logger";
 import { paths_equal_ignore_case } from "$lib/shared/utils/path";
 import { as_note_path, type NotePath } from "$lib/shared/types/ids";
+import type { OpenNoteState } from "$lib/shared/types/editor";
+import type { Pane } from "$lib/features/tab";
 
 const log = create_logger("watcher_reactor");
 const TREE_REFRESH_DEBOUNCE_MS = 300;
@@ -62,6 +64,23 @@ function resolve_asset_decision(
   const doc = find_open_document(asset_path);
   if (!doc) return { action: "log_only", path: asset_path };
   return { action: "reload_document", tab_id: doc.tab_id };
+}
+
+// A change to the note shown only in the secondary pane is decided against
+// that pane's buffer, exactly as the primary editor's note is.
+export function resolve_shown_note(
+  event: VaultFsEvent,
+  primary: OpenNoteState | null,
+  secondary: OpenNoteState | null,
+): { pane: Pane; note: OpenNoteState | null } {
+  const shows = (note: OpenNoteState | null) =>
+    event.type === "note_changed_externally" &&
+    note !== null &&
+    paths_equal_ignore_case(note.meta.path, event.note_path);
+  if (!shows(primary) && shows(secondary)) {
+    return { pane: "secondary", note: secondary };
+  }
+  return { pane: "primary", note: primary };
 }
 
 export function resolve_watcher_event_decision(
@@ -298,17 +317,26 @@ export function create_watcher_reactor(
         );
       }
 
+      const shown = resolve_shown_note(
+        event,
+        editor_store.open_note,
+        note_service.secondary_open_note(),
+      );
       const decision = resolve_watcher_event_decision(
         event,
         current_vault_id,
-        editor_store.open_note?.meta.path ?? null,
-        editor_store.open_note?.is_dirty ?? false,
+        shown.note?.meta.path ?? null,
+        shown.note?.is_dirty ?? false,
         find_background_tab,
         (path) => document_service.find_open_document(path),
       );
 
       switch (decision.action) {
         case "reload":
+          if (shown.pane === "secondary") {
+            void tab_service.reload_secondary_note(decision.note_path);
+            break;
+          }
           void note_service.open_note(decision.note_path, false, {
             force_reload: true,
           });

@@ -1,33 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
-import { register_note_actions } from "$lib/features/note/application/note_actions";
-import { register_document_actions } from "$lib/features/document/application/document_actions";
-import { CanvasStore } from "$lib/features/canvas";
-import { UIStore } from "$lib/app/orchestration/ui_store.svelte";
-import { VaultStore } from "$lib/features/vault/state/vault_store.svelte";
-import { NotesStore } from "$lib/features/note/state/note_store.svelte";
-import { EditorStore } from "$lib/features/editor/state/editor_store.svelte";
-import { OpStore } from "$lib/app/orchestration/op_store.svelte";
-import { SearchStore } from "$lib/features/search/state/search_store.svelte";
-import { TabStore } from "$lib/features/tab/state/tab_store.svelte";
-import { GitStore } from "$lib/features/git/state/git_store.svelte";
-import { GraphStore } from "$lib/features/graph";
-import { BasesStore } from "$lib/features/bases/state/bases_store.svelte";
-import { TaskStore } from "$lib/features/task/state/task_store.svelte";
-import { OutlineStore } from "$lib/features/outline";
-import { ParsedNoteCache } from "$lib/features/note/state/parsed_note_cache.svelte";
-import { ReferenceStore } from "$lib/features/reference/state/reference_store.svelte";
-import { DocumentStore } from "$lib/features/document/state/document_store.svelte";
-import { DEFAULT_EDITOR_SETTINGS } from "$lib/shared/types/editor_settings";
+import { as_note_path } from "$lib/shared/types/ids";
 import {
-  as_markdown_text,
-  as_note_path,
-  as_vault_id,
-} from "$lib/shared/types/ids";
-import type { OpenNoteState } from "$lib/shared/types/editor";
-import type { Vault } from "$lib/shared/types/vault";
-import type { NoteOpenResult } from "$lib/features/note/types/note_service_result";
+  create_note_open_harness,
+  make_vault,
+} from "../helpers/note_open_harness";
 
 vi.mock("svelte-sonner", () => ({
   toast: {
@@ -40,155 +17,13 @@ vi.mock("svelte-sonner", () => ({
   },
 }));
 
-function make_note(path: string): OpenNoteState {
-  const name = path.split("/").pop() ?? path;
-  const title = name.replace(/\.md$/, "");
-  return {
-    meta: {
-      id: as_note_path(path),
-      path: as_note_path(path),
-      name,
-      title,
-      blurb: "",
-      mtime_ms: 0,
-      ctime_ms: 0,
-      size_bytes: 100,
-      file_type: null,
-    },
-    markdown: as_markdown_text(`# ${title}`),
-    buffer_id: path,
-    is_dirty: false,
-  };
-}
-
-function make_vault(
-  id = "vault1",
-  path = "/vaults/v1",
-  mode: "vault" | "browse" = "browse",
-): Vault {
-  return {
-    id: as_vault_id(id),
-    name: id,
-    path,
-    note_count: 0,
-    created_at: 0,
-    mode,
-  } as Vault;
-}
-
-function create_harness() {
-  const registry = new ActionRegistry();
-  const stores = {
-    ui: new UIStore(),
-    vault: new VaultStore(),
-    notes: new NotesStore(),
-    editor: new EditorStore(),
-    op: new OpStore(),
-    search: new SearchStore(),
-    tab: new TabStore(),
-    git: new GitStore(),
-    graph: new GraphStore(),
-    bases: new BasesStore(),
-    task: new TaskStore(),
-    outline: new OutlineStore(),
-    parsed_note_cache: new ParsedNoteCache(),
-    reference: new ReferenceStore(),
-  };
-
-  stores.ui.set_editor_settings({ ...DEFAULT_EDITOR_SETTINGS });
-
-  const open_note_results = new Map<string, OpenNoteState>();
-
-  const services = {
-    reference: {},
-    vault: {},
-    note: {
-      open_note: vi.fn((note_path: string): Promise<NoteOpenResult> => {
-        const note = open_note_results.get(note_path) ?? make_note(note_path);
-        open_note_results.set(note_path, note);
-        stores.editor.set_open_note(note);
-        stores.notes.add_note(note.meta);
-        return Promise.resolve({
-          status: "opened" as const,
-          selected_folder_path: note_path.includes("/")
-            ? note_path.substring(0, note_path.lastIndexOf("/"))
-            : "",
-        });
-      }),
-      save_note: vi.fn().mockResolvedValue({ status: "saved" }),
-      write_note_content: vi.fn().mockResolvedValue(undefined),
-      create_new_note: vi.fn(),
-    },
-    folder: {},
-    settings: {},
-    search: {
-      resolve_note_link: vi.fn(),
-      resolve_wiki_link: vi.fn(),
-    },
-    document: {
-      open_document: vi.fn().mockResolvedValue(undefined),
-      close_document: vi.fn(),
-    },
-    editor: {
-      flush: vi.fn().mockReturnValue(null),
-      mount: vi.fn().mockResolvedValue(undefined),
-      unmount: vi.fn(),
-      is_mounted: vi.fn().mockReturnValue(true),
-      open_buffer: vi.fn(),
-      close_buffer: vi.fn(),
-      get_scroll_fraction: vi.fn().mockReturnValue(0),
-      get_cursor_markdown_offset: vi.fn().mockReturnValue(0),
-      scroll_to_heading_fragment: vi.fn(),
-      scroll_to_line: vi.fn(),
-    },
-    clipboard: {},
-    shell: {
-      open_url: vi.fn().mockResolvedValue(undefined),
-      open_path: vi.fn().mockResolvedValue(undefined),
-    },
-    tab: {
-      load_tabs: vi.fn().mockResolvedValue(null),
-      restore_tabs: vi.fn().mockResolvedValue(undefined),
-      persist_tabs: vi.fn().mockResolvedValue(undefined),
-    },
-    git: {},
-    hotkey: {},
-    theme: {},
-  };
-
-  register_note_actions({
-    registry,
-    stores,
-    services: services as never,
-    default_mount_config: {
-      reset_app_state: false,
-      bootstrap_default_vault_path: null,
-    },
-  });
-
-  register_document_actions({
-    registry,
-    stores,
-    document_service: services.document as never,
-    document_store: new DocumentStore(),
-    canvas_store: new CanvasStore(),
-    services: services as never,
-    default_mount_config: {
-      reset_app_state: false,
-      bootstrap_default_vault_path: null,
-    },
-  });
-
-  return { registry, stores, services, open_note_results };
-}
-
 describe("note_open in browse window context", () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
   it("creates a tab when opening the first note", async () => {
-    const { registry, stores, services } = create_harness();
+    const { registry, stores, services } = create_note_open_harness();
     stores.vault.set_vault(make_vault());
 
     await registry.execute(ACTION_IDS.note_open, "cheatsheets/bash.md");
@@ -208,7 +43,7 @@ describe("note_open in browse window context", () => {
   });
 
   it("creates a second tab when opening another note", async () => {
-    const { registry, stores } = create_harness();
+    const { registry, stores } = create_note_open_harness();
     stores.vault.set_vault(make_vault());
 
     await registry.execute(ACTION_IDS.note_open, "cheatsheets/bash.md");
@@ -223,7 +58,7 @@ describe("note_open in browse window context", () => {
   });
 
   it("does not open note when vault is null (when guard)", async () => {
-    const { registry, stores, services } = create_harness();
+    const { registry, stores, services } = create_note_open_harness();
     // vault NOT set — when_vault_open should block
 
     await registry.execute(ACTION_IDS.note_open, "cheatsheets/bash.md");
@@ -233,7 +68,7 @@ describe("note_open in browse window context", () => {
   });
 
   it("reuses existing tab when opening same note again", async () => {
-    const { registry, stores } = create_harness();
+    const { registry, stores } = create_note_open_harness();
     stores.vault.set_vault(make_vault());
 
     await registry.execute(ACTION_IDS.note_open, "cheatsheets/bash.md");
@@ -243,7 +78,7 @@ describe("note_open in browse window context", () => {
   });
 
   it("handles note_open with object payload (from execute_app_mounted)", async () => {
-    const { registry, stores, services } = create_harness();
+    const { registry, stores, services } = create_note_open_harness();
     stores.vault.set_vault(make_vault());
 
     await registry.execute(ACTION_IDS.note_open, {
@@ -258,7 +93,7 @@ describe("note_open in browse window context", () => {
   });
 
   it("scrolls to an initial fragment after opening a note", async () => {
-    const { registry, stores, services } = create_harness();
+    const { registry, stores, services } = create_note_open_harness();
     stores.vault.set_vault(make_vault());
 
     await registry.execute(ACTION_IDS.note_open, {
@@ -272,7 +107,7 @@ describe("note_open in browse window context", () => {
   });
 
   it("scrolls to a section line after opening a note", async () => {
-    const { registry, stores, services } = create_harness();
+    const { registry, stores, services } = create_note_open_harness();
     stores.vault.set_vault(make_vault());
 
     await registry.execute(ACTION_IDS.note_open, {
@@ -284,7 +119,7 @@ describe("note_open in browse window context", () => {
   });
 
   it("opens multiple notes sequentially in browse window", async () => {
-    const { registry, stores } = create_harness();
+    const { registry, stores } = create_note_open_harness();
     stores.vault.set_vault(make_vault());
 
     const paths = ["notes/a.md", "notes/b.md", "notes/c.md"];
@@ -299,7 +134,7 @@ describe("note_open in browse window context", () => {
   });
 
   it("opens linked pdfs in the document viewer", async () => {
-    const { registry, stores, services } = create_harness();
+    const { registry, stores, services } = create_note_open_harness();
     stores.vault.set_vault(make_vault());
     services.search.resolve_note_link.mockResolvedValue("docs/report.pdf");
 
@@ -330,7 +165,7 @@ describe("note_open in browse window context", () => {
   });
 
   it("opens unknown file types externally via shell", async () => {
-    const { registry, stores, services } = create_harness();
+    const { registry, stores, services } = create_note_open_harness();
     stores.vault.set_vault(make_vault());
     services.search.resolve_note_link.mockResolvedValue("docs/archive.docx");
 
@@ -348,7 +183,7 @@ describe("note_open in browse window context", () => {
   });
 
   it("passes pdf page fragments through to the document viewer", async () => {
-    const { registry, stores, services } = create_harness();
+    const { registry, stores, services } = create_note_open_harness();
     stores.vault.set_vault(make_vault());
     services.search.resolve_note_link.mockResolvedValue("docs/report.pdf");
 
@@ -373,7 +208,7 @@ describe("note_open in browse window context", () => {
   });
 
   it("passes pdf page queries through to the document viewer", async () => {
-    const { registry, stores, services } = create_harness();
+    const { registry, stores, services } = create_note_open_harness();
     stores.vault.set_vault(make_vault());
     services.search.resolve_note_link.mockResolvedValue("docs/report.pdf");
 
@@ -400,7 +235,7 @@ describe("note_open extension routing", () => {
   });
 
   it("delegates a .sh path to document_open instead of the markdown editor", async () => {
-    const { registry, stores, services } = create_harness();
+    const { registry, stores, services } = create_note_open_harness();
     stores.vault.set_vault(make_vault());
 
     await registry.execute(ACTION_IDS.note_open, "cheatsheets/setup.sh");
@@ -419,7 +254,7 @@ describe("note_open extension routing", () => {
   });
 
   it("opens a .md path as a note, not a document", async () => {
-    const { registry, stores, services } = create_harness();
+    const { registry, stores, services } = create_note_open_harness();
     stores.vault.set_vault(make_vault());
 
     await registry.execute(ACTION_IDS.note_open, "cheatsheets/bash.md");
@@ -434,7 +269,7 @@ describe("note_open extension routing", () => {
   });
 
   it("opens an extensionless path as a note, not a document", async () => {
-    const { registry, stores, services } = create_harness();
+    const { registry, stores, services } = create_note_open_harness();
     stores.vault.set_vault(make_vault());
 
     await registry.execute(ACTION_IDS.note_open, "Some Note");
@@ -449,7 +284,7 @@ describe("note_open extension routing", () => {
   it.each(["docs/report.pdf", "page/index.html", "books/novel.epub"])(
     "routes %s from a non-omnibar surface to document_open",
     async (path) => {
-      const { registry, stores, services } = create_harness();
+      const { registry, stores, services } = create_note_open_harness();
       stores.vault.set_vault(make_vault());
 
       await registry.execute(ACTION_IDS.note_open, path);
@@ -461,7 +296,7 @@ describe("note_open extension routing", () => {
   );
 
   it("routes the { note_path } arg shape by extension", async () => {
-    const { registry, stores, services } = create_harness();
+    const { registry, stores, services } = create_note_open_harness();
     stores.vault.set_vault(make_vault());
 
     await registry.execute(ACTION_IDS.note_open, {
@@ -481,7 +316,7 @@ describe("note_open extension routing", () => {
   });
 
   it("routes the bare-string arg shape by extension", async () => {
-    const { registry, stores, services } = create_harness();
+    const { registry, stores, services } = create_note_open_harness();
     stores.vault.set_vault(make_vault());
 
     await registry.execute(ACTION_IDS.note_open, "scripts/build.sh");

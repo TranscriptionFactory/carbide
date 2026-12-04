@@ -235,156 +235,171 @@
                       order={1}
                     >
                       <div class="flex h-full min-h-0 min-w-0 flex-col">
-                        {#if show_chrome}
-                          <!-- svelte-ignore a11y_no_static_element_interactions -->
-                          <div data-vim-nav-region="tab_bar" tabindex="-1">
-                            <TabBar />
-                          </div>
-                        {/if}
-                        {#if show_chrome && stores.editor.open_note}
-                          {@const note_headings =
-                            stores.outline.holds_headings_for(
-                              stores.editor.open_note.meta.path,
-                            )
-                              ? stores.outline.headings
-                              : []}
-                          <PathBreadcrumb
-                            note_path={stores.editor.open_note.meta.path}
-                            note_title={stores.editor.open_note.meta.title}
-                            vault_name={stores.vault.vault?.name ?? null}
-                            headings={note_headings}
-                            heading_path={compute_heading_path(
-                              note_headings,
-                              stores.outline.active_heading_id,
-                            )}
-                            on_select_heading={(heading_id) =>
-                              void action_registry.execute(
-                                ACTION_IDS.outline_scroll_to_heading,
-                                heading_id,
-                              )}
-                            on_select_folder={(folder_path) =>
-                              void action_registry.execute(
-                                ACTION_IDS.filetree_reveal_folder,
-                                folder_path,
-                              )}
-                            on_reveal_note={(note_path) =>
-                              void action_registry.execute(
-                                ACTION_IDS.filetree_reveal_note,
-                                note_path,
-                              )}
-                          />
-                        {/if}
-                        {#if show_chrome && stores.editor.open_note}
-                          <div class="NoteDiffBar">
-                            <button
-                              type="button"
-                              class="NoteDiffBar__toggle"
-                              class:NoteDiffBar__toggle--active={note_diff.diff_mode}
-                              data-testid="note-diff-toggle"
-                              aria-pressed={note_diff.diff_mode}
-                              title="Toggle note-relative diff"
-                              onclick={() => void note_diff.toggle()}
-                            >
-                              Diff
-                            </button>
-                          </div>
-                        {/if}
                         <div class="relative flex min-h-0 flex-1 flex-col">
-                          <FindInFileBar
-                            open={stores.ui.find_in_file.open}
-                            query={stores.ui.find_in_file.query}
-                            match_count={stores.search.find_match_count}
-                            selected_match_index={stores.ui.find_in_file
-                              .selected_match_index}
-                            show_replace={stores.ui.find_in_file.show_replace}
-                            replace_text={stores.ui.find_in_file.replace_text}
-                            case_sensitive={stores.ui.find_in_file
-                              .case_sensitive}
-                            whole_word={stores.ui.find_in_file.whole_word}
-                            scope={stores.ui.find_in_file.scope}
-                            scope_available={stores.ui.find_in_file
-                              .scope_range !== null}
-                            on_query_change={(query: string) =>
-                              void action_registry.execute(
-                                ACTION_IDS.find_in_file_set_query,
-                                query,
-                              )}
-                            on_next={() =>
-                              void action_registry.execute(
-                                ACTION_IDS.find_in_file_next,
-                              )}
-                            on_prev={() =>
-                              void action_registry.execute(
-                                ACTION_IDS.find_in_file_prev,
-                              )}
-                            on_close={() =>
-                              void action_registry.execute(
-                                ACTION_IDS.find_in_file_close,
-                              )}
-                            on_toggle_replace={() =>
-                              void action_registry.execute(
-                                ACTION_IDS.find_in_file_toggle_replace,
-                              )}
-                            on_toggle_case={() =>
-                              void action_registry.execute(
-                                ACTION_IDS.find_in_file_toggle_case,
-                              )}
-                            on_toggle_whole_word={() =>
-                              void action_registry.execute(
-                                ACTION_IDS.find_in_file_toggle_whole_word,
-                              )}
-                            on_toggle_scope={() =>
-                              void action_registry.execute(
-                                ACTION_IDS.find_in_file_toggle_scope,
-                              )}
-                            on_replace_text_change={(text: string) =>
-                              void action_registry.execute(
-                                ACTION_IDS.find_in_file_set_replace_text,
-                                text,
-                              )}
-                            on_replace_one={() =>
-                              void action_registry.execute(
-                                ACTION_IDS.find_in_file_replace_one,
-                              )}
-                            on_replace_all={() =>
-                              void action_registry.execute(
-                                ACTION_IDS.find_in_file_replace_all,
-                              )}
-                          />
                           <Resizable.PaneGroup
                             direction={stores.tab.split_direction}
                             class="relative min-h-0 min-w-0 flex-1"
                           >
                             <Resizable.Pane minSize={20} order={1}>
-                              <!-- svelte-ignore a11y_click_events_have_key_events -->
-                              <!-- svelte-ignore a11y_no_static_element_interactions -->
-                              <div
-                                class="EditorPane"
-                                class:EditorPane--focused={split_view_active &&
-                                  stores.tab.active_pane === "primary"}
-                                onclick={() => {
-                                  if (split_view_active) {
-                                    void action_registry.execute(
-                                      ACTION_IDS.tab_set_active_pane,
-                                      "primary",
-                                    );
-                                  }
-                                }}
-                              >
-                                <NoteEditor />
-                                {#if stores.editor.open_note}
-                                  <HeadingTracker />
-                                {/if}
-                                {#if note_diff.diff_mode}
+                              <div class="flex h-full min-h-0 min-w-0 flex-col">
+                                {#if show_chrome}
+                                  <!-- svelte-ignore a11y_no_static_element_interactions -->
                                   <div
-                                    class="NoteDiffOverlay"
-                                    data-testid="note-diff-view"
+                                    data-vim-nav-region="tab_bar"
+                                    tabindex="-1"
                                   >
-                                    <GitDiffView
-                                      diff={note_diff.diff_content}
-                                    />
+                                    <TabBar />
                                   </div>
                                 {/if}
+                                {#if show_chrome && stores.editor.open_note}
+                                  {@const note_headings =
+                                    stores.outline.holds_headings_for(
+                                      stores.editor.open_note.meta.path,
+                                    )
+                                      ? stores.outline.headings
+                                      : []}
+                                  <PathBreadcrumb
+                                    note_path={stores.editor.open_note.meta
+                                      .path}
+                                    note_title={stores.editor.open_note.meta
+                                      .title}
+                                    vault_name={stores.vault.vault?.name ??
+                                      null}
+                                    headings={note_headings}
+                                    heading_path={compute_heading_path(
+                                      note_headings,
+                                      stores.outline.active_heading_id,
+                                    )}
+                                    on_select_heading={(heading_id) =>
+                                      void action_registry.execute(
+                                        ACTION_IDS.outline_scroll_to_heading,
+                                        heading_id,
+                                      )}
+                                    on_select_folder={(folder_path) =>
+                                      void action_registry.execute(
+                                        ACTION_IDS.filetree_reveal_folder,
+                                        folder_path,
+                                      )}
+                                    on_reveal_note={(note_path) =>
+                                      void action_registry.execute(
+                                        ACTION_IDS.filetree_reveal_note,
+                                        note_path,
+                                      )}
+                                  />
+                                {/if}
+                                {#if show_chrome && stores.editor.open_note}
+                                  <div class="NoteDiffBar">
+                                    <button
+                                      type="button"
+                                      class="NoteDiffBar__toggle"
+                                      class:NoteDiffBar__toggle--active={note_diff.diff_mode}
+                                      data-testid="note-diff-toggle"
+                                      aria-pressed={note_diff.diff_mode}
+                                      title="Toggle note-relative diff"
+                                      onclick={() => void note_diff.toggle()}
+                                    >
+                                      Diff
+                                    </button>
+                                  </div>
+                                {/if}
+                                <div
+                                  class="relative flex min-h-0 flex-1 flex-col"
+                                >
+                                  <FindInFileBar
+                                    open={stores.ui.find_in_file.open}
+                                    query={stores.ui.find_in_file.query}
+                                    match_count={stores.search.find_match_count}
+                                    selected_match_index={stores.ui.find_in_file
+                                      .selected_match_index}
+                                    show_replace={stores.ui.find_in_file
+                                      .show_replace}
+                                    replace_text={stores.ui.find_in_file
+                                      .replace_text}
+                                    case_sensitive={stores.ui.find_in_file
+                                      .case_sensitive}
+                                    whole_word={stores.ui.find_in_file
+                                      .whole_word}
+                                    scope={stores.ui.find_in_file.scope}
+                                    scope_available={stores.ui.find_in_file
+                                      .scope_range !== null}
+                                    on_query_change={(query: string) =>
+                                      void action_registry.execute(
+                                        ACTION_IDS.find_in_file_set_query,
+                                        query,
+                                      )}
+                                    on_next={() =>
+                                      void action_registry.execute(
+                                        ACTION_IDS.find_in_file_next,
+                                      )}
+                                    on_prev={() =>
+                                      void action_registry.execute(
+                                        ACTION_IDS.find_in_file_prev,
+                                      )}
+                                    on_close={() =>
+                                      void action_registry.execute(
+                                        ACTION_IDS.find_in_file_close,
+                                      )}
+                                    on_toggle_replace={() =>
+                                      void action_registry.execute(
+                                        ACTION_IDS.find_in_file_toggle_replace,
+                                      )}
+                                    on_toggle_case={() =>
+                                      void action_registry.execute(
+                                        ACTION_IDS.find_in_file_toggle_case,
+                                      )}
+                                    on_toggle_whole_word={() =>
+                                      void action_registry.execute(
+                                        ACTION_IDS.find_in_file_toggle_whole_word,
+                                      )}
+                                    on_toggle_scope={() =>
+                                      void action_registry.execute(
+                                        ACTION_IDS.find_in_file_toggle_scope,
+                                      )}
+                                    on_replace_text_change={(text: string) =>
+                                      void action_registry.execute(
+                                        ACTION_IDS.find_in_file_set_replace_text,
+                                        text,
+                                      )}
+                                    on_replace_one={() =>
+                                      void action_registry.execute(
+                                        ACTION_IDS.find_in_file_replace_one,
+                                      )}
+                                    on_replace_all={() =>
+                                      void action_registry.execute(
+                                        ACTION_IDS.find_in_file_replace_all,
+                                      )}
+                                  />
+                                  <!-- svelte-ignore a11y_click_events_have_key_events -->
+                                  <!-- svelte-ignore a11y_no_static_element_interactions -->
+                                  <div
+                                    class="EditorPane"
+                                    class:EditorPane--focused={split_view_active &&
+                                      stores.tab.active_pane === "primary"}
+                                    onclick={() => {
+                                      if (split_view_active) {
+                                        void action_registry.execute(
+                                          ACTION_IDS.tab_set_active_pane,
+                                          "primary",
+                                        );
+                                      }
+                                    }}
+                                  >
+                                    <NoteEditor />
+                                    {#if stores.editor.open_note}
+                                      <HeadingTracker />
+                                    {/if}
+                                    {#if note_diff.diff_mode}
+                                      <div
+                                        class="NoteDiffOverlay"
+                                        data-testid="note-diff-view"
+                                      >
+                                        <GitDiffView
+                                          diff={note_diff.diff_content}
+                                        />
+                                      </div>
+                                    {/if}
+                                  </div>
+                                </div>
                               </div>
                             </Resizable.Pane>
                             {#if split_view_active}
@@ -397,11 +412,18 @@
                                   (stores.ui.editor_split_pane_size = size)}
                               >
                                 <div
-                                  class="EditorPane"
-                                  class:EditorPane--focused={stores.tab
-                                    .active_pane === "secondary"}
+                                  class="flex h-full min-h-0 min-w-0 flex-col"
                                 >
-                                  <SecondaryNoteEditor />
+                                  {#if show_chrome}
+                                    <TabBar pane="secondary" />
+                                  {/if}
+                                  <div
+                                    class="EditorPane min-h-0 flex-1"
+                                    class:EditorPane--focused={stores.tab
+                                      .active_pane === "secondary"}
+                                  >
+                                    <SecondaryNoteEditor />
+                                  </div>
                                 </div>
                               </Resizable.Pane>
                             {/if}

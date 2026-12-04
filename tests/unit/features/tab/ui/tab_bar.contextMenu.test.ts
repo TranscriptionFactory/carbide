@@ -140,6 +140,10 @@ describe("tab_bar.svelte context menu", () => {
 
     get_by_testid("tab-menu-split")?.click();
     expect(view.execute).toHaveBeenCalledWith(
+      ACTION_IDS.tab_set_active_pane,
+      "primary",
+    );
+    expect(view.execute).toHaveBeenCalledWith(
       ACTION_IDS.tab_open_to_side,
       "notes/a.md",
     );
@@ -147,14 +151,62 @@ describe("tab_bar.svelte context menu", () => {
     view.cleanup();
   });
 
-  it("dispatches unsplit for a secondary tab", () => {
+  it("dispatches unsplit from either strip while split", () => {
     const view = render_tab_bar({
       tabs: [make_note_tab("a"), make_note_tab("b", { pane: "secondary" })],
-      active_tab_id: "a",
+      pane: "secondary",
     });
 
-    get_all_by_testid("tab-menu-split")[1]?.click();
+    get_by_testid("tab-menu-unsplit")?.click();
     expect(view.execute).toHaveBeenCalledWith(ACTION_IDS.tab_toggle_split);
+
+    view.cleanup();
+  });
+
+  it("dispatches move-to-other-pane for a note tab", () => {
+    const view = render_tab_bar({
+      tabs: [make_note_tab("a"), make_note_tab("b")],
+    });
+
+    get_all_by_testid("tab-menu-move-pane")[1]?.click();
+    expect(view.execute).toHaveBeenCalledWith(ACTION_IDS.tab_move_to_pane, "b");
+
+    view.cleanup();
+  });
+
+  it("disables open-to-side and move for a non-note tab and says why", () => {
+    const view = render_tab_bar({
+      tabs: [
+        make_note_tab("a"),
+        {
+          kind: "settings",
+          id: "settings",
+          title: "Settings",
+          is_pinned: false,
+          is_dirty: false,
+          pane: "primary",
+        },
+      ],
+    });
+
+    const split = get_all_by_testid("tab-menu-split")[1] ?? null;
+    const move = get_all_by_testid("tab-menu-move-pane")[1] ?? null;
+    expect(is_disabled(split)).toBe(true);
+    expect(is_disabled(move)).toBe(true);
+    expect(split?.parentElement?.title).toBe(
+      "Only notes can open in the side pane",
+    );
+    expect(move?.parentElement?.title).toBe(
+      "Only notes can open in the side pane",
+    );
+
+    view.cleanup();
+  });
+
+  it("disables moving the primary pane's only tab", () => {
+    const view = render_tab_bar({ tabs: [make_note_tab("a")] });
+
+    expect(is_disabled(get_by_testid("tab-menu-move-pane"))).toBe(true);
 
     view.cleanup();
   });

@@ -16,6 +16,7 @@ type PersistedTabEntry = {
 type PersistedTabSnapshot = {
   tabs: PersistedTabEntry[];
   active: string | null;
+  secondary_active: string | null;
   active_pane: string;
   split_direction: string;
 };
@@ -49,6 +50,7 @@ export function create_tab_persist_reactor(
         return entry;
       }),
       active: tab_store.active_tab_id,
+      secondary_active: tab_store.secondary_active_tab_id,
       active_pane: tab_store.active_pane,
       split_direction: tab_store.split_direction,
     };
@@ -70,6 +72,7 @@ export function create_tab_persist_reactor(
       const vault_id = vault_store.vault?.id ?? null;
       const _tabs = tab_store.tabs;
       const _active = tab_store.active_tab_id;
+      const _secondary_active = tab_store.secondary_active_tab_id;
 
       if (vault_id !== active_vault_id) {
         flush_current();

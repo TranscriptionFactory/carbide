@@ -1,24 +1,33 @@
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import {
+  activate_secondary_tab,
   advance_or_finish_batch,
   capture_active_tab_snapshot,
-  close_editor_buffers,
+  close_unused_note_buffers,
   close_tab_immediate,
   confirm_window_close,
   ensure_tab_capacity,
   execute_batch_close,
   list_tabs_for_batch_close,
   open_active_tab_note,
+  open_note_in_secondary,
   point_dialog_at_conflict,
   record_closed_tabs,
   reset_close_confirm,
   save_dirty_tab,
   capture_secondary_tab_note,
+  seed_secondary_cache,
   start_batch_close_confirm,
   try_open_tab,
 } from "$lib/features/tab/application/tab_action_helpers";
-import type { Tab } from "$lib/features/tab/types/tab";
+import type { Pane, Tab, TabId } from "$lib/features/tab/types/tab";
+import {
+  can_open_in_secondary,
+  other_pane,
+} from "$lib/features/tab/state/tab_store.svelte";
+import type { NotePath } from "$lib/shared/types/ids";
+import { note_name_from_path } from "$lib/shared/utils/path";
 import { toast } from "$lib/shared/ui/toast";
 
 export { capture_active_tab_snapshot, ensure_tab_capacity, try_open_tab };
@@ -31,20 +40,42 @@ export function register_tab_actions(input: ActionRegistrationInput) {
   }
 
   async function activate_tab_and_open_note(tab_id: string) {
+    const tab = find_tab(tab_id);
+    if (!tab) return;
+    if (tab.pane === "secondary") {
+      await activate_secondary_tab(input, tab_id);
+      return;
+    }
     await capture_active_tab_snapshot(input);
     stores.tab.activate_tab(tab_id);
-    const activated = stores.tab.active_tab;
-    if (activated) {
-      stores.tab.set_active_pane(activated.pane);
-    }
     await open_active_tab_note(input);
   }
 
-  function seed_secondary_cache(tab: Tab) {
-    if (tab.kind !== "note") return;
-    const open_note = stores.editor.open_note;
-    if (open_note && open_note.meta.path === tab.note_path) {
-      stores.tab.set_cached_note(tab.id, { ...open_note });
+  function focused_pane_tabs(): Tab[] {
+    return stores.tab.pane_tabs(stores.tab.active_pane);
+  }
+
+  async function activate_focused_neighbour(offset: -1 | 1) {
+    const tabs = focused_pane_tabs();
+    const focused = stores.tab.focused_tab;
+    if (!focused || tabs.length < 2) return;
+    const index = tabs.indexOf(focused);
+    const next = tabs[(index + offset + tabs.length) % tabs.length];
+    if (next) await activate_tab_and_open_note(next.id);
+  }
+
+  async function open_note_in_primary(note_path: NotePath) {
+    await capture_active_tab_snapshot(input);
+    const tab = try_open_tab(input, note_path, note_name_from_path(note_path));
+    if (!tab) return;
+    await open_active_tab_note(input);
+  }
+
+  async function prepare_tab_for_move(tab: Tab) {
+    if (tab.id === stores.tab.secondary_active_tab_id) {
+      await capture_secondary_tab_note(input);
+    } else if (tab.id === stores.tab.active_tab_id) {
+      await capture_active_tab_snapshot(input);
     }
   }
 
@@ -80,9 +111,9 @@ export function register_tab_actions(input: ActionRegistrationInput) {
     when: () => stores.tab.has_tabs,
     execute: async (index: unknown) => {
       const i = Number(index);
-      const tab = stores.tab.tabs[i];
+      const tab = focused_pane_tabs()[i];
       if (!tab) return;
-      if (stores.tab.active_tab_id === tab.id) return;
+      if (stores.tab.focused_tab?.id === tab.id) return;
 
       await activate_tab_and_open_note(tab.id);
     },
@@ -94,22 +125,10 @@ export function register_tab_actions(input: ActionRegistrationInput) {
     shortcut: "CmdOrCtrl+W",
     when: () => stores.tab.has_tabs,
     execute: async (tab_id_arg?: unknown) => {
-      if (
-        !tab_id_arg &&
-        stores.tab.is_split &&
-        stores.tab.active_pane === "secondary"
-      ) {
-        const secondary = stores.tab.secondary_tab;
-        if (secondary?.is_dirty) {
-          open_single_close_confirm(secondary.id, secondary.title);
-        } else if (secondary) {
-          await close_tab_immediate(input, secondary.id);
-        }
-        return;
-      }
-
       const tab_id =
-        typeof tab_id_arg === "string" ? tab_id_arg : stores.tab.active_tab_id;
+        typeof tab_id_arg === "string"
+          ? tab_id_arg
+          : (stores.tab.focused_tab?.id ?? null);
       if (!tab_id) return;
 
       const tab = find_tab(tab_id);
@@ -132,9 +151,7 @@ export function register_tab_actions(input: ActionRegistrationInput) {
     when: () => stores.tab.tabs.length > 1,
     execute: async (tab_id: unknown) => {
       const id = String(tab_id);
-      const closable = stores.tab.tabs.filter(
-        (t) => t.id !== id && !t.is_pinned,
-      );
+      const closable = list_tabs_for_batch_close(stores.tab.tabs, "other", id);
       const dirty = closable.filter((t) => t.is_dirty);
 
       if (dirty.length > 0) {
@@ -142,19 +159,9 @@ export function register_tab_actions(input: ActionRegistrationInput) {
         return;
       }
 
-      const tabs_to_close = list_tabs_for_batch_close(
-        stores.tab.tabs,
-        "other",
-        id,
-      );
-      record_closed_tabs(stores, tabs_to_close);
-      close_editor_buffers(
-        input,
-        tabs_to_close
-          .filter((tab): tab is Tab & { kind: "note" } => tab.kind === "note")
-          .map((tab) => tab.note_path),
-      );
+      record_closed_tabs(stores, closable);
       stores.tab.close_other_tabs(id);
+      close_unused_note_buffers(input, closable);
       await open_active_tab_note(input);
     },
   });
@@ -164,11 +171,10 @@ export function register_tab_actions(input: ActionRegistrationInput) {
     label: "Close Tabs to the Right",
     execute: async (tab_id: unknown) => {
       const id = String(tab_id);
-      const index = stores.tab.tabs.findIndex((t) => t.id === id);
-      if (index === -1) return;
-
-      const right_tabs = stores.tab.tabs.filter(
-        (t, i) => i > index && !t.is_pinned,
+      const right_tabs = list_tabs_for_batch_close(
+        stores.tab.tabs,
+        "right",
+        id,
       );
       const dirty = right_tabs.filter((t) => t.is_dirty);
 
@@ -177,19 +183,9 @@ export function register_tab_actions(input: ActionRegistrationInput) {
         return;
       }
 
-      const tabs_to_close = list_tabs_for_batch_close(
-        stores.tab.tabs,
-        "right",
-        id,
-      );
-      record_closed_tabs(stores, tabs_to_close);
-      close_editor_buffers(
-        input,
-        tabs_to_close
-          .filter((tab): tab is Tab & { kind: "note" } => tab.kind === "note")
-          .map((tab) => tab.note_path),
-      );
+      record_closed_tabs(stores, right_tabs);
       stores.tab.close_tabs_to_right(id);
+      close_unused_note_buffers(input, right_tabs);
       await open_active_tab_note(input);
     },
   });
@@ -211,13 +207,8 @@ export function register_tab_actions(input: ActionRegistrationInput) {
         null,
       );
       record_closed_tabs(stores, tabs_to_close);
-      close_editor_buffers(
-        input,
-        tabs_to_close
-          .filter((tab): tab is Tab & { kind: "note" } => tab.kind === "note")
-          .map((tab) => tab.note_path),
-      );
       stores.tab.close_all_tabs();
+      close_unused_note_buffers(input, tabs_to_close);
       stores.editor.clear_open_note();
     },
   });
@@ -225,41 +216,26 @@ export function register_tab_actions(input: ActionRegistrationInput) {
   registry.register({
     id: ACTION_IDS.tab_next,
     label: "Next Tab",
-    when: () => stores.tab.tabs.length > 1,
-    execute: async () => {
-      const tabs = stores.tab.tabs;
-      const current_index = stores.tab.active_tab_index;
-      if (current_index === -1) return;
-
-      const next_index = (current_index + 1) % tabs.length;
-      const next_tab = tabs[next_index];
-      if (!next_tab) return;
-      await activate_tab_and_open_note(next_tab.id);
-    },
+    when: () => focused_pane_tabs().length > 1,
+    execute: () => activate_focused_neighbour(1),
   });
 
   registry.register({
     id: ACTION_IDS.tab_prev,
     label: "Previous Tab",
-    when: () => stores.tab.tabs.length > 1,
-    execute: async () => {
-      const tabs = stores.tab.tabs;
-      const current_index = stores.tab.active_tab_index;
-      if (current_index === -1) return;
-
-      const prev_index = (current_index - 1 + tabs.length) % tabs.length;
-      const prev_tab = tabs[prev_index];
-      if (!prev_tab) return;
-      await activate_tab_and_open_note(prev_tab.id);
-    },
+    when: () => focused_pane_tabs().length > 1,
+    execute: () => activate_focused_neighbour(-1),
   });
 
   registry.register({
     id: ACTION_IDS.tab_go_to_last_used,
     label: "Go to Last Used Tab",
-    when: () => stores.tab.mru_previous_tab_id !== null,
+    when: () =>
+      stores.tab.mru_previous_tab_id_in(stores.tab.active_pane) !== null,
     execute: async () => {
-      const last_used_id = stores.tab.mru_previous_tab_id;
+      const last_used_id = stores.tab.mru_previous_tab_id_in(
+        stores.tab.active_pane,
+      );
       if (!last_used_id) return;
       await activate_tab_and_open_note(last_used_id);
     },
@@ -273,6 +249,20 @@ export function register_tab_actions(input: ActionRegistrationInput) {
     execute: async () => {
       const entry = stores.tab.pop_closed_history();
       if (!entry) return;
+
+      if (entry.kind === "note" && entry.pane === "secondary") {
+        const draft = entry.draft_note
+          ? { ...entry.draft_note, is_dirty: true }
+          : null;
+        const tab = await open_note_in_secondary(
+          input,
+          entry.note_path,
+          entry.title,
+          draft,
+        );
+        if (tab && draft) stores.tab.set_dirty(tab.id, true);
+        return;
+      }
 
       await capture_active_tab_snapshot(input);
 
@@ -335,10 +325,10 @@ export function register_tab_actions(input: ActionRegistrationInput) {
     id: ACTION_IDS.tab_move_left,
     label: "Move Tab Left",
     shortcut: "CmdOrCtrl+Alt+Left",
-    when: () => stores.tab.active_tab_id !== null,
+    when: () => stores.tab.focused_tab !== null,
     execute: () => {
-      if (!stores.tab.active_tab_id) return;
-      stores.tab.move_tab_left(stores.tab.active_tab_id);
+      const focused = stores.tab.focused_tab;
+      if (focused) stores.tab.move_tab_left(focused.id);
     },
   });
 
@@ -346,10 +336,10 @@ export function register_tab_actions(input: ActionRegistrationInput) {
     id: ACTION_IDS.tab_move_right,
     label: "Move Tab Right",
     shortcut: "CmdOrCtrl+Alt+Right",
-    when: () => stores.tab.active_tab_id !== null,
+    when: () => stores.tab.focused_tab !== null,
     execute: () => {
-      if (!stores.tab.active_tab_id) return;
-      stores.tab.move_tab_right(stores.tab.active_tab_id);
+      const focused = stores.tab.focused_tab;
+      if (focused) stores.tab.move_tab_right(focused.id);
     },
   });
 
@@ -567,28 +557,16 @@ export function register_tab_actions(input: ActionRegistrationInput) {
     id: ACTION_IDS.tab_open_to_side,
     label: "Open to Side",
     execute: async (note_path_raw: unknown) => {
-      const note_path = String(note_path_raw);
-      const existing = stores.tab.find_tab_by_path(
-        note_path as import("$lib/shared/types/ids").NotePath,
-      );
-      if (existing?.pane !== "secondary") {
-        await capture_secondary_tab_note(input);
-      }
-      if (existing) {
-        seed_secondary_cache(existing);
-        stores.tab.open_to_side(existing.id);
+      const note_path = String(note_path_raw) as NotePath;
+      if (stores.tab.active_pane === "secondary") {
+        await open_note_in_primary(note_path);
         return;
       }
-
-      await capture_active_tab_snapshot(input);
-      const tab = try_open_tab(
+      await open_note_in_secondary(
         input,
-        note_path as import("$lib/shared/types/ids").NotePath,
-        note_path.split("/").pop()?.replace(/\.md$/, "") ?? note_path,
+        note_path,
+        note_name_from_path(note_path),
       );
-      if (!tab) return;
-      seed_secondary_cache(tab);
-      stores.tab.open_to_side(tab.id);
     },
   });
 
@@ -599,13 +577,32 @@ export function register_tab_actions(input: ActionRegistrationInput) {
     execute: async () => {
       if (stores.tab.is_split) {
         await capture_secondary_tab_note(input);
-        stores.tab.unseat_secondary();
+        stores.tab.join_panes();
+        await open_active_tab_note(input);
         return;
       }
       const active = stores.tab.active_tab;
       if (!active || active.kind !== "note") return;
-      seed_secondary_cache(active);
-      stores.tab.open_to_side(active.id);
+      await open_note_in_secondary(input, active.note_path, active.title);
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.tab_move_to_pane,
+    label: "Move to Other Pane",
+    execute: async (tab_id: unknown, pane?: unknown, before_id?: unknown) => {
+      const tab = find_tab(String(tab_id));
+      if (!tab || !can_open_in_secondary(tab)) return;
+      const target = (pane as Pane | undefined) ?? other_pane(tab.pane);
+      if (target === tab.pane) return;
+      await prepare_tab_for_move(tab);
+      const moved = stores.tab.move_tab_to_pane(
+        tab.id,
+        target,
+        (before_id as TabId | undefined) ?? null,
+      );
+      if (moved) seed_secondary_cache(stores, moved);
+      await open_active_tab_note(input);
     },
   });
 
@@ -622,9 +619,7 @@ export function register_tab_actions(input: ActionRegistrationInput) {
     id: ACTION_IDS.tab_set_active_pane,
     label: "Set Active Pane",
     execute: (pane: unknown) => {
-      stores.tab.set_active_pane(
-        pane as import("$lib/features/tab/types/tab").Pane,
-      );
+      stores.tab.set_active_pane(pane as Pane);
     },
   });
 }

@@ -13,7 +13,10 @@ import { NotesStore } from "$lib/features/note/state/note_store.svelte";
 import { EditorStore } from "$lib/features/editor/state/editor_store.svelte";
 import { OpStore } from "$lib/app/orchestration/op_store.svelte";
 import { SearchStore } from "$lib/features/search/state/search_store.svelte";
-import { TabStore } from "$lib/features/tab/state/tab_store.svelte";
+import {
+  TabStore,
+  pane_tab_id,
+} from "$lib/features/tab/state/tab_store.svelte";
 import { GitStore } from "$lib/features/git/state/git_store.svelte";
 import { BasesStore } from "$lib/features/bases/state/bases_store.svelte";
 import { TaskStore } from "$lib/features/task/state/task_store.svelte";
@@ -167,6 +170,10 @@ function create_tab_actions_harness() {
   });
 
   return { registry, stores, services };
+}
+
+function side(path: string): string {
+  return pane_tab_id("secondary", path);
 }
 
 describe("register_tab_actions", () => {
@@ -502,6 +509,7 @@ describe("register_tab_actions", () => {
         kind: "note",
         note_path: np("closed.md"),
         title: "closed",
+        pane: "primary",
         scroll_fraction: 0.5,
         cursor: null,
         draft_note: null,
@@ -543,6 +551,7 @@ describe("register_tab_actions", () => {
         kind: "note",
         note_path: draft_path,
         title: "Untitled-1",
+        pane: "primary",
         scroll_fraction: 0,
         cursor: null,
         draft_note: untitled_note,
@@ -1057,32 +1066,51 @@ describe("register_tab_actions", () => {
   });
 
   describe("tab_close with split view", () => {
-    it("closes the secondary tab when secondary pane is focused", async () => {
-      const { registry, stores } = create_tab_actions_harness();
+    function split_harness() {
+      const harness = create_tab_actions_harness();
+      const { stores } = harness;
       stores.tab.open_tab(np("a.md"), "A");
-      stores.tab.open_tab(np("b.md"), "B");
-      stores.tab.open_to_side(np("b.md"));
+      stores.tab.open_tab(np("c.md"), "C");
+      stores.tab.open_tab(np("b.md"), "B", "secondary");
+      stores.tab.open_tab(np("d.md"), "D", "secondary");
+      return harness;
+    }
 
-      await registry.execute(ACTION_IDS.tab_close);
-
-      expect(stores.tab.is_split).toBe(false);
-      expect(stores.tab.tabs).toHaveLength(1);
-      expect(stores.tab.tabs[0]?.id).toBe("a.md");
-    });
-
-    it("closes tab normally when primary pane is focused", async () => {
-      const { registry, stores } = create_tab_actions_harness();
-      stores.tab.open_tab(np("a.md"), "A");
-      stores.tab.open_tab(np("b.md"), "B");
-      stores.tab.open_to_side(np("b.md"));
-      stores.tab.activate_tab(np("a.md"));
-      stores.tab.set_active_pane("primary");
+    it("closes the focused secondary tab and keeps the split while tabs remain", async () => {
+      const { registry, stores } = split_harness();
 
       await registry.execute(ACTION_IDS.tab_close);
 
       expect(stores.tab.is_split).toBe(true);
-      expect(stores.tab.tabs).toHaveLength(1);
-      expect(stores.tab.tabs[0]?.id).toBe("b.md");
+      expect(stores.tab.secondary_active_tab_id).toBe(side("b.md"));
+      expect(stores.tab.pane_tabs("primary").map((t) => t.id)).toEqual([
+        "a.md",
+        "c.md",
+      ]);
+    });
+
+    it("closes the split when the last secondary tab closes", async () => {
+      const { registry, stores } = split_harness();
+
+      await registry.execute(ACTION_IDS.tab_close);
+      await registry.execute(ACTION_IDS.tab_close);
+
+      expect(stores.tab.is_split).toBe(false);
+      expect(stores.tab.active_pane).toBe("primary");
+      expect(stores.tab.tabs.map((t) => t.id)).toEqual(["a.md", "c.md"]);
+    });
+
+    it("closes the focused primary tab and loads the next primary tab", async () => {
+      const { registry, stores, services } = split_harness();
+      stores.tab.activate_tab("a.md");
+      stores.tab.activate_tab("c.md");
+      stores.editor.set_open_note(mock_open_note("c.md"));
+
+      await registry.execute(ACTION_IDS.tab_close);
+
+      expect(stores.tab.active_tab_id).toBe("a.md");
+      expect(stores.tab.is_split).toBe(true);
+      expect(services.note.open_note).toHaveBeenCalledWith("a.md", false);
     });
 
     it("closes tab when split view is inactive", async () => {
@@ -1095,43 +1123,83 @@ describe("register_tab_actions", () => {
       expect(stores.tab.tabs).toHaveLength(0);
     });
 
-    it("clears the primary editor when the last primary tab closes and the secondary tab takes over", async () => {
-      const { registry, stores } = create_tab_actions_harness();
-      stores.tab.open_tab(np("a.md"), "A");
-      stores.tab.open_tab(np("b.md"), "B");
-      stores.tab.open_to_side("b.md");
-      stores.tab.activate_tab("a.md");
-      stores.tab.set_active_pane("primary");
-      stores.editor.set_open_note(mock_open_note("a.md"));
-
-      await registry.execute(ACTION_IDS.tab_close);
-
-      expect(stores.tab.tabs).toHaveLength(1);
-      expect(stores.tab.tabs[0]?.id).toBe("b.md");
-      expect(stores.tab.active_pane).toBe("secondary");
-      expect(stores.editor.open_note).toBeNull();
-    });
-
-    it("loads the next primary tab into the primary editor when the active primary tab closes", async () => {
+    it("promotes the secondary tabs into the primary editor when the last primary tab closes", async () => {
       const { registry, stores, services } = create_tab_actions_harness();
       stores.tab.open_tab(np("a.md"), "A");
-      stores.tab.open_tab(np("c.md"), "C");
-      stores.tab.open_tab(np("b.md"), "B");
-      stores.tab.open_to_side("b.md");
+      stores.tab.open_tab(np("b.md"), "B", "secondary");
       stores.tab.activate_tab("a.md");
-      stores.tab.set_active_pane("primary");
       stores.editor.set_open_note(mock_open_note("a.md"));
+      services.note.secondary_open_note.mockReturnValue({
+        ...mock_open_note("b.md"),
+        is_dirty: true,
+      });
+      stores.ui.editor_settings.autosave_enabled = false;
 
       await registry.execute(ACTION_IDS.tab_close);
 
+      expect(stores.tab.tabs.map((t) => t.id)).toEqual(["b.md"]);
+      expect(stores.tab.is_split).toBe(false);
+      expect(stores.tab.active_tab_id).toBe("b.md");
+      expect(stores.editor.open_note?.meta.path).toBe("b.md");
+      expect(stores.editor.open_note?.is_dirty).toBe(true);
+    });
+  });
+
+  describe("focused-pane navigation", () => {
+    function split_harness() {
+      const harness = create_tab_actions_harness();
+      const { stores } = harness;
+      stores.tab.open_tab(np("a.md"), "A");
+      stores.tab.open_tab(np("c.md"), "C");
+      stores.tab.open_tab(np("b.md"), "B", "secondary");
+      stores.tab.open_tab(np("d.md"), "D", "secondary");
+      stores.tab.open_tab(np("e.md"), "E", "secondary");
+      return harness;
+    }
+
+    it("cycles next and previous within the focused pane", async () => {
+      const { registry, stores } = split_harness();
+
+      await registry.execute(ACTION_IDS.tab_next);
+      expect(stores.tab.secondary_active_tab_id).toBe(side("b.md"));
+
+      await registry.execute(ACTION_IDS.tab_prev);
+      expect(stores.tab.secondary_active_tab_id).toBe(side("e.md"));
       expect(stores.tab.active_tab_id).toBe("c.md");
-      expect(stores.tab.active_pane).toBe("primary");
-      expect(services.note.open_note).toHaveBeenCalledWith("c.md", false);
+    });
+
+    it("switches by number within the focused pane", async () => {
+      const { registry, stores } = split_harness();
+
+      await registry.execute(ACTION_IDS.tab_activate_by_index, 1);
+
+      expect(stores.tab.secondary_active_tab_id).toBe(side("d.md"));
+      expect(stores.tab.active_tab_id).toBe("c.md");
+    });
+
+    it("goes to the focused pane's last used tab", async () => {
+      const { registry, stores } = split_harness();
+
+      await registry.execute(ACTION_IDS.tab_go_to_last_used);
+
+      expect(stores.tab.secondary_active_tab_id).toBe(side("d.md"));
+    });
+
+    it("moves the focused tab within its pane", async () => {
+      const { registry, stores } = split_harness();
+
+      await registry.execute(ACTION_IDS.tab_move_left);
+
+      expect(stores.tab.pane_tabs("secondary").map((t) => t.id)).toEqual([
+        side("b.md"),
+        side("e.md"),
+        side("d.md"),
+      ]);
     });
   });
 
   describe("tab_open_to_side content delivery", () => {
-    it("does not load the side note into the primary editor", async () => {
+    it("opens the note in the secondary pane without loading it into the primary editor", async () => {
       const { registry, stores, services } = create_tab_actions_harness();
       stores.tab.open_tab(np("a.md"), "A");
       stores.editor.set_open_note(mock_open_note("a.md"));
@@ -1140,11 +1208,26 @@ describe("register_tab_actions", () => {
 
       expect(services.note.open_note).not.toHaveBeenCalled();
       expect(stores.editor.open_note?.meta.path).toBe("a.md");
-      expect(stores.tab.secondary_tab?.id).toBe("b.md");
+      expect(stores.tab.secondary_tab?.id).toBe(side("b.md"));
       expect(stores.tab.active_pane).toBe("secondary");
     });
 
-    it("seeds the cache when the moved tab is the open note", async () => {
+    it("keeps the source tab: the note is then open in both panes", async () => {
+      const { registry, stores } = create_tab_actions_harness();
+      stores.tab.open_tab(np("a.md"), "A");
+      stores.tab.open_tab(np("b.md"), "B");
+
+      await registry.execute(ACTION_IDS.tab_open_to_side, "b.md");
+
+      expect(stores.tab.tabs.map((t) => t.id)).toEqual([
+        "a.md",
+        "b.md",
+        side("b.md"),
+      ]);
+      expect(stores.tab.active_tab_id).toBe("b.md");
+    });
+
+    it("seeds the side cache from the primary editor's buffer of the same note", async () => {
       const { registry, stores } = create_tab_actions_harness();
       stores.tab.open_tab(np("a.md"), "A");
       stores.tab.open_tab(np("b.md"), "B");
@@ -1155,7 +1238,7 @@ describe("register_tab_actions", () => {
 
       await registry.execute(ACTION_IDS.tab_open_to_side, "b.md");
 
-      const cached = stores.tab.get_cached_note("b.md");
+      const cached = stores.tab.get_cached_note(side("b.md"));
       expect(cached?.meta.path).toBe("b.md");
       expect(cached?.is_dirty).toBe(true);
     });
@@ -1167,12 +1250,38 @@ describe("register_tab_actions", () => {
 
       await registry.execute(ACTION_IDS.tab_open_to_side, "b.md");
 
-      expect(stores.tab.get_cached_note("b.md")).toBeNull();
+      expect(stores.tab.get_cached_note(side("b.md"))).toBeNull();
+    });
+
+    it("focuses the side tab instead of duplicating it", async () => {
+      const { registry, stores } = create_tab_actions_harness();
+      stores.tab.open_tab(np("a.md"), "A");
+      stores.tab.open_tab(np("b.md"), "B", "secondary");
+      stores.tab.open_tab(np("c.md"), "C", "secondary");
+      stores.tab.set_active_pane("primary");
+
+      await registry.execute(ACTION_IDS.tab_open_to_side, "b.md");
+
+      expect(stores.tab.pane_tabs("secondary")).toHaveLength(2);
+      expect(stores.tab.secondary_active_tab_id).toBe(side("b.md"));
+      expect(stores.tab.active_pane).toBe("secondary");
+    });
+
+    it("opens in the primary pane when the secondary pane is focused", async () => {
+      const { registry, stores, services } = create_tab_actions_harness();
+      stores.tab.open_tab(np("a.md"), "A");
+      stores.tab.open_tab(np("b.md"), "B", "secondary");
+
+      await registry.execute(ACTION_IDS.tab_open_to_side, "c.md");
+
+      expect(stores.tab.active_tab_id).toBe("c.md");
+      expect(stores.tab.active_pane).toBe("primary");
+      expect(services.note.open_note).toHaveBeenCalledWith("c.md", false);
     });
   });
 
   describe("tab_toggle_split", () => {
-    it("seeds the active note into the secondary cache when splitting", async () => {
+    it("duplicates the active note into the secondary pane, seeded from the editor", async () => {
       const { registry, stores } = create_tab_actions_harness();
       stores.tab.open_tab(np("a.md"), "A");
       stores.editor.set_open_note(mock_open_note("a.md"));
@@ -1180,7 +1289,8 @@ describe("register_tab_actions", () => {
       await registry.execute(ACTION_IDS.tab_toggle_split);
 
       expect(stores.tab.is_split).toBe(true);
-      expect(stores.tab.get_cached_note("a.md")?.meta.path).toBe("a.md");
+      expect(stores.tab.tabs.map((t) => t.id)).toEqual(["a.md", side("a.md")]);
+      expect(stores.tab.get_cached_note(side("a.md"))?.meta.path).toBe("a.md");
     });
 
     it("toggles split direction only while split", async () => {
@@ -1200,41 +1310,145 @@ describe("register_tab_actions", () => {
       expect(stores.tab.split_direction).toBe("horizontal");
     });
 
-    it("unseats the secondary pane when already split", async () => {
+    it("joins the panes into one primary tab per note when already split", async () => {
       const { registry, stores } = create_tab_actions_harness();
       stores.tab.open_tab(np("a.md"), "A");
       stores.editor.set_open_note(mock_open_note("a.md"));
       await registry.execute(ACTION_IDS.tab_toggle_split);
+      stores.tab.set_active_pane("primary");
+      await registry.execute(ACTION_IDS.tab_open_to_side, "b.md");
 
       await registry.execute(ACTION_IDS.tab_toggle_split);
 
       expect(stores.tab.is_split).toBe(false);
       expect(stores.tab.active_pane).toBe("primary");
+      expect(stores.tab.tabs.map((t) => t.id)).toEqual(["a.md", "b.md"]);
+      expect(stores.tab.active_tab_id).toBe("a.md");
+    });
+  });
+
+  describe("tab_move_to_pane", () => {
+    it("moves the active primary tab with its unsaved buffer and opens the next primary tab", async () => {
+      const { registry, stores, services } = create_tab_actions_harness();
+      stores.tab.open_tab(np("a.md"), "A");
+      stores.tab.open_tab(np("b.md"), "B");
+      stores.editor.set_open_note({
+        ...mock_open_note("b.md"),
+        is_dirty: true,
+      });
+      stores.ui.editor_settings.autosave_enabled = false;
+
+      await registry.execute(ACTION_IDS.tab_move_to_pane, "b.md");
+
+      expect(stores.tab.pane_tabs("secondary").map((t) => t.id)).toEqual([
+        side("b.md"),
+      ]);
+      expect(stores.tab.get_cached_note(side("b.md"))?.is_dirty).toBe(true);
+      expect(stores.tab.active_tab_id).toBe("a.md");
+      expect(services.note.open_note).toHaveBeenCalledWith("a.md", false);
+    });
+
+    it("drops a tab before the target in the other pane", async () => {
+      const { registry, stores } = create_tab_actions_harness();
+      stores.tab.open_tab(np("a.md"), "A");
+      stores.tab.open_tab(np("b.md"), "B", "secondary");
+      stores.tab.open_tab(np("c.md"), "C", "secondary");
+      stores.tab.open_tab(np("d.md"), "D");
+
+      await registry.execute(
+        ACTION_IDS.tab_move_to_pane,
+        "d.md",
+        "secondary",
+        side("c.md"),
+      );
+
+      expect(stores.tab.pane_tabs("secondary").map((t) => t.id)).toEqual([
+        side("b.md"),
+        side("d.md"),
+        side("c.md"),
+      ]);
+    });
+
+    it("ignores non-note tabs", async () => {
+      const { registry, stores } = create_tab_actions_harness();
+      stores.tab.open_tab(np("a.md"), "A");
+      stores.tab.open_graph_tab("graph", "Graph");
+
+      await registry.execute(ACTION_IDS.tab_move_to_pane, "graph");
+
+      expect(stores.tab.is_split).toBe(false);
+    });
+  });
+
+  describe("tab_reopen_closed into its pane", () => {
+    it("reopens a closed secondary tab in the secondary pane", async () => {
+      const { registry, stores } = create_tab_actions_harness();
+      stores.tab.open_tab(np("a.md"), "A");
+      stores.tab.open_tab(np("b.md"), "B", "secondary");
+      stores.tab.open_tab(np("c.md"), "C", "secondary");
+      await registry.execute(ACTION_IDS.tab_close, side("c.md"));
+      stores.tab.activate_tab("a.md");
+
+      await registry.execute(ACTION_IDS.tab_reopen_closed);
+
+      expect(stores.tab.secondary_active_tab_id).toBe(side("c.md"));
+      expect(stores.tab.find_tab_in_pane("primary", np("c.md"))).toBeNull();
+    });
+
+    it("reopens a closed primary tab in the primary pane while the secondary pane is focused", async () => {
+      const { registry, stores } = create_tab_actions_harness();
+      stores.tab.open_tab(np("a.md"), "A");
+      stores.tab.open_tab(np("c.md"), "C");
+      stores.tab.open_tab(np("b.md"), "B", "secondary");
+      await registry.execute(ACTION_IDS.tab_close, "c.md");
+
+      await registry.execute(ACTION_IDS.tab_reopen_closed);
+
+      expect(stores.tab.find_tab_in_pane("primary", np("c.md"))).not.toBeNull();
+      expect(stores.tab.active_tab_id).toBe("c.md");
     });
   });
 
   describe("secondary pane activation", () => {
-    it("activating the secondary tab focuses the secondary pane without touching the primary editor", async () => {
+    it("activating a secondary tab focuses the secondary pane without touching the primary editor", async () => {
       const { registry, stores, services } = create_tab_actions_harness();
       stores.tab.open_tab(np("a.md"), "A");
-      stores.tab.open_tab(np("b.md"), "B");
-      stores.tab.open_to_side(np("b.md"));
+      stores.tab.open_tab(np("b.md"), "B", "secondary");
+      stores.tab.open_tab(np("c.md"), "C", "secondary");
       stores.tab.activate_tab(np("a.md"));
-      stores.tab.set_active_pane("primary");
       stores.editor.set_open_note(mock_open_note("a.md"));
 
-      await registry.execute(ACTION_IDS.tab_activate, "b.md");
+      await registry.execute(ACTION_IDS.tab_activate, side("b.md"));
 
       expect(stores.tab.active_pane).toBe("secondary");
+      expect(stores.tab.secondary_active_tab_id).toBe(side("b.md"));
       expect(stores.editor.open_note?.meta.path).toBe("a.md");
       expect(services.note.open_note).not.toHaveBeenCalled();
+    });
+
+    it("keeps the outgoing secondary tab's unsaved edit in its cache", async () => {
+      const { registry, stores, services } = create_tab_actions_harness();
+      stores.tab.open_tab(np("a.md"), "A");
+      stores.tab.open_tab(np("b.md"), "B", "secondary");
+      stores.tab.open_tab(np("c.md"), "C", "secondary");
+      stores.ui.editor_settings.autosave_enabled = false;
+      services.note.secondary_open_note.mockReturnValue({
+        ...mock_open_note("c.md"),
+        is_dirty: true,
+      });
+
+      await registry.execute(ACTION_IDS.tab_activate, side("b.md"));
+
+      expect(stores.tab.get_cached_note(side("c.md"))?.is_dirty).toBe(true);
+      expect(
+        stores.tab.find_tab_in_pane("secondary", np("c.md"))?.is_dirty,
+      ).toBe(true);
     });
 
     it("activating a primary tab focuses the primary pane", async () => {
       const { registry, stores } = create_tab_actions_harness();
       stores.tab.open_tab(np("a.md"), "A");
-      stores.tab.open_tab(np("b.md"), "B");
-      stores.tab.open_to_side(np("b.md"));
+      stores.tab.open_tab(np("b.md"), "B", "secondary");
 
       await registry.execute(ACTION_IDS.tab_activate, "a.md");
 
@@ -1246,8 +1460,7 @@ describe("register_tab_actions", () => {
     it("does not cache the primary note under the secondary tab id", async () => {
       const { registry, stores } = create_tab_actions_harness();
       stores.tab.open_tab(np("a.md"), "A");
-      stores.tab.open_tab(np("b.md"), "B");
-      stores.tab.open_to_side(np("b.md"));
+      stores.tab.open_tab(np("b.md"), "B", "secondary");
       stores.editor.set_open_note({
         ...mock_open_note("a.md"),
         is_dirty: true,
@@ -1255,11 +1468,13 @@ describe("register_tab_actions", () => {
 
       await registry.execute(ACTION_IDS.tab_activate, "a.md");
 
-      expect(stores.tab.get_cached_note("b.md")).toBeNull();
+      expect(stores.tab.get_cached_note(side("b.md"))).toBeNull();
     });
   });
 
   describe("secondary pane edits", () => {
+    const B = side("b.md");
+
     function edited_note(path: string): OpenNoteState {
       return {
         ...mock_open_note(path),
@@ -1272,13 +1487,10 @@ describe("register_tab_actions", () => {
       const harness = create_tab_actions_harness();
       const { stores, services } = harness;
       stores.tab.open_tab(np("a.md"), "A");
-      stores.tab.open_tab(np("b.md"), "B");
-      stores.tab.set_cached_note("b.md", mock_open_note("b.md"));
-      stores.tab.open_to_side("b.md");
-      stores.tab.activate_tab("a.md");
-      stores.tab.set_active_pane("secondary");
+      stores.tab.set_cached_note(B, mock_open_note("b.md"));
+      stores.tab.open_tab(np("b.md"), "B", "secondary");
       stores.editor.set_open_note(mock_open_note("a.md"));
-      stores.tab.set_dirty("b.md", true);
+      stores.tab.set_dirty(B, true);
       let secondary: OpenNoteState | null = edited_note("b.md");
       services.note.secondary_open_note.mockImplementation(() => secondary);
       services.note.save_note.mockImplementation(
@@ -1297,14 +1509,14 @@ describe("register_tab_actions", () => {
 
       await registry.execute(ACTION_IDS.tab_close);
 
-      expect(stores.tab.secondary_tab?.id).toBe("b.md");
+      expect(stores.tab.secondary_tab?.id).toBe(B);
       expect(stores.ui.tab_close_confirm.open).toBe(true);
-      expect(stores.ui.tab_close_confirm.tab_id).toBe("b.md");
+      expect(stores.ui.tab_close_confirm.tab_id).toBe(B);
     });
 
     it("saves the secondary editor's buffer when the close prompt says save", async () => {
       const { registry, stores, services } = setup_dirty_secondary();
-      await registry.execute(ACTION_IDS.tab_close, "b.md");
+      await registry.execute(ACTION_IDS.tab_close, B);
 
       await registry.execute(ACTION_IDS.tab_confirm_close_save);
 
@@ -1351,14 +1563,15 @@ describe("register_tab_actions", () => {
     it("keeps the displaced secondary edit when another note opens to the side", async () => {
       const { registry, stores } = setup_dirty_secondary();
       stores.ui.editor_settings.autosave_enabled = false;
+      stores.tab.set_active_pane("primary");
 
       await registry.execute(ACTION_IDS.tab_open_to_side, "c.md");
 
-      expect(stores.tab.secondary_tab?.id).toBe("c.md");
-      expect(stores.tab.get_cached_note("b.md")?.markdown).toBe(
+      expect(stores.tab.secondary_tab?.id).toBe(side("c.md"));
+      expect(stores.tab.get_cached_note(B)?.markdown).toBe(
         "edited in the side pane",
       );
-      expect(stores.tab.tabs.find((t) => t.id === "b.md")?.is_dirty).toBe(true);
+      expect(stores.tab.tabs.find((t) => t.id === B)?.is_dirty).toBe(true);
     });
 
     it.each([
@@ -1368,15 +1581,15 @@ describe("register_tab_actions", () => {
       "writes both buffers of a note open in both panes, focused pane (%s) last",
       async (focused_pane, expected_order) => {
         const { registry, stores, services } = setup_dirty_secondary();
-        stores.tab.open_to_side("a.md");
+        stores.tab.open_tab(np("a.md"), "A", "secondary");
         stores.editor.set_open_note({
           ...mock_open_note("a.md"),
           is_dirty: true,
         });
         services.note.secondary_open_note.mockReturnValue(edited_note("a.md"));
-        stores.tab.set_dirty("a.md", true);
+        stores.tab.set_dirty(side("a.md"), true);
         stores.tab.set_active_pane(focused_pane);
-        await registry.execute(ACTION_IDS.tab_close, "a.md");
+        await registry.execute(ACTION_IDS.tab_close, side("a.md"));
         services.note.save_note.mockClear();
 
         await registry.execute(ACTION_IDS.tab_confirm_close_save);
@@ -1389,14 +1602,14 @@ describe("register_tab_actions", () => {
 
     it("saves the primary copy when only it is dirty", async () => {
       const { registry, stores, services } = setup_dirty_secondary();
-      stores.tab.open_to_side("a.md");
+      stores.tab.open_tab(np("a.md"), "A", "secondary");
       stores.editor.set_open_note({
         ...mock_open_note("a.md"),
         is_dirty: true,
       });
       services.note.secondary_open_note.mockReturnValue(mock_open_note("a.md"));
-      stores.tab.set_dirty("a.md", true);
-      await registry.execute(ACTION_IDS.tab_close, "a.md");
+      stores.tab.set_dirty(side("a.md"), true);
+      await registry.execute(ACTION_IDS.tab_close, side("a.md"));
       services.note.save_note.mockClear();
 
       await registry.execute(ACTION_IDS.tab_confirm_close_save);

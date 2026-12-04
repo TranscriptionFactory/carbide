@@ -390,6 +390,7 @@ export const ACTION_IDS = {
   tab_toggle_split: "tab.toggle_split",
   tab_toggle_split_direction: "tab.toggle_split_direction",
   tab_set_active_pane: "tab.set_active_pane",
+  tab_move_to_pane: "tab.move_to_pane",
 
   navigation_back: "navigation.back",
   navigation_forward: "navigation.forward",
