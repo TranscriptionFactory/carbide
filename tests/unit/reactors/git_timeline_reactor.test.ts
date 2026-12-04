@@ -7,7 +7,7 @@ import { create_git_timeline_reactor } from "$lib/reactors/git_timeline.reactor.
 import { GitStore } from "$lib/features/git/state/git_store.svelte";
 import { UIStore } from "$lib/app/orchestration/ui_store.svelte";
 import { EditorStore } from "$lib/features/editor/state/editor_store.svelte";
-import { as_note_path } from "$lib/shared/types/ids";
+import { as_markdown_text, as_note_path } from "$lib/shared/types/ids";
 import {
   create_open_note_state,
   create_test_note,
@@ -61,6 +61,18 @@ describe("git_timeline.reactor", () => {
       "a.md",
       "b.md",
     ]);
+  });
+
+  it("does not reload while the open note's content changes", () => {
+    const h = setup();
+    unmount = h.unmount;
+    h.ui.explorer_timeline_expanded = true;
+    open(h.editor, "a.md");
+    const note_id = h.editor.open_note!.meta.id;
+    h.editor.set_markdown(note_id, as_markdown_text("edited"));
+    h.editor.set_dirty(note_id, true);
+    flushSync();
+    expect(h.load_timeline).toHaveBeenCalledTimes(1);
   });
 
   it("does not reload a note whose timeline is already loaded", () => {
