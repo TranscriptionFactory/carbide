@@ -2,7 +2,7 @@
   import { Bell, BellOff, Trash2, X } from "@lucide/svelte";
   import * as Popover from "$lib/components/ui/popover";
   import type { NotificationStore } from "../state/notification_store.svelte";
-  import { format_relative_time } from "../domain/format_relative_time";
+  import { format_relative_time } from "$lib/shared/utils/relative_time";
 
   type Props = { store: NotificationStore };
 

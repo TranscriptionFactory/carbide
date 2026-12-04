@@ -3,7 +3,7 @@ import {
   NOTIFICATION_HISTORY_LIMIT,
   NotificationStore,
 } from "$lib/features/notification/state/notification_store.svelte";
-import { format_relative_time } from "$lib/features/notification/domain/format_relative_time";
+import { format_relative_time } from "$lib/shared/utils/relative_time";
 import type { ToastRecord } from "$lib/shared/ui/toast_sink";
 
 function record(
