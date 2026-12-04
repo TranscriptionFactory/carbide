@@ -70,7 +70,7 @@
   const is_vault_mode = $derived(stores.vault.is_vault_mode);
 
   const zen_mode = $derived(stores.ui.zen_mode);
-  const show_chrome = $derived(!stores.ui.zen_mode);
+  const show_chrome = $derived(!zen_mode);
   const show_sidebar = $derived(
     stores.ui.is_location_open("primary") && show_chrome,
   );
@@ -110,14 +110,10 @@
     });
   }
 
-  const primary_views = $derived(views_at("primary"));
-  const secondary_views = $derived(views_at("secondary"));
-  const panel_views = $derived(views_at("panel"));
-
   const views_by_location = $derived({
-    primary: primary_views,
-    secondary: secondary_views,
-    panel: panel_views,
+    primary: views_at("primary"),
+    secondary: views_at("secondary"),
+    panel: views_at("panel"),
   });
 
   $effect(() => {
@@ -185,7 +181,7 @@
         <ActivityBar
           sidebar_open={stores.ui.is_location_open("primary")}
           active_view={stores.ui.active_view("primary")}
-          configured_views={primary_views}
+          configured_views={views_by_location.primary}
           on_open_view={toggle_sidebar_view}
           on_move_view={(view_id, location) =>
             void action_registry.execute(ACTION_IDS.ui_move_view, {
@@ -200,9 +196,6 @@
             void action_registry.execute(ACTION_IDS.settings_open)}
         />
       {/if}
-      {#snippet sidebar_body()}
-        <WorkspaceSidebar views={primary_views} />
-      {/snippet}
       <Sidebar.Provider open={show_sidebar} class="flex-1 min-h-0">
         <div class="WorkspaceLayout__panes">
           <div class="WorkspaceLayout__pane-group" bind:this={pane_group_el}>
@@ -216,7 +209,7 @@
                   order={1}
                   onResize={(size) => (stores.ui.sidebar_pane_size = size)}
                 >
-                  {@render sidebar_body()}
+                  <WorkspaceSidebar views={views_by_location.primary} />
                 </Resizable.Pane>
                 <Resizable.Handle />
               {/if}
@@ -286,8 +279,6 @@
                                         note_path,
                                       )}
                                   />
-                                {/if}
-                                {#if show_chrome && stores.editor.open_note}
                                   <div class="NoteDiffBar">
                                     <button
                                       type="button"
@@ -445,7 +436,7 @@
                       >
                         <WorkbenchTabHost
                           location="panel"
-                          views={panel_views}
+                          views={views_by_location.panel}
                         />
                       </Resizable.Pane>
                     {/if}
@@ -464,7 +455,7 @@
                 >
                   <WorkbenchTabHost
                     location="secondary"
-                    views={secondary_views}
+                    views={views_by_location.secondary}
                   />
                 </Resizable.Pane>
               {/if}
@@ -659,18 +650,6 @@
     padding: var(--space-4);
   }
 
-  :global(.StarredGroupLabel) {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    padding-inline: var(--space-4);
-  }
-
-  :global(.StarredGroupLabel__icon) {
-    width: var(--size-icon-xs);
-    height: var(--size-icon-xs);
-  }
-
   :global([data-panel-style="floating"]) .WorkspaceLayout {
     background-color: var(--window-bg);
   }
@@ -678,10 +657,6 @@
   :global([data-panel-style="floating"]) .WorkspaceLayout__panes {
     gap: var(--space-1-5);
     padding: 0 0 var(--space-1-5) var(--space-1-5);
-  }
-
-  :global([data-panel-style="floating"]) .WorkspaceLayout__pane-group {
-    padding-inline-end: 0;
   }
 
   :global([data-panel-style="floating"] .WorkspaceLayout__card) {

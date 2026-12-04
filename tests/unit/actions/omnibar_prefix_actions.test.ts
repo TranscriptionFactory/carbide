@@ -92,6 +92,17 @@ describe("omnibar @ headings", () => {
     expect(h.stores.search.omnibar_items[0]?.kind).toBe("hint");
   });
 
+  it("shows the no-note hint while a non-note tab is active", async () => {
+    const h = harness();
+    open_note(h);
+    h.stores.outline.set_headings(headings, "a.md");
+    h.stores.tab.open_graph_tab("graph", "Graph");
+    await type(h, "@");
+    expect(h.stores.search.omnibar_items).toEqual([
+      expect.objectContaining({ kind: "hint", message: "Open a note first" }),
+    ]);
+  });
+
   it("shows a hint for a note without headings", async () => {
     const h = harness();
     open_note(h);

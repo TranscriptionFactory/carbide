@@ -102,13 +102,6 @@ export function workbench_views(
   ];
 }
 
-export function workbench_view_def(
-  id: WorkbenchViewId,
-  dynamic_sidebar_views: DynamicSidebarView[] = [],
-): WorkbenchViewDef | undefined {
-  return workbench_views(dynamic_sidebar_views).find((view) => view.id === id);
-}
-
 export type LocationViewsInput = {
   dynamic_sidebar_views: DynamicSidebarView[];
   sidebar_views_config: SidebarViewConfigEntry[] | null | undefined;

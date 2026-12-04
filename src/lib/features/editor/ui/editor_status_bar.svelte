@@ -36,8 +36,6 @@
     visible_status_bar_item_ids,
     type BuiltInStatusBarItemId,
   } from "../domain/status_bar_items";
-  // STT removed — archived on archive/stt-main
-  // import { SttStatusIndicator } from "$lib/features/stt";
 
   interface Props {
     cursor_info: CursorInfo | null;
@@ -112,13 +110,6 @@
     on_assistant_open_proposals?: (() => void) | undefined;
     on_assistant_open_session?: ((session_id: string) => void) | undefined;
     on_assistant_clear_runs?: (() => void) | undefined;
-    // STT removed — archived on archive/stt-main
-    // stt_enabled: boolean;
-    // stt_recording_state: "idle" | "recording" | "processing";
-    // stt_model_loading: boolean;
-    // stt_has_model: boolean;
-    // on_stt_click: () => void;
-    // on_stt_settings_click: () => void;
   }
 
   let {
@@ -186,12 +177,6 @@
     on_assistant_open_proposals = undefined,
     on_assistant_open_session = undefined,
     on_assistant_clear_runs = undefined,
-    // stt_enabled,
-    // stt_recording_state,
-    // stt_model_loading,
-    // stt_has_model,
-    // on_stt_click,
-    // on_stt_settings_click,
   }: Props = $props();
 
   const line = $derived(cursor_info?.line ?? null);
@@ -200,12 +185,6 @@
   const show_index_counts = $derived(
     index_progress.total > 1 || index_progress.indexed > 0,
   );
-  const sync_tooltip = $derived.by(() => {
-    if (is_indexing) return "Indexing in progress…";
-    if (index_progress.status === "failed")
-      return "Last index failed — click to retry";
-    return "Sync index";
-  });
 
   const embedding_phase_label = $derived(
     embedding_progress.phase === "blocks" ? "sections" : "notes",

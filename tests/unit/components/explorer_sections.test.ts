@@ -20,6 +20,7 @@ import {
   create_open_note_state,
   create_test_note,
 } from "../helpers/test_fixtures";
+import { make_session } from "../helpers/assistant_session_fixtures";
 
 function render(
   component: typeof OpenEditorsSection,
@@ -104,6 +105,20 @@ describe("OpenEditorsSection", () => {
     expect(execute).toHaveBeenCalledWith(
       ACTION_IDS.tab_close,
       stores.tab.tabs[0]?.id,
+    );
+    cleanup();
+  });
+
+  it("labels an assistant tab with its session's current title", () => {
+    const stores = create_app_stores();
+    stores.tab.open_assistant_session_tab("assistant:s1", "Assistant", "s1");
+    stores.assistant_sessions.sessions = [
+      make_session({ id: "s1", title: "Renamed chat" }),
+    ];
+    stores.ui.explorer_open_editors_expanded = true;
+    const { target, cleanup } = render(OpenEditorsSection, stores);
+    expect(all(target, "open-editor-row")[0]?.textContent).toContain(
+      "Renamed chat",
     );
     cleanup();
   });

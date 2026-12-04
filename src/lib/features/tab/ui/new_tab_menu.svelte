@@ -6,7 +6,7 @@
     ACTION_IDS,
     type ActionId,
   } from "$lib/app/action_registry/action_ids";
-  import { format_hotkey_for_display } from "$lib/features/hotkey";
+  import { hotkey_label_for_action } from "$lib/features/hotkey";
   import type { Pane } from "$lib/features/tab/types/tab";
 
   const { pane }: { pane: Pane } = $props();
@@ -29,13 +29,6 @@
   ];
 
   let open = $state(false);
-
-  function hotkey_for(action_id: ActionId): string | null {
-    const key = stores.ui.hotkeys_config.bindings.find(
-      (binding) => binding.action_id === action_id,
-    )?.key;
-    return key ? format_hotkey_for_display(key) : null;
-  }
 
   async function run(action_id: ActionId) {
     open = false;
@@ -61,7 +54,10 @@
   <Popover.Content class="w-60 p-1" align="end" data-testid="new-tab-menu">
     <div role="menu">
       {#each ENTRIES as entry (entry.action_id)}
-        {@const hotkey = hotkey_for(entry.action_id)}
+        {@const hotkey = hotkey_label_for_action(
+          stores.ui.hotkeys_config,
+          entry.action_id,
+        )}
         <button
           type="button"
           role="menuitem"

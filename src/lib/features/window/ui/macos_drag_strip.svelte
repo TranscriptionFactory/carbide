@@ -21,7 +21,7 @@
     top: 0;
     inset-inline: 0;
     /* Must sit above workspace content: themes that position .WorkspaceLayout
-       (triptych/cockpit/theater/dashboard) otherwise hit-test their top
+       otherwise hit-test their top
        padding band over the strip, so a titlebar mousedown starts a text
        selection instead of a window drag. Stays below portaled overlays
        (z-50) and floating theme chrome (z>=150); theme CSS offsets any

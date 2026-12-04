@@ -3,11 +3,20 @@
   import CollapsibleSection from "$lib/components/ui/collapsible_section.svelte";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import { ACTION_IDS } from "$lib/app";
+  import { tab_display_title } from "$lib/features/tab/domain/tab_display_title";
+  import type { Tab } from "$lib/features/tab/types/tab";
 
   const { stores, action_registry } = use_app_context();
 
   const tabs = $derived(stores.tab.tabs);
   const active_tab_id = $derived(stores.tab.active_tab_id);
+
+  function display_title(tab: Tab): string {
+    return tab_display_title(
+      tab,
+      (id) => stores.assistant_sessions.get(id)?.title,
+    );
+  }
 
   function activate(tab_id: string) {
     void action_registry.execute(ACTION_IDS.tab_activate, tab_id);
@@ -46,7 +55,7 @@
             {#if tab.is_pinned}
               <Pin class="size-3 shrink-0" aria-label="Pinned" />
             {/if}
-            <span class="truncate">{tab.title}</span>
+            <span class="truncate">{display_title(tab)}</span>
             {#if tab.is_dirty}
               <span
                 class="size-1.5 shrink-0 rounded-full bg-foreground"
@@ -58,7 +67,7 @@
           <button
             type="button"
             class="shrink-0 rounded-sm p-0.5 opacity-0 hover:bg-sidebar-border focus-visible:opacity-100 group-hover:opacity-100"
-            aria-label="Close {tab.title}"
+            aria-label="Close {display_title(tab)}"
             data-testid="open-editor-close"
             onclick={(event: MouseEvent) => close(event, tab.id)}
           >

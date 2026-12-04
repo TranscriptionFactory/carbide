@@ -754,7 +754,7 @@ export function sidebar_view_commands(
   return combined_sidebar_view_registry(dynamic).map((view) => ({
     id: sidebar_view_command_id(view.id),
     label: `Go to ${view.label}`,
-    description: `Switch the sidebar to the ${view.label} view`,
+    description: `Show the ${view.label} view`,
     keywords: [...view.keywords, "sidebar", "view"],
     icon: view.command_icon,
     ...(view.vault_only

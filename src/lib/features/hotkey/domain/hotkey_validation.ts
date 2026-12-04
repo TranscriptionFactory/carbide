@@ -1,3 +1,5 @@
+import type { HotkeyConfig } from "$lib/features/hotkey/types/hotkey_config";
+
 export const RESERVED_KEYS: readonly string[] = [
   "CmdOrCtrl+Q",
   "CmdOrCtrl+C",
@@ -141,6 +143,16 @@ export function format_hotkey_for_display(key: string): string {
   display = display.replace(/Shift/g, is_mac ? "⇧" : "Shift");
 
   return display;
+}
+
+export function hotkey_label_for_action(
+  config: HotkeyConfig,
+  action_id: string,
+): string | null {
+  const key = config.bindings.find(
+    (binding) => binding.action_id === action_id,
+  )?.key;
+  return key ? format_hotkey_for_display(key) : null;
 }
 
 export function parse_hotkey_parts(key: string): {
