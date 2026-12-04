@@ -16,6 +16,7 @@ export { create_menu_tauri_adapter } from "$lib/features/hotkey/adapters/menu_ta
 export {
   RESERVED_KEYS,
   format_hotkey_for_display,
+  hotkey_label_for_action,
   normalize_event_to_key,
   is_reserved_key,
   is_valid_hotkey,

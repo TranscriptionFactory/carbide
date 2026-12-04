@@ -13,7 +13,7 @@
     ACTION_IDS,
     type ActionId,
   } from "$lib/app/action_registry/action_ids";
-  import { format_hotkey_for_display } from "$lib/features/hotkey";
+  import { hotkey_label_for_action } from "$lib/features/hotkey";
   import { step_index } from "$lib/shared/utils/navigation_history";
   import type { WorkbenchLocation } from "$lib/app/workbench/workbench_location";
 
@@ -55,15 +55,8 @@
     step_index(stores.tab.navigation_history, 1) !== null,
   );
 
-  function hint_for(action_id: ActionId): string | null {
-    const key = stores.ui.hotkeys_config.bindings.find(
-      (binding) => binding.action_id === action_id,
-    )?.key;
-    return key ? format_hotkey_for_display(key) : null;
-  }
-
   function tooltip_text(label: string, action_id: ActionId): string {
-    const hint = hint_for(action_id);
+    const hint = hotkey_label_for_action(stores.ui.hotkeys_config, action_id);
     return hint ? `${label} (${hint})` : label;
   }
 
@@ -71,7 +64,9 @@
     void action_registry.execute(action_id);
   }
 
-  const open_notes_hint = $derived(hint_for(ACTION_IDS.omnibar_open));
+  const open_notes_hint = $derived(
+    hotkey_label_for_action(stores.ui.hotkeys_config, ACTION_IDS.omnibar_open),
+  );
 </script>
 
 {#snippet tip(text: string, button: import("svelte").Snippet<[object]>)}

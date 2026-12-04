@@ -4,6 +4,7 @@ import {
   is_reserved_key,
   normalize_event_to_key,
   format_hotkey_for_display,
+  hotkey_label_for_action,
   parse_hotkey_parts,
   RESERVED_KEYS,
 } from "$lib/features/hotkey";
@@ -254,5 +255,28 @@ describe("parse_hotkey_parts", () => {
     const { modifiers, base_key } = parse_hotkey_parts("F12");
     expect(modifiers).toEqual([]);
     expect(base_key).toBe("F12");
+  });
+});
+
+describe("hotkey_label_for_action", () => {
+  const binding = {
+    phase: "capture" as const,
+    label: "",
+    description: "",
+    category: "general" as const,
+  };
+  const config = {
+    bindings: [
+      { ...binding, action_id: "bound", key: "F12" },
+      { ...binding, action_id: "cleared", key: null },
+    ],
+  };
+
+  it("formats the bound key for display", () => {
+    expect(hotkey_label_for_action(config, "bound")).toBe("F12");
+  });
+
+  it.each(["cleared", "missing"])("returns null for %s actions", (id) => {
+    expect(hotkey_label_for_action(config, id)).toBeNull();
   });
 });
