@@ -150,3 +150,37 @@ describe("normalize_markdown_line_breaks — math blocks", () => {
     expect(normalize_markdown_line_breaks(markdown)).toBe(expected);
   });
 });
+
+describe("normalize_markdown_line_breaks — CRLF input", () => {
+  it("returns plain CRLF text unchanged", () => {
+    const markdown = "alpha\r\nbeta\r\ngamma\r\n";
+    expect(normalize_markdown_line_breaks(markdown)).toBe(markdown);
+  });
+
+  it("keeps list markers and blank CRLF lines", () => {
+    const markdown = "# Title\r\n\r\n- one\r\n- two\r\n";
+    expect(normalize_markdown_line_breaks(markdown)).toBe(markdown);
+  });
+
+  it("keeps every character when the final newline is missing", () => {
+    const markdown = "alpha\r\nbeta\r\ngamma";
+    expect(normalize_markdown_line_breaks(markdown)).toBe(markdown);
+  });
+
+  it("keeps every character of a CRLF fenced code block", () => {
+    const markdown = "```html\r\none<br />\r\n  two  \r\n```\r\nafter\r\n";
+    expect(normalize_markdown_line_breaks(markdown)).toBe(markdown);
+  });
+
+  it("normalizes trailing-space hard breaks and keeps CRLF endings", () => {
+    expect(normalize_markdown_line_breaks("one  \r\ntwo\r\n")).toBe(
+      "one\\\r\ntwo\r\n",
+    );
+  });
+
+  it("is idempotent on CRLF input", () => {
+    const markdown = "# Title\r\n\r\none  \r\ntwo\r\n\r\n- a\r\n- b";
+    const once = normalize_markdown_line_breaks(markdown);
+    expect(normalize_markdown_line_breaks(once)).toBe(once);
+  });
+});

@@ -79,7 +79,7 @@ export function normalize_markdown_line_breaks(raw: string): string {
       }
     }
 
-    index = line_end + newline.length;
+    index = line_end + 1;
   }
 
   return result;
