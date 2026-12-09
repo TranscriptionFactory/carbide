@@ -1,6 +1,7 @@
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import { set_load_state, set_pagination } from "$lib/features/folder";
+import { save_dirty_tab } from "$lib/features/tab";
 import { is_unavailable_vault_error } from "$lib/features/vault/domain/vault_errors";
 import { PAGE_SIZE } from "$lib/shared/constants/pagination";
 import type { EditorSettings } from "$lib/shared/types/editor_settings";
@@ -49,6 +50,15 @@ export function register_vault_actions(input: ActionRegistrationInput) {
   const { registry, stores, services } = input;
   let change_vault_request_revision = 0;
   let pending_discard_confirm_change: (() => Promise<void>) | null = null;
+
+  const fail_save_and_change = (error: string) => {
+    stores.ui.change_vault = {
+      ...stores.ui.change_vault,
+      is_loading: false,
+      error,
+      confirm_discard_open: true,
+    };
+  };
 
   const has_unsaved_editor_changes = (): boolean =>
     stores.editor.open_note?.is_dirty === true ||
@@ -258,44 +268,32 @@ export function register_vault_actions(input: ActionRegistrationInput) {
         error: null,
       };
 
-      const active_save = await services.note.save_note(null, true, "primary");
-      if (active_save.status !== "saved") {
-        const error =
-          active_save.status === "failed"
-            ? active_save.error
-            : "Could not save current note before switching vault.";
-        stores.ui.change_vault = {
-          ...stores.ui.change_vault,
-          is_loading: false,
-          error,
-          confirm_discard_open: true,
-        };
-        return;
+      services.editor.flush();
+
+      if (stores.editor.open_note?.is_dirty) {
+        const active_save = await services.note.save_note(
+          null,
+          true,
+          "primary",
+        );
+        if (active_save.status !== "saved") {
+          const error =
+            active_save.status === "failed"
+              ? active_save.error
+              : "Could not save current note before switching vault.";
+          fail_save_and_change(error);
+          return;
+        }
       }
 
-      const remaining_dirty = stores.tab
-        .get_dirty_tabs()
-        .filter((t) => t.id !== stores.tab.active_tab_id);
-
-      try {
-        for (const tab of remaining_dirty) {
-          const cached = stores.tab.get_cached_note(tab.id);
-          if (cached) {
-            await services.note.write_note_content(
-              cached.meta.path,
-              cached.markdown,
-              cached.meta.mtime_ms,
-            );
-          }
+      for (const tab of stores.tab.get_dirty_tabs()) {
+        const result = await save_dirty_tab(input, tab.id);
+        if (result !== "saved") {
+          fail_save_and_change(
+            `Could not save "${tab.title}" before switching vault (${result}).`,
+          );
+          return;
         }
-      } catch {
-        stores.ui.change_vault = {
-          ...stores.ui.change_vault,
-          is_loading: false,
-          error: "Could not save all open tabs before switching vault.",
-          confirm_discard_open: true,
-        };
-        return;
       }
 
       clear_discard_confirm_state();
