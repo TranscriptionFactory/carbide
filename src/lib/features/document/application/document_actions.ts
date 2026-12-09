@@ -252,7 +252,8 @@ export function register_document_actions(
   ): Promise<void> {
     const can_enter = () =>
       file_type !== "canvas" ||
-      (canvas_store.watched_board !== undefined &&
+      (canvas_store.get_state(tab_id)?.status !== "restoring" &&
+        canvas_store.watched_board !== undefined &&
         !canvas_store.watches(stores.vault.vault?.id ?? "", file_path));
     if (!can_enter() || document_store.get_viewer_state(tab_id)?.source_view)
       return;

@@ -15,6 +15,7 @@ import {
   register_canvas_actions,
   create_canvas_tauri_adapter,
 } from "$lib/features/canvas";
+import { GitStore } from "$lib/features/git/state/git_store.svelte";
 import { VaultStore } from "$lib/features/vault";
 import { create_test_vault } from "../helpers/test_fixtures";
 import { render_with_app_context } from "../helpers/render_with_app_context";
@@ -60,7 +61,7 @@ async function editor(source: string) {
   const registry = new ActionRegistry();
   register_canvas_actions({
     registry,
-    stores: { canvas, vault } as never,
+    stores: { canvas, vault, git: new GitStore() } as never,
     canvas_service: service,
     services: {} as never,
     document_store: {} as never,
@@ -73,7 +74,7 @@ async function editor(source: string) {
   await open();
   const rendered = render_with_app_context(CanvasViewer, {
     app_context: {
-      stores: { canvas, vault } as never,
+      stores: { canvas, vault, git: new GitStore() } as never,
       action_registry: registry,
     },
     props: { tab_id: "tab", file_path: "Board.canvas", file_type: "canvas" },

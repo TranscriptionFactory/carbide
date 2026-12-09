@@ -33,7 +33,7 @@ export type CanvasTabState = {
   excalidraw_scene: ExcalidrawScene | null;
   camera: Camera;
   is_dirty: boolean;
-  status: "idle" | "loading" | "ready" | "error";
+  status: "idle" | "loading" | "restoring" | "ready" | "error";
   error_message: string | null;
   note_contents: Map<string, string>;
 };

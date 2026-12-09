@@ -1,3 +1,5 @@
+use crate::features::canvas::watched_board::{parse_board, WatchedBoard};
+use crate::features::notes::service::safe_vault_abs;
 use git2::{
     build::CheckoutBuilder, Delta, DiffFindOptions, DiffFormat, DiffOptions, IndexAddOption,
     ObjectType, Repository, Signature, Sort, StatusOptions, StatusShow,
@@ -7,6 +9,7 @@ use specta::Type;
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Manager};
 
 pub(crate) const NOTHING_TO_COMMIT: &str = "nothing to commit";
 const CHECKPOINT_PREFIX: &str = "Checkpoint:";
@@ -1056,25 +1059,42 @@ fn read_blob_at_ref(repo: &Repository, file_path: &str, commit_ref: &str) -> Res
 #[tauri::command]
 #[specta::specta]
 pub async fn git_restore_file(
+    app: AppHandle,
     vault_path: String,
     file_path: String,
     commit_hash: String,
+    expected_content: Option<String>,
 ) -> Result<String, String> {
     crate::shared::blocking::blocking("git_restore_file", move || {
-        git_restore_file_inner(vault_path, file_path, commit_hash)
+        git_restore_file_inner(
+            &app.state::<WatchedBoard>(),
+            vault_path,
+            file_path,
+            commit_hash,
+            expected_content.as_deref(),
+        )
     })
     .await
 }
 
 pub fn git_restore_file_inner(
+    board: &WatchedBoard,
     vault_path: String,
     file_path: String,
     commit_hash: String,
+    expected_content: Option<&str>,
 ) -> Result<String, String> {
-    ensure_matches_head(&open_repo(&vault_path)?, &vault_path, &file_path)?;
-    let content =
-        git_show_file_at_commit_inner(vault_path.clone(), file_path.clone(), commit_hash.clone())?;
-    let abs = Path::new(&vault_path).join(&file_path);
+    let abs = safe_vault_abs(Path::new(&vault_path), &file_path)?;
+    let repo = open_repo(&vault_path)?;
+    ensure_matches_head(&repo, &vault_path, &file_path)?;
+    let content = read_blob_at_ref(&repo, &file_path, &commit_hash)?;
+    if abs.extension().is_some_and(|ext| ext == "canvas") {
+        let expected =
+            expected_content.ok_or("Open the board history to restore a checked revision")?;
+        parse_board(content.as_bytes())?;
+        board.save_local_board(&abs, &content, expected)?;
+        return Ok(commit_hash);
+    }
 
     if let Some(parent) = abs.parent() {
         std::fs::create_dir_all(parent)
@@ -1093,12 +1113,8 @@ pub fn git_restore_file_inner(
     git_stage_and_commit_inner(vault_path, message, Some(vec![file_path]))
 }
 
-// Restore rewrites the working file and then commits, so uncommitted work at
-// that path is destroyed by the same call that records the destruction as
-// deliberate. Anything on disk that HEAD does not already contain is work
-// nobody agreed to lose; discard is the explicit way to throw it away. A path
-// with no file on disk has nothing to protect, so restoring a deleted note
-// still works.
+// A file must be checkpointed before restore replaces it. A deleted note
+// has no working copy to protect.
 fn ensure_matches_head(
     repo: &Repository,
     vault_path: &str,
@@ -1169,7 +1185,7 @@ fn discard_one(repo: &Repository, vault_path: &str, file_path: &str) -> Result<(
     }
 
     let mut opts = CheckoutBuilder::new();
-    opts.force().path(file_path);
+    opts.force().disable_pathspec_match(true).path(file_path);
     repo.checkout_head(Some(&mut opts))
         .map_err(|e| format!("failed to discard {}: {}", file_path, e))
 }
@@ -1188,32 +1204,40 @@ fn changed_paths(repo: &Repository) -> Result<Vec<String>, String> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn git_discard_file(vault_path: String, file_path: String) -> Result<(), String> {
+pub async fn git_discard_file(
+    app: AppHandle,
+    vault_path: String,
+    file_path: String,
+) -> Result<(), String> {
     crate::shared::blocking::blocking("git_discard_file", move || {
-        git_discard_file_inner(vault_path, file_path)
+        git_discard_file_inner(&app.state::<WatchedBoard>(), vault_path, file_path)
     })
     .await
 }
 
-pub fn git_discard_file_inner(vault_path: String, file_path: String) -> Result<(), String> {
-    let repo = open_repo(&vault_path)?;
-    ensure_not_conflicted(&repo, &file_path)?;
-    discard_one(&repo, &vault_path, &file_path)
+fn git_discard_file_inner(
+    board: &WatchedBoard,
+    vault_path: String,
+    file_path: String,
+) -> Result<(), String> {
+    git_discard_all_inner(board, vault_path, Some(vec![file_path])).map(|_| ())
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn git_discard_all(
+    app: AppHandle,
     vault_path: String,
     paths: Option<Vec<String>>,
 ) -> Result<Vec<String>, String> {
     crate::shared::blocking::blocking("git_discard_all", move || {
-        git_discard_all_inner(vault_path, paths)
+        git_discard_all_inner(&app.state::<WatchedBoard>(), vault_path, paths)
     })
     .await
 }
 
 pub fn git_discard_all_inner(
+    board: &WatchedBoard,
     vault_path: String,
     paths: Option<Vec<String>>,
 ) -> Result<Vec<String>, String> {
@@ -1226,10 +1250,18 @@ pub fn git_discard_all_inner(
     for path in &targets {
         ensure_not_conflicted(&repo, path)?;
     }
-    for path in &targets {
-        discard_one(&repo, &vault_path, path)?;
-    }
-    Ok(targets)
+    let absolute = targets
+        .iter()
+        .map(|p| safe_vault_abs(Path::new(&vault_path), p))
+        .collect::<Result<Vec<_>, _>>()?;
+    board
+        .local_writes(&absolute, || {
+            for path in &targets {
+                discard_one(&repo, &vault_path, path)?;
+            }
+            Ok(targets)
+        })?
+        .ok_or_else(|| "This agent-managed canvas is watch-only".into())
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -1675,6 +1707,10 @@ mod tests {
         (dir, root)
     }
 
+    fn watched_board(dir: &TempDir) -> WatchedBoard {
+        WatchedBoard::load(dir.path().join(".git").join("watched-board.json"))
+    }
+
     fn head_hash(root: &str) -> String {
         let repo = open_repo(root).unwrap();
         let hash = repo.head().unwrap().peel_to_commit().unwrap().id();
@@ -1721,7 +1757,14 @@ mod tests {
         let first = head_hash(&root);
         fs::write(dir.path().join("note.md"), "unsaved work\n").unwrap();
 
-        let err = git_restore_file_inner(root.clone(), "note.md".to_string(), first).unwrap_err();
+        let err = git_restore_file_inner(
+            &watched_board(&dir),
+            root.clone(),
+            "note.md".to_string(),
+            first,
+            None,
+        )
+        .unwrap_err();
 
         assert!(err.contains("uncommitted changes"), "{err}");
         assert_eq!(read(&root, "note.md"), "unsaved work\n");
@@ -1739,9 +1782,67 @@ mod tests {
         )
         .unwrap();
 
-        git_restore_file_inner(root.clone(), "note.md".to_string(), first).unwrap();
+        git_restore_file_inner(
+            &watched_board(&dir),
+            root.clone(),
+            "note.md".to_string(),
+            first,
+            None,
+        )
+        .unwrap();
 
         assert_eq!(read(&root, "note.md"), "v1\n");
+    }
+
+    #[test]
+    fn board_restore_preserves_later_commits_and_the_entire_index() {
+        let first_board = r#"{"nodes":[],"edges":[],"version":1}"#;
+        let later_board = r#"{"nodes":[],"edges":[],"version":2}"#;
+        let name = "map.canvas";
+        let (dir, root) = init_vault(&[(name, first_board), ("other.md", "original")]);
+        let board = watched_board(&dir);
+        let first = head_hash(&root);
+        fs::write(dir.path().join(name), later_board).unwrap();
+        let later = git_stage_and_commit_inner(root.clone(), "later".into(), None).unwrap();
+        let repo = open_repo(&root).unwrap();
+        fs::write(dir.path().join("other.md"), "staged").unwrap();
+        let mut index = repo_index(&repo).unwrap();
+        index.add_path(Path::new("other.md")).unwrap();
+        index.write().unwrap();
+        let index_path = repo.path().join("index");
+        let before = fs::read(&index_path).unwrap();
+        fs::write(dir.path().join("other.md"), "unstaged").unwrap();
+
+        let restore =
+            |base| git_restore_file_inner(&board, root.clone(), name.into(), first.clone(), base);
+        assert!(restore(None).unwrap_err().contains("checked revision"));
+        assert!(restore(Some(first_board))
+            .unwrap_err()
+            .contains("changed on disk"));
+        board
+            .issue(dir.path(), "vault".into(), name.into())
+            .unwrap();
+        assert!(restore(Some(later_board))
+            .unwrap_err()
+            .contains("watch-only"));
+        assert_eq!(read(&root, name), later_board);
+        assert!(git_discard_all_inner(
+            &board,
+            root.clone(),
+            Some(vec!["other.md".into(), name.into()])
+        )
+        .unwrap_err()
+        .contains("watch-only"));
+        board.revoke().unwrap();
+
+        assert_eq!(restore(Some(later_board)).unwrap(), first);
+        assert_eq!(read(&root, name), first_board);
+        assert!(restore(Some(first_board))
+            .unwrap_err()
+            .contains("uncommitted changes"));
+        assert_eq!(read(&root, "other.md"), "unstaged");
+        assert_eq!(head_hash(&root), later);
+        assert_eq!(fs::read(index_path).unwrap(), before);
     }
 
     // Nothing on disk is nothing to lose, so recovering a deleted note still
@@ -1759,7 +1860,14 @@ mod tests {
         .unwrap();
         fs::remove_file(dir.path().join("note.md")).unwrap();
 
-        git_restore_file_inner(root.clone(), "note.md".to_string(), first).unwrap();
+        git_restore_file_inner(
+            &watched_board(&dir),
+            root.clone(),
+            "note.md".to_string(),
+            first,
+            None,
+        )
+        .unwrap();
 
         assert_eq!(read(&root, "note.md"), "v1\n");
     }
@@ -1770,7 +1878,7 @@ mod tests {
         fs::write(dir.path().join("note.md"), "edited\n").unwrap();
         let before = head_hash(&root);
 
-        git_discard_file_inner(root.clone(), "note.md".to_string()).unwrap();
+        git_discard_file_inner(&watched_board(&dir), root.clone(), "note.md".to_string()).unwrap();
 
         assert_eq!(read(&root, "note.md"), "original\n");
         assert_eq!(head_hash(&root), before);
@@ -1782,7 +1890,8 @@ mod tests {
         fs::write(dir.path().join("scratch.md"), "draft\n").unwrap();
         let before = head_hash(&root);
 
-        git_discard_file_inner(root.clone(), "scratch.md".to_string()).unwrap();
+        git_discard_file_inner(&watched_board(&dir), root.clone(), "scratch.md".to_string())
+            .unwrap();
 
         assert!(!dir.path().join("scratch.md").exists());
         assert_eq!(head_hash(&root), before);
@@ -1799,7 +1908,8 @@ mod tests {
         drop(index);
         drop(repo);
 
-        git_discard_file_inner(root.clone(), "scratch.md".to_string()).unwrap();
+        git_discard_file_inner(&watched_board(&dir), root.clone(), "scratch.md".to_string())
+            .unwrap();
 
         assert!(!dir.path().join("scratch.md").exists());
         let repo = open_repo(&root).unwrap();
@@ -1813,7 +1923,7 @@ mod tests {
         fs::remove_file(dir.path().join("note.md")).unwrap();
         let before = head_hash(&root);
 
-        git_discard_file_inner(root.clone(), "note.md".to_string()).unwrap();
+        git_discard_file_inner(&watched_board(&dir), root.clone(), "note.md".to_string()).unwrap();
 
         assert_eq!(read(&root, "note.md"), "original\n");
         assert_eq!(head_hash(&root), before);
@@ -1825,7 +1935,8 @@ mod tests {
         conflict_note(&dir, &root, "note.md");
 
         let before = read(&root, "note.md");
-        let err = git_discard_file_inner(root.clone(), "note.md".to_string()).unwrap_err();
+        let err = git_discard_file_inner(&watched_board(&dir), root.clone(), "note.md".to_string())
+            .unwrap_err();
 
         assert!(err.contains("merge conflicts"), "unexpected error: {}", err);
         assert!(before.contains("<<<<<<<"), "merge left no conflict markers");
@@ -1840,7 +1951,8 @@ mod tests {
         fs::write(dir.path().join("c.md"), "new\n").unwrap();
         let before = head_hash(&root);
 
-        let mut discarded = git_discard_all_inner(root.clone(), None).unwrap();
+        let mut discarded =
+            git_discard_all_inner(&watched_board(&dir), root.clone(), None).unwrap();
         discarded.sort();
 
         assert_eq!(discarded, vec!["a.md", "b.md", "c.md"]);
@@ -1856,8 +1968,12 @@ mod tests {
         fs::write(dir.path().join("a.md"), "edited a\n").unwrap();
         fs::write(dir.path().join("b.md"), "edited b\n").unwrap();
 
-        let discarded =
-            git_discard_all_inner(root.clone(), Some(vec!["a.md".to_string()])).unwrap();
+        let discarded = git_discard_all_inner(
+            &watched_board(&dir),
+            root.clone(),
+            Some(vec!["a.md".to_string()]),
+        )
+        .unwrap();
 
         assert_eq!(discarded, vec!["a.md"]);
         assert_eq!(read(&root, "a.md"), "a\n");
@@ -1872,6 +1988,7 @@ mod tests {
         fs::write(dir.path().join("other.md"), "untouched\n").unwrap();
 
         let err = git_discard_all_inner(
+            &watched_board(&dir),
             root.clone(),
             Some(vec!["other.md".to_string(), "note.md".to_string()]),
         )

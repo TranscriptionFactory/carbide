@@ -18,7 +18,6 @@ import {
   register_tab_actions,
   register_navigation_history_actions,
 } from "$lib/features/tab";
-import { register_git_actions } from "$lib/features/git";
 import { register_hotkey_actions } from "$lib/features/hotkey";
 import { register_theme_actions } from "$lib/features/theme";
 import { register_welcome_actions } from "$lib/app/orchestration/welcome_actions";
@@ -36,7 +35,6 @@ export function register_actions(input: ActionRegistrationInput) {
   register_find_in_file_actions(input);
   register_tab_actions(input);
   register_navigation_history_actions(input);
-  register_git_actions(input);
   register_hotkey_actions(input);
   register_help_actions(input);
   register_theme_actions(input);

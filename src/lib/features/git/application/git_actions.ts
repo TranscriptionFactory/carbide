@@ -5,6 +5,9 @@ import { toast } from "$lib/shared/ui/toast";
 import { toast_error } from "$lib/shared/ui/error_toast";
 import { as_note_path } from "$lib/shared/types/ids";
 
+import type { CanvasService, CanvasStore } from "$lib/features/canvas";
+import type { DocumentStore } from "$lib/features/document";
+
 type CommitSelectionPayload = {
   hash: string;
   short_hash: string;
@@ -44,18 +47,50 @@ function describe_discard(paths: string[]): string {
   return `Discarded changes to ${String(paths.length)} files`;
 }
 
-export function register_git_actions(input: ActionRegistrationInput) {
+export function register_git_actions(
+  input: ActionRegistrationInput & {
+    canvas_service: Pick<CanvasService, "restore_board_version">;
+    canvas_store: CanvasStore;
+    document_store: DocumentStore;
+  },
+) {
   const { registry, stores, services } = input;
   const history_page_size = 20;
 
-  function open_version_history_dialog() {
-    const note_path = stores.editor.open_note?.meta.path ?? null;
+  let board_history: { tab_id: string; base: string; vault_id: string } | null =
+    null;
+  let selection = 0;
+
+  function open_version_history_dialog(tab_id: unknown) {
+    const active =
+      typeof tab_id === "string"
+        ? stores.tab.tabs.find((tab) => tab.id === tab_id)
+        : stores.tab.focused_tab;
+    const board_tab =
+      active?.kind === "document" && active.file_type === "canvas"
+        ? active
+        : null;
+    if ((tab_id && !board_tab) || (board_tab && !stores.git.enabled))
+      return undefined;
+    const state = board_tab && input.canvas_store.get_state(board_tab.id);
+    const note_path = board_tab
+      ? as_note_path(board_tab.file_path)
+      : (stores.editor.open_note?.meta.path ?? null);
     if (
       stores.ui.version_history_dialog.open &&
       stores.ui.version_history_dialog.note_path === note_path
     ) {
       return note_path;
     }
+    selection++;
+    stores.git.clear_history();
+    board_history = state?.board
+      ? {
+          tab_id: state.tab_id,
+          vault_id: state.vault_id,
+          base: state.board.base,
+        }
+      : null;
     stores.ui.version_history_dialog = {
       open: true,
       note_path,
@@ -68,11 +103,14 @@ export function register_git_actions(input: ActionRegistrationInput) {
       stores.ui.version_history_dialog.open &&
       stores.ui.version_history_dialog.note_path === note_path &&
       (stores.git.is_loading_history ||
-        stores.git.history_note_path === note_path)
+        ((note_path !== null || stores.git.history_limit > 0) &&
+          stores.git.history_note_path === note_path))
     );
   }
 
   function close_version_history_dialog() {
+    selection++;
+    board_history = null;
     stores.ui.version_history_dialog = {
       open: false,
       note_path: null,
@@ -239,8 +277,9 @@ export function register_git_actions(input: ActionRegistrationInput) {
   registry.register({
     id: ACTION_IDS.git_open_history,
     label: "Open Version History",
-    execute: async () => {
-      const note_path = open_version_history_dialog();
+    execute: async (tab_id: unknown) => {
+      const note_path = open_version_history_dialog(tab_id);
+      if (note_path === undefined) return;
       if (should_skip_loading_version_history(note_path)) {
         return;
       }
@@ -290,23 +329,28 @@ export function register_git_actions(input: ActionRegistrationInput) {
       }
 
       const note_path = stores.ui.version_history_dialog.note_path;
+      const request = ++selection;
       stores.git.set_loading_diff(true);
       const matching = stores.git.history.find((c) => c.hash === commit.hash);
 
-      try {
-        const { selected_diff, file_content } =
-          await resolve_selected_commit_content(commit.hash, note_path);
+      const preview = async () => ({
+        selected_diff: null,
+        file_content: await load_file_content_at_commit(note_path, commit.hash),
+      });
+      const { selected_diff, file_content } = note_path?.endsWith(".canvas")
+        ? await preview()
+        : await resolve_selected_commit_content(commit.hash, note_path).catch(
+            preview,
+          );
+      if (
+        selection === request &&
+        stores.ui.version_history_dialog.note_path === note_path
+      ) {
         stores.git.set_selected_commit(
           matching ?? null,
           selected_diff,
           file_content,
         );
-      } catch {
-        const file_content = await load_file_content_at_commit(
-          note_path,
-          commit.hash,
-        );
-        stores.git.set_selected_commit(matching ?? null, null, file_content);
       }
     },
   });
@@ -321,6 +365,37 @@ export function register_git_actions(input: ActionRegistrationInput) {
       }
       const note_path = stores.ui.version_history_dialog.note_path;
       if (!note_path) return;
+      if (note_path.endsWith(".canvas")) {
+        const target = board_history;
+        const state = target && input.canvas_store.get_state(target.tab_id);
+        if (
+          !target ||
+          target.vault_id !== stores.vault.vault?.id ||
+          state?.file_path !== note_path ||
+          state.is_dirty ||
+          input.canvas_store.watches(target.vault_id, note_path) ||
+          state.board?.base !== target.base ||
+          input.document_store.get_viewer_state(target.tab_id)?.source_view ||
+          input.document_store.get_content_state(target.tab_id)?.is_dirty
+        ) {
+          toast.error(
+            "Open the latest saved board in Canvas view and reopen its versions before restoring.",
+          );
+          return;
+        }
+        try {
+          await input.canvas_service.restore_board_version(
+            target.tab_id,
+            target.base,
+            () =>
+              services.git.restore_version(note_path, commit.hash, target.base),
+          );
+          close_version_history_dialog();
+        } catch (error) {
+          toast_error("Could not restore board", error);
+        }
+        return;
+      }
       await services.git.restore_version(note_path, commit.hash);
 
       stores.tab.invalidate_cache_by_path(note_path);

@@ -114,13 +114,26 @@ impl WatchedBoard {
         path: &Path,
         write: impl FnOnce() -> Result<T, String>,
     ) -> Result<Option<T>, String> {
-        if path.extension().and_then(|ext| ext.to_str()) != Some("canvas") {
+        self.local_writes(&[path], write)
+    }
+
+    pub(crate) fn local_writes<T>(
+        &self,
+        paths: &[impl AsRef<Path>],
+        write: impl FnOnce() -> Result<T, String>,
+    ) -> Result<Option<T>, String> {
+        if !paths
+            .iter()
+            .any(|p| p.as_ref().extension().is_some_and(|ext| ext == "canvas"))
+        {
             return write().map(Some);
         }
         let state = self.lock();
         if let Some(board) = state.as_ref().map_err(Clone::clone)? {
-            if path == board.absolute || path.canonicalize().ok().as_ref() == Some(&board.absolute)
-            {
+            if paths.iter().any(|p| {
+                let path = p.as_ref();
+                path == board.absolute || path.canonicalize().ok().as_ref() == Some(&board.absolute)
+            }) {
                 return Ok(None);
             }
         }
@@ -255,7 +268,7 @@ fn read_board_bytes(path: &Path) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|e| e.to_string())
 }
 
-fn parse_board(bytes: &[u8]) -> Result<Value, String> {
+pub(crate) fn parse_board(bytes: &[u8]) -> Result<Value, String> {
     let board: Value =
         serde_json::from_slice(bytes).map_err(|e| format!("Invalid board JSON: {e}"))?;
     let mut ids = HashSet::new();

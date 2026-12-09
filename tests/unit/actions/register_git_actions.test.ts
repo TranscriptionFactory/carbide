@@ -10,6 +10,12 @@ import { OpStore } from "$lib/app/orchestration/op_store.svelte";
 import { SearchStore } from "$lib/features/search/state/search_store.svelte";
 import { TabStore } from "$lib/features/tab/state/tab_store.svelte";
 import { GitStore } from "$lib/features/git/state/git_store.svelte";
+import {
+  CanvasStore,
+  CanvasService,
+  create_canvas_tauri_adapter,
+} from "$lib/features/canvas";
+import { DocumentStore } from "$lib/features/document";
 import { GraphStore } from "$lib/features/graph";
 import { BasesStore } from "$lib/features/bases/state/bases_store.svelte";
 import { TaskStore } from "$lib/features/task/state/task_store.svelte";
@@ -21,6 +27,7 @@ import { toast } from "svelte-sonner";
 import {
   create_open_note_state,
   create_test_note,
+  create_test_vault,
 } from "../helpers/test_fixtures";
 
 vi.mock("svelte-sonner", () => ({
@@ -44,6 +51,8 @@ function create_harness() {
     search: new SearchStore(),
     tab: new TabStore(),
     git: new GitStore(),
+    canvas: new CanvasStore(),
+    document: new DocumentStore(),
     graph: new GraphStore(),
     bases: new BasesStore(),
     task: new TaskStore(),
@@ -108,7 +117,22 @@ function create_harness() {
     reference: {} as any,
   };
 
+  const read_board = vi.fn(() => Promise.resolve('{"nodes":[],"edges":[]}'));
+  const canvas_service = new CanvasService(
+    {
+      ...create_canvas_tauri_adapter(),
+      read_file: read_board,
+      watched_board_status: () => Promise.resolve(null),
+      read_camera: () => Promise.resolve(null),
+    },
+    stores.vault,
+    stores.canvas,
+    stores.op,
+  );
   register_git_actions({
+    canvas_service,
+    canvas_store: stores.canvas,
+    document_store: stores.document,
     registry,
     stores,
     services: services as never,
@@ -118,7 +142,7 @@ function create_harness() {
     },
   });
 
-  return { registry, stores, services };
+  return { registry, stores, services, canvas_service, read_board };
 }
 
 describe("register_git_actions", () => {
@@ -346,6 +370,78 @@ describe("register_git_actions", () => {
     const opts = call_args[1] as { action: { label: string } };
     expect(opts.action.label).toBe("Initialize");
   });
+
+  async function open_board_history() {
+    const h = create_harness();
+    h.stores.vault.set_vault(create_test_vault());
+    h.stores.git.set_enabled(true);
+    const path = "boards/work.canvas";
+    const tab = h.stores.tab.open_document_tab(path, "Work", "canvas");
+    await h.canvas_service.open_canvas(tab.id, path);
+    await h.registry.execute(ACTION_IDS.git_open_history);
+    const commit = {
+      hash: "abc123",
+      short_hash: "abc123",
+      message: "Board checkpoint",
+      author: "me",
+      timestamp_ms: 1,
+    };
+    h.stores.git.set_history([commit], path);
+    const preview = '{"nodes":[],"edges":[],"version":1}';
+    h.services.git.get_file_at_commit.mockResolvedValue(preview);
+    await h.registry.execute(ACTION_IDS.git_select_commit, commit);
+    return { ...h, path, tab, commit, preview };
+  }
+
+  it("opens history for the board, previews its JSON, and restores only that board", async () => {
+    const h = await open_board_history();
+    expect(h.stores.ui.version_history_dialog.note_path).toBe(h.path);
+    expect(h.services.git.load_history).toHaveBeenCalledWith(h.path, 20);
+    expect(h.stores.git.selected_file_content).toBe(h.preview);
+    h.read_board.mockResolvedValue(h.preview);
+    await h.registry.execute(ACTION_IDS.git_restore_version, h.commit);
+    expect(h.services.git.restore_version).toHaveBeenCalledWith(
+      h.path,
+      h.commit.hash,
+      '{"nodes":[],"edges":[]}',
+    );
+    expect(h.stores.canvas.get_state(h.tab.id)?.board?.base).toBe(h.preview);
+    expect(h.services.note.open_note).not.toHaveBeenCalled();
+  });
+
+  it.each(["dirty", "stale", "watched", "source"] as const)(
+    "refuses a board restore when the board becomes %s after opening history",
+    async (change) => {
+      const h = await open_board_history();
+      if (change === "dirty") h.stores.canvas.set_dirty(h.tab.id, true);
+      if (change === "stale")
+        h.stores.canvas.set_canvas_data(
+          h.tab.id,
+          { nodes: [], edges: [] },
+          '{"nodes":[],"edges":[],"new":true}',
+        );
+      if (change === "watched")
+        h.stores.canvas.watched_board = { vaultId: "vault-1", path: h.path };
+      if (change === "source")
+        h.stores.document.set_viewer_state(h.tab.id, {
+          tab_id: h.tab.id,
+          file_path: h.path,
+          file_type: "canvas",
+          zoom: 1,
+          scroll_top: 0,
+          pdf_page: 1,
+          cfi: null,
+          html_view_mode: "safe",
+          source_view: true,
+          sheet_edit: false,
+          load_status: "ready",
+          error_message: null,
+        });
+      await h.registry.execute(ACTION_IDS.git_restore_version, h.commit);
+      expect(h.services.git.restore_version).not.toHaveBeenCalled();
+      expect(h.services.note.open_note).not.toHaveBeenCalled();
+    },
+  );
 
   it("git_restore_version force-reloads restored note and closes history", async () => {
     const { registry, stores, services } = create_harness();

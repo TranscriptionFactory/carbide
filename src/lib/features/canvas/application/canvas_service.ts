@@ -132,6 +132,50 @@ export class CanvasService {
     }
   }
 
+  async restore_board_version(
+    tab_id: string,
+    base: string,
+    restore: () => Promise<void>,
+  ): Promise<void> {
+    const tab = this.canvas_store.get_state(tab_id);
+    if (
+      !tab ||
+      tab.vault_id !== this.vault_store.vault?.id ||
+      tab.board?.base !== base ||
+      tab.status !== "ready" ||
+      tab.is_dirty ||
+      tab.board.saving ||
+      this.changing_board ||
+      this.canvas_store.watched_board === undefined ||
+      this.canvas_store.watches(tab.vault_id, tab.file_path)
+    ) {
+      throw new Error(
+        "Save local edits and reopen versions on the current, unshared board.",
+      );
+    }
+    this.reads.delete(tab_id);
+    this.canvas_store.set_status(tab_id, "restoring");
+    try {
+      await restore();
+    } catch (error) {
+      if (this.canvas_store.get_state(tab_id)?.status === "restoring")
+        this.canvas_store.set_status(tab_id, "ready");
+      throw error;
+    }
+    if (
+      this.canvas_store.get_state(tab_id)?.status === "restoring" &&
+      this.vault_store.vault?.id === tab.vault_id
+    ) {
+      await this.load_canvas(
+        tab_id,
+        tab.file_path,
+        tab.vault_id,
+        "canvas",
+        false,
+      );
+    }
+  }
+
   async reload_board(vault_id: string, path: string): Promise<void> {
     if (this.changing_board || vault_id !== this.vault_store.vault?.id) return;
     const tab = [...this.canvas_store.states.values()].find(
@@ -139,7 +183,9 @@ export class CanvasService {
     );
     if (!tab || tab.is_dirty || tab.file_type !== "canvas") return;
     await this.load_board_status();
-    if (this.changing_board || !this.canvas_store.get_state(tab.tab_id)) return;
+    const current = this.canvas_store.get_state(tab.tab_id);
+    if (this.changing_board || !current || current.status === "restoring")
+      return;
     await this.load_canvas(tab.tab_id, path, vault_id, "canvas", false);
   }
 
@@ -152,7 +198,11 @@ export class CanvasService {
     if (!vault_id) return;
 
     const prior = this.canvas_store.get_state(tab_id);
-    if (prior?.vault_id === vault_id && prior.is_dirty) return;
+    if (
+      prior?.vault_id === vault_id &&
+      (prior.is_dirty || prior.status === "restoring")
+    )
+      return;
     if (prior && (prior.vault_id !== vault_id || prior.file_path !== file_path))
       this.close_canvas(tab_id);
     this.canvas_store.init_state(tab_id, file_path, file_type, vault_id);

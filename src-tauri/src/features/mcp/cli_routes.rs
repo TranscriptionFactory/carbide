@@ -1,3 +1,4 @@
+use crate::features::canvas::watched_board::WatchedBoard;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
@@ -5,6 +6,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use serde::Serialize;
 use std::sync::Arc;
+use tauri::Manager;
 
 use serde::Deserialize;
 
@@ -515,7 +517,13 @@ async fn cli_git_restore(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    match git_service::git_restore_file_inner(root, params.path, params.commit) {
+    match git_service::git_restore_file_inner(
+        &state.app().state::<WatchedBoard>(),
+        root,
+        params.path,
+        params.commit,
+        None,
+    ) {
         Ok(hash) => (
             StatusCode::OK,
             Json(serde_json::json!({ "ok": true, "hash": hash })),
@@ -542,7 +550,11 @@ async fn cli_git_discard(
         Ok(r) => r,
         Err(resp) => return resp,
     };
-    match git_service::git_discard_all_inner(root, params.paths) {
+    match git_service::git_discard_all_inner(
+        &state.app().state::<WatchedBoard>(),
+        root,
+        params.paths,
+    ) {
         Ok(paths) => (
             StatusCode::OK,
             Json(serde_json::json!({ "ok": true, "paths": paths })),

@@ -6,6 +6,7 @@ import { render_with_app_context } from "../helpers/render_with_app_context";
 import { create_test_vault } from "../helpers/test_fixtures";
 import { ACTION_IDS } from "$lib/app";
 import { CanvasStore } from "$lib/features/canvas";
+import { GitStore } from "$lib/features/git/state/git_store.svelte";
 import { VaultStore } from "$lib/features/vault";
 import type { AppContext } from "$lib/app/di/create_app_context";
 
@@ -21,7 +22,7 @@ type FileType = "canvas" | "excalidraw";
 function create_stores() {
   const vault = new VaultStore();
   vault.vault = create_test_vault();
-  return { canvas: new CanvasStore(), vault };
+  return { canvas: new CanvasStore(), vault, git: new GitStore() };
 }
 
 function render_canvas_viewer(
@@ -84,6 +85,36 @@ describe("drawing tab that mounts without a loaded drawing", () => {
         ACTION_IDS.canvas_open,
         file_path,
       );
+    },
+  );
+
+  it.each([false, true])(
+    "offers board versions only in a Git vault (Git = %s)",
+    (enabled) => {
+      const stores = create_stores();
+      const path = "board.canvas";
+      stores.git.set_enabled(enabled);
+      stores.canvas.watched_board = null;
+      stores.canvas.init_state(
+        path,
+        path,
+        "canvas",
+        String(stores.vault.vault?.id),
+      );
+      stores.canvas.set_canvas_data(path, { nodes: [], edges: [] });
+      const mounted = render_canvas_viewer(stores, path, "canvas");
+      rendered = mounted.rendered;
+      const button = [...rendered.target.querySelectorAll("button")].find(
+        (el) => el.textContent.trim() === "Board versions",
+      );
+      expect(Boolean(button)).toBe(enabled);
+      if (button) {
+        button.click();
+        expect(mounted.execute).toHaveBeenCalledWith(
+          ACTION_IDS.git_open_history,
+          path,
+        );
+      }
     },
   );
 

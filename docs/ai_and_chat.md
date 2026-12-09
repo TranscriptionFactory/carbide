@@ -274,6 +274,7 @@ tab does not revoke the credential. Reopening it or restarting Carbide does not 
 3. Save edits and close other Carbide windows. Choose **New Board** in the empty workspace or from
    the tab-bar **+** menu to create a `.canvas` in the selected vault folder (the vault root if none is selected).
    You can also open an existing board. In Canvas view, **Add card** inserts a text card; type into it and drag **Move** to position it. **Undo** and **Redo** apply to the local editing session. **Save** writes the board immediately.
+   In a Git vault, **Board versions** lists commits that changed this file. Select a commit to preview its JSON. Checkpoint any uncommitted board changes, then use **Restore This Version** to replace the working board without changing other files, the index, or commit history.
    Choose **Share Canvas with Agent** to flush pending edits and copy the board credential. If saving fails, sharing stops and the draft stays open. While shared, the board is watch-only on the laptop. Do not
    use the global token from MCP settings. Over an authenticated SSH session to the node,
    enter the following in Bash (with shell tracing off). Paste the credential only at the

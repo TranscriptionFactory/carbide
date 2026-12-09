@@ -85,6 +85,48 @@ function get_state(canvas_store: CanvasStore): CanvasTabState {
 }
 
 describe("CanvasService", () => {
+  it("locks the board across restore and reloads the restored document before editing resumes", async () => {
+    const { service, canvas_store, mocks } = make_service();
+    await service.open_canvas("tab1", "board.canvas");
+    const before = get_state(canvas_store).board?.base ?? "";
+    const gate = Promise.withResolvers<void>();
+    const restoring = service.restore_board_version(
+      "tab1",
+      before,
+      () => gate.promise,
+    );
+    await service.reload_board(
+      get_state(canvas_store).vault_id,
+      "board.canvas",
+    );
+    service.add_card("tab1", 0, 0);
+    await expect(service.issue_board("tab1")).rejects.toThrow();
+    expect(canvas_store.can_edit("tab1")).toBe(false);
+    expect(get_state(canvas_store).canvas_data?.nodes).toHaveLength(0);
+    const restored = '{"nodes":[],"edges":[],"saved":"older"}';
+    mocks.read_file.mockResolvedValue(restored);
+    gate.resolve();
+    await restoring;
+    expect(canvas_store.can_edit("tab1")).toBe(true);
+    expect(get_state(canvas_store).board?.base).toBe(restored);
+  });
+
+  it("keeps session undo when Git refuses a restore", async () => {
+    const { service, canvas_store } = make_service();
+    await service.open_canvas("tab1", "board.canvas");
+    service.add_card("tab1", 1, 2);
+    await service.save_canvas("tab1");
+    const base = get_state(canvas_store).board?.base ?? "";
+    await expect(
+      service.restore_board_version("tab1", base, () =>
+        Promise.reject(new Error("checkpoint first")),
+      ),
+    ).rejects.toThrow("checkpoint first");
+    service.step_history("tab1", false);
+    expect(get_state(canvas_store).canvas_data?.nodes).toHaveLength(0);
+    expect(get_state(canvas_store).is_dirty).toBe(true);
+  });
+
   it("flushes and locks pending edits before sharing, then reloads without old undo history", async () => {
     let finish!: () => void;
     const issue = vi.fn().mockResolvedValue("board-token");

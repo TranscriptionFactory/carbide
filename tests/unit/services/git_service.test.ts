@@ -448,6 +448,17 @@ describe("GitService", () => {
     expect(git_store.is_loading_history).toBe(false);
   });
 
+  it("keeps board history when a request for the previous file finishes last", async () => {
+    const { service, log, git_store } = create_harness();
+    const pending = Promise.withResolvers<never[]>();
+    log.mockReturnValueOnce(pending.promise).mockResolvedValueOnce([]);
+    const old = service.load_history("note.md", 20);
+    await service.load_history("board.canvas", 20);
+    pending.resolve([]);
+    await old;
+    expect(git_store.history_note_path).toBe("board.canvas");
+  });
+
   it("load_history reuses cached history for the same note", async () => {
     const { service, log, git_store } = create_harness();
     const commits = [
@@ -586,6 +597,7 @@ describe("GitService", () => {
       expect.anything(),
       "file.md",
       "abc123",
+      undefined,
     );
     expect(op_store.get("git.restore").status).toBe("success");
     expect(git_store.sync_status).toBe("idle");

@@ -99,8 +99,10 @@ export function create_git_tauri_adapter(): GitPort {
       vault_path: VaultPath,
       file_path: string,
       commit_hash: string,
+      expected_content?: string,
     ) {
       return await invoke_git<string>("git_restore_file", {
+        expectedContent: expected_content,
         vaultPath: vault_path,
         filePath: file_path,
         commitHash: commit_hash,

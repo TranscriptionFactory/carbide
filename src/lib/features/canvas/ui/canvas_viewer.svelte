@@ -195,7 +195,9 @@
 </script>
 
 <div class="CanvasViewer" bind:this={viewer}>
-  {#if canvas_state?.status === "loading"}
+  {#if canvas_state?.status === "restoring"}
+    <div role="status">Restoring board…</div>
+  {:else if canvas_state?.status === "loading"}
     <div class="CanvasViewer__state">
       <span>Loading…</span>
     </div>
@@ -257,6 +259,15 @@
         {:else if canvas_state.board?.readonly_reason}
           <span class="text-sm text-muted-foreground"
             >{canvas_state.board.readonly_reason}</span
+          >
+        {/if}
+        {#if stores.git.enabled}
+          <Button
+            size="sm"
+            variant="outline"
+            onclick={() =>
+              action_registry.execute(ACTION_IDS.git_open_history, tab_id)}
+            >Board versions</Button
           >
         {/if}
         {#if stores.canvas.watched_board}

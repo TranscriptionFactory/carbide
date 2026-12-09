@@ -55,6 +55,7 @@ export type GitCheckpointResult =
 export class GitService {
   private op_chain: Promise<void> = Promise.resolve();
   private timeline_request = 0;
+  private history_request = 0;
 
   constructor(
     private readonly git_port: GitPort,
@@ -332,6 +333,7 @@ export class GitService {
   }
 
   async load_history(note_path: string | null, limit: number) {
+    const request = ++this.history_request;
     if (this.git_store.restore_history_from_cache(note_path, limit)) {
       return;
     }
@@ -345,17 +347,20 @@ export class GitService {
         15_000,
         "git log",
       );
+      if (request !== this.history_request) return;
       this.git_store.set_history(commits, note_path, {
         limit,
         has_more: commits.length >= limit,
       });
       this.op_store.succeed("git.history");
     } catch (err) {
+      if (request !== this.history_request) return;
       const msg = error_message(err);
       this.git_store.set_error(msg);
       this.op_store.fail("git.history", msg);
     } finally {
-      this.git_store.set_loading_history(false);
+      if (request === this.history_request)
+        this.git_store.set_loading_history(false);
     }
   }
 
@@ -400,6 +405,7 @@ export class GitService {
       return;
     }
 
+    const request = ++this.history_request;
     const next_limit = this.git_store.history_limit + page_size;
     const vault_path = this.get_vault_path();
     this.op_store.start("git.history_more", this.now_ms());
@@ -410,6 +416,7 @@ export class GitService {
         15_000,
         "git log",
       );
+      if (request !== this.history_request) return;
       this.git_store.set_history(commits, note_path, {
         limit: next_limit,
         has_more: commits.length >= next_limit,
@@ -417,11 +424,13 @@ export class GitService {
       });
       this.op_store.succeed("git.history_more");
     } catch (err) {
+      if (request !== this.history_request) return;
       const msg = error_message(err);
       this.git_store.set_error(msg);
       this.op_store.fail("git.history_more", msg);
     } finally {
-      this.git_store.set_loading_more_history(false);
+      if (request === this.history_request)
+        this.git_store.set_loading_more_history(false);
     }
   }
 
@@ -447,15 +456,24 @@ export class GitService {
     );
   }
 
-  async restore_version(file_path: string, commit_hash: string) {
+  async restore_version(
+    file_path: string,
+    commit_hash: string,
+    expected_content?: string,
+  ) {
+    const vault_path = this.get_vault_path();
     return this.serialize(async () => {
-      const vault_path = this.get_vault_path();
       this.op_store.start("git.restore", this.now_ms());
       this.git_store.set_sync_status("committing");
       try {
-        await this.git_port.restore_file(vault_path, file_path, commit_hash);
+        await this.git_port.restore_file(
+          vault_path,
+          file_path,
+          commit_hash,
+          expected_content,
+        );
         await this.finish_git_mutation_success("git.restore", {
-          track_last_commit: true,
+          track_last_commit: expected_content === undefined,
           invalidate_history_cache: true,
         });
       } catch (err) {
@@ -465,6 +483,7 @@ export class GitService {
         }
         const msg = error_message(err);
         this.fail_git_mutation("git.restore", msg);
+        if (expected_content !== undefined) throw err;
       }
     });
   }
