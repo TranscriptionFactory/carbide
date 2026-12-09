@@ -6,7 +6,6 @@ import type { Info, State } from "mdast-util-to-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import remarkFrontmatter from "remark-frontmatter";
-import remarkGemoji from "remark-gemoji";
 import { remark_highlight, highlight_to_markdown } from "./remark_highlight";
 import { remark_details, details_to_markdown } from "./remark_details";
 import { remark_callout, callout_to_markdown } from "./remark_callout";
@@ -20,11 +19,13 @@ import {
   inline_html_to_markdown,
 } from "./remark_inline_html";
 import { safe_text } from "./text_escape";
+import { html_block_kind } from "$lib/features/editor/domain/html_block_kind";
 
 type StringifyState = {
   enter: (s: string) => () => void;
   containerPhrasing: (n: unknown, i: unknown) => string;
   containerFlow: (n: unknown, i: unknown) => string;
+  stack: string[];
 };
 
 type TableNode = {
@@ -71,7 +72,17 @@ function raw_value_handler(node: { value: string }): string {
   return node.value;
 }
 
-type JoinNode = { type: string; tight?: boolean };
+function wiki_link_handler(
+  node: { value: string },
+  _parent: unknown,
+  state: StringifyState,
+): string {
+  return state.stack.includes("tableCell")
+    ? node.value.replaceAll("|", "\\|")
+    : node.value;
+}
+
+type JoinNode = { type: string; tight?: boolean; value?: string };
 
 function join_tight_footnote_definitions(
   left: JoinNode,
@@ -83,6 +94,49 @@ function join_tight_footnote_definitions(
   return both_definitions && left.tight ? 0 : undefined;
 }
 
+const LINK_DEFINITION_RE = /^\[(?:\\.|[^\\\]])+\]:/;
+const DETAILS_BOUNDARY_RE = /^<\/?details[\s>]/i;
+
+function is_link_definition(raw: string): boolean {
+  return LINK_DEFINITION_RE.test(raw);
+}
+
+function opens_or_closes_details(html: string): boolean {
+  return DETAILS_BOUNDARY_RE.test(html);
+}
+
+function is_paragraph_like(node: JoinNode): boolean {
+  return node.type === "paragraph" || node.type === "wikiEmbed";
+}
+
+function needs_blank_line_after_paragraph_like(right: JoinNode): boolean {
+  if (right.type === "wikiEmbed" || right.type === "thematicBreak") return true;
+  if (right.type !== "html") return false;
+  const raw = right.value ?? "";
+  if (is_link_definition(raw)) return true;
+  return opens_or_closes_details(raw) || html_block_kind(raw) === "other";
+}
+
+function needs_blank_line_before_paragraph(left: JoinNode): boolean {
+  if (left.type === "wikiEmbed") return true;
+  if (left.type !== "html") return false;
+  const raw = left.value ?? "";
+  return !is_link_definition(raw) && html_block_kind(raw) !== "own_end";
+}
+
+function join_list_item_blocks(
+  left: JoinNode,
+  right: JoinNode,
+  parent: JoinNode,
+): number | undefined {
+  if (parent.type !== "listItem") return undefined;
+  const paragraph_like_then_block =
+    is_paragraph_like(left) && needs_blank_line_after_paragraph_like(right);
+  const block_then_paragraph =
+    right.type === "paragraph" && needs_blank_line_before_paragraph(left);
+  return paragraph_like_then_block || block_then_paragraph ? 1 : undefined;
+}
+
 const stringify_options: StringifyOptions = {
   bullet: "-",
   emphasis: "*",
@@ -90,6 +144,7 @@ const stringify_options: StringifyOptions = {
   listItemIndent: "one",
   join: [
     join_tight_footnote_definitions,
+    join_list_item_blocks,
   ] as unknown as StringifyOptions["join"],
   handlers: {
     ...highlight_to_markdown,
@@ -98,7 +153,7 @@ const stringify_options: StringifyOptions = {
     ...inline_html_to_markdown,
     table: table_handler,
     wikiEmbed: raw_value_handler,
-    wikiLink: raw_value_handler,
+    wikiLink: wiki_link_handler,
     rawFootnoteDefinition: raw_value_handler,
     commentBlock: raw_value_handler,
     rawInline: raw_value_handler,
@@ -118,7 +173,6 @@ export const parse_processor = unified()
   .use(remark_task_doing)
   .use(remarkMath)
   .use(remarkFrontmatter, ["yaml"])
-  .use(remarkGemoji)
   // First of the custom transforms: it slices the source by node offsets, and
   // the block transformers below build nodes without positions.
   .use(remark_comments)
@@ -136,8 +190,7 @@ export const parse_processor = unified()
 export const fallback_parse_processor = unified()
   .use(remarkParse)
   .use(remarkGfm)
-  .use(remarkFrontmatter, ["yaml"])
-  .use(remarkGemoji);
+  .use(remarkFrontmatter, ["yaml"]);
 
 export const stringify_processor = unified()
   .use(remarkStringify, stringify_options)

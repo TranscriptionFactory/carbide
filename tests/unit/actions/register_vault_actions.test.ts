@@ -78,11 +78,16 @@ function create_vault_actions_harness() {
       }),
       write_note_content: vi.fn().mockResolvedValue(undefined),
       create_new_note: vi.fn(),
+      secondary_open_note: vi.fn().mockReturnValue(null),
+      skip_mtime_guard: vi.fn(),
+    },
+    document: {
+      save: vi.fn().mockResolvedValue(undefined),
     },
     folder: {},
     settings: {},
     search: {},
-    editor: {},
+    editor: { flush: vi.fn() },
     clipboard: {},
     shell: {},
     git: {
@@ -92,6 +97,8 @@ function create_vault_actions_harness() {
       load_tabs: vi.fn().mockResolvedValue(null),
       restore_tabs: vi.fn().mockResolvedValue(undefined),
       save_tabs: vi.fn().mockResolvedValue(undefined),
+      clear_conflict: vi.fn(),
+      mark_conflict: vi.fn(),
     },
   };
 
@@ -117,13 +124,26 @@ function create_vault_actions_harness() {
     execute: async () => {},
   });
 
+  const execute_settings_save = vi.fn();
+  registry.register({
+    id: ACTION_IDS.settings_save,
+    label: "Save Settings",
+    execute: execute_settings_save,
+  });
+
   registry.register({
     id: ACTION_IDS.git_check_repo,
     label: "Check Git Repo",
     execute: async () => {},
   });
 
-  return { registry, stores, services, execute_open_dashboard };
+  return {
+    registry,
+    stores,
+    services,
+    execute_open_dashboard,
+    execute_settings_save,
+  };
 }
 
 describe("register_vault_actions", () => {
@@ -203,7 +223,7 @@ describe("register_vault_actions", () => {
     expect(stores.ui.change_vault.is_loading).toBe(false);
   });
 
-  it("keeps confirm dialog open with error when background tab save fails", async () => {
+  it("keeps confirm dialog open and names the tab when a background tab save fails", async () => {
     const { registry, stores, services } = create_vault_actions_harness();
     const active_note = create_test_note("docs/active", "Active");
     const dirty_note = create_test_note("docs/dirty", "Dirty");
@@ -228,9 +248,170 @@ describe("register_vault_actions", () => {
     expect(services.vault.change_vault_by_id).not.toHaveBeenCalled();
     expect(stores.ui.change_vault.confirm_discard_open).toBe(true);
     expect(stores.ui.change_vault.error).toBe(
-      "Could not save all open tabs before switching vault.",
+      'Could not save "Dirty" before switching vault (failed).',
     );
     expect(stores.ui.change_vault.is_loading).toBe(false);
+  });
+
+  it("saves the live split-pane buffer instead of the cached snapshot", async () => {
+    const { registry, stores, services } = create_vault_actions_harness();
+    const primary_note = create_test_note("docs/primary", "Primary");
+    const split_note = create_test_note("docs/split", "Split");
+
+    stores.editor.set_open_note(create_open_note_state(primary_note));
+    stores.tab.open_tab(primary_note.path, primary_note.title);
+    const split_tab = stores.tab.open_tab(
+      split_note.path,
+      split_note.title,
+      "secondary",
+    );
+    stores.tab.set_cached_note(
+      split_tab.id,
+      create_open_note_state(split_note, "stale disk text"),
+    );
+    stores.tab.set_dirty(split_tab.id, true);
+    services.note.secondary_open_note = vi.fn().mockReturnValue({
+      ...create_open_note_state(split_note, "live typed text"),
+      is_dirty: true,
+    });
+
+    await registry.execute(ACTION_IDS.vault_select, as_vault_id("vault-next"));
+    await registry.execute(ACTION_IDS.vault_confirm_save_change);
+
+    expect(services.note.save_note).toHaveBeenCalledWith(
+      null,
+      true,
+      "secondary",
+      { raw: false },
+    );
+    expect(services.note.write_note_content).not.toHaveBeenCalled();
+    expect(services.vault.change_vault_by_id).toHaveBeenCalledWith(
+      as_vault_id("vault-next"),
+    );
+    const save_order = services.note.save_note.mock.invocationCallOrder[0];
+    const change_order =
+      services.vault.change_vault_by_id.mock.invocationCallOrder[0];
+    expect(save_order).toBeLessThan(change_order as number);
+  });
+
+  it("saves a dirty background tab when the primary pane holds no note", async () => {
+    const { registry, stores, services } = create_vault_actions_harness();
+    const dirty_note = create_test_note("docs/dirty", "Dirty");
+
+    const dirty_tab = stores.tab.open_tab(dirty_note.path, dirty_note.title);
+    stores.tab.set_cached_note(
+      dirty_tab.id,
+      create_open_note_state(dirty_note, "unsaved text"),
+    );
+    stores.tab.set_dirty(dirty_tab.id, true);
+    stores.tab.open_document_tab("/vault/a.pdf", "a.pdf", "pdf");
+    services.note.save_note = vi.fn().mockResolvedValue({ status: "skipped" });
+
+    await registry.execute(ACTION_IDS.vault_select, as_vault_id("vault-next"));
+    await registry.execute(ACTION_IDS.vault_confirm_save_change);
+
+    expect(services.note.write_note_content).toHaveBeenCalledWith(
+      dirty_note.path,
+      "unsaved text",
+      dirty_note.mtime_ms,
+    );
+    expect(services.vault.change_vault_by_id).toHaveBeenCalledWith(
+      as_vault_id("vault-next"),
+    );
+  });
+
+  it("saves a dirty document tab through the document service", async () => {
+    const { registry, stores, services } = create_vault_actions_harness();
+    const doc_tab = stores.tab.open_document_tab("/vault/a.md", "a.md", "md");
+    stores.tab.set_dirty(doc_tab.id, true);
+
+    await registry.execute(ACTION_IDS.vault_select, as_vault_id("vault-next"));
+    await registry.execute(ACTION_IDS.vault_confirm_save_change);
+
+    expect(services.document.save).toHaveBeenCalledWith(doc_tab.id);
+    expect(services.vault.change_vault_by_id).toHaveBeenCalledWith(
+      as_vault_id("vault-next"),
+    );
+  });
+
+  it("saves a dirty settings tab through the settings save action", async () => {
+    const { registry, stores, services, execute_settings_save } =
+      create_vault_actions_harness();
+    const settings_tab = stores.tab.open_settings_tab("settings", "Settings");
+    stores.tab.set_dirty(settings_tab.id, true);
+
+    await registry.execute(ACTION_IDS.vault_select, as_vault_id("vault-next"));
+    await registry.execute(ACTION_IDS.vault_confirm_save_change);
+
+    expect(execute_settings_save).toHaveBeenCalled();
+    expect(services.vault.change_vault_by_id).toHaveBeenCalledWith(
+      as_vault_id("vault-next"),
+    );
+  });
+
+  it.each([
+    ["conflict", new Error("conflict: disk changed"), "conflict"],
+    ["failed", new Error("disk full"), "failed"],
+  ])(
+    "keeps the dialog open and names the tab when a tab save is %s",
+    async (_label, write_error, expected_result) => {
+      const { registry, stores, services } = create_vault_actions_harness();
+      const dirty_note = create_test_note("docs/dirty", "Dirty");
+      stores.tab.open_tab("docs/first.md" as never, "First");
+      const dirty_tab = stores.tab.open_tab(dirty_note.path, dirty_note.title);
+      stores.tab.set_cached_note(
+        dirty_tab.id,
+        create_open_note_state(dirty_note),
+      );
+      stores.tab.set_dirty(dirty_tab.id, true);
+      stores.tab.activate_tab("docs/first.md" as never);
+      services.note.write_note_content = vi.fn().mockRejectedValue(write_error);
+
+      await registry.execute(
+        ACTION_IDS.vault_select,
+        as_vault_id("vault-next"),
+      );
+      await registry.execute(ACTION_IDS.vault_confirm_save_change);
+
+      expect(services.vault.change_vault_by_id).not.toHaveBeenCalled();
+      expect(stores.ui.change_vault.confirm_discard_open).toBe(true);
+      expect(stores.ui.change_vault.error).toBe(
+        `Could not save "Dirty" before switching vault (${expected_result}).`,
+      );
+      expect(stores.tab.get_dirty_tabs().map((t) => t.id)).toContain(
+        dirty_tab.id,
+      );
+      expect(stores.tab.get_cached_note(dirty_tab.id)?.markdown).toBe(
+        "content",
+      );
+    },
+  );
+
+  it("keeps the dialog open without discarding a dirty background draft that needs a path", async () => {
+    const { registry, stores, services } = create_vault_actions_harness();
+    const draft = create_test_note("draft:untitled-1", "Untitled-1");
+    const cached_draft = create_open_note_state(draft, "draft text");
+    const draft_tab = stores.tab.open_tab(draft.path, draft.title);
+    stores.tab.set_cached_note(draft_tab.id, cached_draft);
+    stores.tab.set_dirty(draft_tab.id, true);
+    stores.tab.open_tab("docs/first.md" as never, "First");
+
+    await registry.execute(ACTION_IDS.vault_select, as_vault_id("vault-next"));
+    await registry.execute(ACTION_IDS.vault_confirm_save_change);
+
+    expect(services.vault.change_vault_by_id).not.toHaveBeenCalled();
+    expect(stores.ui.change_vault.confirm_discard_open).toBe(true);
+    expect(stores.ui.change_vault.is_loading).toBe(false);
+    expect(stores.ui.change_vault.error).toBe(
+      'Could not save "Untitled-1" before switching vault (needs_path).',
+    );
+    expect(stores.tab.get_dirty_tabs().map((t) => t.id)).toContain(
+      draft_tab.id,
+    );
+    expect(stores.tab.get_cached_note(draft_tab.id)?.markdown).toBe(
+      "draft text",
+    );
+    expect(services.note.write_note_content).not.toHaveBeenCalled();
   });
 
   it("marks selected vault unavailable when open fails with missing path", async () => {

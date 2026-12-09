@@ -4,7 +4,6 @@ import {
   parse_markdown,
   serialize_markdown,
 } from "$lib/features/editor/adapters/markdown_pipeline";
-import { normalize_markdown_line_breaks } from "$lib/features/editor/domain/markdown_line_breaks";
 
 function roundtrip(markdown: string): string {
   return serialize_markdown(parse_markdown(markdown)).trimEnd();
@@ -57,9 +56,7 @@ describe("inline <br>", () => {
 
   it("saves an existing note with a trailing <br> unchanged", () => {
     const input = "one<br />\ntwo";
-    const loaded = normalize_markdown_line_breaks(input);
-    expect(loaded).toBe(input);
-    expect(normalize_markdown_line_breaks(roundtrip(loaded))).toBe(input);
+    expect(roundtrip(input)).toBe(input);
   });
 });
 
@@ -144,5 +141,33 @@ describe("paired inline HTML", () => {
     const input = "a <script>alert(1)</script> b";
     expect(raw_values(input)).toEqual(["<script>", "</script>"]);
     expect(roundtrip(input)).toBe(input);
+  });
+});
+
+describe("empty inline html pairs", () => {
+  it.each(['## Intro <span id="intro"></span>', '<span id="x"></span>'])(
+    "round-trips %j through three cycles",
+    (input) => {
+      const once = roundtrip(input);
+      expect(once).toBe(input);
+      expect(roundtrip(once)).toBe(input);
+      expect(roundtrip(roundtrip(once))).toBe(input);
+    },
+  );
+
+  it.each([
+    '<u>a <span id="x"></span> b</u>',
+    "<u><span></span></u>",
+    "**bold <span></span> text**",
+  ])("keeps an empty pair nested in %j through three cycles", (input) => {
+    const once = roundtrip(input);
+    expect(once).toBe(input);
+    expect(roundtrip(roundtrip(once))).toBe(input);
+  });
+
+  it("keeps the enclosing pair as a mark around an empty pair", () => {
+    const input = '<u>a <span id="x"></span> b</u>';
+    expect(html_tags_on(input, "a ")).toEqual(["<u></u>"]);
+    expect(html_tags_on(input, " b")).toEqual(["<u></u>"]);
   });
 });

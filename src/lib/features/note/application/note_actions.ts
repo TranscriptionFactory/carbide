@@ -9,6 +9,7 @@ import {
 import {
   clear_folder_filetree_state,
   delete_with_undo,
+  flush_dirty_buffers_under,
   undo_deleted_item,
 } from "$lib/features/folder";
 import { detect_file_type } from "$lib/features/document";
@@ -25,6 +26,7 @@ import {
   save_and_insert_image,
 } from "$lib/features/note/application/note_action_helpers";
 import { is_draft_note_path } from "$lib/features/note/domain/ensure_open_note";
+import type { NoteRenameResult } from "$lib/features/note/types/note_service_result";
 import { is_linked_note_path, type NoteMeta } from "$lib/shared/types/note";
 import {
   as_markdown_text,
@@ -350,7 +352,14 @@ export function register_note_actions(input: ActionRegistrationInput) {
     note: NoteMeta,
     new_path: NotePath,
     overwrite: boolean,
-  ) {
+  ): Promise<NoteRenameResult> {
+    const flush_failure = await flush_dirty_buffers_under(input, note.path);
+    if (flush_failure) {
+      toast_error(`Couldn't rename ${note.name}`, flush_failure, {
+        description: `${flush_failure}. The unsaved changes could not be saved, so nothing was renamed.`,
+      });
+      return { status: "failed", error: flush_failure };
+    }
     const result = await services.note.rename_note(note, new_path, overwrite);
     if (result.status === "renamed") {
       apply_note_rename(note.path, new_path);

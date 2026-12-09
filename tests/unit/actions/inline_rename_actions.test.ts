@@ -51,6 +51,7 @@ function setup() {
     note: {
       rename_note: vi.fn().mockResolvedValue({ status: "renamed" }),
       reset_rename_operation: vi.fn(),
+      secondary_open_note: vi.fn().mockReturnValue(null),
     },
     folder: {
       rename_folder: vi.fn().mockResolvedValue({ status: "success" }),

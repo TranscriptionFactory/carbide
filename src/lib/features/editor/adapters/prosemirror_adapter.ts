@@ -19,7 +19,6 @@ import type {
   EditorPort,
 } from "$lib/features/editor/ports";
 import type { VaultId } from "$lib/shared/types/ids";
-import { normalize_markdown_line_breaks } from "$lib/features/editor/domain/markdown_line_breaks";
 import type { InlineHtmlTrustConfig } from "$lib/features/editor/domain/inline_html_mode";
 import {
   block_supports_id,
@@ -509,7 +508,7 @@ export function create_prosemirror_editor_port(args?: {
         on_doc_ahead_of_snapshot_change,
       } = events;
 
-      let current_markdown = normalize_markdown(initial_markdown);
+      let current_markdown = initial_markdown;
       let saved_markdown = current_markdown;
       let current_is_dirty = false;
       let suppress_change_echo = false;
@@ -533,21 +532,13 @@ export function create_prosemirror_editor_port(args?: {
 
       const buffer_map = new Map<string, BufferEntry>();
 
-      function normalize_markdown(raw: string): string {
-        return normalize_markdown_line_breaks(raw);
-      }
-
-      function prepare_markdown_for_editor(raw: string): string {
-        return normalize_markdown_line_breaks(raw);
-      }
-
       // Serialization is O(document), so doc changes only schedule it; the
       // debounced idle run (or a forced flush on read) does the real work.
       function run_serialize() {
         const doc = pending_doc;
         pending_doc = null;
         if (!doc) return;
-        const new_md = normalize_markdown(serialize_markdown(doc));
+        const new_md = serialize_markdown(doc);
         // Serialization ran, with or without a change: the snapshot is no
         // longer behind the live document either way.
         on_doc_ahead_of_snapshot_change?.(false);
@@ -754,7 +745,7 @@ export function create_prosemirror_editor_port(args?: {
 
       function adopt_shared_baseline(saved: string) {
         if (!view) return;
-        saved_markdown = normalize_markdown(saved);
+        saved_markdown = saved;
         const now_dirty = get_current_markdown() !== saved_markdown;
         if (!now_dirty) dispatch_mark_clean(view);
         if (now_dirty !== current_is_dirty) {
@@ -816,9 +807,7 @@ export function create_prosemirror_editor_port(args?: {
 
       let parsed_doc: ProseNode;
       try {
-        parsed_doc =
-          live_at_start?.doc ??
-          parse_markdown(prepare_markdown_for_editor(current_markdown));
+        parsed_doc = live_at_start?.doc ?? parse_markdown(current_markdown);
       } catch {
         parsed_doc =
           schema.topNodeType.createAndFill() ??
@@ -950,7 +939,13 @@ export function create_prosemirror_editor_port(args?: {
 
       if (!is_large_note) {
         run_view_action((v) => {
-          dispatch_full_scan(v);
+          suppress_change_echo = true;
+          try {
+            dispatch_full_scan(v);
+          } finally {
+            suppress_change_echo = false;
+          }
+          cancel_pending_serialize();
         });
       }
 
@@ -975,7 +970,7 @@ export function create_prosemirror_editor_port(args?: {
           v.dispatch(tr);
         });
         if (saved_content !== undefined) {
-          saved_markdown = normalize_markdown(saved_content);
+          saved_markdown = saved_content;
         } else {
           saved_markdown = get_current_markdown();
         }
@@ -1013,14 +1008,13 @@ export function create_prosemirror_editor_port(args?: {
         },
         set_markdown(markdown: string) {
           if (!view) return;
-          const normalized = normalize_markdown(markdown);
-          if (pending_doc === null && normalized === current_markdown) return;
-          is_large_note = is_large_markdown(normalized);
-          current_markdown = normalized;
+          if (pending_doc === null && markdown === current_markdown) return;
+          is_large_note = is_large_markdown(markdown);
+          current_markdown = markdown;
 
           let new_doc: ProseNode;
           try {
-            new_doc = parse_markdown(prepare_markdown_for_editor(normalized));
+            new_doc = parse_markdown(markdown);
           } catch {
             return;
           }
@@ -1059,12 +1053,11 @@ export function create_prosemirror_editor_port(args?: {
         },
         apply_markdown_diff(new_markdown: string): boolean {
           if (!view) return false;
-          const normalized = normalize_markdown(new_markdown);
-          if (normalized === get_current_markdown()) return false;
+          if (new_markdown === get_current_markdown()) return false;
 
           let new_doc: ProseNode;
           try {
-            new_doc = parse_markdown(prepare_markdown_for_editor(normalized));
+            new_doc = parse_markdown(new_markdown);
           } catch {
             return false;
           }
@@ -1091,8 +1084,8 @@ export function create_prosemirror_editor_port(args?: {
           // The suppressed dispatch left any pending serialize pointing at
           // the pre-diff doc; it must not overwrite the replacement later.
           cancel_pending_serialize();
-          is_large_note = is_large_markdown(normalized);
-          current_markdown = normalized;
+          is_large_note = is_large_markdown(new_markdown);
+          current_markdown = new_markdown;
 
           if (!is_large_note) {
             run_view_action((v) => {
@@ -1104,10 +1097,9 @@ export function create_prosemirror_editor_port(args?: {
         },
         replace_doc_undoable(markdown: string) {
           if (!view) return;
-          const normalized = normalize_markdown(markdown);
           let new_doc: ProseNode;
           try {
-            new_doc = parse_markdown(prepare_markdown_for_editor(normalized));
+            new_doc = parse_markdown(markdown);
           } catch {
             return;
           }
@@ -1126,8 +1118,8 @@ export function create_prosemirror_editor_port(args?: {
           }
 
           cancel_pending_serialize();
-          is_large_note = is_large_markdown(normalized);
-          current_markdown = normalized;
+          is_large_note = is_large_markdown(markdown);
+          current_markdown = markdown;
 
           if (!is_large_note) {
             run_view_action((v) => {
@@ -1226,8 +1218,7 @@ export function create_prosemirror_editor_port(args?: {
                 : null;
             const saved_entry =
               raw_saved_entry &&
-              raw_saved_entry.markdown ===
-                normalize_markdown(next_config.initial_markdown)
+              raw_saved_entry.markdown === next_config.initial_markdown
                 ? raw_saved_entry
                 : null;
             if (live) {
@@ -1245,14 +1236,9 @@ export function create_prosemirror_editor_port(args?: {
               sync_runtime_dirty_from_buffer(saved_entry);
               is_large_note = is_large_markdown(current_markdown);
             } else {
-              const normalized_initial_markdown = normalize_markdown(
-                next_config.initial_markdown,
-              );
               let new_parsed_doc: ProseNode;
               try {
-                new_parsed_doc = parse_markdown(
-                  prepare_markdown_for_editor(normalized_initial_markdown),
-                );
+                new_parsed_doc = parse_markdown(next_config.initial_markdown);
               } catch {
                 new_parsed_doc =
                   v.state.schema.topNodeType.createAndFill() ?? v.state.doc;
@@ -1277,7 +1263,7 @@ export function create_prosemirror_editor_port(args?: {
                   const pos = md_offset_to_prose_pos(
                     new_parsed_doc,
                     next_config.restore_cursor_offset,
-                    normalized_initial_markdown,
+                    next_config.initial_markdown,
                   );
                   const clamped = Math.min(pos, new_parsed_doc.content.size);
                   selection = TextSelection.create(new_parsed_doc, clamped);
@@ -1297,7 +1283,7 @@ export function create_prosemirror_editor_port(args?: {
               const new_state = EditorState.create(state_config);
 
               v.updateState(new_state);
-              current_markdown = normalized_initial_markdown;
+              current_markdown = next_config.initial_markdown;
               is_large_note = is_large_markdown(current_markdown);
             }
 

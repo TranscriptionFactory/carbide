@@ -193,6 +193,7 @@ function flatten_inline(
           schema.nodes.math_inline.create(
             null,
             val ? schema.text(val) : undefined,
+            marks.length > 0 ? marks : undefined,
           ),
         );
         break;
@@ -309,7 +310,7 @@ function build_block(
       );
       if (node.ordered) {
         return schema.nodes.ordered_list.create(
-          { order: (node.start as number) || 1 },
+          { order: (node.start as number) ?? 1 },
           items,
         );
       }
@@ -452,10 +453,10 @@ function convert_wiki_embed(node: AnyMdastNode): PmNode | null {
 }
 
 // Schema `list_item` is `paragraph block*`; an item led by another block gets
-// an empty paragraph that pm_to_mdast drops again.
+// an empty paragraph. pm_to_mdast drops it again, or in a task item moves a
+// leading embed into it.
 function starts_with_paragraph(children: AnyMdastNode[]): boolean {
-  const type = children[0]?.type;
-  return type === "paragraph" || type === "wikiEmbed";
+  return children[0]?.type === "paragraph";
 }
 
 function convert_list_item(
@@ -529,7 +530,9 @@ function convert_details(
   node: AnyMdastNode,
   source_blocks?: Map<number, PmNode>,
 ): PmNode {
-  const open = (node.data as { open?: boolean })?.open || false;
+  const data = node.data as { open?: boolean; attributes?: string } | undefined;
+  const open = data?.open || false;
+  const attributes = data?.attributes ?? "";
   const children = node.children as AnyMdastNode[];
 
   const summary_node = children[0];
@@ -557,7 +560,10 @@ function convert_details(
     content_children,
   );
 
-  return schema.nodes.details_block.create({ open }, [pm_summary, pm_content]);
+  return schema.nodes.details_block.create({ open, attributes }, [
+    pm_summary,
+    pm_content,
+  ]);
 }
 
 function convert_callout(

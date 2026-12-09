@@ -93,7 +93,7 @@ function phrasing_text(nodes: PhrasingContent[]): string {
 function wrap_in_mdast_mark(
   mark: Mark,
   children: PhrasingContent[],
-): PhrasingContent {
+): PhrasingContent | null {
   switch (mark.type.name) {
     case "em":
       return { type: "emphasis", children } as PhrasingContent;
@@ -138,7 +138,7 @@ function wrap_in_mdast_mark(
       return { type: "inlineCode", value: text_value } as PhrasingContent;
     }
     default:
-      return children[0] ?? ({ type: "text", value: "" } as PhrasingContent);
+      return null;
   }
 }
 
@@ -201,23 +201,68 @@ function build_mdast_inline(items: InlineItem[]): PhrasingContent[] {
     }));
 
     const children = build_mdast_inline(inner);
-    result.push(wrap_in_mdast_mark(captured_mark, children));
+    const wrapped = wrap_in_mdast_mark(captured_mark, children);
+    if (wrapped) result.push(wrapped);
+    else result.push(...children);
     i = best_end;
   }
 
   return result;
 }
 
-function convert_pm_inline(parent: PmNode): PhrasingContent[] {
+// The link plugins put one U+200B right after a converted link so the caret
+// can leave the mark; it is editor state, not note content.
+const LINK_CARET_SPACER = "\u200B";
+
+function is_link_text(node: PmNode | null): boolean {
+  return (
+    node !== null &&
+    node.isText &&
+    node.marks.some((mark) => mark.type.name === "link")
+  );
+}
+
+function without_link_caret_spacer(text: string, previous: PmNode | null) {
+  return is_link_text(previous) && text.startsWith(LINK_CARET_SPACER)
+    ? text.slice(LINK_CARET_SPACER.length)
+    : text;
+}
+
+// Markdown has no hard break at the end of a block: a trailing `\` comes back
+// as a literal backslash, so a break with nothing after it is not written.
+function drop_trailing_hard_breaks(items: InlineItem[]): InlineItem[] {
+  let end = items.length;
+  while (end > 0) {
+    const last = items[end - 1];
+    if (last?.kind !== "node" || last.pm_node.type.name !== "hardbreak") break;
+    end--;
+  }
+  return items.slice(0, end);
+}
+
+function collect_inline_items(parent: PmNode): InlineItem[] {
   const items: InlineItem[] = [];
+  let previous: PmNode | null = null;
   parent.forEach((child) => {
     if (child.isText) {
-      items.push({ kind: "text", value: child.text || "", marks: child.marks });
+      const value = without_link_caret_spacer(child.text || "", previous);
+      if (value !== "") items.push({ kind: "text", value, marks: child.marks });
     } else {
       items.push({ kind: "node", pm_node: child, marks: child.marks });
     }
+    previous = child;
   });
-  return build_mdast_inline(items);
+  return items;
+}
+
+function convert_pm_inline(parent: PmNode): PhrasingContent[] {
+  return build_mdast_inline(collect_inline_items(parent));
+}
+
+function convert_block_inline(block: PmNode): PhrasingContent[] {
+  return build_mdast_inline(
+    drop_trailing_hard_breaks(collect_inline_items(block)),
+  );
 }
 
 function trim_trailing_phrasing_whitespace(children: PhrasingContent[]): void {
@@ -253,7 +298,7 @@ function convert_bare_inline_section(node: PmNode): MdastNode | null {
 function convert_block_node(node: PmNode): MdastNode | MdastNode[] | null {
   switch (node.type.name) {
     case "paragraph": {
-      const children = convert_pm_inline(node);
+      const children = convert_block_inline(node);
       trim_trailing_phrasing_whitespace(children);
       return {
         type: "paragraph",
@@ -263,7 +308,7 @@ function convert_block_node(node: PmNode): MdastNode | MdastNode[] | null {
     }
 
     case "heading": {
-      const children = convert_pm_inline(node);
+      const children = convert_block_inline(node);
       trim_trailing_phrasing_whitespace(children);
       return {
         type: "heading",
@@ -348,7 +393,7 @@ function convert_block_node(node: PmNode): MdastNode | MdastNode[] | null {
       return {
         type: "list",
         ordered: true,
-        start: (node.attrs["order"] as number) || 1,
+        start: (node.attrs["order"] as number) ?? 1,
         spread: false,
         children: items,
       };
@@ -380,13 +425,14 @@ function convert_block_node(node: PmNode): MdastNode | MdastNode[] | null {
     case "details_block": {
       if (node.childCount < 2) return convert_bare_block_section(node);
       const open = (node.attrs["open"] as boolean) || false;
+      const attributes = node.attrs["attributes"] as string;
       const summary = node.child(0);
       const content = node.child(1);
       const summary_inline = convert_pm_inline(summary);
       const content_children = convert_children(content);
       return {
         type: "details",
-        data: { open },
+        data: { open, attributes },
         children: [
           { type: "detailsSummary", children: summary_inline },
           { type: "detailsContent", children: content_children },
@@ -520,13 +566,23 @@ function has_placeholder_paragraph(node: PmNode): boolean {
   );
 }
 
+function move_embed_onto_task_line(children: MdastNode[]): void {
+  const [placeholder, next] = children;
+  if (placeholder?.type !== "paragraph" || next?.type !== "wikiEmbed") return;
+  placeholder.children = [next];
+  children.splice(1, 1);
+}
+
 function convert_list_item(node: PmNode): MdastNode {
   const checked = node.attrs["checked"] as boolean | null;
   const task_status = node.attrs["task_status"] as string | null;
   const is_doing = task_status === "doing";
   const is_task = checked !== null || task_status !== null;
   const children = convert_children(node);
-  if (!is_task && has_placeholder_paragraph(node)) children.shift();
+  if (has_placeholder_paragraph(node)) {
+    if (is_task) move_embed_onto_task_line(children);
+    else children.shift();
+  }
 
   if (is_doing) {
     const para = children[0];

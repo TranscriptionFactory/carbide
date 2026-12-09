@@ -547,7 +547,31 @@ describe("TabStore", () => {
       store.update_tab_path(np("old.md"), np("new.md"));
 
       expect(store.get_cached_note("old.md")).toBeNull();
-      expect(store.get_cached_note("new.md")?.meta.path).toBe("old.md");
+      expect(store.get_cached_note("new.md")?.meta).toMatchObject({
+        id: "new.md",
+        path: "new.md",
+        name: "new",
+        title: "new",
+      });
+    });
+
+    it("keeps a dirty background tab's unsaved text under the new path", () => {
+      const store = new TabStore();
+      store.open_tab(np("docs/old.md"), "old");
+      store.open_tab(np("other.md"), "other");
+      store.set_cached_note("docs/old.md", {
+        ...mock_open_note("docs/old.md"),
+        markdown: as_markdown_text("unsaved"),
+        is_dirty: true,
+      });
+
+      store.update_tab_path(np("docs/old.md"), np("docs/new.md"));
+
+      const cached = store.get_cached_note("docs/new.md");
+      expect(cached?.meta.path).toBe("docs/new.md");
+      expect(cached?.meta.id).toBe("docs/new.md");
+      expect(cached?.markdown).toBe("unsaved");
+      expect(cached?.is_dirty).toBe(true);
     });
 
     it("migrates conflict state to new path", () => {
@@ -584,6 +608,29 @@ describe("TabStore", () => {
       expect(store.active_tab_id).toBe("notes/a.md");
     });
 
+    it("re-paths the cached note of a dirty background tab under the folder", () => {
+      const store = new TabStore();
+      store.open_tab(np("docs/a.md"), "a");
+      store.open_tab(np("other/c.md"), "c");
+      store.set_cached_note("docs/a.md", {
+        ...mock_open_note("docs/a.md"),
+        markdown: as_markdown_text("unsaved"),
+        is_dirty: true,
+      });
+
+      store.update_tab_path_prefix("docs/", "notes/");
+
+      const cached = store.get_cached_note("notes/a.md");
+      expect(cached?.meta).toMatchObject({
+        id: "notes/a.md",
+        path: "notes/a.md",
+        name: "a",
+        title: "a",
+      });
+      expect(cached?.markdown).toBe("unsaved");
+      expect(cached?.is_dirty).toBe(true);
+    });
+
     it("matches prefix case-insensitively", () => {
       const store = new TabStore();
       store.open_tab(np("Docs/a.md"), "a");
@@ -616,8 +663,8 @@ describe("TabStore", () => {
 
       expect(store.get_cached_note("docs/a.md")).toBeNull();
       expect(store.get_cached_note("docs/b.md")).toBeNull();
-      expect(store.get_cached_note("notes/a.md")?.meta.path).toBe("docs/a.md");
-      expect(store.get_cached_note("notes/b.md")?.meta.path).toBe("docs/b.md");
+      expect(store.get_cached_note("notes/a.md")?.meta.path).toBe("notes/a.md");
+      expect(store.get_cached_note("notes/b.md")?.meta.path).toBe("notes/b.md");
       expect(store.get_cached_note("other/c.md")?.meta.path).toBe("other/c.md");
     });
 

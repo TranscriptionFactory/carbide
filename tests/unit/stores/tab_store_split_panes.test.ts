@@ -283,7 +283,8 @@ describe("TabStore split panes", () => {
       expect(store.tabs.map((t) => t.id)).toEqual(["z.md", side("z.md")]);
       expect(store.secondary_active_tab_id).toBe(side("z.md"));
       expect(store.active_tab_id).toBe("z.md");
-      expect(store.get_cached_note(side("z.md"))).not.toBeNull();
+      expect(store.get_cached_note(side("z.md"))?.meta.path).toBe("z.md");
+      expect(store.get_cached_note(side("z.md"))?.meta.id).toBe("z.md");
     });
 
     it("re-keys both tabs on a folder move", () => {

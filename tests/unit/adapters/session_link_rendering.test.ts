@@ -84,7 +84,7 @@ describe("session link rendering", () => {
       ).toBe("session-1");
       expect(host.querySelector("[data-session-link-broken]")).toBeNull();
       expect(serialize_markdown(mounted.state.doc).trim()).toBe(
-        `[[◈ ${target}]]\u200B`,
+        `[[◈ ${target}]]`,
       );
       anchor?.dispatchEvent(
         new MouseEvent("click", { bubbles: true, cancelable: true }),

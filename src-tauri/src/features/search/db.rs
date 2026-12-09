@@ -1337,10 +1337,26 @@ pub fn open_search_db_at_path(path: &Path) -> Result<Connection, String> {
     let conn = Connection::open(path).map_err(|e| e.to_string())?;
     conn.busy_timeout(std::time::Duration::from_millis(5000))
         .map_err(|e| e.to_string())?;
-    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-8000; PRAGMA mmap_size=268435456;")
-        .map_err(|e| e.to_string())?;
+    apply_connection_pragmas(&conn)?;
     init_schema(&conn)?;
     Ok(conn)
+}
+
+fn apply_connection_pragmas(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-8000; PRAGMA mmap_size=268435456;")
+        .map_err(|e| e.to_string())
+}
+
+/// SQLite keeps the transaction open when COMMIT fails (e.g. a deferred
+/// foreign key violation), which would wedge the vault's single write
+/// connection, so a failed COMMIT is always followed by ROLLBACK.
+fn commit_or_rollback(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch("COMMIT").map_err(|e| {
+        if let Err(rollback_err) = conn.execute_batch("ROLLBACK") {
+            log::warn!("ROLLBACK after failed COMMIT failed: {rollback_err}");
+        }
+        e.to_string()
+    })
 }
 
 /// Task rows stay scoped to markdown notes: a `.canvas` file reaches this
@@ -1429,7 +1445,7 @@ pub fn upsert_note_with_links(
     })();
     match result {
         Ok(targets) => {
-            conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+            commit_or_rollback(conn)?;
             Ok(targets)
         }
         Err(e) => {
@@ -1444,7 +1460,7 @@ pub fn upsert_note(conn: &Connection, meta: &IndexNoteMeta, body: &str) -> Resul
         .map_err(|e| e.to_string())?;
     let result = upsert_note_simple(conn, meta, body);
     match result {
-        Ok(_targets) => conn.execute_batch("COMMIT").map_err(|e| e.to_string()),
+        Ok(_targets) => commit_or_rollback(conn),
         Err(e) => {
             let _ = conn.execute_batch("ROLLBACK");
             Err(e)
@@ -2020,7 +2036,7 @@ pub fn remove_notes_by_prefix(conn: &Connection, prefix: &str) -> Result<(), Str
 
     match result {
         Ok(_) => {
-            conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+            commit_or_rollback(conn)?;
             if let Err(e) = vector_db::remove_embeddings_by_prefix(conn, prefix) {
                 log::debug!("vector_db::remove_embeddings_by_prefix skipped: {e}");
             }
@@ -2522,7 +2538,7 @@ pub fn rebuild_index(
         }
 
         resolve_batch_outlinks(conn, &pending_links)?;
-        conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+        commit_or_rollback(conn)?;
         on_progress(indexed, total);
         yield_fn();
     }
@@ -2733,7 +2749,7 @@ pub fn sync_index(
             remove_note(conn, path)?;
             indexed += 1;
         }
-        conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+        commit_or_rollback(conn)?;
         on_progress(indexed, total);
         yield_fn();
     }
@@ -2764,7 +2780,7 @@ pub fn sync_index(
         }
 
         resolve_batch_outlinks(conn, &pending_links)?;
-        conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+        commit_or_rollback(conn)?;
         on_progress(indexed, total);
         yield_fn();
     }
@@ -2831,7 +2847,7 @@ pub fn sync_index_paths(
             conn.execute_batch("ROLLBACK").ok();
             indexed = committed;
         } else {
-            conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+            commit_or_rollback(conn)?;
             on_progress(indexed, total);
         }
     }
@@ -2873,7 +2889,7 @@ pub fn sync_index_paths(
             indexed = committed;
         } else {
             resolve_batch_outlinks(conn, &pending_links)?;
-            conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+            commit_or_rollback(conn)?;
             on_progress(indexed, total);
         }
     }
@@ -4775,8 +4791,18 @@ more text").expect("note");
 
     fn open_mem_db() -> Connection {
         let conn = Connection::open_in_memory().expect("in-memory db");
+        apply_connection_pragmas(&conn).expect("pragmas");
         init_schema(&conn).expect("schema");
         conn
+    }
+
+    #[test]
+    fn open_mem_db_enforces_foreign_keys() {
+        let conn = open_mem_db();
+        let enabled: i64 = conn
+            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+            .expect("pragma");
+        assert_eq!(enabled, 1);
     }
 
     fn insert_prop(conn: &Connection, path: &str, key: &str, value: &str, typ: &str) {
@@ -6729,11 +6755,17 @@ pub fn rename_folder_paths(
          WHERE target_path LIKE ?3 ESCAPE '\\'",
         params![new_prefix, old_len, like_pattern],
     ))
+    .and_then(|_| conn.execute(
+        "UPDATE tasks SET path = ?1 || substr(path, ?2 + 1),
+         id = ?1 || substr(path, ?2 + 1) || ':' || line_number
+         WHERE path LIKE ?3 ESCAPE '\\'",
+        params![new_prefix, old_len, like_pattern],
+    ))
     .map_err(|e| e.to_string());
 
     match result {
         Ok(_) => {
-            conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+            commit_or_rollback(conn)?;
             if let Err(e) = vector_db::rename_embeddings_by_prefix(conn, old_prefix, new_prefix) {
                 log::debug!("vector_db::rename_embeddings_by_prefix skipped: {e}");
             }
@@ -6811,13 +6843,19 @@ pub fn rename_note_path(conn: &Connection, old_path: &str, new_path: &str) -> Re
                 params![new_path, old_path],
             )
         })
+        .and_then(|_| {
+            conn.execute(
+                "UPDATE tasks SET path = ?1, id = ?1 || ':' || line_number WHERE path = ?2",
+                params![new_path, old_path],
+            )
+        })
         .map(|_| ())
         .map_err(|e| e.to_string())
         .and_then(|()| retitle_renamed_note(conn, old_path, new_path));
 
     match result {
         Ok(retitled) => {
-            conn.execute_batch("COMMIT").map_err(|e| e.to_string())?;
+            commit_or_rollback(conn)?;
             if retitled {
                 drop_note_vectors(conn, old_path);
             } else {

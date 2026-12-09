@@ -1,5 +1,5 @@
 import type { Info, State, Unsafe } from "mdast-util-to-markdown";
-import type { Root, Text } from "mdast";
+import type { Html, Root, Text } from "mdast";
 import { visit } from "unist-util-visit";
 import { classifyCharacter } from "micromark-util-classify-character";
 import {
@@ -20,11 +20,20 @@ const HEADING_HASH_UNSAFE: Unsafe = {
 
 const FOOTNOTE_REF_TEXT = /(\\*)\[\^([^\]\s]+)\]/g;
 
-export function mark_literal_footnote_refs(tree: Root): void {
+const LINK_LABEL = String.raw`(?:[^[\]\\]|\\[\s\S])+`;
+const LINK_DEFINITION = new RegExp(String.raw`^\[(${LINK_LABEL})\]:`);
+const BRACKET_GROUP = new RegExp(
+  String.raw`(?<![\\[])(\\*)\[(?!\[)(${LINK_LABEL})\](?=(\[(?:${LINK_LABEL})?\])?)`,
+  "g",
+);
+const TASK_MARKER = /^\[(?:[ \txX]\](?=[ \t\n])|[-/]\])/;
+
+export function mark_defined_labels(tree: Root): void {
   const defined = new Set<string>();
   const texts: Text[] = [];
   visit(tree, (node) => {
     if (node.type === "text") texts.push(node);
+    else if (node.type === "html") add_link_definition_label(defined, node);
     else if (node.type === ("rawFootnoteDefinition" as string)) {
       const source = (node as unknown as { value: string }).value;
       const label = parse_footnote_definition(source)?.label;
@@ -35,6 +44,32 @@ export function mark_literal_footnote_refs(tree: Root): void {
   for (const text of texts) {
     text.data = { defined } as Text["data"];
   }
+}
+
+function add_link_definition_label(defined: Set<string>, node: Html): void {
+  const label = definition_label(node.value);
+  if (label) defined.add(link_label_key(label));
+}
+
+function definition_label(source: string): string | undefined {
+  const label = LINK_DEFINITION.exec(source)?.[1];
+  return label?.trim() ? label : undefined;
+}
+
+// Link labels share the set with footnote labels; the brackets keep them
+// apart. Labels match case-folded with whitespace collapsed, as in CommonMark.
+function link_label_key(label: string): string {
+  const folded = label
+    .replace(/[\t\n\r ]+/g, " ")
+    .trim()
+    .toLowerCase()
+    .toUpperCase();
+  return `[${folded}]`;
+}
+
+function has_link_labels(defined: Set<string>): boolean {
+  for (const key of defined) if (key.startsWith("[")) return true;
+  return false;
 }
 
 function escape_literal_footnote_refs(
@@ -55,7 +90,7 @@ export function safe_text(
   state: State,
   value: string,
   info: Info,
-  defined_footnotes?: Set<string>,
+  defined_labels?: Set<string>,
 ): string {
   const original_unsafe = state.unsafe;
   state.unsafe = original_unsafe.filter((u) => {
@@ -91,11 +126,99 @@ export function safe_text(
   }
 
   return escape_literal_footnote_refs(
-    escape_parsed_openers(
-      escape_entity_ampersands(escape_active_delimiter_runs(result, info)),
+    escape_bracket_literals(
+      escape_parsed_openers(
+        escape_entity_ampersands(escape_active_delimiter_runs(result, info)),
+      ),
+      state,
+      info,
+      defined_labels,
     ),
-    defined_footnotes,
+    defined_labels,
   );
+}
+
+// A bare `[` stays text unless it opens a task marker or a definition at the
+// start of a block, or a reference to a label that the note defines.
+function escape_bracket_literals(
+  s: string,
+  state: State,
+  info: Info,
+  defined: Set<string> | undefined,
+): string {
+  const opened = opens_block_construct(s, state, info) ? `\\${s}` : s;
+  return defined && has_link_labels(defined)
+    ? escape_defined_references(opened, info, defined)
+    : opened;
+}
+
+function opens_block_construct(s: string, state: State, info: Info): boolean {
+  if (!starts_paragraph(state, info)) return false;
+  return (
+    (starts_list_item(state) && TASK_MARKER.test(s)) ||
+    definition_label(s) !== undefined
+  );
+}
+
+function starts_paragraph(state: State, info: Info): boolean {
+  const { stack, indexStack } = state;
+  return (
+    stack.at(-1) === "phrasing" &&
+    stack.at(-2) === "paragraph" &&
+    indexStack.at(-1) === 0 &&
+    !follows_task_checkbox(info)
+  );
+}
+
+function starts_list_item(state: State): boolean {
+  return state.stack.at(-3) === "listItem" && state.indexStack.at(-2) === 0;
+}
+
+// The GFM list item handler moves the tracker past `[ ] ` without shifting
+// the line, so text after a checkbox starts right of its container prefix.
+function follows_task_checkbox(info: Info): boolean {
+  return info.now.column - 1 > info.lineShift;
+}
+
+function escape_defined_references(
+  s: string,
+  info: Info,
+  defined: Set<string>,
+): string {
+  return s.replace(
+    BRACKET_GROUP,
+    (
+      match,
+      slashes: string,
+      label: string,
+      next: string | undefined,
+      offset: number,
+    ) => {
+      const joins_next_node =
+        offset + match.length === s.length && info.after === "[";
+      return slashes.length % 2 === 0 &&
+        forms_reference(label, next, joins_next_node, defined)
+        ? `${slashes}\\[${label}]`
+        : match;
+    },
+  );
+}
+
+// `[label]` links as a shortcut or collapsed reference. In `[text][label]`
+// only the second label counts, so `[text]` alone does not decide it. The
+// label of a following node that opens with `[` is not visible here, so a
+// group that touches one is escaped.
+function forms_reference(
+  label: string,
+  next: string | undefined,
+  joins_next_node: boolean,
+  defined: Set<string>,
+): boolean {
+  if (next === undefined) {
+    return defined.has(link_label_key(label)) || joins_next_node;
+  }
+  const reference_label = next === "[]" ? label : next.slice(1, -1);
+  return defined.has(link_label_key(reference_label));
 }
 
 const LINK_OPENER = /(?<!\\)\[(?=[^\]]*\]\()/g;

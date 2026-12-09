@@ -83,3 +83,45 @@ describe("wiki link serialization", () => {
     expect(reparsed).toBe(written);
   });
 });
+
+describe("wiki link inside a table cell", () => {
+  function table_with_cell_link(): string {
+    const link = schema.marks.link.create({
+      href: "a.md",
+      link_source: "wiki",
+    });
+    const cell = (type: "table_header" | "table_cell", content: string) =>
+      schema.nodes[type].create(null, [
+        schema.nodes.paragraph.create(null, [schema.text(content)]),
+      ]);
+    const linked_cell = schema.nodes.table_cell.create(null, [
+      schema.nodes.paragraph.create(null, [schema.text("b", [link])]),
+    ]);
+    const table = schema.nodes.table.create(null, [
+      schema.nodes.table_row.create(null, [
+        cell("table_header", "x"),
+        cell("table_header", "y"),
+      ]),
+      schema.nodes.table_row.create(null, [
+        linked_cell,
+        cell("table_cell", "z"),
+      ]),
+    ]);
+    return serialize_markdown(schema.nodes.doc.create(null, [table])).trim();
+  }
+
+  it("escapes the alias separator so the row keeps its cell count", () => {
+    const markdown = table_with_cell_link();
+    expect(markdown).toContain("[[a\\|b]]");
+    const reparsed = parse_markdown(markdown);
+    const rows: number[] = [];
+    reparsed.descendants((node) => {
+      if (node.type.name === "table_row") rows.push(node.childCount);
+    });
+    expect(rows).toEqual([2, 2]);
+  });
+
+  it("keeps the alias separator unescaped in a paragraph", () => {
+    expect(serialize_wiki_link({ href: "a.md", display: "b" })).toBe("[[a|b]]");
+  });
+});

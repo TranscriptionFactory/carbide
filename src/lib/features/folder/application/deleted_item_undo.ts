@@ -115,7 +115,7 @@ function plan_buffer_writes(
   return [...background, ...editor_writes];
 }
 
-async function flush_dirty_buffers_under(
+export async function flush_dirty_buffers_under(
   input: ActionRegistrationInput,
   path: string,
 ): Promise<string | null> {

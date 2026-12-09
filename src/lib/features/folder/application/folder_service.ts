@@ -1,4 +1,5 @@
 import type {
+  NoteService,
   NotesPort,
   NotesStore,
   TrashDeleteResult,
@@ -42,6 +43,10 @@ export class FolderService {
       suppress_tree_refresh(): void;
       resume_tree_refresh(): void;
     } | null,
+    private readonly open_editors?: Pick<
+      NoteService,
+      "repath_open_notes"
+    > | null,
   ) {}
 
   private get_active_vault_id(): VaultId | null {
@@ -166,10 +171,10 @@ export class FolderService {
     const old_note_path = as_note_path(result.path);
     const new_note_path = as_note_path(result.new_path);
     this.notes_store.rename_note(old_note_path, new_note_path);
-
-    if (this.editor_store.open_note?.meta.id === old_note_path) {
-      this.editor_store.update_open_note_path(new_note_path);
-    }
+    this.open_editors?.repath_open_notes({
+      old_path: old_note_path,
+      new_path: new_note_path,
+    });
 
     const renamed_note = this.notes_store.notes.find(
       (note) => note.path === new_note_path,
@@ -443,10 +448,10 @@ export class FolderService {
 
   apply_folder_rename(folder_path: string, new_path: string): void {
     this.notes_store.rename_folder(folder_path, new_path);
-    this.editor_store.update_open_note_path_prefix(
-      `${folder_path}/`,
-      `${new_path}/`,
-    );
+    this.open_editors?.repath_open_notes({
+      old_prefix: `${folder_path}/`,
+      new_prefix: `${new_path}/`,
+    });
     this.notes_store.update_recent_note_path_prefix(
       `${folder_path}/`,
       `${new_path}/`,
