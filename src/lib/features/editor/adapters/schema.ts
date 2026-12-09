@@ -465,6 +465,7 @@ const details_block: NodeSpec = {
   defining: true,
   attrs: {
     open: { default: false },
+    attributes: { default: "" },
   },
   parseDOM: [
     {

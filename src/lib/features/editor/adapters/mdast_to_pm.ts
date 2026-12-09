@@ -529,7 +529,9 @@ function convert_details(
   node: AnyMdastNode,
   source_blocks?: Map<number, PmNode>,
 ): PmNode {
-  const open = (node.data as { open?: boolean })?.open || false;
+  const data = node.data as { open?: boolean; attributes?: string } | undefined;
+  const open = data?.open || false;
+  const attributes = data?.attributes ?? "";
   const children = node.children as AnyMdastNode[];
 
   const summary_node = children[0];
@@ -557,7 +559,10 @@ function convert_details(
     content_children,
   );
 
-  return schema.nodes.details_block.create({ open }, [pm_summary, pm_content]);
+  return schema.nodes.details_block.create({ open, attributes }, [
+    pm_summary,
+    pm_content,
+  ]);
 }
 
 function convert_callout(

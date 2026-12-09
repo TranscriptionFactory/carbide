@@ -14,9 +14,38 @@ const DETAILS_OPEN_INLINE_SUMMARY_RE =
 const DETAILS_CLOSE_RE = /^<\/details>\s*$/i;
 const SUMMARY_STANDALONE_RE = /^\s*<summary>([\s\S]*?)<\/summary>\s*$/i;
 const SELF_CONTAINED_RE = /^(<details(\s[^>]*)?>)([\s\S]*?)(<\/details>)\s*$/i;
+const DETAILS_OPEN_TAG_RE = /^<details(\s[^>]*)?>/i;
+const ATTRIBUTE_RE =
+  /\s+([^\s"'=<>`/]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?/g;
 
-function has_open_attr(tag: string): boolean {
-  return /\bopen\b/i.test(tag);
+type DetailsData = { open: boolean; attributes: string };
+
+function read_open_tag(tag: string): DetailsData {
+  const raw = DETAILS_OPEN_TAG_RE.exec(tag.trim())?.[1] ?? "";
+  let open = false;
+  const kept = raw.replace(ATTRIBUTE_RE, (token, name: string) => {
+    if (name.toLowerCase() !== "open") return token;
+    open = true;
+    return "";
+  });
+  return { open, attributes: kept.trim() };
+}
+
+function format_open_tag(data: Partial<DetailsData> | undefined): string {
+  const attributes = data?.attributes ? ` ${data.attributes}` : "";
+  const open = data?.open ? " open" : "";
+  return `<details${attributes}${open}>`;
+}
+
+// The summary is cut from the tag source unparsed, so its text is written
+// back verbatim instead of through the escaping `text` handler.
+function as_raw_text(node: MdastNode): MdastNode {
+  if (node.type === "text") return { type: "rawInline", value: node.value };
+  if (!Array.isArray(node.children)) return node;
+  return {
+    ...node,
+    children: (node.children as MdastNode[]).map(as_raw_text),
+  };
 }
 
 function extract_summary_from_open_tag(value: string): string | null {
@@ -112,7 +141,6 @@ function build_self_contained_details(node: MdastNode): MdastNode {
   if (!m) return { type: "html", value };
   const open_tag = m[1] ?? "<details>";
   const inner = (m[3] ?? "").trim();
-  const open_flag = has_open_attr(open_tag);
 
   let summary_text = "Details";
   let body_markdown = inner;
@@ -147,7 +175,7 @@ function build_self_contained_details(node: MdastNode): MdastNode {
 
   return {
     type: "details",
-    data: { open: open_flag },
+    data: read_open_tag(open_tag),
     children: [
       {
         type: "detailsSummary",
@@ -167,7 +195,6 @@ function build_details_node(
   open_value: string,
   content_nodes: RootContent[],
 ): MdastNode {
-  const open_flag = has_open_attr(open_value);
   let summary_text = "Details";
   let body_nodes = content_nodes;
 
@@ -192,7 +219,7 @@ function build_details_node(
 
   return {
     type: "details",
-    data: { open: open_flag },
+    data: read_open_tag(open_value),
     children: [
       {
         type: "detailsSummary",
@@ -270,7 +297,7 @@ export const remark_details: Plugin<[], Root> = () => {
 
 export const details_to_markdown = {
   details(
-    node: { data?: { open?: boolean }; children: Array<{ children: unknown }> },
+    node: { data?: Partial<DetailsData>; children: MdastNode[] },
     _parent: unknown,
     state: {
       enter: (s: string) => () => void;
@@ -279,14 +306,13 @@ export const details_to_markdown = {
     },
     info: unknown,
   ): string {
-    const open_attr = node.data?.open ? " open" : "";
     const summary = node.children[0];
     const content = node.children[1];
     const summary_text = summary
-      ? state.containerPhrasing(summary, info)
+      ? state.containerPhrasing(as_raw_text(summary), info)
       : "Details";
     const content_str = content ? state.containerFlow(content, info) : "";
-    return `<details${open_attr}>\n<summary>${summary_text}</summary>\n\n${content_str}\n\n</details>`;
+    return `${format_open_tag(node.data)}\n<summary>${summary_text}</summary>\n\n${content_str}\n\n</details>`;
   },
   detailsSummary(): string {
     return "";

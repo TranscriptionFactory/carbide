@@ -380,13 +380,14 @@ function convert_block_node(node: PmNode): MdastNode | MdastNode[] | null {
     case "details_block": {
       if (node.childCount < 2) return convert_bare_block_section(node);
       const open = (node.attrs["open"] as boolean) || false;
+      const attributes = node.attrs["attributes"] as string;
       const summary = node.child(0);
       const content = node.child(1);
       const summary_inline = convert_pm_inline(summary);
       const content_children = convert_children(content);
       return {
         type: "details",
-        data: { open },
+        data: { open, attributes },
         children: [
           { type: "detailsSummary", children: summary_inline },
           { type: "detailsContent", children: content_children },
