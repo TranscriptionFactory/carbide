@@ -81,7 +81,7 @@ function wiki_link_handler(
     : node.value;
 }
 
-type JoinNode = { type: string; tight?: boolean };
+type JoinNode = { type: string; tight?: boolean; value?: string };
 
 function join_tight_footnote_definitions(
   left: JoinNode,
@@ -93,6 +93,38 @@ function join_tight_footnote_definitions(
   return both_definitions && left.tight ? 0 : undefined;
 }
 
+const LINK_DEFINITION_RE = /^\[(?:\\.|[^\\\]])+\]:/;
+const DETAILS_BOUNDARY_RE = /^<\/?details[\s>]/i;
+
+function opens_or_closes_details(html: string): boolean {
+  return DETAILS_BOUNDARY_RE.test(html);
+}
+
+function html_needs_blank_line_after_paragraph(html: string): boolean {
+  return LINK_DEFINITION_RE.test(html) || opens_or_closes_details(html);
+}
+
+function needs_blank_line_after_paragraph(right: JoinNode): boolean {
+  if (right.type === "wikiEmbed" || right.type === "thematicBreak") return true;
+  return (
+    right.type === "html" &&
+    html_needs_blank_line_after_paragraph(right.value ?? "")
+  );
+}
+
+function join_list_item_blocks(
+  left: JoinNode,
+  right: JoinNode,
+  parent: JoinNode,
+): number | undefined {
+  if (parent.type !== "listItem") return undefined;
+  const html_then_paragraph =
+    left.type === "html" && right.type === "paragraph";
+  const paragraph_then_block =
+    left.type === "paragraph" && needs_blank_line_after_paragraph(right);
+  return html_then_paragraph || paragraph_then_block ? 1 : undefined;
+}
+
 const stringify_options: StringifyOptions = {
   bullet: "-",
   emphasis: "*",
@@ -100,6 +132,7 @@ const stringify_options: StringifyOptions = {
   listItemIndent: "one",
   join: [
     join_tight_footnote_definitions,
+    join_list_item_blocks,
   ] as unknown as StringifyOptions["join"],
   handlers: {
     ...highlight_to_markdown,

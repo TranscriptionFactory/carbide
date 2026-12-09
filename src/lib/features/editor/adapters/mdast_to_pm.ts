@@ -455,8 +455,7 @@ function convert_wiki_embed(node: AnyMdastNode): PmNode | null {
 // Schema `list_item` is `paragraph block*`; an item led by another block gets
 // an empty paragraph that pm_to_mdast drops again.
 function starts_with_paragraph(children: AnyMdastNode[]): boolean {
-  const type = children[0]?.type;
-  return type === "paragraph" || type === "wikiEmbed";
+  return children[0]?.type === "paragraph";
 }
 
 function convert_list_item(

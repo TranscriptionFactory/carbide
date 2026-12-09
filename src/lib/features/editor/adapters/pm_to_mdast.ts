@@ -566,13 +566,23 @@ function has_placeholder_paragraph(node: PmNode): boolean {
   );
 }
 
+function move_embed_onto_task_line(children: MdastNode[]): void {
+  const [placeholder, next] = children;
+  if (placeholder?.type !== "paragraph" || next?.type !== "wikiEmbed") return;
+  placeholder.children = [next];
+  children.splice(1, 1);
+}
+
 function convert_list_item(node: PmNode): MdastNode {
   const checked = node.attrs["checked"] as boolean | null;
   const task_status = node.attrs["task_status"] as string | null;
   const is_doing = task_status === "doing";
   const is_task = checked !== null || task_status !== null;
   const children = convert_children(node);
-  if (!is_task && has_placeholder_paragraph(node)) children.shift();
+  if (has_placeholder_paragraph(node)) {
+    if (is_task) move_embed_onto_task_line(children);
+    else children.shift();
+  }
 
   if (is_doing) {
     const para = children[0];

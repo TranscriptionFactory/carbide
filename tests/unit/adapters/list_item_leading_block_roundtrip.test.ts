@@ -38,6 +38,9 @@ const LEADING_BLOCKS = {
   "html block": "- <div>x</div>\n",
   table: "- | a | b |\n  | --- | --- |\n  | 1 | 2 |\n",
   "thematic break": "* ---\n",
+  "note embed": "- ![[note]]\n",
+  "file embed": "- ![[pic.png]]\n",
+  "drawing embed": "- ![[d.excalidraw]]\n",
 };
 
 const NORMALIZED_LEADING_BLOCKS = {
@@ -116,4 +119,156 @@ describe("list item whose first child is not a paragraph", () => {
   it("round-trips an empty list item", () => {
     expect_stable_roundtrip("- a\n-\n- b\n");
   });
+});
+
+function expect_stable_item_child_types(
+  input: string,
+  types: string[],
+  cycles = 3,
+): void {
+  let current = input;
+  for (let i = 0; i < cycles; i++) {
+    expect(first_list_item_child_types(current)).toEqual(types);
+    current = roundtrip(current);
+    expect(current).toBe(input);
+  }
+}
+
+const BLOCKS_AFTER_PARAGRAPH = {
+  "note embed": {
+    input: "- text\n\n  ![[note]]\n",
+    types: ["paragraph", "note_embed"],
+  },
+  "file embed": {
+    input: "- text\n\n  ![[pic.png]]\n",
+    types: ["paragraph", "file_embed"],
+  },
+  "drawing embed": {
+    input: "- text\n\n  ![[d.excalidraw]]\n",
+    types: ["paragraph", "excalidraw_embed"],
+  },
+  "link reference definition": {
+    input: "- text\n\n  [a]: https://x.y\n",
+    types: ["paragraph", "raw_block"],
+  },
+  "thematic break": {
+    input: "- text\n\n  ---\n",
+    types: ["paragraph", "hr"],
+  },
+  "details block": {
+    input:
+      "- text\n\n  <details>\n  <summary>S</summary>\n\n  body\n\n  </details>\n",
+    types: ["paragraph", "raw_block", "paragraph", "raw_block"],
+  },
+};
+
+const TIGHT_BLOCKS_AFTER_PARAGRAPH = {
+  "comment block": {
+    input: "- text\n\n  %% hidden %%\n",
+    saved: "- text\n\n  %% hidden %%\n",
+  },
+  "footnote definition": {
+    input: "- text\n\n  [^1]: note\n",
+    saved: "- text\n  [^1]: note\n",
+  },
+  "math block": {
+    input: "- text\n\n  $$\n  x\n  $$\n",
+    saved: "- text\n  $$\n  x\n  $$\n",
+  },
+  "html div": {
+    input: "- text\n\n  <div>x</div>\n",
+    saved: "- text\n  <div>x</div>\n",
+  },
+  "html span line": {
+    input: '- text\n\n  <span class="a">x</span>\n',
+    saved: '- text\n\n  <span class="a">x</span>\n',
+  },
+  iframe: {
+    input: '- text\n\n  <iframe src="https://x.com/e"></iframe>\n',
+    saved: '- text\n  <iframe src="https://x.com/e"></iframe>\n',
+  },
+  table: {
+    input: "- text\n\n  | a |\n  | --- |\n  | 1 |\n",
+    saved: "- text\n  | a |\n  | --- |\n  | 1 |\n",
+  },
+  heading: {
+    input: "- text\n\n  # h\n",
+    saved: "- text\n  # h\n",
+  },
+  blockquote: {
+    input: "- text\n\n  > q\n",
+    saved: "- text\n  > q\n",
+  },
+  "fenced code": {
+    input: "- text\n\n  ```\n  c\n  ```\n",
+    saved: "- text\n  ```\n  c\n  ```\n",
+  },
+  callout: {
+    input: "- text\n\n  > [!note] T\n  > body\n",
+    saved: "- text\n  > [!note] T\n  > body\n",
+  },
+};
+
+describe("list item with a block after its first paragraph", () => {
+  for (const [kind, { input, types }] of Object.entries(
+    BLOCKS_AFTER_PARAGRAPH,
+  )) {
+    it(`keeps a ${kind} after the paragraph across saves`, () => {
+      expect_stable_item_child_types(input, types);
+    });
+  }
+
+  for (const [kind, { input, saved }] of Object.entries(
+    TIGHT_BLOCKS_AFTER_PARAGRAPH,
+  )) {
+    it(`saves a ${kind} after the paragraph in its settled form`, () => {
+      expect(roundtrip(input)).toBe(saved);
+      expect_stable_roundtrip(saved);
+    });
+  }
+
+  it("keeps an html block directly under the paragraph tight", () => {
+    expect_stable_roundtrip("- text\n  <div>x</div>\n");
+  });
+
+  it("adds no blank line before a nested list", () => {
+    expect_stable_roundtrip("- text\n  - child\n");
+  });
+
+  it("keeps the blank line between two paragraphs", () => {
+    expect_stable_roundtrip("- text\n\n  second\n");
+  });
+
+  it("keeps a paragraph after a leading html block apart from it", () => {
+    expect_stable_item_child_types("- <div>x</div>\n\n  after\n", [
+      "paragraph",
+      "raw_block",
+      "paragraph",
+    ]);
+  });
+});
+
+const TASK_ITEMS_LED_BY_EMBED = {
+  todo: "- [ ] ![[x]]\n",
+  done: "- [x] ![[x]]\n",
+  doing: "- [-] ![[x]]\n",
+};
+
+describe("task list item whose first block is an embed", () => {
+  for (const [status, input] of Object.entries(TASK_ITEMS_LED_BY_EMBED)) {
+    it(`parses a ${status} item into a schema-valid list item`, () => {
+      const doc = parse_markdown(input);
+      expect(() => {
+        doc.check();
+      }).not.toThrow();
+      expect(first_list_item_child_types(input)).toEqual([
+        "paragraph",
+        "note_embed",
+      ]);
+    });
+
+    it(`round-trips a ${status} item with its marker and embed`, () => {
+      expect_stable_roundtrip(input);
+    });
+  }
 });
