@@ -57,7 +57,11 @@ function pair_children(children: MdNode[]): MdNode[] {
     const frame = frames.at(-1);
     if (tag?.kind === "open") {
       frames.push({ open: child, name: tag.name, children: [] });
-    } else if (tag?.kind === "close" && frame?.name === tag.name) {
+    } else if (
+      tag?.kind === "close" &&
+      frame?.name === tag.name &&
+      frame.children.length > 0
+    ) {
       frames.pop();
       (frames.at(-1)?.children ?? root).push(to_pair(frame, child));
     } else if (tag?.kind === "close") {

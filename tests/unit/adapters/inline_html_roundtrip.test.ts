@@ -146,3 +146,15 @@ describe("paired inline HTML", () => {
     expect(roundtrip(input)).toBe(input);
   });
 });
+
+describe("empty inline html pairs", () => {
+  it.each(['## Intro <span id="intro"></span>', '<span id="x"></span>'])(
+    "round-trips %j through three cycles",
+    (input) => {
+      const once = roundtrip(input);
+      expect(once).toBe(input);
+      expect(roundtrip(once)).toBe(input);
+      expect(roundtrip(roundtrip(once))).toBe(input);
+    },
+  );
+});
