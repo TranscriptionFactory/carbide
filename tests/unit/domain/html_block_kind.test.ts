@@ -64,7 +64,7 @@ const CASES: Array<{ name: string; html: string; kind: HtmlBlockKind }> = [
   { name: "raw tag name with a longer name", html: "<scripts>", kind: "other" },
   { name: "block tag name with a longer name", html: "<divs>", kind: "other" },
   {
-    name: "link reference definition",
+    name: "value that is not html (a link reference definition)",
     html: "[a]: https://x.y",
     kind: "other",
   },

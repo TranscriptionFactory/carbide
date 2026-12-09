@@ -365,6 +365,14 @@ const PAIRS_SAVED_AS_WRITTEN = {
     input: "- text\n\n  <custom-el>x</custom-el>\n",
     types: ["paragraph", "paragraph"],
   },
+  "paragraph after a link reference definition": {
+    input: "- [a]: /u\n  after\n",
+    types: ["paragraph", "raw_block", "paragraph"],
+  },
+  "two link reference definitions": {
+    input: "- [a]: /u\n  [b]: /v\n",
+    types: ["paragraph", "raw_block", "raw_block"],
+  },
 };
 
 describe("list item blocks next to embeds and html", () => {

@@ -94,7 +94,12 @@ function join_tight_footnote_definitions(
   return both_definitions && left.tight ? 0 : undefined;
 }
 
+const LINK_DEFINITION_RE = /^\[(?:\\.|[^\\\]])+\]:/;
 const DETAILS_BOUNDARY_RE = /^<\/?details[\s>]/i;
+
+function is_link_definition(raw: string): boolean {
+  return LINK_DEFINITION_RE.test(raw);
+}
 
 function opens_or_closes_details(html: string): boolean {
   return DETAILS_BOUNDARY_RE.test(html);
@@ -107,15 +112,16 @@ function is_paragraph_like(node: JoinNode): boolean {
 function needs_blank_line_after_paragraph_like(right: JoinNode): boolean {
   if (right.type === "wikiEmbed" || right.type === "thematicBreak") return true;
   if (right.type !== "html") return false;
-  const html = right.value ?? "";
-  return opens_or_closes_details(html) || html_block_kind(html) === "other";
+  const raw = right.value ?? "";
+  if (is_link_definition(raw)) return true;
+  return opens_or_closes_details(raw) || html_block_kind(raw) === "other";
 }
 
 function needs_blank_line_before_paragraph(left: JoinNode): boolean {
   if (left.type === "wikiEmbed") return true;
-  return (
-    left.type === "html" && html_block_kind(left.value ?? "") !== "own_end"
-  );
+  if (left.type !== "html") return false;
+  const raw = left.value ?? "";
+  return !is_link_definition(raw) && html_block_kind(raw) !== "own_end";
 }
 
 function join_list_item_blocks(
