@@ -272,3 +272,115 @@ describe("task list item whose first block is an embed", () => {
     });
   }
 });
+
+const BLOCKS_THAT_NEED_A_BLANK_LINE = {
+  "paragraph after an embed": {
+    input: "- ![[note]]\n\n  after\n",
+    types: ["paragraph", "note_embed", "paragraph"],
+  },
+  "two images after a paragraph": {
+    input: "- text\n\n  ![[a.png]]\n\n  ![[b.png]]\n",
+    types: ["paragraph", "file_embed", "file_embed"],
+  },
+  "two images": {
+    input: "- ![[a.png]]\n\n  ![[b.png]]\n",
+    types: ["paragraph", "file_embed", "file_embed"],
+  },
+  "thematic break after an embed": {
+    input: "- ![[a]]\n\n  ---\n",
+    types: ["paragraph", "note_embed", "hr"],
+  },
+  "link reference definition after an embed": {
+    input: "- ![[a]]\n\n  [x]: /u\n",
+    types: ["paragraph", "note_embed", "raw_block"],
+  },
+  "custom element block after a paragraph": {
+    input: "- text\n\n  <custom-el>\n  x\n  </custom-el>\n",
+    types: ["paragraph", "raw_block"],
+  },
+  "self-closing custom element after a paragraph": {
+    input: "- text\n\n  <custom-el />\n",
+    types: ["paragraph", "raw_block"],
+  },
+  "video after a paragraph": {
+    input: '- text\n\n  <video src="a.mp4"></video>\n',
+    types: ["paragraph", "video"],
+  },
+  "video after an embed": {
+    input: '- ![[a]]\n\n  <video src="a.mp4"></video>\n',
+    types: ["paragraph", "note_embed", "video"],
+  },
+};
+
+const PAIRS_SAVED_AS_WRITTEN = {
+  "paragraph after an html comment": {
+    input: "- <!-- c -->\n  after\n",
+    types: ["paragraph", "raw_block", "paragraph"],
+  },
+  "paragraph after a pre block": {
+    input: "- <pre>x</pre>\n  after\n",
+    types: ["paragraph", "raw_block", "paragraph"],
+  },
+  "paragraph after a script block": {
+    input: "- <script>x</script>\n  after\n",
+    types: ["paragraph", "raw_block", "paragraph"],
+  },
+  "paragraph after a style block": {
+    input: "- <style>x</style>\n  after\n",
+    types: ["paragraph", "raw_block", "paragraph"],
+  },
+  "paragraph after a textarea block": {
+    input: "- <textarea>x</textarea>\n  after\n",
+    types: ["paragraph", "raw_block", "paragraph"],
+  },
+  "paragraph after a processing instruction": {
+    input: "- <?php x ?>\n  after\n",
+    types: ["paragraph", "raw_block", "paragraph"],
+  },
+  "paragraph after a declaration": {
+    input: "- <!DOCTYPE html>\n  after\n",
+    types: ["paragraph", "raw_block", "paragraph"],
+  },
+  "paragraph after a CDATA section": {
+    input: "- <![CDATA[x]]>\n  after\n",
+    types: ["paragraph", "raw_block", "paragraph"],
+  },
+  "html block after an embed": {
+    input: "- ![[a]]\n  <div>x</div>\n",
+    types: ["paragraph", "note_embed", "raw_block"],
+  },
+  "heading after an embed": {
+    input: "- ![[a]]\n  # h\n",
+    types: ["paragraph", "note_embed", "heading"],
+  },
+  "fenced code after an embed": {
+    input: "- ![[a]]\n  ```\n  c\n  ```\n",
+    types: ["paragraph", "note_embed", "code_block"],
+  },
+  "nested list after an embed": {
+    input: "- ![[a]]\n  - child\n",
+    types: ["paragraph", "note_embed", "bullet_list"],
+  },
+  "inline custom element line after a paragraph": {
+    input: "- text\n\n  <custom-el>x</custom-el>\n",
+    types: ["paragraph", "paragraph"],
+  },
+};
+
+describe("list item blocks next to embeds and html", () => {
+  for (const [kind, { input, types }] of Object.entries(
+    BLOCKS_THAT_NEED_A_BLANK_LINE,
+  )) {
+    it(`keeps the ${kind} apart across saves`, () => {
+      expect_stable_item_child_types(input, types);
+    });
+  }
+
+  for (const [kind, { input, types }] of Object.entries(
+    PAIRS_SAVED_AS_WRITTEN,
+  )) {
+    it(`keeps the ${kind} as written across saves`, () => {
+      expect_stable_item_child_types(input, types);
+    });
+  }
+});

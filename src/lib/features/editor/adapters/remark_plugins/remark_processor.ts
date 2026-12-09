@@ -19,6 +19,7 @@ import {
   inline_html_to_markdown,
 } from "./remark_inline_html";
 import { safe_text } from "./text_escape";
+import { html_block_kind } from "$lib/features/editor/domain/html_block_kind";
 
 type StringifyState = {
   enter: (s: string) => () => void;
@@ -93,22 +94,27 @@ function join_tight_footnote_definitions(
   return both_definitions && left.tight ? 0 : undefined;
 }
 
-const LINK_DEFINITION_RE = /^\[(?:\\.|[^\\\]])+\]:/;
 const DETAILS_BOUNDARY_RE = /^<\/?details[\s>]/i;
 
 function opens_or_closes_details(html: string): boolean {
   return DETAILS_BOUNDARY_RE.test(html);
 }
 
-function html_needs_blank_line_after_paragraph(html: string): boolean {
-  return LINK_DEFINITION_RE.test(html) || opens_or_closes_details(html);
+function is_paragraph_like(node: JoinNode): boolean {
+  return node.type === "paragraph" || node.type === "wikiEmbed";
 }
 
-function needs_blank_line_after_paragraph(right: JoinNode): boolean {
+function needs_blank_line_after_paragraph_like(right: JoinNode): boolean {
   if (right.type === "wikiEmbed" || right.type === "thematicBreak") return true;
+  if (right.type !== "html") return false;
+  const html = right.value ?? "";
+  return opens_or_closes_details(html) || html_block_kind(html) === "other";
+}
+
+function needs_blank_line_before_paragraph(left: JoinNode): boolean {
+  if (left.type === "wikiEmbed") return true;
   return (
-    right.type === "html" &&
-    html_needs_blank_line_after_paragraph(right.value ?? "")
+    left.type === "html" && html_block_kind(left.value ?? "") !== "own_end"
   );
 }
 
@@ -118,11 +124,11 @@ function join_list_item_blocks(
   parent: JoinNode,
 ): number | undefined {
   if (parent.type !== "listItem") return undefined;
-  const html_then_paragraph =
-    left.type === "html" && right.type === "paragraph";
-  const paragraph_then_block =
-    left.type === "paragraph" && needs_blank_line_after_paragraph(right);
-  return html_then_paragraph || paragraph_then_block ? 1 : undefined;
+  const paragraph_like_then_block =
+    is_paragraph_like(left) && needs_blank_line_after_paragraph_like(right);
+  const block_then_paragraph =
+    right.type === "paragraph" && needs_blank_line_before_paragraph(left);
+  return paragraph_like_then_block || block_then_paragraph ? 1 : undefined;
 }
 
 const stringify_options: StringifyOptions = {

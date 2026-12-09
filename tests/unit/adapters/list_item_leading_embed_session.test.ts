@@ -6,6 +6,10 @@ import { TextSelection } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import type { Node as PmNode } from "prosemirror-model";
 import { create_prosemirror_editor_port } from "$lib/features/editor/adapters/prosemirror_adapter";
+import {
+  parse_markdown,
+  serialize_markdown,
+} from "$lib/features/editor/adapters/markdown_pipeline";
 import type { EditorSession } from "$lib/features/editor/ports";
 
 type ItemShape = { types: string[]; texts: string[] };
@@ -101,6 +105,16 @@ function list_item_shapes(doc: PmNode): ItemShape[] {
   return items;
 }
 
+function expect_saved_form_stable(saved: string, item_types: string[][]): void {
+  let current = saved;
+  for (let i = 0; i < 3; i++) {
+    const doc = parse_markdown(current);
+    expect(list_item_shapes(doc).map((item) => item.types)).toEqual(item_types);
+    current = serialize_markdown(doc);
+    expect(current).toBe(saved);
+  }
+}
+
 describe("splitting a list item led by an embed in an editor session", () => {
   let cleanup: (() => void) | null = null;
 
@@ -109,17 +123,19 @@ describe("splitting a list item led by an embed in an editor session", () => {
     cleanup = null;
   });
 
-  async function open(markdown: string): Promise<EditorView> {
+  async function open(
+    markdown: string,
+  ): Promise<{ session: EditorSession; view: EditorView }> {
     const { session, view, root } = await start_session(markdown);
     cleanup = () => {
       session.destroy();
       root.remove();
     };
-    return view;
+    return { session, view };
   }
 
   it("splits at a caret inside the paragraph after the embed", async () => {
-    const view = await open("- ![[note]]\n\n  after\n");
+    const { session, view } = await open("- ![[note]]\n\n  after\n");
     place_caret(view, text_position(view.state.doc, "after", 2));
 
     expect(press_enter(view)).toEqual([]);
@@ -134,10 +150,17 @@ describe("splitting a list item led by an embed in an editor session", () => {
     expect(() => {
       view.state.doc.check();
     }).not.toThrow();
+
+    const saved = session.get_markdown();
+    expect(saved).toBe("- ![[note]]\n\n  af\n- ter\n");
+    expect_saved_form_stable(saved, [
+      ["paragraph", "note_embed", "paragraph"],
+      ["paragraph"],
+    ]);
   });
 
   it("splits at the empty first line of an item made of an embed", async () => {
-    const view = await open("- ![[note]]\n");
+    const { session, view } = await open("- ![[note]]\n");
     place_caret(view, first_item_paragraph_start(view.state.doc));
 
     expect(press_enter(view)).toEqual([]);
@@ -149,5 +172,12 @@ describe("splitting a list item led by an embed in an editor session", () => {
     expect(() => {
       view.state.doc.check();
     }).not.toThrow();
+
+    const saved = session.get_markdown();
+    expect(saved).toBe("-\n- ![[note]]\n");
+    expect_saved_form_stable(saved, [
+      ["paragraph"],
+      ["paragraph", "note_embed"],
+    ]);
   });
 });
