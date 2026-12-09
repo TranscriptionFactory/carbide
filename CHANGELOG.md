@@ -1,5 +1,17 @@
 # carbide
 
+## 2.50.0
+
+### Minor Changes
+
+- 1c0a4a3: Report what each watched-board operation created, updated, removed, or left unchanged. Failed operations identify their position and ID without saving a partial batch.
+- a45007e: Agents can label board connections with the optional `label` field on `connect`. Replaying a connection preserves its label.
+- fdf9ee1: Preview committed board versions in Git vaults and restore a single board without changing Git history or other files.
+- dfcf704: Create a JSON Canvas board in the selected vault folder with New Board. Use New Drawing for Excalidraw sketches. Both are available from the tab bar, File menu, Canvas panel, and command palette.
+- c90aad1: Watched-board clients can check the board identity and file revision before applying edits. Reading still returns the original board as the first text block.
+- 25919ff: Resize text cards, connect board items with optional labels, disconnect edges, and delete selected items. Undo restores a deleted card and all its connections together.
+- 8932f12: Add and edit text cards, move them, and undo or redo local board edits. Saves check the on-disk board before replacing it. Sharing flushes local edits and switches the board to watch-only until access is revoked.
+
 ## 2.49.3
 
 ### Patch Changes
