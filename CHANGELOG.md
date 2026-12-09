@@ -1,5 +1,15 @@
 # carbide
 
+## 2.49.0
+
+### Minor Changes
+
+- a02efaa: Share a JSON Canvas with an agent and watch its cards and connections update in Carbide. The revocable board credential grants access only to that canvas. CLI routes now require the global credential.
+
+### Patch Changes
+
+- 2f8e420: The status bar shows the light/dark theme toggle by default again, next to the notification bell. Right-click the status bar to hide it.
+
 ## 2.48.0
 
 ### Minor Changes
