@@ -55,14 +55,6 @@ impl HttpAppState {
     pub fn app(&self) -> &AppHandle {
         &self.app
     }
-
-    pub(crate) fn token(&self) -> &str {
-        &self.token
-    }
-
-    pub(crate) fn scoped_tokens(&self) -> &ScopedTokenTable {
-        &self.scoped_tokens
-    }
 }
 
 fn cors_layer() -> CorsLayer {
@@ -115,18 +107,11 @@ static GLOBAL_TOKEN_POLICY: LazyLock<Arc<SessionPolicy>> =
     LazyLock::new(|| Arc::new(SessionPolicy::always_on()));
 
 async fn auth_middleware(
-    State(state): State<Arc<HttpAppState>>,
+    State((token, scoped_tokens)): State<(String, Arc<ScopedTokenTable>)>,
     mut request: Request,
     next: Next,
 ) -> axum::response::Response {
-    let token = request
-        .headers()
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(str::to_owned);
-
-    match resolve_request_scope(token.as_deref(), state.token(), state.scoped_tokens()) {
+    match resolve_request_scope(extract_bearer_token(request.headers()), &token, &scoped_tokens) {
         Some(scope) => {
             request.extensions_mut().insert(scope);
             next.run(request).await
@@ -145,22 +130,42 @@ fn new_session_id() -> String {
     hex::encode(bytes)
 }
 
+fn protected_routes(
+    token: String,
+    scoped_tokens: Arc<ScopedTokenTable>,
+    mcp: Router,
+    cli: Router,
+) -> Router {
+    let cli = cli.layer(middleware::from_fn_with_state(
+        token.clone(),
+        |State(token): State<String>, request: Request, next: Next| async move {
+            match check_auth(request.headers(), &token) {
+                Ok(()) => next.run(request).await,
+                Err(status) => status.into_response(),
+            }
+        },
+    ));
+    mcp.layer(middleware::from_fn_with_state(
+        (token, scoped_tokens),
+        auth_middleware,
+    ))
+    .nest("/cli", cli)
+}
+
 pub fn build_router(state: HttpAppState) -> Router {
-    let shared_state = Arc::new(state);
-
-    let authenticated = Router::new()
-        .route("/mcp", get(mcp_get_handler).post(mcp_post_handler))
-        .nest("/cli", cli_routes::cli_router())
-        .layer(middleware::from_fn_with_state(
-            shared_state.clone(),
-            auth_middleware,
-        ));
-
+    let state = Arc::new(state);
+    let routes = protected_routes(
+        state.token.clone(),
+        state.scoped_tokens.clone(),
+        Router::new()
+            .route("/mcp", get(mcp_get_handler).post(mcp_post_handler))
+            .with_state(state.clone()),
+        cli_routes::cli_router().with_state(state),
+    );
     Router::new()
         .route("/health", get(health_handler))
-        .merge(authenticated)
+        .merge(routes)
         .layer(cors_layer())
-        .with_state(shared_state)
 }
 
 #[derive(Serialize)]
@@ -548,27 +553,6 @@ mod tests {
     use axum::http::Request;
     use tower::ServiceExt;
 
-    async fn test_auth_middleware(
-        State(token): State<Arc<String>>,
-        request: Request<Body>,
-        next: Next,
-    ) -> axum::response::Response {
-        let provided = request
-            .headers()
-            .get(axum::http::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "));
-
-        match provided {
-            Some(t) if auth::verify_token(t, &token) => next.run(request).await,
-            _ => (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({"error": {"message": "Unauthorized"}})),
-            )
-                .into_response(),
-        }
-    }
-
     async fn mcp_post_handler_no_app(headers: HeaderMap, body: String) -> impl IntoResponse {
         let request = match serde_json::from_str::<JsonRpcRequest>(&body) {
             Ok(req) => req,
@@ -615,14 +599,34 @@ mod tests {
     }
 
     fn test_mcp_router(token: &str) -> Router {
-        let state = Arc::new(token.to_string());
-        Router::new()
-            .route("/mcp", get(mcp_get_handler).post(mcp_post_handler_no_app))
-            .layer(middleware::from_fn_with_state(
-                state.clone(),
-                test_auth_middleware,
-            ))
-            .with_state(state)
+        protected_routes(
+            token.into(),
+            Arc::default(),
+            Router::new().route("/mcp", get(mcp_get_handler).post(mcp_post_handler_no_app)),
+            Router::new(),
+        )
+    }
+
+    #[tokio::test]
+    async fn cli_boundary_rejects_even_a_full_scoped_token() {
+        let tokens = Arc::new(ScopedTokenTable::default());
+        let scoped = tokens.mint_scoped_token(ToolSelector::Full, GLOBAL_TOKEN_POLICY.clone());
+        let routes = protected_routes(
+            "global".into(),
+            tokens,
+            Router::new().route("/mcp", get(|| async { "mcp" })),
+            Router::new().route("/write", get(|| async { "ran" })),
+        );
+        for (path, token, expected) in [
+            ("/mcp", scoped.as_str(), StatusCode::OK),
+            ("/cli/write", scoped.as_str(), StatusCode::UNAUTHORIZED),
+            ("/cli/write", "global", StatusCode::OK),
+        ] {
+            let request = Request::builder().uri(path)
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::empty()).unwrap();
+            assert_eq!(routes.clone().oneshot(request).await.unwrap().status(), expected);
+        }
     }
 
     fn mcp_request(router: Router, token: &str, body: &str) -> Request<Body> {
@@ -656,7 +660,7 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
         let json = response_json(resp).await;
-        assert_eq!(json["error"]["message"], "Unauthorized");
+        assert_eq!(json["error"], "Unauthorized");
     }
 
     #[tokio::test]
