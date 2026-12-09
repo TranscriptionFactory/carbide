@@ -66,8 +66,15 @@ const BASE_COMMANDS: CommandDefinition[] = [
     icon: "file-plus",
   },
   {
+    id: "create_new_board",
+    label: "New Board",
+    description: "Create a JSON Canvas board of cards and connections",
+    keywords: ["new", "board", "canvas", "json", "cards", "agent", "create"],
+    icon: "file-plus",
+  },
+  {
     id: "create_new_canvas",
-    label: "New Canvas",
+    label: "New Drawing",
     description: "Create a new Excalidraw canvas",
     keywords: [
       "new",

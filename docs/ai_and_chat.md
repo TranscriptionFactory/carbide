@@ -271,8 +271,10 @@ tab does not revoke the credential. Reopening it or restarting Carbide does not 
    is on `127.0.0.1:13457`, never a wildcard. Check that
    `curl --fail http://127.0.0.1:13457/health` reaches Carbide. If forwarding is denied or
    the listener is not private, stop the tunnel; do not relax SSH or MCP security settings.
-3. Save edits and close other Carbide windows. Open an existing `.canvas` in the laptop
-   vault, switch out of source view, and choose **Share Canvas with Agent**. This copies the board credential. Do not
+3. Save edits and close other Carbide windows. Choose **New Board** in the empty workspace or from
+   the tab-bar **+** menu to create a `.canvas` in the selected vault folder (the vault root if none is selected).
+   You can also open an existing board. Switch out of source view if needed, then choose
+   **Share Canvas with Agent**. This copies the board credential. Do not
    use the global token from MCP settings. Over an authenticated SSH session to the node,
    enter the following in Bash (with shell tracing off). Paste the credential only at the
    hidden prompt, not into the command or agent chat. Clear the laptop clipboard afterward.

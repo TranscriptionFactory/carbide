@@ -2275,18 +2275,22 @@ pub async fn write_vault_file(
     vault_id: String,
     relative_path: String,
     content: String,
+    create_only: Option<bool>,
 ) -> Result<(), String> {
     crate::shared::blocking::blocking("write_vault_file", move || {
-        write_vault_file_inner(app, vault_id, relative_path, content)
+        write_vault_file_inner(
+            app, vault_id, relative_path, content, create_only.unwrap_or(false),
+        )
     })
     .await
 }
 
-pub fn write_vault_file_inner(
+fn write_vault_file_inner(
     app: AppHandle,
     vault_id: String,
     relative_path: String,
     content: String,
+    create_only: bool,
 ) -> Result<(), String> {
     if relative_path.starts_with(constants::APP_DIR) {
         if storage::vault_mode_for_id(&app, &vault_id)? == storage::VaultMode::Browse {
@@ -2295,8 +2299,13 @@ pub fn write_vault_file_inner(
     }
     let root = storage::vault_path(&app, &vault_id)?;
     let abs = safe_vault_abs(&root, &relative_path)?;
-    app.state::<crate::features::canvas::watched_board::WatchedBoard>()
-        .write_local_file(&abs, content.as_bytes())
+    let board = app.state::<crate::features::canvas::watched_board::WatchedBoard>();
+    if create_only {
+        return board
+            .local_write(&abs, || io_utils::create_file(&abs, content.as_bytes()))?
+            .ok_or_else(|| "This agent-managed canvas is watch-only".into());
+    }
+    board.write_local_file(&abs, content.as_bytes())
 }
 
 #[tauri::command]

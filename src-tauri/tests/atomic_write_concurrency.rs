@@ -34,3 +34,12 @@ fn concurrent_writes_to_one_path_all_succeed_and_leave_no_staging_file() {
     assert!(content.ends_with(&format!("-{}", ROUNDS - 1)), "torn content: {content}");
     assert!(!dir.path().join("index.json.tmp").exists());
 }
+
+#[test]
+fn creating_a_second_board_preserves_the_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("project/board.canvas");
+    crate::shared::io_utils::create_file(&path, b"original board").unwrap();
+    assert!(crate::shared::io_utils::create_file(&path, b"empty board").is_err());
+    assert_eq!(std::fs::read(path).unwrap(), b"original board");
+}

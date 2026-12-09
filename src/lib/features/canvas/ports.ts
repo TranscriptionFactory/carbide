@@ -9,6 +9,7 @@ export interface CanvasPort {
     vault_id: string,
     relative_path: string,
     content: string,
+    create_only?: boolean,
   ): Promise<void>;
   read_camera(vault_id: string, canvas_path: string): Promise<Camera | null>;
   write_camera(

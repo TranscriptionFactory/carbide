@@ -210,7 +210,15 @@ export function create_app_context(input: {
     id: "canvases",
     label: "Canvases",
     icon: PencilRuler,
-    keywords: ["canvases", "canvas", "drawings", "excalidraw", "whiteboard"],
+    keywords: [
+      "board",
+      "boards",
+      "canvases",
+      "canvas",
+      "drawings",
+      "excalidraw",
+      "whiteboard",
+    ],
     panel: CanvasPanel,
   });
 

@@ -253,7 +253,7 @@ export const DEFAULT_HOTKEYS: HotkeyBinding[] = [
     action_id: ACTION_IDS.canvas_create,
     key: "CmdOrCtrl+Shift+C",
     phase: "bubble",
-    label: "Create Canvas",
+    label: "New Drawing",
     description: "Create a new Excalidraw canvas",
     category: "editing",
   },

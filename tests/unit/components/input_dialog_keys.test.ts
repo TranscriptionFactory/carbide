@@ -54,7 +54,7 @@ const CASES: DialogCase[] = [
   {
     name: "save canvas",
     component: SaveCanvasDialog,
-    valid: { folder_path: "", canvas_name: "diagram" },
+    valid: { file_type: "excalidraw", folder_path: "", canvas_name: "diagram" },
     invalid: { canvas_name: "  " },
     busy: {},
     field: "input",

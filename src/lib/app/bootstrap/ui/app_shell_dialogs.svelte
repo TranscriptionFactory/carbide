@@ -390,6 +390,7 @@
 />
 
 <SaveCanvasDialog
+  file_type={stores.ui.create_canvas_dialog.file_type}
   open={stores.ui.create_canvas_dialog.open}
   folder_path={stores.ui.create_canvas_dialog.folder_path}
   canvas_name={stores.ui.create_canvas_dialog.canvas_name}

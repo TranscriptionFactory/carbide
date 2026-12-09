@@ -6,6 +6,7 @@
   import { tick } from "svelte";
 
   interface Props {
+    file_type: "canvas" | "excalidraw";
     open: boolean;
     folder_path: string;
     canvas_name: string;
@@ -15,6 +16,7 @@
   }
 
   let {
+    file_type,
     open,
     folder_path,
     canvas_name,
@@ -48,16 +50,20 @@
     onkeydown={submit_keydown(on_confirm, () => is_valid)}
   >
     <Dialog.Header>
-      <Dialog.Title>New Canvas</Dialog.Title>
+      <Dialog.Title
+        >New {file_type === "canvas" ? "Board" : "Drawing"}</Dialog.Title
+      >
       <Dialog.Description>
-        Enter a name for your canvas drawing.
+        {file_type === "canvas"
+          ? "Create a JSON Canvas board. Share it with an agent to add cards, or edit its JSON in Source mode."
+          : "Sketch shapes and diagrams in an Excalidraw drawing."}
       </Dialog.Description>
     </Dialog.Header>
 
     <div class="space-y-4">
-      {#if folder_path}
-        <p class="text-sm text-muted-foreground">Location: {folder_path}/</p>
-      {/if}
+      <p class="text-sm text-muted-foreground">
+        Location: {folder_path ? folder_path + "/" : "Vault root"}
+      </p>
       <div class="flex items-center">
         <Input
           bind:ref={input_el}
@@ -72,7 +78,7 @@
         <span
           class="px-3 py-2 bg-muted text-muted-foreground border border-l-0 rounded-r-md text-sm"
         >
-          .excalidraw
+          .{file_type}
         </span>
       </div>
     </div>
