@@ -77,6 +77,7 @@
     on_request_delete_folder?: ((folder_path: string) => void) | undefined;
     on_request_rename_folder?: ((folder_path: string) => void) | undefined;
     on_request_create_note?: (() => void) | undefined;
+    on_request_create_board?: ((folder: string) => void) | undefined;
     on_request_create_canvas?: (() => void) | undefined;
     on_request_create_spreadsheet?: ((folder_path: string) => void) | undefined;
     on_request_create_folder?: ((folder_path: string) => void) | undefined;
@@ -123,6 +124,7 @@
     on_request_delete_folder,
     on_request_rename_folder,
     on_request_create_note,
+    on_request_create_board,
     on_request_create_canvas,
     on_request_create_spreadsheet,
     on_request_create_folder,
@@ -528,10 +530,18 @@
               <FolderPlus class="mr-2 h-4 w-4" />
               <span>New Folder</span>
             </ContextMenu.Item>
+            {#if on_request_create_board}
+              <ContextMenu.Item
+                onSelect={() => on_request_create_board(node.path)}
+              >
+                <FilePlus class="mr-2 h-4 w-4" />
+                <span>New Board</span>
+              </ContextMenu.Item>
+            {/if}
             {#if on_request_create_canvas}
               <ContextMenu.Item onSelect={() => on_request_create_canvas()}>
                 <FilePlus class="mr-2 h-4 w-4" />
-                <span>New Canvas</span>
+                <span>New Drawing</span>
               </ContextMenu.Item>
             {/if}
             {#if on_request_create_spreadsheet}

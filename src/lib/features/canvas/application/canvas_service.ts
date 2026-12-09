@@ -262,12 +262,12 @@ export class CanvasService {
 
   async create_canvas(vault_id: string, file_path: string): Promise<void> {
     const content = serialize_canvas(EMPTY_CANVAS);
-    await this.canvas_port.write_file(vault_id, file_path, content);
+    await this.canvas_port.write_file(vault_id, file_path, content, true);
   }
 
   async create_drawing(vault_id: string, file_path: string): Promise<void> {
     const content = JSON.stringify(EMPTY_EXCALIDRAW_SCENE, null, 2);
-    await this.canvas_port.write_file(vault_id, file_path, content);
+    await this.canvas_port.write_file(vault_id, file_path, content, true);
   }
 
   async read_svg_preview(file_path: string): Promise<string | null> {

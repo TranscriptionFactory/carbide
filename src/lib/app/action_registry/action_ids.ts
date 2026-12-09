@@ -419,6 +419,7 @@ export const ACTION_IDS = {
   canvas_open: "canvas.open",
   canvas_close: "canvas.close",
   canvas_save: "canvas.save",
+  canvas_create_board: "canvas.create_board",
   canvas_create: "canvas.create",
   canvas_update_create_name: "canvas.update_create_name",
   canvas_confirm_create: "canvas.confirm_create",

@@ -20,6 +20,7 @@
       label: "Today's Daily Note",
       action_id: ACTION_IDS.daily_notes_open_today,
     },
+    { label: "New Board", action_id: ACTION_IDS.canvas_create_board },
     { label: "New Drawing", action_id: ACTION_IDS.canvas_create },
     {
       label: "Reopen Closed Tab",

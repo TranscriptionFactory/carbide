@@ -293,7 +293,7 @@
         </div>
         <p class="NoteEditor__empty-title">No note open</p>
         <p class="NoteEditor__empty-hint">
-          Select a note from the sidebar or create a new one
+          Open a file from the sidebar, or create one here.
         </p>
         <div class="NoteEditor__empty-actions">
           <Button
@@ -308,6 +308,22 @@
             <span class="NoteEditor__empty-shortcut-label">or press</span>
             <HotkeyKey hotkey={create_note_hotkey} />
           {/if}
+        </div>
+        <div class="NoteEditor__empty-actions">
+          <Button
+            variant="outline"
+            size="sm"
+            onclick={() =>
+              void action_registry.execute(ACTION_IDS.canvas_create_board)}
+            >New Board</Button
+          >
+          <Button
+            variant="outline"
+            size="sm"
+            onclick={() =>
+              void action_registry.execute(ACTION_IDS.canvas_create)}
+            >New Drawing</Button
+          >
         </div>
       </div>
     </div>

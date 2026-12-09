@@ -13,11 +13,15 @@ function sanitize_canvas_name(name: string): string {
     .replace(/\.+$/, "");
 }
 
-function build_canvas_path(folder: string, name: string): string {
+function build_canvas_path(
+  folder: string,
+  name: string,
+  extension: string,
+): string {
   const sanitized = sanitize_canvas_name(name);
   const base = sanitized || `Untitled ${Date.now()}`;
   const prefix = folder ? `${folder}/` : "";
-  return `${prefix}${base}.excalidraw`;
+  return `${prefix}${base}.${extension}`;
 }
 
 export function register_canvas_actions(
@@ -111,28 +115,48 @@ export function register_canvas_actions(
     },
   });
 
+  function request_create(
+    file_type: "canvas" | "excalidraw",
+    folder_path: string,
+  ) {
+    if (!stores.vault.vault) return;
+    const template =
+      stores.ui.editor_settings.default_note_name_template || "%Y-%m-%d-%H-%M";
+    stores.ui.create_canvas_dialog = {
+      open: true,
+      file_type,
+      folder_path,
+      canvas_name: format_note_name(template, new Date(Date.now())),
+    };
+  }
+
+  registry.register({
+    id: ACTION_IDS.canvas_create_board,
+    label: "New Board",
+    execute: (folder) => {
+      request_create(
+        "canvas",
+        typeof folder === "string" ? folder : stores.ui.selected_folder_path,
+      );
+    },
+  });
+
   registry.register({
     id: ACTION_IDS.canvas_create,
-    label: "New Canvas",
-    execute: async (...args: unknown[]) => {
-      const vault_id = stores.vault.vault?.id;
-      if (!vault_id) return;
-
-      if (typeof args[0] === "string") {
-        await canvas_service.create_drawing(vault_id, args[0]);
-        await registry.execute(ACTION_IDS.canvas_open, args[0]);
-        return;
+    label: "New Drawing",
+    execute: async (path) => {
+      if (typeof path === "string") {
+        const vault_id = stores.vault.vault?.id;
+        if (!vault_id) return;
+        await canvas_service.create_drawing(vault_id, path);
+        await registry.execute(ACTION_IDS.canvas_open, path);
+      } else {
+        request_create(
+          "excalidraw",
+          (stores.ui.editor_settings.attachment_folder || ".assets") +
+            "/excalidraw",
+        );
       }
-
-      const template =
-        stores.ui.editor_settings.default_note_name_template ||
-        "%Y-%m-%d-%H-%M";
-      const default_name = format_note_name(template, new Date(Date.now()));
-      stores.ui.create_canvas_dialog = {
-        open: true,
-        folder_path: `${stores.ui.editor_settings.attachment_folder || ".assets"}/excalidraw`,
-        canvas_name: default_name,
-      };
     },
   });
 
@@ -149,6 +173,7 @@ export function register_canvas_actions(
     },
   });
 
+  let creating = false;
   registry.register({
     id: ACTION_IDS.canvas_confirm_create,
     label: "Confirm Canvas Create",
@@ -156,16 +181,27 @@ export function register_canvas_actions(
       const vault_id = stores.vault.vault?.id;
       if (!vault_id) return;
 
-      const { folder_path, canvas_name } = stores.ui.create_canvas_dialog;
-      const file_path = build_canvas_path(folder_path, canvas_name);
-
-      stores.ui.create_canvas_dialog = {
-        open: false,
-        folder_path: "",
-        canvas_name: "",
-      };
-
-      await canvas_service.create_drawing(vault_id, file_path);
+      const dialog = stores.ui.create_canvas_dialog;
+      if (!dialog.open || creating) return;
+      const file_path = build_canvas_path(
+        dialog.folder_path,
+        dialog.canvas_name,
+        dialog.file_type,
+      );
+      creating = true;
+      try {
+        if (dialog.file_type === "canvas") {
+          await canvas_service.create_canvas(vault_id, file_path);
+        } else {
+          await canvas_service.create_drawing(vault_id, file_path);
+        }
+      } catch (error) {
+        toast_error("Couldn't create " + file_path, error);
+        return;
+      } finally {
+        creating = false;
+      }
+      stores.ui.create_canvas_dialog = { ...dialog, open: false };
       await registry.execute(ACTION_IDS.canvas_open, file_path);
     },
   });
@@ -175,9 +211,8 @@ export function register_canvas_actions(
     label: "Cancel Canvas Create",
     execute: () => {
       stores.ui.create_canvas_dialog = {
+        ...stores.ui.create_canvas_dialog,
         open: false,
-        folder_path: "",
-        canvas_name: "",
       };
     },
   });

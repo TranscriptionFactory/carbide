@@ -34,6 +34,7 @@ export const COMMAND_TO_ACTION_ID: Record<CommandId, string> = {
   navigate_back: ACTION_IDS.navigation_back,
   navigate_forward: ACTION_IDS.navigation_forward,
   create_new_note: ACTION_IDS.note_create,
+  create_new_board: ACTION_IDS.canvas_create_board,
   create_new_canvas: ACTION_IDS.canvas_create,
   change_vault: ACTION_IDS.vault_request_change,
   open_settings: ACTION_IDS.settings_open,

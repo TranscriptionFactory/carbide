@@ -101,6 +101,7 @@ const INITIAL_CREATE_FOLDER_DIALOG = {
 } as const;
 
 const INITIAL_CREATE_CANVAS_DIALOG = {
+  file_type: "excalidraw",
   open: false,
   folder_path: "",
   canvas_name: "",
@@ -380,6 +381,7 @@ export class UIStore {
   }>({ ...INITIAL_CREATE_FOLDER_DIALOG });
 
   create_canvas_dialog = $state<{
+    file_type: "canvas" | "excalidraw";
     open: boolean;
     folder_path: string;
     canvas_name: string;

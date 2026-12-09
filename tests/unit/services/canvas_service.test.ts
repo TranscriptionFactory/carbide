@@ -348,6 +348,7 @@ describe("CanvasService", () => {
       vault_id,
       "new.canvas",
       serialize_canvas(EMPTY_CANVAS),
+      true,
     );
   });
 
@@ -361,6 +362,7 @@ describe("CanvasService", () => {
       vault_id,
       "sketch.excalidraw",
       expect.stringContaining('"type": "excalidraw"'),
+      true,
     );
   });
 

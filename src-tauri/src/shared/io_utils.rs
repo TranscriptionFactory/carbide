@@ -105,6 +105,17 @@ pub fn atomic_write<P: AsRef<Path>, C: AsRef<[u8]>>(path: P, content: C) -> Resu
     Ok(())
 }
 
+pub fn create_file(path: &Path, content: &[u8]) -> Result<(), String> {
+    let dir = path.parent()
+        .ok_or_else(|| format!("Invalid path: {}", path.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut staged = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    staged.write_all(content).map_err(|e| e.to_string())?;
+    staged.persist_noclobber(path)
+        .map_err(|e| format!("{}: {}", path.display(), e.error))?;
+    Ok(())
+}
+
 /// Reads a file into a UTF-8 string, detecting the encoding and converting it if necessary.
 pub fn read_file_to_string<P: AsRef<Path>>(path: P) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;

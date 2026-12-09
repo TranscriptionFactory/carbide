@@ -1,13 +1,12 @@
 <script lang="ts">
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
-  import { FilePlus } from "@lucide/svelte";
   import Button from "$lib/components/ui/button/button.svelte";
 
   const { stores, action_registry } = use_app_context();
 
   const canvas_files = $derived(
-    stores.notes.notes
+    stores.notes.files
       .filter(
         (n) => n.path.endsWith(".excalidraw") || n.path.endsWith(".canvas"),
       )
@@ -17,30 +16,27 @@
   function open_canvas(path: string) {
     void action_registry.execute(ACTION_IDS.canvas_open, path);
   }
-
-  function create_canvas() {
-    void action_registry.execute(ACTION_IDS.canvas_create);
-  }
 </script>
 
 <div class="CanvasPanel">
   <div class="CanvasPanel__header">
     <Button
-      variant="ghost"
-      size="icon"
-      onclick={create_canvas}
-      title="New Canvas"
+      size="sm"
+      onclick={() =>
+        void action_registry.execute(ACTION_IDS.canvas_create_board)}
+      >New Board</Button
     >
-      <FilePlus class="h-4 w-4" />
-    </Button>
+    <Button
+      size="sm"
+      variant="outline"
+      onclick={() => void action_registry.execute(ACTION_IDS.canvas_create)}
+      >New Drawing</Button
+    >
   </div>
 
   {#if canvas_files.length === 0}
     <div class="CanvasPanel__empty">
-      <p>No canvases yet</p>
-      <Button variant="outline" size="sm" onclick={create_canvas}>
-        New Canvas
-      </Button>
+      <p>No boards or drawings in the loaded folders.</p>
     </div>
   {:else}
     <div class="CanvasPanel__list">
@@ -67,7 +63,8 @@
 
   .CanvasPanel__header {
     display: flex;
-    justify-content: flex-end;
+    gap: 0.5rem;
+    flex-wrap: wrap;
     padding: 4px 8px;
     border-bottom: 1px solid var(--border);
   }

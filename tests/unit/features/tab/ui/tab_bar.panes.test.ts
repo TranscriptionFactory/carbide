@@ -144,10 +144,11 @@ describe("new tab menu", () => {
     flushSync();
 
     const rows = menu_rows();
-    expect(rows).toHaveLength(4);
+    expect(rows).toHaveLength(5);
     expect(rows[0]).toMatch(/^New Note \S+N$/);
     expect(rows.slice(1)).toEqual([
       "Today's Daily Note",
+      "New Board",
       "New Drawing",
       "Reopen Closed Tab",
     ]);
@@ -158,7 +159,7 @@ describe("new tab menu", () => {
   it("disables reopen while nothing was closed", () => {
     const view = render_tab_bar({ tabs: [make_note_tab("a")] });
 
-    const reopen = get_all_by_testid("new-tab-menu-item")[3];
+    const reopen = get_all_by_testid("new-tab-menu-item")[4];
     expect((reopen as HTMLButtonElement | undefined)?.disabled).toBe(true);
 
     view.cleanup();

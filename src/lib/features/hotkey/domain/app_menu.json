@@ -22,7 +22,8 @@
     "label": "File",
     "items": [
       { "kind": "action", "id": "note.create", "label": "New Note" },
-      { "kind": "action", "id": "canvas.create", "label": "New Canvas" },
+      { "kind": "action", "id": "canvas.create_board", "label": "New Board" },
+      { "kind": "action", "id": "canvas.create", "label": "New Drawing" },
       { "kind": "separator" },
       { "kind": "action", "id": "omnibar.open", "label": "Open Notes..." },
       {

@@ -2,6 +2,7 @@ import type { CommandContext } from "./command_context";
 
 export type CommandId =
   | "create_new_note"
+  | "create_new_board"
   | "create_new_canvas"
   | "change_vault"
   | "open_settings"
