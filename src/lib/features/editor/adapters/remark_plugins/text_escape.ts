@@ -204,18 +204,21 @@ function escape_defined_references(
   );
 }
 
-// `[label]` links as a shortcut or collapsed reference and `[text][label]` as
-// a full one. The label of a following node that opens with `[` is not
-// visible here, so a group that touches one is escaped.
+// `[label]` links as a shortcut or collapsed reference. In `[text][label]`
+// only the second label counts, so `[text]` alone does not decide it. The
+// label of a following node that opens with `[` is not visible here, so a
+// group that touches one is escaped.
 function forms_reference(
   label: string,
   next: string | undefined,
   joins_next_node: boolean,
   defined: Set<string>,
 ): boolean {
-  if (defined.has(link_label_key(label))) return true;
-  if (next === undefined) return joins_next_node;
-  return next !== "[]" && defined.has(link_label_key(next.slice(1, -1)));
+  if (next === undefined) {
+    return defined.has(link_label_key(label)) || joins_next_node;
+  }
+  const reference_label = next === "[]" ? label : next.slice(1, -1);
+  return defined.has(link_label_key(reference_label));
 }
 
 const LINK_OPENER = /(?<!\\)\[(?=[^\]]*\]\()/g;

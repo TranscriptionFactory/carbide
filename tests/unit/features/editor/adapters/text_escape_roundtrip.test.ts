@@ -355,6 +355,12 @@ describe("escaped bracket literals through the editor pipeline", () => {
       },
     );
 
+    it("leaves a full reference to an undefined label unescaped", () => {
+      const md = "[foo][bar]" + FOO_DEFINITION;
+      expect_stable_for_three_cycles(md);
+      expect(inline_parts(first_block(md))).toEqual([["text", "[foo][bar]"]]);
+    });
+
     it.each(["[[foo]]", "[[foo]] and [[foo|alias]]"])(
       "leaves the wikilink %j to a defined label unescaped",
       (paragraph) => {
