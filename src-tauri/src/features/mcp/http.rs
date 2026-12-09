@@ -613,11 +613,26 @@ mod tests {
             mcp_routes(None),
             Router::new().route("/write", axum::routing::post(|| async { StatusCode::OK })),
         );
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let server_routes = routes.clone();
+        let server =
+            tokio::spawn(async move { axum::serve(listener, server_routes).await.unwrap() });
+        let client = reqwest::Client::new();
         let rpc = |method, params| {
-            let body = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string();
-            let req = mcp_request(routes.clone(), &token, &body);
-            let routes = routes.clone();
-            async move { response_json(routes.oneshot(req).await.unwrap()).await }
+            let req = client.post(&url).bearer_auth(&token).json(&json!({
+                "jsonrpc":"2.0","id":1,"method":method,"params":params
+            }));
+            async move {
+                req.send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap()
+                    .json::<serde_json::Value>()
+                    .await
+                    .unwrap()
+            }
         };
         let listed = rpc("tools/list", json!({})).await;
         let names: Vec<_> = listed["result"]["tools"]
@@ -641,13 +656,42 @@ mod tests {
             {"op":"add","id":"a","text":"first"},{"op":"add","id":"b","text":"second"},
             {"op":"connect","id":"edge","fromNode":"a","toNode":"b"}
         ]});
-        for args in [
-            batch.clone(),
-            batch,
-            json!({"operations":[{"op":"update","id":"a","text":"changed"}]}),
-        ] {
-            assert_eq!(call("canvas_apply", args).await["result"]["isError"], false);
+        for status in ["created", "unchanged"] {
+            let response = call("canvas_apply", batch.clone()).await;
+            assert_eq!(response["result"]["isError"], false);
+            let receipt: serde_json::Value =
+                serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap())
+                    .unwrap();
+            assert_eq!(receipt["ok"], true);
+            assert_eq!(
+                receipt["results"],
+                json!([
+                    {"op":"add","id":"a","status":status},
+                    {"op":"add","id":"b","status":status},
+                    {"op":"connect","id":"edge","status":status}
+                ])
+            );
         }
+        let before = std::fs::read(&path).unwrap();
+        let conflict = call(
+            "canvas_apply",
+            json!({"operations":[
+                {"op":"update","id":"b","text":"temporary"},{"op":"add","id":"a","text":"conflict"}
+            ]}),
+        )
+        .await;
+        assert_eq!(conflict["result"]["isError"], true);
+        assert!(conflict["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("operation 1 (id: \"a\")"));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let update = call(
+            "canvas_apply",
+            json!({"operations":[{"op":"update","id":"a","text":"changed"}]}),
+        )
+        .await;
+        assert_eq!(update["result"]["isError"], false);
         let result = call("canvas_read", json!({})).await;
         let read: serde_json::Value =
             serde_json::from_str(result["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
@@ -670,6 +714,7 @@ mod tests {
             routes.oneshot(req).await.unwrap().status(),
             StatusCode::UNAUTHORIZED
         );
+        server.abort();
     }
 
     fn test_mcp_router(token: &str) -> Router {

@@ -29,7 +29,7 @@ fn catalog() -> Value {
         {"name":"canvas_read","description":"Read the watched JSON Canvas.","inputSchema":{
             "type":"object","properties":{},"additionalProperties":false
         }},
-        {"name":"canvas_apply","description":"Apply an ordered batch atomically. Use stable card and edge IDs. Omit coordinates for automatic placement.","inputSchema":{
+        {"name":"canvas_apply","description":"Apply an ordered batch atomically. Use stable card and edge IDs. Omit coordinates for automatic placement. Success returns ordered results (op, id, status: created/updated/removed/unchanged); card removal includes removedEdgeIds.","inputSchema":{
             "type":"object","additionalProperties":false,"required":["operations"],"properties":{
                 "operations":{"type":"array","items":{"oneOf":[
                     operation_schema("add", &["text"]), operation_schema("update", &["text"]),

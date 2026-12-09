@@ -59,7 +59,13 @@ fn batch_retry_preserves_layout_and_metadata_and_update_is_persisted() {
     board["nodes"][0]["x"] = json!(50);
     board["nodes"][0]["color"] = json!("red");
     fs::write(&f.path, serde_json::to_vec(&board).unwrap()).unwrap();
-    f.apply(add).unwrap();
+    let compact = fs::read(&f.path).unwrap();
+    let replay = f.apply(add).unwrap();
+    assert_eq!(fs::read(&f.path).unwrap(), compact);
+    assert_eq!(
+        replay["results"][0],
+        json!({"op":"add","id":"a","status":"unchanged"})
+    );
     assert_eq!(f.read(), board);
     f.apply(json!([{"op":"update","id":"a","text":"Finished"}]))
         .unwrap();
@@ -70,10 +76,60 @@ fn batch_retry_preserves_layout_and_metadata_and_update_is_persisted() {
     );
 
     let remove = json!([{"op":"disconnect","id":"e"},{"op":"remove","id":"a"}]);
-    f.apply(remove.clone()).unwrap();
-    f.apply(remove).unwrap();
+    let removed = f.apply(remove.clone()).unwrap();
+    assert_eq!(removed["results"][0]["status"], "removed");
+    let absent = f.apply(remove).unwrap();
+    assert_eq!(
+        absent["results"],
+        json!([
+            {"op":"disconnect","id":"e","status":"unchanged"},
+            {"op":"remove","id":"a","status":"unchanged"}
+        ])
+    );
     assert_eq!(f.read()["nodes"].as_array().unwrap().len(), 1);
     assert_eq!(f.read()["edges"], json!([]));
+}
+
+#[test]
+fn receipts_follow_operation_order_and_report_incident_edges() {
+    let f = Fixture::new();
+    let receipt = f
+        .apply(json!([
+            {"op":"add","id":"a","text":"first","x":2,"y":3},
+            {"op":"add","id":"a","text":"first","x":99,"y":99},
+            {"op":"update","id":"a","text":"first"},
+            {"op":"update","id":"a","text":"second"},
+            {"op":"connect","id":"loop","fromNode":"a","toNode":"a"}
+        ]))
+        .unwrap();
+    assert_eq!(
+        receipt["results"],
+        json!([
+            {"op":"add","id":"a","status":"created"},
+            {"op":"add","id":"a","status":"unchanged"},
+            {"op":"update","id":"a","status":"unchanged"},
+            {"op":"update","id":"a","status":"updated"},
+            {"op":"connect","id":"loop","status":"created"}
+        ])
+    );
+    assert_eq!(f.read()["nodes"][0]["x"].as_f64(), Some(2.0));
+    let removal = f.apply(json!([{"op":"remove","id":"a"}])).unwrap();
+    assert_eq!(
+        removal["results"],
+        json!([
+            {"op":"remove","id":"a","status":"removed","removedEdgeIds":["loop"]}
+        ])
+    );
+    assert_eq!(f.read()["edges"], json!([]));
+}
+
+#[test]
+fn oversized_result_returns_no_success_and_does_not_replace_the_file() {
+    let f = Fixture::new();
+    let before = fs::read(&f.path).unwrap();
+    let failure = f.apply(json!([{"op":"add","id":"large","text":"x".repeat(5 * 1024 * 1024)}]));
+    assert!(failure.unwrap_err().contains("5 MiB"));
+    assert_eq!(fs::read(&f.path).unwrap(), before);
 }
 
 #[test]
@@ -91,9 +147,13 @@ fn invalid_batch_and_conflicts_leave_disk_untouched() {
         json!({"op":"disconnect","id":"a"}),
         json!({"op":"remove","id":"a","path":"elsewhere.canvas"}),
     ] {
-        assert!(f
+        let error = f
             .apply(json!([{"op":"update","id":"a","text":"Temporary"},invalid]))
-            .is_err());
+            .unwrap_err();
+        assert!(
+            error.starts_with(&format!("operation 1 (id: {})", invalid["id"])),
+            "{error}"
+        );
         assert_eq!(fs::read(&f.path).unwrap(), bytes);
     }
 }

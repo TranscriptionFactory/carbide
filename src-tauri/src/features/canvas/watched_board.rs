@@ -144,8 +144,19 @@ impl WatchedBoard {
                     .map_err(|e| format!("Invalid canvas_apply arguments: {e}"))?;
                 let mut board = read_board(path)?;
                 let original = board.clone();
-                for op in batch.operations {
-                    apply_op(&mut board, op)?;
+                let mut results = Vec::with_capacity(batch.operations.len());
+                for (index, raw) in batch.operations.iter().enumerate() {
+                    let context = || format!("operation {index} (id: {})", raw["id"]);
+                    let op =
+                        Operation::deserialize(raw).map_err(|e| format!("{}: {e}", context()))?;
+                    let mut removed_edges = Vec::new();
+                    let status = apply_op(&mut board, op, &mut removed_edges)
+                        .map_err(|e| format!("{}: {e}", context()))?;
+                    let mut result = json!({"op":raw["op"],"id":raw["id"],"status":status});
+                    if raw["op"] == "remove" && status == "removed" {
+                        result["removedEdgeIds"] = json!(removed_edges);
+                    }
+                    results.push(result);
                 }
                 if board != original {
                     let bytes = serde_json::to_vec_pretty(&board).map_err(|e| e.to_string())?;
@@ -168,7 +179,7 @@ impl WatchedBoard {
                     tmp.persist(path)
                         .map_err(|e| format!("Cannot replace board: {e}"))?;
                 }
-                Ok(json!({"ok":true}))
+                Ok(json!({"ok":true,"results":results}))
             }
             _ => {
                 Err("Expected canvas_read with no arguments or canvas_apply with operations".into())
@@ -210,7 +221,7 @@ fn read_board(path: &Path) -> Result<Value, String> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Batch {
-    operations: Vec<Operation>,
+    operations: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -241,7 +252,11 @@ enum Operation {
     },
 }
 
-fn apply_op(board: &mut Value, op: Operation) -> Result<(), String> {
+fn apply_op(
+    board: &mut Value,
+    op: Operation,
+    removed_edges: &mut Vec<Value>,
+) -> Result<&'static str, String> {
     let id = match &op {
         Operation::Add { id, .. }
         | Operation::Update { id, .. }
@@ -257,7 +272,7 @@ fn apply_op(board: &mut Value, op: Operation) -> Result<(), String> {
     let node = nodes.iter().position(|v| v["id"] == *id);
     let edge = edges.iter().position(|v| v["id"] == *id);
     let conflict = format!("Incompatible canvas id: {id}");
-    match op {
+    Ok(match op {
         Operation::Add { id, text, x, y } => {
             if x.is_some() != y.is_some() {
                 return Err("Provide both x and y or neither".into());
@@ -269,7 +284,7 @@ fn apply_op(board: &mut Value, op: Operation) -> Result<(), String> {
                 if nodes[i]["type"] != "text" || nodes[i]["text"] != text {
                     return Err(conflict);
                 }
-                return Ok(());
+                return Ok("unchanged");
             }
             let x = x.unwrap_or_else(|| {
                 nodes
@@ -281,13 +296,18 @@ fn apply_op(board: &mut Value, op: Operation) -> Result<(), String> {
                 return Err("Cannot place card outside finite canvas coordinates".into());
             }
             board["nodes"].as_array_mut().unwrap().push(json!({"id":id,"type":"text","text":text,"x":x,"y":y.unwrap_or(0.0),"width":280,"height":160}));
+            "created"
         }
         Operation::Update { id, text } => {
             let i = node.ok_or_else(|| format!("Missing card: {id}"))?;
             if nodes[i]["type"] != "text" {
                 return Err(conflict);
             }
+            if nodes[i]["text"] == text {
+                return Ok("unchanged");
+            }
             board["nodes"][i]["text"] = Value::String(text);
+            "updated"
         }
         Operation::Remove { id } => {
             if edge.is_some() {
@@ -295,10 +315,16 @@ fn apply_op(board: &mut Value, op: Operation) -> Result<(), String> {
             }
             if let Some(i) = node {
                 board["nodes"].as_array_mut().unwrap().remove(i);
-                board["edges"]
-                    .as_array_mut()
-                    .unwrap()
-                    .retain(|e| e["fromNode"] != id && e["toNode"] != id);
+                board["edges"].as_array_mut().unwrap().retain(|e| {
+                    let incident = e["fromNode"] == id || e["toNode"] == id;
+                    if incident {
+                        removed_edges.push(e["id"].clone());
+                    }
+                    !incident
+                });
+                "removed"
+            } else {
+                "unchanged"
             }
         }
         Operation::Connect { id, from, to } => {
@@ -314,12 +340,13 @@ fn apply_op(board: &mut Value, op: Operation) -> Result<(), String> {
                 if edges[i]["fromNode"] != from || edges[i]["toNode"] != to {
                     return Err(conflict);
                 }
-                return Ok(());
+                return Ok("unchanged");
             }
             board["edges"]
                 .as_array_mut()
                 .unwrap()
                 .push(json!({"id":id,"fromNode":from,"toNode":to}));
+            "created"
         }
         Operation::Disconnect { .. } => {
             if node.is_some() {
@@ -327,10 +354,12 @@ fn apply_op(board: &mut Value, op: Operation) -> Result<(), String> {
             }
             if let Some(i) = edge {
                 board["edges"].as_array_mut().unwrap().remove(i);
+                "removed"
+            } else {
+                "unchanged"
             }
         }
-    }
-    Ok(())
+    })
 }
 
 #[tauri::command]

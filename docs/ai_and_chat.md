@@ -310,6 +310,12 @@ tab does not revoke the credential. Reopening it or restarting Carbide does not 
    }
    ```
 
+   In the first receipt, `results` lists `smoke-a`, `smoke-b`, and `smoke-edge` in order,
+   each with its original `op` and status `created`. Replay reports three `unchanged`
+   results without rewriting the file. Removing a card reports its `removedEdgeIds`.
+   A conflicting operation identifies its zero-based index and ID; nothing in that batch
+   is written.
+
    Then apply `{"operations":[{"op":"update","id":"smoke-a","text":"Done"}]}`.
    The open board should show two new cards, one edge, and the changed text, with no
    duplicates or movement. Compare `canvas_read({})` with the file and reopen the tab.
