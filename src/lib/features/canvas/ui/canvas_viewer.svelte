@@ -25,10 +25,10 @@
   );
 
   onMount(() => {
-    if (
-      file_type === "canvas" &&
-      (!canvas_state || canvas_state.vault_id !== stores.vault.vault?.id)
-    ) {
+    const loaded_for_vault =
+      canvas_state !== undefined &&
+      canvas_state.vault_id === stores.vault.vault?.id;
+    if (!loaded_for_vault) {
       void action_registry.execute(ACTION_IDS.canvas_open, file_path);
     }
   });
