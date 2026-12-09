@@ -1,6 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { DocumentViewer, TrustedHtmlDialog } from "$lib/features/document";
+  import {
+    DocumentViewer,
+    DrawingTabView,
+    TrustedHtmlDialog,
+  } from "$lib/features/document";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import { ACTION_IDS } from "$lib/app";
   import { make_close_window_handler } from "$lib/hooks/use_close_window.svelte";
@@ -18,6 +22,13 @@
       ? stores.document.get_content_state(active_tab.id)
       : undefined,
   );
+  const drawing_file_type = $derived.by(() => {
+    if (active_tab?.kind !== "document") return undefined;
+    const file_type = active_tab.file_type;
+    return file_type === "canvas" || file_type === "excalidraw"
+      ? file_type
+      : undefined;
+  });
 
   const handle_keydown = make_close_window_handler();
 
@@ -29,7 +40,13 @@
 <svelte:window onkeydown={handle_keydown} />
 
 <div class="ViewerShell">
-  {#if viewer_state}
+  {#if active_tab?.kind === "document" && drawing_file_type && !viewer_state?.source_view}
+    <DrawingTabView
+      tab_id={active_tab.id}
+      file_path={active_tab.file_path}
+      file_type={drawing_file_type}
+    />
+  {:else if viewer_state}
     <DocumentViewer {viewer_state} {content_state} />
   {:else}
     <div class="ViewerShell__empty">
