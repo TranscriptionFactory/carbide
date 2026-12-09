@@ -26,11 +26,13 @@ fn operation_schema(op: &str, fields: &[&str]) -> Value {
 
 fn catalog() -> Value {
     json!({"tools":[
-        {"name":"canvas_read","description":"Read the watched JSON Canvas.","inputSchema":{
+        {"name":"canvas_read","description":"Read the watched JSON Canvas. The first text block is the full document; the second contains displayName, boardId and revision.","inputSchema":{
             "type":"object","properties":{},"additionalProperties":false
         }},
-        {"name":"canvas_apply","description":"Apply an ordered batch atomically. Use stable card and edge IDs. Omit coordinates for automatic placement. Success returns ordered results (op, id, status: created/updated/removed/unchanged); card removal includes removedEdgeIds.","inputSchema":{
+        {"name":"canvas_apply","description":"Apply an ordered batch atomically. Use stable card and edge IDs. Omit coordinates for automatic placement. Success returns the resulting revision and ordered results (op, id, status: created/updated/removed/unchanged); card removal includes removedEdgeIds.","inputSchema":{
             "type":"object","additionalProperties":false,"required":["operations"],"properties":{
+                "expectedBoardId":{"type":"string","description":"Apply only to this share."},
+                "expectedRevision":{"type":"string","description":"Apply only if the current file bytes match this revision."},
                 "operations":{"type":"array","items":{"oneOf":[
                     operation_schema("add", &["text"]), operation_schema("update", &["text"]),
                     operation_schema("remove", &[]), operation_schema("connect", &["fromNode","toNode"]),
@@ -84,11 +86,12 @@ pub async fn handle(
                 )
             })
             .await;
-            let (text, failed) = match result {
-                Ok(value) => (value.to_string(), false),
-                Err(message) => (message, true),
-            };
-            json!({"content":[{"type":"text","text":text}],"isError":failed})
+            match result {
+                Ok(values) => {
+                    json!({"content":values.into_iter().map(|value| json!({"type":"text","text":value.to_string()})).collect::<Vec<_>>(),"isError":false})
+                }
+                Err(message) => json!({"content":[{"type":"text","text":message}],"isError":true}),
+            }
         }
         _ => {
             return Some(JsonRpcResponse::error(

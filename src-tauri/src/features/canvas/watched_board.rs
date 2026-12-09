@@ -24,6 +24,10 @@ struct Binding {
 }
 
 impl Binding {
+    fn board_id(&self) -> String {
+        blake3::hash(self.digest.as_bytes()).to_hex().to_string()
+    }
+
     fn matches(&self, token: &str) -> bool {
         auth::verify_token(&self.digest, &blake3::hash(token.as_bytes()).to_hex())
     }
@@ -75,7 +79,7 @@ impl WatchedBoard {
         if absolute.extension().and_then(|v| v.to_str()) != Some("canvas") {
             return Err("Select an existing .canvas file".into());
         }
-        read_board(&absolute)?;
+        parse_board(&read_board_bytes(&absolute)?)?;
         let token = auth::random_token();
         let binding = Binding {
             location: BoardLocation { vault_id, path },
@@ -128,7 +132,7 @@ impl WatchedBoard {
             .ok_or_else(|| "This agent-managed canvas is watch-only".into())
     }
 
-    pub fn call(&self, token: &str, name: &str, args: Value) -> Result<Value, String> {
+    pub fn call(&self, token: &str, name: &str, args: Value) -> Result<Vec<Value>, String> {
         let state = self.lock();
         let binding = state
             .as_ref()
@@ -138,11 +142,33 @@ impl WatchedBoard {
             .ok_or("Board access revoked")?;
         let path = &binding.absolute;
         match name {
-            "canvas_read" if args == json!({}) => read_board(path),
+            "canvas_read" if args == json!({}) => {
+                let bytes = read_board_bytes(path)?;
+                Ok(vec![
+                    parse_board(&bytes)?,
+                    json!({
+                        "displayName":path.file_name().and_then(|v| v.to_str()),
+                        "boardId":binding.board_id(), "revision":board_revision(&bytes)
+                    }),
+                ])
+            }
             "canvas_apply" => {
                 let batch: Batch = serde_json::from_value(args)
                     .map_err(|e| format!("Invalid canvas_apply arguments: {e}"))?;
-                let mut board = read_board(path)?;
+                if batch
+                    .expected_board_id
+                    .is_some_and(|id| id != binding.board_id())
+                {
+                    return Err("Wrong board: use canvas_read to confirm the shared board".into());
+                }
+                let bytes = read_board_bytes(path)?;
+                let mut revision = board_revision(&bytes);
+                if batch.expected_revision.is_some_and(|r| r != revision) {
+                    return Err(
+                        "Stale revision: use canvas_read and reconcile before retrying".into(),
+                    );
+                }
+                let mut board = parse_board(&bytes)?;
                 let original = board.clone();
                 let mut results = Vec::with_capacity(batch.operations.len());
                 for (index, raw) in batch.operations.iter().enumerate() {
@@ -176,10 +202,13 @@ impl WatchedBoard {
                     tmp.write_all(&bytes)
                         .and_then(|_| tmp.as_file().sync_all())
                         .map_err(|e| e.to_string())?;
+                    revision = board_revision(&bytes);
                     tmp.persist(path)
                         .map_err(|e| format!("Cannot replace board: {e}"))?;
                 }
-                Ok(json!({"ok":true,"results":results}))
+                Ok(vec![
+                    json!({"ok":true,"results":results,"revision":revision}),
+                ])
             }
             _ => {
                 Err("Expected canvas_read with no arguments or canvas_apply with operations".into())
@@ -190,7 +219,11 @@ impl WatchedBoard {
 
 const MAX_BOARD_BYTES: usize = 5 * 1024 * 1024;
 
-fn read_board(path: &Path) -> Result<Value, String> {
+fn board_revision(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
+fn read_board_bytes(path: &Path) -> Result<Vec<u8>, String> {
     if fs::canonicalize(path).map_err(|e| format!("Cannot resolve board: {e}"))? != path {
         return Err("Board path must not traverse symlinks".into());
     }
@@ -198,8 +231,12 @@ fn read_board(path: &Path) -> Result<Value, String> {
     if !meta.is_file() || meta.len() > MAX_BOARD_BYTES as u64 {
         return Err("Board must be a regular .canvas file of at most 5 MiB".into());
     }
-    let board: Value = serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("Invalid board JSON: {e}"))?;
+    fs::read(path).map_err(|e| e.to_string())
+}
+
+fn parse_board(bytes: &[u8]) -> Result<Value, String> {
+    let board: Value =
+        serde_json::from_slice(bytes).map_err(|e| format!("Invalid board JSON: {e}"))?;
     let mut ids = HashSet::new();
     for key in ["nodes", "edges"] {
         for item in board[key]
@@ -219,9 +256,17 @@ fn read_board(path: &Path) -> Result<Value, String> {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Batch {
+    #[serde(default, deserialize_with = "expected_string")]
+    expected_board_id: Option<String>,
+    #[serde(default, deserialize_with = "expected_string")]
+    expected_revision: Option<String>,
     operations: Vec<Value>,
+}
+
+fn expected_string<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(input).map(Some)
 }
 
 #[derive(Deserialize)]

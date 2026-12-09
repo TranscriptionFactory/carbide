@@ -318,7 +318,17 @@ tab does not revoke the credential. Reopening it or restarting Carbide does not 
 
    Then apply `{"operations":[{"op":"update","id":"smoke-a","text":"Done"}]}`.
    The open board should show two new cards, one edge, and the changed text, with no
-   duplicates or movement. Compare `canvas_read({})` with the file and reopen the tab.
+   duplicates or movement. Compare the first `canvas_read({})` text block with the file and reopen the tab.
+   The second text block contains `displayName` (the filename), `boardId` and `revision`.
+   To guard a batch, copy the ID into `expectedBoardId` and the revision into `expectedRevision`.
+   Either guard can be omitted. The receipt includes the resulting revision, unchanged for a no-op.
+   If the response is lost, read again and reconcile rather than dropping the guards.
+
+   The board ID identifies the share: restarting Carbide or replacing the regular file at the
+   same path keeps the ID; revoking and sharing again changes it. The revision hashes the exact
+   file bytes, including whitespace. Carbide checks guards and writes under one process-local lock.
+   It detects an external edit present at the check, but cannot lock out another application.
+
    Use `disconnect` with an edge ID and `remove` with a card ID to clean up.
 
 5. Choose **Revoke Agent Board Access** on the laptop. A new `canvas_read` using the old

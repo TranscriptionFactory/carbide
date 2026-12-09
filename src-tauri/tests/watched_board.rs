@@ -32,17 +32,20 @@ impl Fixture {
     }
 
     fn apply(&self, operations: Value) -> Result<Value, String> {
-        self.board.call(
-            &self.token,
-            "canvas_apply",
-            json!({ "operations": operations }),
-        )
+        self.board
+            .call(
+                &self.token,
+                "canvas_apply",
+                json!({ "operations": operations }),
+            )
+            .map(|mut blocks| blocks.remove(0))
     }
 
     fn read(&self) -> Value {
         self.board
             .call(&self.token, "canvas_read", json!({}))
             .unwrap()
+            .remove(0)
     }
 }
 
@@ -194,6 +197,82 @@ fn restart_isolation_and_revocation() {
         .call(&f.token, "canvas_apply", json!({"operations":[]}))
         .is_err());
     assert!(loaded.allows(&next));
+}
+
+#[test]
+fn identity_survives_restart_and_file_replacement_but_not_resharing() {
+    let f = Fixture::new();
+    let read = |board: &WatchedBoard, token: &str| {
+        board
+            .call(token, "canvas_read", json!({}))
+            .unwrap()
+            .remove(1)
+    };
+    let first = read(&f.board, &f.token);
+    assert_eq!(first["displayName"], "board.canvas");
+    let loaded = WatchedBoard::load(f.config.clone());
+    assert_eq!(read(&loaded, &f.token), first);
+
+    let mut bytes = fs::read(&f.path).unwrap();
+    bytes.push(b' ');
+    let replacement = f.path.with_extension("new");
+    fs::write(&replacement, &bytes).unwrap();
+    fs::rename(&replacement, &f.path).unwrap();
+    let latest = read(&loaded, &f.token);
+    assert_eq!(latest["boardId"], first["boardId"]);
+    assert_ne!(latest["revision"], first["revision"]);
+    for (guard, message) in [
+        (
+            json!({"expectedRevision":first["revision"]}),
+            "Stale revision",
+        ),
+        (json!({"expectedBoardId":"different"}), "Wrong board"),
+        (json!({"expectedRevision":null}), "Invalid canvas_apply"),
+    ] {
+        let mut args = guard;
+        args["operations"] = json!([{"op":"add","id":"x","text":"x"}]);
+        assert!(loaded
+            .call(&f.token, "canvas_apply", args)
+            .unwrap_err()
+            .starts_with(message));
+        assert_eq!(fs::read(&f.path).unwrap(), bytes);
+    }
+
+    loaded.revoke().unwrap();
+    let next = loaded
+        .issue(f.path.parent().unwrap(), "v".into(), "board.canvas".into())
+        .unwrap();
+    let reshared = read(&loaded, &next);
+    assert_ne!(reshared["boardId"], latest["boardId"]);
+    assert_eq!(reshared["revision"], latest["revision"]);
+    assert!(loaded.call(&f.token, "canvas_read", json!({})).is_err());
+}
+
+#[test]
+fn only_one_divergent_write_can_use_a_revision() {
+    let f = Fixture::new();
+    let meta = f
+        .board
+        .call(&f.token, "canvas_read", json!({}))
+        .unwrap()
+        .remove(1);
+    let gate = Barrier::new(2);
+    let write = |id| {
+        gate.wait();
+        f.board.call(&f.token, "canvas_apply", json!({"expectedRevision":meta["revision"], "operations":[{"op":"add","id":id,"text":"x"}]}))
+    };
+    let outcomes = std::thread::scope(|scope| {
+        let a = scope.spawn(|| write("a"));
+        let b = write("b");
+        [a.join().unwrap(), b]
+    });
+    assert_eq!(outcomes.iter().filter(|r| r.is_ok()).count(), 1);
+    assert!(outcomes
+        .into_iter()
+        .find_map(Result::err)
+        .unwrap()
+        .starts_with("Stale revision"));
+    assert_eq!(f.read()["nodes"].as_array().unwrap().len(), 1);
 }
 
 #[test]

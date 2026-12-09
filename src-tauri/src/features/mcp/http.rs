@@ -686,15 +686,31 @@ mod tests {
             .unwrap()
             .starts_with("operation 1 (id: \"a\")"));
         assert_eq!(std::fs::read(&path).unwrap(), before);
-        let update = call(
-            "canvas_apply",
-            json!({"operations":[{"op":"update","id":"a","text":"changed"}]}),
-        )
-        .await;
+        let block = |rpc: &serde_json::Value, index: usize| -> serde_json::Value {
+            serde_json::from_str(rpc["result"]["content"][index]["text"].as_str().unwrap()).unwrap()
+        };
+        let start = block(&call("canvas_read", json!({})).await, 1);
+        assert_eq!(start["displayName"], "remote.canvas");
+        let mut guarded = json!({"expectedBoardId":start["boardId"],"expectedRevision":start["revision"],
+            "operations":[{"op":"update","id":"a","text":"changed"}]});
+        let update = call("canvas_apply", guarded.clone()).await;
+        let revision = block(&update, 0)["revision"].clone();
+        assert_ne!(revision, start["revision"]);
+        let stale = call("canvas_apply", guarded.clone()).await;
+        assert_eq!(stale["result"]["isError"], true);
+        assert!(stale["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Stale revision"));
+        guarded["expectedRevision"] = revision.clone();
+        let noop = block(&call("canvas_apply", guarded).await, 0);
+        assert_eq!(noop["revision"], revision);
+        assert_eq!(noop["results"][0]["status"], "unchanged");
         assert_eq!(update["result"]["isError"], false);
         let result = call("canvas_read", json!({})).await;
         let read: serde_json::Value =
             serde_json::from_str(result["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(block(&result, 1)["revision"], revision);
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(read, saved);
