@@ -105,20 +105,21 @@ describe("table serialization", () => {
     }
   });
 
-  it("converts emoji shortcodes to unicode on initial parse", () => {
+  it("keeps emoji shortcodes as text on initial parse", () => {
     const input = "Hello :smile: world";
     const doc = parse_markdown(input);
     const text = doc.textContent;
-    expect(text).not.toContain(":smile:");
-    expect(text).toContain("\u{1F604}");
+    expect(text).toContain(":smile:");
+    expect(text).not.toContain("\u{1F604}");
   });
 
-  it("converts emoji shortcodes in table cells on parse", () => {
+  it("keeps emoji shortcodes in table cells on parse", () => {
     const input = "| :smile: | :heart: |\n| --- | --- |\n| :+1: | :star: |";
     const doc = parse_markdown(input);
     const output = serialize_markdown(doc).trim();
-    expect(output).not.toContain(":smile:");
-    expect(output).not.toContain(":heart:");
+    expect(output).toContain(":smile:");
+    expect(output).toContain(":heart:");
+    expect(output).not.toMatch(/\p{Extended_Pictographic}/u);
   });
 
   it("round-trips byte-stable with table-editing plugins registered", () => {

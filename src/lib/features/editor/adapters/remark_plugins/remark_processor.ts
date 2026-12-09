@@ -6,7 +6,6 @@ import type { Info, State } from "mdast-util-to-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import remarkFrontmatter from "remark-frontmatter";
-import remarkGemoji from "remark-gemoji";
 import { remark_highlight, highlight_to_markdown } from "./remark_highlight";
 import { remark_details, details_to_markdown } from "./remark_details";
 import { remark_callout, callout_to_markdown } from "./remark_callout";
@@ -129,7 +128,6 @@ export const parse_processor = unified()
   .use(remark_task_doing)
   .use(remarkMath)
   .use(remarkFrontmatter, ["yaml"])
-  .use(remarkGemoji)
   // First of the custom transforms: it slices the source by node offsets, and
   // the block transformers below build nodes without positions.
   .use(remark_comments)
@@ -147,8 +145,7 @@ export const parse_processor = unified()
 export const fallback_parse_processor = unified()
   .use(remarkParse)
   .use(remarkGfm)
-  .use(remarkFrontmatter, ["yaml"])
-  .use(remarkGemoji);
+  .use(remarkFrontmatter, ["yaml"]);
 
 export const stringify_processor = unified()
   .use(remarkStringify, stringify_options)
