@@ -57,7 +57,6 @@ import type { AssetsPort, NotesPort, NotesStore } from "$lib/features/note";
 import type { BasesStore } from "$lib/features/bases";
 import { collect_recent_notes } from "$lib/features/editor/domain/collect_recent_notes";
 import type { TagPort } from "$lib/features/tags";
-import { normalize_markdown_line_breaks } from "$lib/features/editor/domain/markdown_line_breaks";
 import { generate_block_id } from "$lib/features/editor/domain/block_id";
 import { collect_addressable_blocks as collect_blocks } from "$lib/features/editor/domain/addressable_blocks";
 import { rank_tags } from "$lib/features/tags";
@@ -480,9 +479,8 @@ export class EditorService {
     );
     if (saved_content === undefined) return;
 
-    const written = normalize_markdown_line_breaks(saved_content);
     const live = this.flush();
-    if (live && live.markdown !== written) {
+    if (live && live.markdown !== saved_content) {
       this.editor_store.set_dirty(live.note_id, true);
     }
   }
@@ -570,16 +568,9 @@ export class EditorService {
     const open_note = this.editor_store.open_note;
     if (!open_note) return null;
 
-    const normalized_markdown = as_markdown_text(
-      normalize_markdown_line_breaks(open_note.markdown),
-    );
-    if (normalized_markdown !== open_note.markdown) {
-      this.editor_store.set_markdown(open_note.meta.id, normalized_markdown);
-    }
-
     return {
       note_id: this.active_note.meta.id,
-      markdown: normalized_markdown,
+      markdown: open_note.markdown,
     };
   }
 

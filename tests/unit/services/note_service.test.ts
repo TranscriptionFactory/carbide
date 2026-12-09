@@ -1885,3 +1885,70 @@ describe("NoteService.write_note_content", () => {
     ).rejects.toThrow("conflict:mtime_mismatch");
   });
 });
+
+describe("NoteService.open_note file text", () => {
+  async function open_file_text(markdown: string) {
+    const vault_store = new VaultStore();
+    const notes_store = new NotesStore();
+    const editor_store = new EditorStore();
+    vault_store.set_vault(create_test_vault());
+
+    const note_meta = {
+      id: as_note_path("docs/alpha.md"),
+      path: as_note_path("docs/alpha.md"),
+      name: "alpha",
+      title: "alpha",
+      blurb: "",
+      mtime_ms: 0,
+      ctime_ms: 0,
+      size_bytes: markdown.length,
+      file_type: null,
+    };
+    notes_store.set_notes([note_meta]);
+
+    const notes_port = create_mock_notes_port();
+    notes_port.read_note = vi.fn().mockResolvedValue({
+      meta: note_meta,
+      markdown: as_markdown_text(markdown),
+    });
+
+    const service = new NoteService(
+      notes_port,
+      create_mock_index_port(),
+      {
+        resolve_asset_url: vi.fn(),
+        write_image_asset: vi.fn(),
+      } as unknown as AssetsPort,
+      vault_store,
+      notes_store,
+      editor_store,
+      new OpStore(),
+      {
+        flush: vi.fn().mockReturnValue(null),
+        mark_clean: vi.fn(),
+        rename_buffer: vi.fn(),
+      } as unknown as EditorService,
+      () => 1,
+    );
+
+    await service.open_note("docs/alpha.md", false);
+    return editor_store.open_note?.markdown;
+  }
+
+  it.each([
+    [
+      "trailing spaces in a frontmatter value",
+      "---\ntitle: foo  \n---\n\nbody\n",
+    ],
+    ["CRLF line endings", "alpha\r\nbeta\r\ngamma\r\n"],
+    ["CRLF list markers and blank lines", "# Title\r\n\r\n- one\r\n- two\r\n"],
+    ["CRLF text without a final newline", "alpha\r\nbeta\r\ngamma"],
+    [
+      "a CRLF fenced code block",
+      "```html\r\none<br />\r\n  two  \r\n```\r\nafter\r\n",
+    ],
+    ["a CRLF trailing-space hard break", "one  \r\ntwo\r\n"],
+  ])("stores the file text unchanged for %s", async (_name, markdown) => {
+    expect(await open_file_text(markdown)).toBe(as_markdown_text(markdown));
+  });
+});

@@ -14,7 +14,6 @@ import {
   build_offset_index,
   md_offset_to_prose_pos,
 } from "$lib/features/editor/adapters/cursor_offset_mapper";
-import { normalize_markdown_line_breaks } from "$lib/features/editor/domain/markdown_line_breaks";
 import { extract_metadata } from "$lib/features/metadata";
 import { build_large_markdown } from "../helpers/large_markdown_fixture";
 
@@ -51,10 +50,7 @@ describe("large note editor profile", () => {
     const markdown = build_large_markdown(TARGET_CHARS);
     const timings: Record<string, number> = {};
 
-    const normalized = time(timings, "normalize", () =>
-      normalize_markdown_line_breaks(markdown),
-    );
-    const doc = time(timings, "parse", () => parse_markdown(normalized));
+    const doc = time(timings, "parse", () => parse_markdown(markdown));
 
     const root = document.createElement("div");
     document.body.appendChild(root);

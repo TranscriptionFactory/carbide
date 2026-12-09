@@ -125,6 +125,30 @@ describe("EditorService.mark_clean() with written bytes", () => {
     expect(editor_store.open_note?.is_dirty).toBe(false);
   });
 
+  it.each(["visual", "source"] as const)(
+    "stays clean and keeps the written bytes when the %s text equals them",
+    async (mode) => {
+      const written = "---\ntitle: foo  \n---\n\none  \ntwo\n";
+      const session = create_session(written);
+      const { service, editor_store } = create_setup(() =>
+        Promise.resolve(session),
+      );
+      const note = create_open_note("docs/note.md", written);
+
+      editor_store.set_open_note(note);
+      await service.mount({ root: {} as HTMLDivElement, note });
+      if (mode === "source") {
+        editor_store.set_editor_mode("source");
+        editor_store.set_source_content_getter(() => written);
+      }
+
+      service.mark_clean(written);
+
+      expect(editor_store.open_note?.is_dirty).toBe(false);
+      expect(editor_store.open_note?.markdown).toBe(as_markdown_text(written));
+    },
+  );
+
   it("re-dirties from the source pane, not the stale ProseMirror doc", async () => {
     const session = create_session("# stale visual");
     const { service, editor_store } = create_setup(() =>

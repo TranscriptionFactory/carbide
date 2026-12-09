@@ -110,6 +110,26 @@ describe("EditorService.flush() - source mode", () => {
     );
   });
 
+  it("returns source text with trailing spaces in frontmatter unchanged", () => {
+    const source_text = "---\ntitle: foo  \n---\n\nbody\n";
+    const { service, editor_store } = create_setup(() =>
+      Promise.resolve(create_session("initial")),
+    );
+    const note = create_open_note("docs/note.md", "old content");
+
+    editor_store.set_open_note(note);
+    service.open_buffer(note);
+    editor_store.set_editor_mode("source");
+    editor_store.set_source_content_getter(() => source_text);
+
+    const result = service.flush();
+
+    expect(result?.markdown).toBe(as_markdown_text(source_text));
+    expect(editor_store.open_note?.markdown).toBe(
+      as_markdown_text(source_text),
+    );
+  });
+
   it("falls back to store markdown when in source mode and getter is null", () => {
     const { service, editor_store } = create_setup(() =>
       Promise.resolve(create_session("initial")),

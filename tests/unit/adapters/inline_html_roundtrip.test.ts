@@ -4,7 +4,6 @@ import {
   parse_markdown,
   serialize_markdown,
 } from "$lib/features/editor/adapters/markdown_pipeline";
-import { normalize_markdown_line_breaks } from "$lib/features/editor/domain/markdown_line_breaks";
 
 function roundtrip(markdown: string): string {
   return serialize_markdown(parse_markdown(markdown)).trimEnd();
@@ -57,9 +56,7 @@ describe("inline <br>", () => {
 
   it("saves an existing note with a trailing <br> unchanged", () => {
     const input = "one<br />\ntwo";
-    const loaded = normalize_markdown_line_breaks(input);
-    expect(loaded).toBe(input);
-    expect(normalize_markdown_line_breaks(roundtrip(loaded))).toBe(input);
+    expect(roundtrip(input)).toBe(input);
   });
 });
 
