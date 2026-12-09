@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { flushSync } from "svelte";
+import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { OpStore } from "$lib/app/orchestration/op_store.svelte";
 import {
@@ -97,7 +98,18 @@ async function editor(source: string) {
     if (!el) throw new Error("No editable card");
     return el;
   }
-  return { target, click, card, service, open, canvas, path, read };
+  return {
+    target,
+    click,
+    card,
+    service,
+    open,
+    canvas,
+    path,
+    read,
+    registry,
+    vault,
+  };
 }
 
 it("adds, edits, drags once, undoes, redoes, saves and reopens a card", async () => {
@@ -188,4 +200,128 @@ it("disables editing for a board with unsupported records", async () => {
     e.canvas.get_state("tab")?.board?.readonly_reason,
   );
   expect(e.read()).toBe(source);
+});
+
+const connected = JSON.stringify({
+  nodes: ["a", "b"].map((id, i) => ({
+    id,
+    type: "text",
+    text: id,
+    x: i * 340,
+    y: -20,
+    width: 180,
+    height: 32,
+  })),
+  edges: [
+    { id: "from-b", fromNode: "b", toNode: "a", color: "2", label: "back" },
+  ],
+});
+
+function control<T extends HTMLElement>(target: Element, label: string): T {
+  const element = target.querySelector<T>('[aria-label="' + label + '"]');
+  if (!element) throw new Error("Missing control: " + label);
+  return element;
+}
+
+it("resizes at 2× zoom and restores geometry and both incident edges in one undo", async () => {
+  const e = await editor(connected);
+  const graph = () => e.canvas.get_state("tab")?.canvas_data;
+  const handle = control<HTMLButtonElement>(e.target, "Resize card");
+  const surface = control<HTMLDivElement>(e.target, "Canvas");
+  surface.setPointerCapture = vi.fn();
+  const pointer = (el: Element, type: string, x: number, y: number) => {
+    el.dispatchEvent(
+      new PointerEvent(type, {
+        bubbles: true,
+        pointerId: 2,
+        button: 0,
+        clientX: x,
+        clientY: y,
+      }),
+    );
+    flushSync();
+  };
+  pointer(handle, "pointerdown", 300, 200);
+  pointer(surface, "pointermove", 340, 250);
+  expect(graph()?.nodes[0]?.width).toBe(180);
+  pointer(surface, "pointerup", 360, 200);
+  expect(graph()?.nodes[0]).toMatchObject({
+    width: 210,
+    height: 32,
+    x: 0,
+    y: -20,
+  });
+  handle.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+  );
+  flushSync();
+  expect(graph()?.nodes[0]?.height).toBe(42);
+  const select = (label: string, id: string) => {
+    const el = control<HTMLSelectElement>(e.target, label);
+    el.value = id;
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    flushSync();
+    return el;
+  };
+  const selection = select("Board selection", "a");
+  select("Connect to", "b");
+  const label = control<HTMLInputElement>(e.target, "Connection label");
+  label.value = "next";
+  label.dispatchEvent(new Event("input", { bubbles: true }));
+  e.click("Connect");
+  expect(graph()?.edges[1]).toMatchObject({
+    fromNode: "a",
+    toNode: "b",
+    label: "next",
+  });
+  const before_delete = graph();
+  if (!before_delete) throw new Error("Missing board");
+  select("Board selection", "from-b");
+  e.click("Disconnect");
+  expect(graph()?.edges).toHaveLength(1);
+  e.click("Undo");
+  select("Board selection", "a");
+  selection.dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Delete", bubbles: true }),
+  );
+  flushSync();
+  expect(graph()?.nodes.map((n) => n.id)).toEqual(["b"]);
+  expect(graph()?.edges).toEqual([]);
+  e.click("Undo");
+  expect(graph()).toEqual(before_delete);
+  e.click("Redo");
+  e.click("Save");
+  await vi.waitFor(() => {
+    expect(JSON.parse(e.read())).toEqual({
+      nodes: [before_delete.nodes[1]],
+      edges: [],
+    });
+  });
+  e.service.close_canvas("tab");
+  await e.open();
+  expect(graph()).toEqual(JSON.parse(e.read()));
+});
+
+it("hides graph controls and rejects all graph actions on a watched board", async () => {
+  const e = await editor(connected);
+  if (!e.vault.vault) throw new Error("Missing test vault");
+  e.canvas.watched_board = { vaultId: e.vault.vault.id, path: "Board.canvas" };
+  flushSync();
+  for (const label of ["Resize card", "Board selection", "Connect to"]) {
+    expect(e.target.querySelector('[aria-label="' + label + '"]')).toBeNull();
+  }
+  await e.registry.execute(ACTION_IDS.canvas_resize_card, "tab", "a", 300, 200);
+  await e.registry.execute(
+    ACTION_IDS.canvas_connect,
+    "tab",
+    "a",
+    "b",
+    "blocked",
+  );
+  await e.registry.execute(ACTION_IDS.canvas_delete_item, "tab", "from-b");
+  await e.registry.execute(ACTION_IDS.canvas_delete_item, "tab", "a");
+  await e.registry.execute(ACTION_IDS.canvas_save, "tab");
+  expect(e.canvas.get_state("tab")?.canvas_data).toEqual(JSON.parse(connected));
+  expect(e.canvas.get_state("tab")?.is_dirty).toBe(false);
+  expect(e.read()).toBe(connected);
 });

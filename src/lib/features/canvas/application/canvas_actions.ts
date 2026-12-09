@@ -157,6 +157,44 @@ export function register_canvas_actions(
         canvas_service.edit_card(tab, id, { x, y });
     },
   });
+  registry.register({
+    id: ACTION_IDS.canvas_resize_card,
+    label: "Resize Board Card",
+    execute: (tab, id, width, height) => {
+      if (
+        typeof tab === "string" &&
+        typeof id === "string" &&
+        typeof width === "number" &&
+        Number.isFinite(width) &&
+        width > 0 &&
+        typeof height === "number" &&
+        Number.isFinite(height) &&
+        height > 0
+      )
+        canvas_service.edit_card(tab, id, { width, height });
+    },
+  });
+  registry.register({
+    id: ACTION_IDS.canvas_connect,
+    label: "Connect Board Items",
+    execute: (tab, from, to, label) => {
+      if (
+        typeof tab === "string" &&
+        typeof from === "string" &&
+        typeof to === "string" &&
+        (typeof label === "string" || label === undefined)
+      )
+        canvas_service.connect(tab, from, to, label);
+    },
+  });
+  registry.register({
+    id: ACTION_IDS.canvas_delete_item,
+    label: "Delete Board Item",
+    execute: (tab, id) => {
+      if (typeof tab === "string" && typeof id === "string")
+        canvas_service.delete_item(tab, id);
+    },
+  });
   for (const [id, label, redo] of [
     [ACTION_IDS.canvas_undo, "Undo Board Edit", false],
     [ACTION_IDS.canvas_redo, "Redo Board Edit", true],

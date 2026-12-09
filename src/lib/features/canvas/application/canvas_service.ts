@@ -353,7 +353,10 @@ export class CanvasService {
   edit_card(
     tab_id: string,
     id: string,
-    fields: { text: string } | { x: number; y: number },
+    fields:
+      | { text: string }
+      | { x: number; y: number }
+      | { width: number; height: number },
   ): void {
     const state = this.canvas_store.get_state(tab_id);
     if (
@@ -364,6 +367,33 @@ export class CanvasService {
     )
       return;
     this.canvas_store.update_node(tab_id, id, fields);
+  }
+
+  connect(tab_id: string, from: string, to: string, label?: string): void {
+    const tab = this.canvas_store.get_state(tab_id);
+    const nodes = tab?.board?.document?.nodes;
+    if (
+      tab?.vault_id !== this.vault_store.vault?.id ||
+      !nodes?.some((n) => n.id === from) ||
+      !nodes.some((n) => n.id === to)
+    )
+      return;
+    this.canvas_store.add_edge(tab_id, {
+      id: crypto.randomUUID(),
+      fromNode: from,
+      toNode: to,
+      ...(label === undefined ? {} : { label }),
+    });
+  }
+
+  delete_item(tab_id: string, id: string): void {
+    const tab = this.canvas_store.get_state(tab_id);
+    const doc = tab?.board?.document;
+    if (tab?.vault_id !== this.vault_store.vault?.id || !doc) return;
+    if (doc.nodes.some((n) => n.id === id))
+      this.canvas_store.remove_node(tab_id, id);
+    else if (doc.edges.some((e) => e.id === id))
+      this.canvas_store.remove_edge(tab_id, id);
   }
 
   step_history(tab_id: string, redo: boolean): void {

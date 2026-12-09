@@ -90,6 +90,61 @@
     );
     fields?.[fields.length - 1]?.focus({ preventScroll: true });
   }
+  let selected_id = $state("");
+  let destination = $state("");
+  let edge_label = $state("");
+  const node_names = $derived(
+    new Map(
+      canvas_data?.nodes.map((n, i) => {
+        const name =
+          n.type === "text"
+            ? n.text
+            : n.type === "file"
+              ? n.file
+              : n.type === "link"
+                ? n.url
+                : n.label;
+        return [
+          n.id,
+          i +
+            1 +
+            ". " +
+            ((typeof name === "string" && name.slice(0, 60)) || n.type),
+        ];
+      }),
+    ),
+  );
+  const selected_node = $derived(node_names.has(selected_id));
+  const selected_edge = $derived(
+    canvas_data?.edges.some((e) => e.id === selected_id),
+  );
+
+  function select_item(id: string) {
+    if (id === selected_id) return;
+    selected_id = id;
+    destination = "";
+    edge_label = "";
+  }
+
+  function delete_selection() {
+    void action_registry.execute(
+      ACTION_IDS.canvas_delete_item,
+      tab_id,
+      selected_id,
+    );
+    select_item("");
+  }
+
+  function resize_card(id: string, width: number, height: number) {
+    void action_registry.execute(
+      ACTION_IDS.canvas_resize_card,
+      tab_id,
+      id,
+      width,
+      height,
+    );
+  }
+
   function move_card(id: string, x: number, y: number) {
     void action_registry.execute(ACTION_IDS.canvas_move_card, tab_id, id, x, y);
   }
@@ -225,6 +280,76 @@
           >
         {/if}
       </div>
+      {#if editable && canvas_data && (canvas_data.nodes.length || canvas_data.edges.length)}
+        <div
+          class="flex flex-wrap items-center gap-2 border-b px-2 py-1 text-sm"
+        >
+          <select
+            aria-label="Board selection"
+            class="max-w-48 rounded border bg-background px-1"
+            onkeydown={(event) => {
+              if (event.key === "Delete" && (selected_node || selected_edge)) {
+                event.preventDefault();
+                delete_selection();
+              }
+            }}
+            value={selected_id}
+            onchange={(event) => select_item(event.currentTarget.value)}
+          >
+            <option value="">Select an item…</option>
+            <optgroup label="Cards"
+              >{#each node_names as [id, name] (id)}<option value={id}
+                  >{name}</option
+                >{/each}</optgroup
+            >
+            <optgroup label="Connections"
+              >{#each canvas_data.edges as edge, index (edge.id)}<option
+                  value={edge.id}
+                  >{index + 1}. {node_names.get(edge.fromNode) ?? edge.fromNode} →
+                  {node_names.get(edge.toNode) ?? edge.toNode}{edge.label
+                    ? " · " + edge.label
+                    : ""}</option
+                >{/each}</optgroup
+            >
+          </select>
+          {#if selected_node}
+            <select
+              aria-label="Connect to"
+              class="max-w-48 rounded border bg-background px-1"
+              bind:value={destination}
+            >
+              <option value="">Connect to…</option>
+              {#each node_names as [id, name] (id)}<option value={id}
+                  >{name}</option
+                >{/each}
+            </select>
+            <input
+              aria-label="Connection label"
+              placeholder="Label (optional)"
+              class="w-32 rounded border bg-background px-1"
+              bind:value={edge_label}
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!node_names.has(destination)}
+              onclick={() =>
+                action_registry.execute(
+                  ACTION_IDS.canvas_connect,
+                  tab_id,
+                  selected_id,
+                  destination,
+                  edge_label || undefined,
+                )}>Connect</Button
+            >
+          {/if}
+          {#if selected_node || selected_edge}
+            <Button size="sm" variant="outline" onclick={delete_selection}
+              >{selected_node ? "Delete selection" : "Disconnect"}</Button
+            >
+          {/if}
+        </div>
+      {/if}
       {#if canvas_state.board?.save_error && editable}
         <div class="border-b px-2 py-1 text-sm">
           <p role="alert" class="text-destructive">
@@ -244,6 +369,9 @@
         </div>
       {/if}
       <CanvasSurface
+        {selected_id}
+        on_select={editable ? select_item : undefined}
+        on_resize={editable ? resize_card : undefined}
         on_move={editable ? move_card : undefined}
         on_text={editable ? edit_text : undefined}
         canvas_data={canvas_state.canvas_data}

@@ -4,7 +4,14 @@
   interface Props {
     node: CanvasNode;
     rendered_content?: string | null;
-    on_drag_start?: ((e: PointerEvent, node: CanvasNode) => void) | undefined;
+    on_drag_start?:
+      | ((e: PointerEvent, node: CanvasNode, resize: boolean) => void)
+      | undefined;
+    on_resize?:
+      | ((id: string, width: number, height: number) => void)
+      | undefined;
+    on_select?: ((id: string) => void) | undefined;
+    selected?: boolean;
     on_text?: ((id: string, text: string) => void) | undefined;
     on_move?: ((id: string, x: number, y: number) => void) | undefined;
     on_click?: ((file_path: string) => void) | undefined;
@@ -15,6 +22,9 @@
     rendered_content = null,
     on_click,
     on_drag_start,
+    on_resize,
+    on_select,
+    selected = false,
     on_text,
     on_move,
   }: Props = $props();
@@ -36,7 +46,7 @@
     }
   }
 
-  function nudge(event: KeyboardEvent) {
+  function nudge(event: KeyboardEvent, resize: boolean) {
     const offsets: Record<string, [number, number]> = {
       ArrowLeft: [-10, 0],
       ArrowRight: [10, 0],
@@ -44,9 +54,11 @@
       ArrowDown: [0, 10],
     };
     const offset = offsets[event.key];
-    if (!offset || !on_move) return;
+    if (!offset) return;
     event.preventDefault();
-    on_move(node.id, node.x + offset[0], node.y + offset[1]);
+    if (resize)
+      on_resize?.(node.id, node.width + offset[0], node.height + offset[1]);
+    else on_move?.(node.id, node.x + offset[0], node.y + offset[1]);
   }
 
   const node_color = $derived(
@@ -57,6 +69,9 @@
 <div
   class="CanvasNode CanvasNode--{node.type}"
   class:CanvasNode--clickable={node.type === "file" && !!on_click}
+  class:outline-2={selected}
+  class:outline-ring={selected}
+  onfocusin={() => on_select?.(node.id)}
   style:left="{node.x}px"
   style:top="{node.y}px"
   style:width="{node.width}px"
@@ -75,8 +90,8 @@
         class="cursor-move touch-none select-none bg-muted px-2 text-left text-xs text-muted-foreground"
         aria-label="Move card"
         title="Drag or use arrow keys to move"
-        onpointerdown={(event) => on_drag_start?.(event, node)}
-        onkeydown={nudge}>Move</button
+        onpointerdown={(event) => on_drag_start?.(event, node, false)}
+        onkeydown={(event) => nudge(event, false)}>Move</button
       >
       <textarea
         aria-label="Card text"
@@ -84,6 +99,16 @@
         value={node.text}
         oninput={(event) => on_text?.(node.id, event.currentTarget.value)}
       ></textarea>
+      {#if on_resize}
+        <button
+          type="button"
+          class="cursor-nwse-resize touch-none select-none self-end bg-muted px-2 text-xs text-muted-foreground"
+          aria-label="Resize card"
+          title="Drag or use arrow keys to resize"
+          onpointerdown={(event) => on_drag_start?.(event, node, true)}
+          onkeydown={(event) => nudge(event, true)}>Resize</button
+        >
+      {/if}
     </div>
   {:else if node.type === "text"}
     <div class="CanvasNode__content CanvasNode__content--text">

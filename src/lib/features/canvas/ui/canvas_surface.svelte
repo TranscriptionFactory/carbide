@@ -4,10 +4,7 @@
     CanvasData,
     CanvasNode,
   } from "$lib/features/canvas/types/canvas";
-  import {
-    zoom_at_point,
-    screen_to_canvas,
-  } from "$lib/features/canvas/domain/canvas_viewport";
+  import { zoom_at_point } from "$lib/features/canvas/domain/canvas_viewport";
   import CanvasNodeComponent from "$lib/features/canvas/ui/canvas_node.svelte";
   import CanvasEdges from "$lib/features/canvas/ui/canvas_edges.svelte";
 
@@ -18,6 +15,11 @@
     note_contents?: Map<string, string>;
     on_text?: ((id: string, text: string) => void) | undefined;
     on_move?: ((id: string, x: number, y: number) => void) | undefined;
+    on_resize?:
+      | ((id: string, width: number, height: number) => void)
+      | undefined;
+    on_select?: ((id: string) => void) | undefined;
+    selected_id?: string | undefined;
     on_node_click?: (file_path: string) => void;
   }
 
@@ -29,6 +31,9 @@
     on_node_click,
     on_text,
     on_move,
+    on_resize,
+    on_select,
+    selected_id,
   }: Props = $props();
 
   let container: HTMLDivElement;
@@ -43,49 +48,58 @@
   let drag = $state<{
     id: string;
     pointer: number;
-    offset_x: number;
-    offset_y: number;
-    x: number;
-    y: number;
+    resize: boolean;
+    client_x: number;
+    client_y: number;
+    initial_x: number;
+    initial_y: number;
+    preview: { x: number; y: number } | { width: number; height: number };
   } | null>(null);
   const nodes = $derived(
     drag && on_move
       ? canvas_data.nodes.map((n) =>
-          n.id === drag?.id ? { ...n, x: drag.x, y: drag.y } : n,
+          n.id === drag?.id ? { ...n, ...drag.preview } : n,
         )
       : canvas_data.nodes,
   );
 
   $effect(() => {
-    if (!on_move) drag = null;
+    if (!on_move || (drag?.resize && !on_resize)) drag = null;
   });
 
-  function position(event: PointerEvent) {
-    const rect = container.getBoundingClientRect();
-    return screen_to_canvas(
-      event.clientX - rect.left,
-      event.clientY - rect.top,
-      camera,
-    );
+  function dimension(value: number, initial: number) {
+    return Math.max(Math.min(64, initial), value);
   }
 
-  function start_move(event: PointerEvent, node: CanvasNode) {
-    if (!on_move || event.button !== 0 || event.shiftKey || drag) return;
+  function start_drag(event: PointerEvent, node: CanvasNode, resize: boolean) {
+    if (
+      !on_move ||
+      (resize && !on_resize) ||
+      event.button !== 0 ||
+      event.shiftKey ||
+      drag
+    )
+      return;
     event.preventDefault();
-    const { x, y } = position(event);
+    on_select?.(node.id);
     drag = {
       id: node.id,
       pointer: event.pointerId,
-      offset_x: x - node.x,
-      offset_y: y - node.y,
-      x: node.x,
-      y: node.y,
+      resize,
+      client_x: event.clientX,
+      client_y: event.clientY,
+      initial_x: resize ? node.width : node.x,
+      initial_y: resize ? node.height : node.y,
+      preview: resize
+        ? { width: node.width, height: node.height }
+        : { x: node.x, y: node.y },
     };
     container?.setPointerCapture(event.pointerId);
   }
 
   function handle_wheel(event: WheelEvent) {
     event.preventDefault();
+    if (drag) return;
 
     if (event.ctrlKey || event.metaKey) {
       const rect = container.getBoundingClientRect();
@@ -104,6 +118,7 @@
   }
 
   function handle_pointerdown(event: PointerEvent) {
+    if (drag) return;
     if (event.button === 1 || (event.button === 0 && event.shiftKey)) {
       event.preventDefault();
       is_panning = true;
@@ -115,9 +130,14 @@
 
   function handle_pointermove(event: PointerEvent) {
     if (drag && drag.pointer === event.pointerId) {
-      const { x, y } = position(event);
-      drag.x = x - drag.offset_x;
-      drag.y = y - drag.offset_y;
+      const x = drag.initial_x + (event.clientX - drag.client_x) / camera.zoom;
+      const y = drag.initial_y + (event.clientY - drag.client_y) / camera.zoom;
+      drag.preview = drag.resize
+        ? {
+            width: dimension(x, drag.initial_x),
+            height: dimension(y, drag.initial_y),
+          }
+        : { x, y };
       return;
     }
     if (!is_panning) return;
@@ -132,8 +152,11 @@
 
   function handle_pointerup(event: PointerEvent) {
     if (drag?.pointer === event.pointerId) {
-      const { x, y } = position(event);
-      on_move?.(drag.id, x - drag.offset_x, y - drag.offset_y);
+      handle_pointermove(event);
+      const { preview } = drag;
+      if ("width" in preview)
+        on_resize?.(drag.id, preview.width, preview.height);
+      else on_move?.(drag.id, preview.x, preview.y);
       drag = null;
     }
     if (is_panning) {
@@ -172,7 +195,18 @@
         {node}
         {on_text}
         {on_move}
-        on_drag_start={start_move}
+        on_resize={on_resize
+          ? (id, width, height) => {
+              on_resize?.(
+                id,
+                dimension(width, node.width),
+                dimension(height, node.height),
+              );
+            }
+          : undefined}
+        {on_select}
+        selected={node.id === selected_id}
+        on_drag_start={start_drag}
         rendered_content={note_contents.get(node.id) ?? null}
         on_click={on_node_click}
       />
