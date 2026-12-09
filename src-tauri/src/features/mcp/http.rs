@@ -654,7 +654,7 @@ mod tests {
         }
         let batch = json!({"operations":[
             {"op":"add","id":"a","text":"first"},{"op":"add","id":"b","text":"second"},
-            {"op":"connect","id":"edge","fromNode":"a","toNode":"b"}
+            {"op":"connect","id":"edge","fromNode":"a","toNode":"b","label":"depends on"}
         ]});
         for status in ["created", "unchanged"] {
             let response = call("canvas_apply", batch.clone()).await;
@@ -717,6 +717,7 @@ mod tests {
         assert_eq!(saved["nodes"].as_array().unwrap().len(), 2);
         assert_eq!(saved["nodes"][0]["text"], "changed");
         assert_eq!(saved["edges"][0]["id"], "edge");
+        assert_eq!(saved["edges"][0]["label"], "depends on");
         assert_eq!(saved["custom"], true);
         let mut cli_req = mcp_request(routes.clone(), &token, "{}");
         *cli_req.uri_mut() = "/cli/write".parse().unwrap();

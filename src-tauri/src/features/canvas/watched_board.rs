@@ -291,6 +291,8 @@ enum Operation {
         from: String,
         #[serde(rename = "toNode")]
         to: String,
+        #[serde(default, deserialize_with = "expected_string")]
+        label: Option<String>,
     },
     Disconnect {
         id: String,
@@ -372,7 +374,12 @@ fn apply_op(
                 "unchanged"
             }
         }
-        Operation::Connect { id, from, to } => {
+        Operation::Connect {
+            id,
+            from,
+            to,
+            label,
+        } => {
             if node.is_some() {
                 return Err(conflict);
             }
@@ -382,15 +389,21 @@ fn apply_op(
                 }
             }
             if let Some(i) = edge {
-                if edges[i]["fromNode"] != from || edges[i]["toNode"] != to {
+                if edges[i]["fromNode"] != from
+                    || edges[i]["toNode"] != to
+                    || label
+                        .as_deref()
+                        .is_some_and(|label| edges[i]["label"].as_str() != Some(label))
+                {
                     return Err(conflict);
                 }
                 return Ok("unchanged");
             }
-            board["edges"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({"id":id,"fromNode":from,"toNode":to}));
+            let mut edge = json!({"id":id,"fromNode":from,"toNode":to});
+            if let Some(label) = label {
+                edge["label"] = Value::String(label);
+            }
+            board["edges"].as_array_mut().unwrap().push(edge);
             "created"
         }
         Operation::Disconnect { .. } => {

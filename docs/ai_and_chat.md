@@ -304,7 +304,8 @@ tab does not revoke the credential. Reopening it or restarting Carbide does not 
          "op": "connect",
          "id": "smoke-edge",
          "fromNode": "smoke-a",
-         "toNode": "smoke-b"
+         "toNode": "smoke-b",
+         "label": "depends on"
        }
      ]
    }
@@ -315,6 +316,9 @@ tab does not revoke the credential. Reopening it or restarting Carbide does not 
    results without rewriting the file. Removing a card reports its `removedEdgeIds`.
    A conflicting operation identifies its zero-based index and ID; nothing in that batch
    is written.
+
+   Omit `label` to create an unlabeled edge or keep an existing label. If you supply a
+   label for an existing edge, it must match; otherwise the entire batch fails.
 
    Then apply `{"operations":[{"op":"update","id":"smoke-a","text":"Done"}]}`.
    The open board should show two new cards, one edge, and the changed text, with no

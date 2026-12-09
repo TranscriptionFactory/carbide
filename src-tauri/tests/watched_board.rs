@@ -94,6 +94,27 @@ fn batch_retry_preserves_layout_and_metadata_and_update_is_persisted() {
 }
 
 #[test]
+fn connect_only_checks_the_label_when_supplied() {
+    let f = Fixture::new();
+    let connect = json!({"op":"connect","id":"e","fromNode":"a","toNode":"b"});
+    let mut labeled = connect.clone();
+    labeled["label"] = json!("blocks");
+    f.apply(json!([{"op":"add","id":"a","text":"A"},{"op":"add","id":"b","text":"B"},labeled]))
+        .unwrap();
+    let bytes = fs::read(&f.path).unwrap();
+    assert_eq!(
+        f.apply(json!([connect])).unwrap()["results"][0]["status"],
+        "unchanged"
+    );
+    for label in [json!("requires"), Value::Null] {
+        labeled["label"] = label;
+        assert!(f.apply(json!([{"op":"update","id":"a","text":"changed"}, labeled])).is_err());
+    }
+    assert_eq!(fs::read(&f.path).unwrap(), bytes);
+    assert_eq!(f.read()["edges"][0]["label"], "blocks");
+}
+
+#[test]
 fn receipts_follow_operation_order_and_report_incident_edges() {
     let f = Fixture::new();
     let receipt = f

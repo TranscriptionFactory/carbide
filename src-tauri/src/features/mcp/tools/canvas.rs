@@ -21,6 +21,9 @@ fn operation_schema(op: &str, fields: &[&str]) -> Value {
                 json!({"type":"number","description":"Supply both coordinates or neither."});
         }
     }
+    if op == "connect" {
+        properties["label"] = json!({"type":"string","description":"Omit to preserve an existing label. An explicit label must match on replay."});
+    }
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
 }
 
