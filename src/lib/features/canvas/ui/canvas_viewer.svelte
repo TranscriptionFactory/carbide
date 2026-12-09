@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { Button } from "$lib/components/ui/button";
   import { ACTION_IDS } from "$lib/app";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
@@ -71,6 +71,32 @@
   });
 
   const canvas_data = $derived(canvas_state?.canvas_data ?? null);
+  const editable = $derived(stores.canvas.can_edit(tab_id));
+  let viewer: HTMLDivElement;
+  async function add_card() {
+    if (!canvas_state) return;
+    const { camera, canvas_data } = canvas_state;
+    const inset =
+      (24 + ((canvas_data?.nodes.length ?? 0) % 6) * 24) / camera.zoom;
+    await action_registry.execute(
+      ACTION_IDS.canvas_add_card,
+      tab_id,
+      camera.x + inset,
+      camera.y + inset,
+    );
+    await tick();
+    const fields = viewer?.querySelectorAll<HTMLTextAreaElement>(
+      'textarea[aria-label="Card text"]',
+    );
+    fields?.[fields.length - 1]?.focus({ preventScroll: true });
+  }
+  function move_card(id: string, x: number, y: number) {
+    void action_registry.execute(ACTION_IDS.canvas_move_card, tab_id, id, x, y);
+  }
+  function edit_text(id: string, text: string) {
+    void action_registry.execute(ACTION_IDS.canvas_edit_text, tab_id, id, text);
+  }
+
   const has_md_file_nodes = $derived(
     canvas_data?.nodes.some(
       (n) => n.type === "file" && n.file.endsWith(".md"),
@@ -113,7 +139,7 @@
   }
 </script>
 
-<div class="CanvasViewer">
+<div class="CanvasViewer" bind:this={viewer}>
   {#if canvas_state?.status === "loading"}
     <div class="CanvasViewer__state">
       <span>Loading…</span>
@@ -121,6 +147,15 @@
   {:else if canvas_state?.status === "error"}
     <div class="CanvasViewer__state CanvasViewer__state--error">
       <span>{canvas_state.error_message ?? "Failed to load"}</span>
+      {#if stores.canvas.watches(canvas_state.vault_id, file_path)}
+        <Button
+          size="sm"
+          variant="outline"
+          onclick={() =>
+            action_registry.execute(ACTION_IDS.canvas_revoke_board)}
+          >Retry revoke and reload</Button
+        >
+      {/if}
     </div>
   {:else if canvas_state?.status === "ready"}
     {#if file_type === "excalidraw" && canvas_state.excalidraw_scene}
@@ -133,7 +168,42 @@
         on_save_requested={handle_save_requested}
       />
     {:else if canvas_state.canvas_data}
-      <div class="flex items-center gap-2 border-b px-2 py-1">
+      <div class="flex flex-wrap items-center gap-2 border-b px-2 py-1">
+        {#if editable && canvas_state.board}
+          <Button size="sm" onclick={add_card}>Add card</Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!canvas_state.board.past.length}
+            onclick={() =>
+              action_registry.execute(ACTION_IDS.canvas_undo, tab_id)}
+            >Undo</Button
+          >
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!canvas_state.board.future.length}
+            onclick={() =>
+              action_registry.execute(ACTION_IDS.canvas_redo, tab_id)}
+            >Redo</Button
+          >
+          <Button size="sm" variant="outline" onclick={handle_save_requested}
+            >{canvas_state.board.save_error ? "Retry save" : "Save"}</Button
+          >
+          <span role="status" class="text-sm text-muted-foreground"
+            >{canvas_state.board.saving
+              ? "Saving…"
+              : canvas_state.board.save_error
+                ? "Not saved"
+                : canvas_state.is_dirty
+                  ? "Unsaved changes"
+                  : "Saved"}</span
+          >
+        {:else if canvas_state.board?.readonly_reason}
+          <span class="text-sm text-muted-foreground"
+            >{canvas_state.board.readonly_reason}</span
+          >
+        {/if}
         {#if stores.canvas.watched_board}
           {#if stores.canvas.watches(canvas_state.vault_id, file_path)}
             <span class="text-sm text-muted-foreground">Watch-only board</span>
@@ -155,7 +225,27 @@
           >
         {/if}
       </div>
+      {#if canvas_state.board?.save_error && editable}
+        <div class="border-b px-2 py-1 text-sm">
+          <p role="alert" class="text-destructive">
+            {canvas_state.board.save_error}
+          </p>
+          <details>
+            <summary>Recover unsaved board</summary>
+            <label
+              >Copy this draft to another file before restarting Carbide.
+              <textarea
+                readonly
+                class="block w-full bg-background"
+                value={JSON.stringify(canvas_state.board.document, null, 2)}
+              ></textarea>
+            </label>
+          </details>
+        </div>
+      {/if}
       <CanvasSurface
+        on_move={editable ? move_card : undefined}
+        on_text={editable ? edit_text : undefined}
         canvas_data={canvas_state.canvas_data}
         camera={canvas_state.camera}
         on_camera_change={handle_camera_change}

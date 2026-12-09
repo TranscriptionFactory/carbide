@@ -54,7 +54,7 @@
 </script>
 
 <svg class="CanvasEdges">
-  {#each rendered_edges as edge (edge.id)}
+  {#each rendered_edges as edge}
     <path
       d={edge.path}
       class="CanvasEdges__path"

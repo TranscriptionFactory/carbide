@@ -1,0 +1,191 @@
+/** @vitest-environment jsdom */
+import { randomUUID } from "node:crypto";
+import { readFileSync, writeFileSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { flushSync } from "svelte";
+import { ActionRegistry } from "$lib/app/action_registry/action_registry";
+import { OpStore } from "$lib/app/orchestration/op_store.svelte";
+import {
+  CanvasService,
+  CanvasStore,
+  CanvasViewer,
+  register_canvas_actions,
+  create_canvas_tauri_adapter,
+} from "$lib/features/canvas";
+import { VaultStore } from "$lib/features/vault";
+import { create_test_vault } from "../helpers/test_fixtures";
+import { render_with_app_context } from "../helpers/render_with_app_context";
+
+vi.mock(
+  "$lib/app/context/app_context.svelte",
+  async () => import("../helpers/mock_app_context"),
+);
+
+async function editor(source: string) {
+  const path = join(tmpdir(), randomUUID() + ".canvas");
+  writeFileSync(path, source, { flag: "wx" });
+  onTestFinished(() => {
+    unlinkSync(path);
+  });
+  const read = () => readFileSync(path, "utf8");
+  const vault = new VaultStore();
+  vault.vault = create_test_vault();
+  const canvas = new CanvasStore();
+  const service = new CanvasService(
+    {
+      ...create_canvas_tauri_adapter(),
+      read_file: () => Promise.resolve(read()),
+      write_file: (
+        _vault: string,
+        _path: string,
+        content: string,
+        _create?: boolean,
+        expected?: string,
+      ) => {
+        if (expected !== read())
+          return Promise.reject(new Error("Board changed on disk"));
+        writeFileSync(path, content);
+        return Promise.resolve();
+      },
+      watched_board_status: () => Promise.resolve(null),
+      read_camera: () => Promise.resolve({ x: 30, y: -40, zoom: 2 }),
+    },
+    vault,
+    canvas,
+    new OpStore(),
+  );
+  const registry = new ActionRegistry();
+  register_canvas_actions({
+    registry,
+    stores: { canvas, vault } as never,
+    canvas_service: service,
+    services: {} as never,
+    document_store: {} as never,
+    default_mount_config: {
+      reset_app_state: false,
+      bootstrap_default_vault_path: null,
+    },
+  });
+  const open = () => service.open_canvas("tab", "Board.canvas");
+  await open();
+  const rendered = render_with_app_context(CanvasViewer, {
+    app_context: {
+      stores: { canvas, vault } as never,
+      action_registry: registry,
+    },
+    props: { tab_id: "tab", file_path: "Board.canvas", file_type: "canvas" },
+  });
+  const { target } = rendered;
+  onTestFinished(() => {
+    rendered.cleanup();
+  });
+  function click(label: string) {
+    const button = [...target.querySelectorAll("button")].find(
+      (el) => el.textContent.trim() === label,
+    );
+    if (!button || button.disabled)
+      throw new Error("Missing enabled button: " + label);
+    button.click();
+    flushSync();
+  }
+  function card() {
+    const el = target.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Card text"]',
+    );
+    if (!el) throw new Error("No editable card");
+    return el;
+  }
+  return { target, click, card, service, open, canvas, path, read };
+}
+
+it("adds, edits, drags once, undoes, redoes, saves and reopens a card", async () => {
+  const e = await editor('{"nodes":[],"edges":[],"custom":{"keep":true}}');
+  e.click("Add card");
+  const text = e.card();
+  await vi.waitFor(() => {
+    expect(document.activeElement).toBe(text);
+  });
+  text.value = "Plan";
+  text.dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+  const surface = e.target.querySelector<HTMLElement>('[role="application"]');
+  const handle = e.target.querySelector('button[aria-label="Move card"]');
+  if (!surface || !handle) throw new Error("Missing drag controls");
+  surface.setPointerCapture = vi.fn();
+  const before = e.canvas.get_state("tab")?.canvas_data?.nodes[0];
+  if (!before) throw new Error("Missing card");
+  const pointer = (type: string, x: number, target: Element) => {
+    target.dispatchEvent(
+      new PointerEvent(type, {
+        pointerId: 1,
+        button: 0,
+        clientX: x,
+        clientY: 40,
+        bubbles: true,
+      }),
+    );
+    flushSync();
+  };
+  pointer("pointerdown", 50, handle);
+  pointer("pointermove", 75, surface);
+  pointer("pointermove", 99, surface);
+  expect(e.canvas.get_state("tab")?.canvas_data?.nodes[0]?.x).toBe(before.x);
+  pointer("pointerup", 110, surface);
+  expect(e.canvas.get_state("tab")?.canvas_data?.nodes[0]?.x).toBe(
+    before.x + 30,
+  );
+  e.click("Undo");
+  expect(e.canvas.get_state("tab")?.canvas_data?.nodes[0]?.x).toBe(before.x);
+  expect(e.card().value).toBe("Plan");
+  e.click("Redo");
+  e.click("Save");
+  await vi.waitFor(() => {
+    expect(e.target.querySelector('[role="status"]')?.textContent).toBe(
+      "Saved",
+    );
+  });
+  expect(JSON.parse(e.read())).toMatchObject({
+    nodes: [{ text: "Plan", x: before.x + 30 }],
+    custom: { keep: true },
+  });
+  e.service.close_canvas("tab");
+  await e.open();
+  flushSync();
+  expect(e.card().value).toBe("Plan");
+  e.click("Add card");
+  expect(
+    e.target.querySelectorAll('textarea[aria-label="Card text"]'),
+  ).toHaveLength(2);
+});
+
+it("shows a copyable draft after a stale save without changing the external file", async () => {
+  const e = await editor('{"nodes":[],"edges":[]}');
+  e.click("Add card");
+  const external = '{"nodes":[],"edges":[],"external":1}';
+  writeFileSync(e.path, external);
+  e.click("Save");
+  await vi.waitFor(() => {
+    expect(e.target.querySelector('[role="alert"]')?.textContent).toContain(
+      "Board changed on disk",
+    );
+  });
+  expect(e.target.textContent).toContain("Retry save");
+  const draft =
+    e.target.querySelector<HTMLTextAreaElement>("textarea[readonly]");
+  expect(JSON.parse(draft?.value ?? "{}")).toMatchObject({
+    nodes: [{ type: "text" }],
+  });
+  expect(e.read()).toBe(external);
+});
+
+it("disables editing for a board with unsupported records", async () => {
+  const source = '{"nodes":[{"id":"malformed"}],"edges":[]}';
+  const e = await editor(source);
+  expect(e.target.textContent).not.toContain("Add card");
+  expect(e.target.textContent).toContain(
+    e.canvas.get_state("tab")?.board?.readonly_reason,
+  );
+  expect(e.read()).toBe(source);
+});

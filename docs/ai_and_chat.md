@@ -273,8 +273,8 @@ tab does not revoke the credential. Reopening it or restarting Carbide does not 
    the listener is not private, stop the tunnel; do not relax SSH or MCP security settings.
 3. Save edits and close other Carbide windows. Choose **New Board** in the empty workspace or from
    the tab-bar **+** menu to create a `.canvas` in the selected vault folder (the vault root if none is selected).
-   You can also open an existing board. Switch out of source view if needed, then choose
-   **Share Canvas with Agent**. This copies the board credential. Do not
+   You can also open an existing board. In Canvas view, **Add card** inserts a text card; type into it and drag **Move** to position it. **Undo** and **Redo** apply to the local editing session. **Save** writes the board immediately.
+   Choose **Share Canvas with Agent** to flush pending edits and copy the board credential. If saving fails, sharing stops and the draft stays open. While shared, the board is watch-only on the laptop. Do not
    use the global token from MCP settings. Over an authenticated SSH session to the node,
    enter the following in Bash (with shell tracing off). Paste the credential only at the
    hidden prompt, not into the command or agent chat. Clear the laptop clipboard afterward.

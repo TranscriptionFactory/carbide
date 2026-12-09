@@ -4,10 +4,20 @@
   interface Props {
     node: CanvasNode;
     rendered_content?: string | null;
+    on_drag_start?: ((e: PointerEvent, node: CanvasNode) => void) | undefined;
+    on_text?: ((id: string, text: string) => void) | undefined;
+    on_move?: ((id: string, x: number, y: number) => void) | undefined;
     on_click?: ((file_path: string) => void) | undefined;
   }
 
-  let { node, rendered_content = null, on_click }: Props = $props();
+  let {
+    node,
+    rendered_content = null,
+    on_click,
+    on_drag_start,
+    on_text,
+    on_move,
+  }: Props = $props();
 
   let pointer_start_x = 0;
   let pointer_start_y = 0;
@@ -24,6 +34,19 @@
     if (Math.abs(dx) < 5 && Math.abs(dy) < 5) {
       on_click(node.file);
     }
+  }
+
+  function nudge(event: KeyboardEvent) {
+    const offsets: Record<string, [number, number]> = {
+      ArrowLeft: [-10, 0],
+      ArrowRight: [10, 0],
+      ArrowUp: [0, -10],
+      ArrowDown: [0, 10],
+    };
+    const offset = offsets[event.key];
+    if (!offset || !on_move) return;
+    event.preventDefault();
+    on_move(node.id, node.x + offset[0], node.y + offset[1]);
   }
 
   const node_color = $derived(
@@ -45,7 +68,24 @@
     : undefined}
   onpointerup={node.type === "file" && on_click ? handle_pointerup : undefined}
 >
-  {#if node.type === "text"}
+  {#if node.type === "text" && on_text && on_move}
+    <div class="flex h-full flex-col">
+      <button
+        type="button"
+        class="cursor-move touch-none select-none bg-muted px-2 text-left text-xs text-muted-foreground"
+        aria-label="Move card"
+        title="Drag or use arrow keys to move"
+        onpointerdown={(event) => on_drag_start?.(event, node)}
+        onkeydown={nudge}>Move</button
+      >
+      <textarea
+        aria-label="Card text"
+        class="min-h-0 flex-1 resize-none bg-transparent p-2 text-foreground"
+        value={node.text}
+        oninput={(event) => on_text?.(node.id, event.currentTarget.value)}
+      ></textarea>
+    </div>
+  {:else if node.type === "text"}
     <div class="CanvasNode__content CanvasNode__content--text">
       {node.text}
     </div>

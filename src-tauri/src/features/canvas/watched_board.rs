@@ -132,6 +132,26 @@ impl WatchedBoard {
             .ok_or_else(|| "This agent-managed canvas is watch-only".into())
     }
 
+    pub(crate) fn save_local_board(
+        &self,
+        path: &Path,
+        content: &str,
+        expected: &str,
+    ) -> Result<(), String> {
+        if !path.extension().is_some_and(|ext| ext == "canvas") {
+            return Err("Expected a .canvas board".into());
+        }
+        self.local_write(path, || {
+            if read_board_bytes(path)? != expected.as_bytes() {
+                return Err(
+                    "Board changed on disk. Keep your edits and reconcile before saving.".into(),
+                );
+            }
+            replace_board(path, content.as_bytes())
+        })?
+        .ok_or_else(|| "This agent-managed canvas is watch-only".into())
+    }
+
     pub fn call(&self, token: &str, name: &str, args: Value) -> Result<Vec<Value>, String> {
         let state = self.lock();
         let binding = state
@@ -186,25 +206,8 @@ impl WatchedBoard {
                 }
                 if board != original {
                     let bytes = serde_json::to_vec_pretty(&board).map_err(|e| e.to_string())?;
-                    if bytes.len() > MAX_BOARD_BYTES {
-                        return Err("Board exceeds the canvas viewer's 5 MiB limit".into());
-                    }
-                    // A unique staging file cannot follow a pre-existing .tmp symlink.
-                    let mut tmp = tempfile::NamedTempFile::new_in(
-                        path.parent().ok_or("Missing board directory")?,
-                    )
-                    .map_err(|e| e.to_string())?;
-                    tmp.as_file()
-                        .set_permissions(
-                            fs::metadata(path).map_err(|e| e.to_string())?.permissions(),
-                        )
-                        .map_err(|e| e.to_string())?;
-                    tmp.write_all(&bytes)
-                        .and_then(|_| tmp.as_file().sync_all())
-                        .map_err(|e| e.to_string())?;
+                    replace_board(path, &bytes)?;
                     revision = board_revision(&bytes);
-                    tmp.persist(path)
-                        .map_err(|e| format!("Cannot replace board: {e}"))?;
                 }
                 Ok(vec![
                     json!({"ok":true,"results":results,"revision":revision}),
@@ -218,6 +221,24 @@ impl WatchedBoard {
 }
 
 const MAX_BOARD_BYTES: usize = 5 * 1024 * 1024;
+
+fn replace_board(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() > MAX_BOARD_BYTES {
+        return Err("Board exceeds the canvas viewer's 5 MiB limit".into());
+    }
+    // A unique staging file cannot follow a pre-existing .tmp symlink.
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().ok_or("Missing board directory")?)
+        .map_err(|e| e.to_string())?;
+    tmp.as_file()
+        .set_permissions(fs::metadata(path).map_err(|e| e.to_string())?.permissions())
+        .map_err(|e| e.to_string())?;
+    tmp.write_all(bytes)
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    tmp.persist(path)
+        .map_err(|e| format!("Cannot replace board: {e}"))?;
+    Ok(())
+}
 
 fn board_revision(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()

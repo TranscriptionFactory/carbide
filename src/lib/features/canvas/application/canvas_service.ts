@@ -9,6 +9,7 @@ import type { NotesPort } from "$lib/features/note";
 import type { NoteId } from "$lib/shared/types/ids";
 import type { CanvasData, FileNode } from "$lib/features/canvas/types/canvas";
 import {
+  editable_board,
   parse_canvas,
   serialize_canvas,
 } from "$lib/features/canvas/domain/canvas_parser";
@@ -23,6 +24,7 @@ import {
 } from "$lib/features/canvas/domain/canvas_note_renderer";
 
 export class CanvasService {
+  private board_saves = new Map<string, Promise<void>>();
   private reads = new Map<string, symbol>();
   private board_status: Promise<void> | undefined;
   private changing_board = false;
@@ -63,17 +65,30 @@ export class CanvasService {
     ) {
       throw new Error("Open an existing .canvas file in Canvas view first.");
     }
-    if (tab.is_dirty) throw new Error("Save your canvas edits before sharing.");
     this.changing_board = true;
     this.canvas_store.watched_board = {
       vaultId: tab.vault_id,
       path: tab.file_path,
     };
     try {
-      return await this.canvas_port.watched_board_issue(
+      await this.flush_board(tab_id);
+      const current = this.canvas_store.get_state(tab_id);
+      if (
+        !current ||
+        current.is_dirty ||
+        current.vault_id !== this.vault_store.vault?.id
+      ) {
+        throw new Error(
+          current?.board?.save_error ??
+            "Cannot share until local changes are saved.",
+        );
+      }
+      const token = await this.canvas_port.watched_board_issue(
         tab.vault_id,
         tab.file_path,
       );
+      this.canvas_store.patch_board(tab_id, { past: [], future: [] });
+      return token;
     } catch (error) {
       this.canvas_store.watched_board = null;
       throw error;
@@ -92,7 +107,25 @@ export class CanvasService {
       await Promise.allSettled([this.board_status]);
       this.board_status = Promise.resolve();
       const board = this.canvas_store.watched_board;
-      if (board) await this.reload_board(board.vaultId, board.path);
+      if (board) {
+        const tab = [...this.canvas_store.states.values()].find(
+          (s) => s.vault_id === board.vaultId && s.file_path === board.path,
+        );
+        if (tab) {
+          this.canvas_store.set_status(tab.tab_id, "loading");
+          await this.load_canvas(
+            tab.tab_id,
+            board.path,
+            board.vaultId,
+            "canvas",
+            false,
+          );
+          if (this.canvas_store.get_state(tab.tab_id)?.status === "error")
+            throw new Error(
+              "Board access revoked but reload failed. Retry revocation to reload.",
+            );
+        }
+      }
       this.canvas_store.watched_board = null;
     } finally {
       this.changing_board = false;
@@ -100,17 +133,13 @@ export class CanvasService {
   }
 
   async reload_board(vault_id: string, path: string): Promise<void> {
-    if (vault_id !== this.vault_store.vault?.id) return;
+    if (this.changing_board || vault_id !== this.vault_store.vault?.id) return;
     const tab = [...this.canvas_store.states.values()].find(
       (state) => state.file_path === path && state.vault_id === vault_id,
     );
     if (!tab || tab.is_dirty || tab.file_type !== "canvas") return;
     await this.load_board_status();
-    if (
-      !this.canvas_store.watches(vault_id, path) ||
-      !this.canvas_store.get_state(tab.tab_id)
-    )
-      return;
+    if (this.changing_board || !this.canvas_store.get_state(tab.tab_id)) return;
     await this.load_canvas(tab.tab_id, path, vault_id, "canvas", false);
   }
 
@@ -160,19 +189,35 @@ export class CanvasService {
         const scene = JSON.parse(content) as ExcalidrawScene;
         this.canvas_store.set_excalidraw_scene(tab_id, scene);
       } else {
+        const tab = this.canvas_store.get_state(tab_id);
+        if (
+          !restore_camera &&
+          tab?.status === "ready" &&
+          tab.board?.base === content
+        )
+          return;
         const result = parse_canvas(content);
         if (!result.ok) {
           this.canvas_store.set_status(tab_id, "error", result.error);
           return;
         }
-        this.canvas_store.set_canvas_data(tab_id, result.data);
+        this.canvas_store.set_canvas_data(
+          tab_id,
+          result.data,
+          content,
+          editable_board(content, result.data),
+        );
       }
 
       if (camera) {
         this.canvas_store.set_camera(tab_id, camera);
       }
     } catch (error) {
-      if (revision !== this.reads.get(tab_id)) return;
+      if (
+        revision !== this.reads.get(tab_id) ||
+        this.canvas_store.get_state(tab_id)?.is_dirty
+      )
+        return;
       const message = error instanceof Error ? error.message : String(error);
       this.canvas_store.set_status(tab_id, "error", message);
     }
@@ -189,35 +234,24 @@ export class CanvasService {
       this.canvas_store.watches(vault_id, state.file_path)
     )
       return;
-    if (state.file_type === "canvas" && !state.is_dirty) return;
+    if (state.file_type === "canvas") {
+      await this.flush_board(tab_id);
+      return;
+    }
 
     try {
-      let content: string;
-      let written: unknown;
-      if (state.file_type === "excalidraw") {
-        const provider = this.canvas_store.get_scene_provider(tab_id);
-        const scene = provider ? await provider() : state.excalidraw_scene;
-        if (!scene) return;
-        if (provider) {
-          this.canvas_store.set_excalidraw_scene(tab_id, scene);
-        }
-        content = JSON.stringify(scene, null, 2);
-        written = scene;
-      } else if (state.canvas_data) {
-        content = serialize_canvas(state.canvas_data);
-        written = state.canvas_data;
-      } else {
-        return;
-      }
-
-      await this.canvas_port.write_file(vault_id, state.file_path, content);
-      if (this.#current_content(tab_id) === written) {
+      const provider = this.canvas_store.get_scene_provider(tab_id);
+      const scene = provider ? await provider() : state.excalidraw_scene;
+      if (!scene) return;
+      if (provider) this.canvas_store.set_excalidraw_scene(tab_id, scene);
+      await this.canvas_port.write_file(
+        vault_id,
+        state.file_path,
+        JSON.stringify(scene, null, 2),
+      );
+      if (this.canvas_store.get_state(tab_id)?.excalidraw_scene === scene)
         this.canvas_store.set_dirty(tab_id, false);
-      }
-
-      if (state.file_type === "excalidraw") {
-        this.#export_svg_preview(tab_id, vault_id, state.file_path);
-      }
+      void this.#export_svg_preview(tab_id, vault_id, state.file_path);
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "Failed to save canvas";
@@ -248,11 +282,96 @@ export class CanvasService {
     );
   }
 
-  #current_content(tab_id: string): unknown {
+  private flush_board(tab_id: string): Promise<void> {
+    const pending = this.board_saves.get(tab_id);
+    if (pending) return pending;
+    const save = this.write_board_changes(tab_id).finally(() =>
+      this.board_saves.delete(tab_id),
+    );
+    this.board_saves.set(tab_id, save);
+    return save;
+  }
+
+  private async write_board_changes(tab_id: string): Promise<void> {
+    let tab = this.canvas_store.get_state(tab_id);
+    while (
+      tab?.is_dirty &&
+      tab.board?.document &&
+      tab.vault_id === this.vault_store.vault?.id
+    ) {
+      const { base, document } = tab.board;
+      const source = serialize_canvas(document);
+      this.reads.delete(tab_id);
+      this.canvas_store.patch_board(tab_id, { saving: true, save_error: null });
+      try {
+        await this.canvas_port.write_file(
+          tab.vault_id,
+          tab.file_path,
+          source,
+          false,
+          base,
+        );
+      } catch (error) {
+        this.canvas_store.patch_board(tab_id, {
+          saving: false,
+          save_error: String(error),
+        });
+        return;
+      }
+      const current = this.canvas_store.get_state(tab_id);
+      if (
+        current?.vault_id !== tab.vault_id ||
+        current.file_path !== tab.file_path
+      )
+        return;
+      this.canvas_store.patch_board(
+        tab_id,
+        { base: source, saving: false },
+        current.board?.document !== document,
+      );
+      tab = this.canvas_store.get_state(tab_id);
+    }
+  }
+
+  add_card(tab_id: string, x: number, y: number): void {
+    if (
+      this.canvas_store.get_state(tab_id)?.vault_id !==
+      this.vault_store.vault?.id
+    )
+      return;
+    this.canvas_store.add_node(tab_id, {
+      id: crypto.randomUUID(),
+      type: "text",
+      x,
+      y,
+      width: 280,
+      height: 160,
+      text: "",
+    });
+  }
+
+  edit_card(
+    tab_id: string,
+    id: string,
+    fields: { text: string } | { x: number; y: number },
+  ): void {
     const state = this.canvas_store.get_state(tab_id);
-    return state?.file_type === "excalidraw"
-      ? state.excalidraw_scene
-      : state?.canvas_data;
+    if (
+      state?.vault_id !== this.vault_store.vault?.id ||
+      !state?.board?.document?.nodes.some(
+        (node) => node.id === id && node.type === "text",
+      )
+    )
+      return;
+    this.canvas_store.update_node(tab_id, id, fields);
+  }
+
+  step_history(tab_id: string, redo: boolean): void {
+    if (
+      this.canvas_store.get_state(tab_id)?.vault_id ===
+      this.vault_store.vault?.id
+    )
+      this.canvas_store.step_history(tab_id, redo);
   }
 
   close_canvas(tab_id: string): void {

@@ -62,6 +62,7 @@ describe("CanvasStore", () => {
   it("does not overwrite existing state on re-init", () => {
     const store = new CanvasStore();
     store.init_state("tab1", "board.canvas");
+    store.watched_board = null;
     store.set_canvas_data("tab1", SAMPLE_DATA);
     store.init_state("tab1", "other.canvas");
 
@@ -72,6 +73,7 @@ describe("CanvasStore", () => {
   it("sets canvas data and marks ready", () => {
     const store = new CanvasStore();
     store.init_state("tab1", "board.canvas");
+    store.watched_board = null;
     store.set_canvas_data("tab1", SAMPLE_DATA);
 
     const state = get_state(store);
@@ -107,6 +109,7 @@ describe("CanvasStore", () => {
   it("updates a node by id and marks dirty", () => {
     const store = new CanvasStore();
     store.init_state("tab1", "board.canvas");
+    store.watched_board = null;
     store.set_canvas_data("tab1", SAMPLE_DATA);
     store.set_dirty("tab1", false);
 
@@ -126,6 +129,7 @@ describe("CanvasStore", () => {
   it("adds and removes nodes", () => {
     const store = new CanvasStore();
     store.init_state("tab1", "board.canvas");
+    store.watched_board = null;
     store.set_canvas_data("tab1", SAMPLE_DATA);
 
     store.add_node("tab1", {
@@ -155,6 +159,7 @@ describe("CanvasStore", () => {
   it("adds and removes edges", () => {
     const store = new CanvasStore();
     store.init_state("tab1", "board.canvas");
+    store.watched_board = null;
     store.set_canvas_data("tab1", { nodes: [], edges: [] });
 
     store.add_edge("tab1", { id: "e1", fromNode: "n1", toNode: "n2" });

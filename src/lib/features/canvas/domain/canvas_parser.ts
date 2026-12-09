@@ -104,3 +104,27 @@ function validate_edge(raw: unknown): CanvasEdge | null {
 
   return raw as CanvasEdge;
 }
+
+export function editable_board(
+  source: string,
+  view: CanvasData,
+): CanvasData | null {
+  const raw = JSON.parse(source) as CanvasData;
+  // Compare JSON tokens, not parsed values: parsing alone hides duplicate keys and rounds numbers.
+  const compact = source.replace(
+    /"(?:\\.|[^"\\])*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\s+/g,
+    (token) => {
+      if (token.startsWith('"')) return JSON.stringify(JSON.parse(token));
+      if (!token.trim()) return "";
+      return token.replace(/\.0+$/, "");
+    },
+  );
+  if (
+    compact !== JSON.stringify(raw) ||
+    JSON.stringify(raw.nodes) !== JSON.stringify(view.nodes) ||
+    JSON.stringify(raw.edges) !== JSON.stringify(view.edges)
+  )
+    return null;
+  const ids = [...raw.nodes, ...raw.edges].map((entry) => entry.id);
+  return ids.every(Boolean) && new Set(ids).size === ids.length ? raw : null;
+}

@@ -211,7 +211,10 @@ export function register_document_actions(
         return;
       }
       await document_service.save(active_tab.id);
-      stores.tab.set_dirty(active_tab.id, false);
+      stores.tab.set_dirty(
+        active_tab.id,
+        document_store.get_content_state(active_tab.id)?.is_dirty ?? false,
+      );
     },
   });
 
@@ -257,8 +260,12 @@ export function register_document_actions(
       await registry.execute(ACTION_IDS.canvas_save, tab_id);
       if (canvas_store.get_state(tab_id)?.is_dirty) return;
     }
+    const draft = canvas_store.get_state(tab_id)?.board?.document;
     await document_service.open_document(tab_id, file_path, file_type);
-    if (!can_enter()) {
+    if (
+      !can_enter() ||
+      canvas_store.get_state(tab_id)?.board?.document !== draft
+    ) {
       document_service.close_document(tab_id);
       return;
     }
@@ -273,6 +280,7 @@ export function register_document_actions(
     if (!document_store.get_viewer_state(tab_id)?.source_view) return;
     if (document_store.get_content_state(tab_id)?.is_dirty) {
       await document_service.save(tab_id);
+      if (document_store.get_content_state(tab_id)?.is_dirty) return;
       stores.tab.set_dirty(tab_id, false);
     }
     document_service.close_document(tab_id);

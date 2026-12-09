@@ -85,10 +85,10 @@ function get_state(canvas_store: CanvasStore): CanvasTabState {
 }
 
 describe("CanvasService", () => {
-  it("refuses to issue over edits or unfinished saves", async () => {
+  it("flushes and locks pending edits before sharing, then reloads without old undo history", async () => {
     let finish!: () => void;
     const issue = vi.fn().mockResolvedValue("board-token");
-    const { service, canvas_store } = make_service({
+    const { service, canvas_store, mocks } = make_service({
       watched_board_issue: issue,
       write_file: () =>
         new Promise<void>((resolve) => {
@@ -96,18 +96,53 @@ describe("CanvasService", () => {
         }),
     });
     await service.open_canvas("tab1", "board.canvas");
-    canvas_store.set_dirty("tab1", true);
-    await expect(service.issue_board("tab1")).rejects.toThrow(
-      "Save your canvas edits",
-    );
+    service.add_card("tab1", 10, 20);
     const saving = service.save_canvas("tab1");
-    await expect(service.issue_board("tab1")).rejects.toThrow(
-      "Save your canvas edits",
-    );
+    const sharing = service.issue_board("tab1");
+    await vi.waitFor(() => {
+      expect(canvas_store.can_edit("tab1")).toBe(false);
+    });
+    service.add_card("tab1", 30, 40);
+    expect(get_state(canvas_store).canvas_data?.nodes).toHaveLength(1);
     expect(issue).not.toHaveBeenCalled();
     finish();
     await saving;
-    await expect(service.issue_board("tab1")).resolves.toBe("board-token");
+    await expect(sharing).resolves.toBe("board-token");
+    expect(get_state(canvas_store).board?.past).toHaveLength(0);
+    const remote = '{"nodes":[],"edges":[],"remote":true}';
+    mocks.read_file.mockResolvedValue(remote);
+    await service.revoke_board();
+    expect(get_state(canvas_store).board?.base).toBe(remote);
+    service.step_history("tab1", false);
+    expect(get_state(canvas_store).is_dirty).toBe(false);
+    expect(canvas_store.can_edit("tab1")).toBe(true);
+  });
+
+  it("retains the draft when a stale save fails and refuses to share it", async () => {
+    const issue = vi.fn();
+    const { service, canvas_store, mocks } = make_service({
+      watched_board_issue: issue,
+      write_file: vi.fn().mockRejectedValue("Board changed on disk"),
+    });
+    await service.open_canvas("tab1", "board.canvas");
+    service.add_card("tab1", 0, 0);
+    await service.reload_board(
+      String(get_state(canvas_store).vault_id),
+      "board.canvas",
+    );
+    expect(mocks.read_file).toHaveBeenCalledTimes(1);
+    await expect(service.issue_board("tab1")).rejects.toThrow(
+      "Board changed on disk",
+    );
+    expect(issue).not.toHaveBeenCalled();
+    expect(get_state(canvas_store).board?.save_error).toContain(
+      "Board changed on disk",
+    );
+    expect(get_state(canvas_store).board?.document?.nodes).toHaveLength(1);
+    expect(canvas_store.can_edit("tab1")).toBe(true);
+    mocks.write_file.mockResolvedValue(undefined);
+    await service.save_canvas("tab1");
+    expect(get_state(canvas_store).is_dirty).toBe(false);
   });
 
   it("can revoke a corrupt persisted binding without first resolving it", async () => {
@@ -161,6 +196,8 @@ describe("CanvasService", () => {
       expect.any(String),
       "other.canvas",
       expect.stringContaining("draft"),
+      false,
+      '{"nodes":[],"edges":[]}',
     );
     issued();
     await sharing;
@@ -171,6 +208,8 @@ describe("CanvasService", () => {
       expect.any(String),
       "board.canvas",
       expect.stringContaining("draft"),
+      false,
+      '{"nodes":[],"edges":[]}',
     );
   });
 
@@ -296,7 +335,7 @@ describe("CanvasService", () => {
     expect(get_state(canvas_store).is_dirty).toBe(true);
   });
 
-  it("keeps a canvas tab dirty when nodes change during the write", async () => {
+  it("serializes a newer draft behind its pending write, checking each disk base", async () => {
     let finish_write: () => void = () => {};
     const { service, canvas_store, mocks } = make_service({
       write_file: vi.fn(
@@ -323,9 +362,17 @@ describe("CanvasService", () => {
       height: 10,
     });
     finish_write();
+    await vi.waitFor(() => {
+      expect(mocks.write_file).toHaveBeenCalledTimes(2);
+    });
+    expect(mocks.write_file.mock.calls[1]?.[4]).toBe(
+      mocks.write_file.mock.calls[0]?.[2],
+    );
+    expect(get_state(canvas_store).is_dirty).toBe(true);
+    finish_write();
     await saving;
 
-    expect(get_state(canvas_store).is_dirty).toBe(true);
+    expect(get_state(canvas_store).is_dirty).toBe(false);
   });
 
   it("closes a canvas and removes state", async () => {
@@ -493,5 +540,84 @@ describe("CanvasService", () => {
       "first node",
     );
     expect(node.id).toBe("n2");
+  });
+});
+
+describe("board round-trip safety", () => {
+  it.each([
+    '{"nodes":[],"edges":[],"number":9007199254740993}',
+    '{"nodes":[],"edges":[],"number":1e999}',
+    '{"nodes":[],"edges":[],"extra":1,"extra":2}',
+    '{"nodes":[{"id":"x","type":"future","x":0,"y":0,"width":1,"height":1}],"edges":[]}',
+    '{"nodes":[{"id":"incomplete"}],"edges":[]}',
+    '{"nodes":[],"edges":[{"id":"e","fromNode":"x","toNode":"y"},{"id":"e","fromNode":"x","toNode":"y"}]}',
+  ])("refuses editing rather than rewriting %s", async (source) => {
+    const { service, canvas_store, mocks } = make_service({
+      read_file: () => Promise.resolve(source),
+    });
+    await service.open_canvas("tab1", "board.canvas");
+    expect(get_state(canvas_store).board?.readonly_reason).toBeTruthy();
+    service.add_card("tab1", 0, 0);
+    await service.save_canvas("tab1");
+    expect(mocks.write_file).not.toHaveBeenCalled();
+  });
+});
+
+it("ignores an obsolete watcher error after editing begins", async () => {
+  const { service, canvas_store, mocks } = make_service();
+  await service.open_canvas("tab1", "board.canvas");
+  let fail!: (e: Error) => void;
+  mocks.read_file.mockReturnValue(
+    new Promise<string>((_, reject) => {
+      fail = reject;
+    }),
+  );
+  const reload = service.reload_board(
+    get_state(canvas_store).vault_id,
+    "board.canvas",
+  );
+  await vi.waitFor(() => {
+    expect(mocks.read_file).toHaveBeenCalledTimes(2);
+  });
+  service.add_card("tab1", 1, 2);
+  fail(new Error("older read failed"));
+  await reload;
+  expect(get_state(canvas_store).status).toBe("ready");
+  expect(get_state(canvas_store).is_dirty).toBe(true);
+});
+
+it("patches only the chosen card and preserves untouched entries and extensions", async () => {
+  const card = {
+    type: "text",
+    id: "a",
+    x: 0,
+    y: 0,
+    width: 100,
+    height: 100,
+    text: "one",
+    style: { tag: "a" },
+  };
+  const other = { ...card, id: "b", text: "two", x: 200 };
+  const edge = {
+    id: "e",
+    fromNode: "a",
+    toNode: "b",
+    label: "link",
+    weight: 5,
+  };
+  const doc = {
+    extra: { flags: [false, 1] },
+    nodes: [card, other],
+    edges: [edge],
+  };
+  const { service, mocks } = make_service({
+    read_file: () => Promise.resolve(JSON.stringify(doc)),
+  });
+  await service.open_canvas("tab1", "board.canvas");
+  service.edit_card("tab1", "a", { text: "edited" });
+  await service.save_canvas("tab1");
+  expect(JSON.parse(String(mocks.write_file.mock.calls[0]?.[2]))).toEqual({
+    ...doc,
+    nodes: [{ ...card, text: "edited" }, other],
   });
 });

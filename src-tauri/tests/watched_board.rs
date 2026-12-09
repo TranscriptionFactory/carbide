@@ -108,7 +108,9 @@ fn connect_only_checks_the_label_when_supplied() {
     );
     for label in [json!("requires"), Value::Null] {
         labeled["label"] = label;
-        assert!(f.apply(json!([{"op":"update","id":"a","text":"changed"}, labeled])).is_err());
+        assert!(f
+            .apply(json!([{"op":"update","id":"a","text":"changed"}, labeled]))
+            .is_err());
     }
     assert_eq!(fs::read(&f.path).unwrap(), bytes);
     assert_eq!(f.read()["edges"][0]["label"], "blocks");
@@ -326,4 +328,70 @@ fn replacing_board_with_symlink_never_retargets_credential() {
         serde_json::from_slice::<Value>(&fs::read(other).unwrap()).unwrap()["nodes"],
         json!([])
     );
+}
+
+#[test]
+fn local_edits_compare_exact_disk_bytes_and_respect_board_ownership() {
+    let f = Fixture::new();
+    let before_share = fs::read_to_string(&f.path).unwrap();
+    let edited = r#"{"nodes":[{"id":"c","type":"text","text":"Café","x":12,"y":3,"width":280,"height":160}],"edges":[],"other":{"keep":1}}"#;
+    assert!(f
+        .board
+        .save_local_board(&f.path, edited, &before_share)
+        .unwrap_err()
+        .contains("watch-only"));
+    f.apply(json!([{"op":"add","id":"c","text":"draft"}]))
+        .unwrap();
+    let after_agent = fs::read_to_string(&f.path).unwrap();
+    f.board.revoke().unwrap();
+    assert!(f
+        .board
+        .save_local_board(&f.path, edited, &before_share)
+        .unwrap_err()
+        .contains("changed on disk"));
+    assert_eq!(fs::read_to_string(&f.path).unwrap(), after_agent);
+    f.board
+        .save_local_board(&f.path, edited, &after_agent)
+        .unwrap();
+    assert_eq!(fs::read_to_string(&f.path).unwrap(), edited);
+
+    fs::write(&f.path, format!("{edited}\n")).unwrap();
+    assert!(f
+        .board
+        .save_local_board(&f.path, &after_agent, edited)
+        .unwrap_err()
+        .contains("changed on disk"));
+    let latest = fs::read_to_string(&f.path).unwrap();
+    assert!(f
+        .board
+        .save_local_board(&f.path, &"x".repeat(5 * 1024 * 1024 + 1), &latest)
+        .unwrap_err()
+        .contains("5 MiB"));
+    assert_eq!(fs::read_to_string(&f.path).unwrap(), latest);
+}
+
+#[test]
+fn only_one_local_editor_can_save_from_the_same_base() {
+    let f = Fixture::new();
+    f.board.revoke().unwrap();
+    let base = fs::read_to_string(&f.path).unwrap();
+    let gate = Barrier::new(2);
+    let edits = [format!("{base} "), format!("{base}\n")];
+    let results = std::thread::scope(|scope| {
+        edits
+            .each_ref()
+            .map(|edit| {
+                scope.spawn(|| {
+                    gate.wait();
+                    f.board.save_local_board(&f.path, edit, &base)
+                })
+            })
+            .map(|t| t.join().unwrap())
+    });
+    let winner = results.iter().position(Result::is_ok).unwrap();
+    assert!(results[1 - winner]
+        .as_ref()
+        .unwrap_err()
+        .contains("changed on disk"));
+    assert_eq!(fs::read_to_string(&f.path).unwrap(), edits[winner]);
 }

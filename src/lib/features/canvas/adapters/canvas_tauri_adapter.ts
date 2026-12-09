@@ -20,12 +20,14 @@ export function create_canvas_tauri_adapter(): CanvasPort {
       relative_path: string,
       content: string,
       create_only = false,
+      expected_content?: string,
     ): Promise<void> {
       return invoke("write_vault_file", {
         vaultId: vault_id,
         relativePath: relative_path,
         content,
         createOnly: create_only,
+        expectedContent: expected_content,
       });
     },
 

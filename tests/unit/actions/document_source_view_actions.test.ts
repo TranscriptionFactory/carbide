@@ -269,3 +269,83 @@ describe("document source view: unsupported types", () => {
     expect(document_store.get_viewer_state(tab_id)).toBeUndefined();
   });
 });
+
+describe("board source transitions with pending edits", () => {
+  it("keeps canvas edits made during the Source read", async () => {
+    const { registry, canvas_store, document_store, tab_id, port } =
+      create_harness("board.canvas", "canvas");
+    canvas_store.watched_board = null;
+    canvas_store.init_state(
+      tab_id,
+      "board.canvas",
+      "canvas",
+      create_test_vault().id,
+    );
+    canvas_store.set_canvas_data(tab_id, { nodes: [], edges: [] });
+    let resolve!: (source: string) => void;
+    port.read_file.mockImplementation(
+      () =>
+        new Promise<string>((r) => {
+          resolve = r;
+        }),
+    );
+    const transition = registry.execute(
+      ACTION_IDS.document_set_source_view,
+      true,
+    );
+    await vi.waitFor(() => {
+      expect(port.read_file).toHaveBeenCalled();
+    });
+    canvas_store.add_node(tab_id, {
+      id: "a",
+      type: "text",
+      text: "new",
+      x: 0,
+      y: 0,
+      width: 20,
+      height: 20,
+    });
+    resolve('{"nodes":[],"edges":[]}');
+    await transition;
+    expect(canvas_store.get_state(tab_id)?.is_dirty).toBe(true);
+    expect(document_store.get_viewer_state(tab_id)?.source_view).not.toBe(true);
+  });
+  it("keeps Source edits made while returning to the board", async () => {
+    const {
+      registry,
+      canvas_store,
+      document_store,
+      tab_id,
+      port,
+      canvas_open,
+    } = create_harness("board.canvas", "canvas");
+    canvas_store.watched_board = null;
+    await registry.execute(ACTION_IDS.document_set_source_view, true);
+    document_store.set_edited_content(tab_id, "first");
+    let resolve!: () => void;
+    port.write_file.mockImplementation(
+      () =>
+        new Promise<void>((r) => {
+          resolve = r;
+        }),
+    );
+    const transition = registry.execute(
+      ACTION_IDS.document_set_source_view,
+      false,
+    );
+    await vi.waitFor(() => {
+      expect(port.write_file).toHaveBeenCalledWith(
+        expect.any(String),
+        "board.canvas",
+        "first",
+        DRAWING_JSON,
+      );
+    });
+    document_store.set_edited_content(tab_id, "second");
+    resolve();
+    await transition;
+    expect(canvas_open).not.toHaveBeenCalled();
+    expect(document_store.get_current_content(tab_id)).toBe("second");
+    expect(document_store.get_content_state(tab_id)?.content).toBe("first");
+  });
+});

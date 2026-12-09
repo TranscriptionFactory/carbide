@@ -1,8 +1,12 @@
 <script lang="ts">
-  import type { Camera, CanvasData } from "$lib/features/canvas/types/canvas";
+  import type {
+    Camera,
+    CanvasData,
+    CanvasNode,
+  } from "$lib/features/canvas/types/canvas";
   import {
     zoom_at_point,
-    clamp_zoom,
+    screen_to_canvas,
   } from "$lib/features/canvas/domain/canvas_viewport";
   import CanvasNodeComponent from "$lib/features/canvas/ui/canvas_node.svelte";
   import CanvasEdges from "$lib/features/canvas/ui/canvas_edges.svelte";
@@ -12,6 +16,8 @@
     camera: Camera;
     on_camera_change: (camera: Camera) => void;
     note_contents?: Map<string, string>;
+    on_text?: ((id: string, text: string) => void) | undefined;
+    on_move?: ((id: string, x: number, y: number) => void) | undefined;
     on_node_click?: (file_path: string) => void;
   }
 
@@ -21,9 +27,11 @@
     on_camera_change,
     note_contents = new Map(),
     on_node_click,
+    on_text,
+    on_move,
   }: Props = $props();
 
-  let container: HTMLDivElement | null = $state(null);
+  let container: HTMLDivElement;
   let is_panning = $state(false);
   let pan_start = $state({ x: 0, y: 0 });
   let camera_start = $state({ x: 0, y: 0 });
@@ -32,11 +40,55 @@
     `scale(${camera.zoom}) translate(${-camera.x}px, ${-camera.y}px)`,
   );
 
+  let drag = $state<{
+    id: string;
+    pointer: number;
+    offset_x: number;
+    offset_y: number;
+    x: number;
+    y: number;
+  } | null>(null);
+  const nodes = $derived(
+    drag && on_move
+      ? canvas_data.nodes.map((n) =>
+          n.id === drag?.id ? { ...n, x: drag.x, y: drag.y } : n,
+        )
+      : canvas_data.nodes,
+  );
+
+  $effect(() => {
+    if (!on_move) drag = null;
+  });
+
+  function position(event: PointerEvent) {
+    const rect = container.getBoundingClientRect();
+    return screen_to_canvas(
+      event.clientX - rect.left,
+      event.clientY - rect.top,
+      camera,
+    );
+  }
+
+  function start_move(event: PointerEvent, node: CanvasNode) {
+    if (!on_move || event.button !== 0 || event.shiftKey || drag) return;
+    event.preventDefault();
+    const { x, y } = position(event);
+    drag = {
+      id: node.id,
+      pointer: event.pointerId,
+      offset_x: x - node.x,
+      offset_y: y - node.y,
+      x: node.x,
+      y: node.y,
+    };
+    container?.setPointerCapture(event.pointerId);
+  }
+
   function handle_wheel(event: WheelEvent) {
     event.preventDefault();
 
     if (event.ctrlKey || event.metaKey) {
-      const rect = container!.getBoundingClientRect();
+      const rect = container.getBoundingClientRect();
       const screen_x = event.clientX - rect.left;
       const screen_y = event.clientY - rect.top;
       const delta = -event.deltaY * 0.005;
@@ -62,6 +114,12 @@
   }
 
   function handle_pointermove(event: PointerEvent) {
+    if (drag && drag.pointer === event.pointerId) {
+      const { x, y } = position(event);
+      drag.x = x - drag.offset_x;
+      drag.y = y - drag.offset_y;
+      return;
+    }
     if (!is_panning) return;
     const dx = (event.clientX - pan_start.x) / camera.zoom;
     const dy = (event.clientY - pan_start.y) / camera.zoom;
@@ -73,6 +131,11 @@
   }
 
   function handle_pointerup(event: PointerEvent) {
+    if (drag?.pointer === event.pointerId) {
+      const { x, y } = position(event);
+      on_move?.(drag.id, x - drag.offset_x, y - drag.offset_y);
+      drag = null;
+    }
     if (is_panning) {
       is_panning = false;
       container?.releasePointerCapture(event.pointerId);
@@ -90,15 +153,26 @@
   onpointerdown={handle_pointerdown}
   onpointermove={handle_pointermove}
   onpointerup={handle_pointerup}
+  onlostpointercapture={() => {
+    drag = null;
+    is_panning = false;
+  }}
+  onpointercancel={() => {
+    drag = null;
+    is_panning = false;
+  }}
   role="application"
   aria-label="Canvas"
   tabindex="0"
 >
   <div class="CanvasSurface__world" style:transform>
-    <CanvasEdges edges={canvas_data.edges} nodes={canvas_data.nodes} />
-    {#each canvas_data.nodes as node (node.id)}
+    <CanvasEdges edges={canvas_data.edges} {nodes} />
+    {#each nodes as node, index (on_move ? node.id : index)}
       <CanvasNodeComponent
         {node}
+        {on_text}
+        {on_move}
+        on_drag_start={start_move}
         rendered_content={note_contents.get(node.id) ?? null}
         on_click={on_node_click}
       />
