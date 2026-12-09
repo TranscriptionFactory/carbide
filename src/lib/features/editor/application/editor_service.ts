@@ -373,6 +373,16 @@ export class EditorService {
     this.session?.rename_buffer(old_note_path, new_note_path);
   }
 
+  // The session reuses the renamed buffer only when its markdown equals the
+  // store markdown, so the flush must run first and nothing may await between
+  // the three steps.
+  repath_open_note(old_note_path: NotePath, new_note_path: NotePath) {
+    if (this.editor_store.open_note?.meta.path !== old_note_path) return;
+    this.flush();
+    this.rename_buffer(old_note_path, new_note_path);
+    this.editor_store.update_open_note_path(new_note_path);
+  }
+
   insert_text(text: string) {
     const open_note = this.editor_store.open_note;
     if (!open_note) return;

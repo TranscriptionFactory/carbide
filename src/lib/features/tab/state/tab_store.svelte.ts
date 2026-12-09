@@ -608,6 +608,7 @@ export class TabStore {
 
   private rename_note_tabs(rename_path: (path: NotePath) => NotePath | null) {
     const renames = new Map<TabId, TabId>();
+    const new_paths = new Map<TabId, NotePath>();
     const conflict_renames: [NotePath, NotePath][] = [];
     this.tabs = this.#tabs.map((t) => {
       if (!can_open_in_secondary(t)) return t;
@@ -615,6 +616,7 @@ export class TabStore {
       if (new_path === null) return t;
       const id = pane_tab_id(t.pane, new_path);
       renames.set(t.id, id);
+      new_paths.set(id, new_path);
       if (this.has_conflict(t.note_path)) {
         conflict_renames.push([t.note_path, new_path]);
       }
@@ -626,6 +628,22 @@ export class TabStore {
       };
     });
     this.rekey(renames);
+    if (new_paths.size > 0) {
+      this.note_cache = new Map(
+        [...this.note_cache].map(([id, note]) => {
+          const path = new_paths.get(id);
+          if (!path) return [id, note];
+          const name = note_name_from_path(path);
+          return [
+            id,
+            {
+              ...note,
+              meta: { ...note.meta, id: path, path, name, title: name },
+            },
+          ];
+        }),
+      );
+    }
     for (const [old_path, new_path] of conflict_renames) {
       this.clear_conflict(old_path);
       this.mark_conflict(new_path);

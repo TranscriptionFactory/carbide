@@ -580,6 +580,57 @@ describe("NoteService", () => {
     ]);
   });
 
+  it("re-paths the open editor through the editor service on rename", async () => {
+    const vault_store = new VaultStore();
+    const notes_store = new NotesStore();
+    const editor_store = new EditorStore();
+    vault_store.set_vault(create_test_vault());
+
+    const alpha = as_note_path("docs/alpha.md");
+    const beta = as_note_path("docs/beta.md");
+    const note_meta = {
+      id: alpha,
+      path: alpha,
+      name: "alpha",
+      title: "alpha",
+      blurb: "",
+      mtime_ms: 0,
+      ctime_ms: 0,
+      size_bytes: 0,
+      file_type: null,
+    };
+    notes_store.set_notes([note_meta]);
+    editor_store.set_open_note({
+      meta: note_meta,
+      markdown: as_markdown_text("# Alpha"),
+      buffer_id: alpha,
+      is_dirty: true,
+    });
+
+    const editor_service = {
+      flush: vi.fn().mockReturnValue(null),
+      mark_clean: vi.fn(),
+      rename_buffer: vi.fn(),
+      repath_open_note: vi.fn(),
+    };
+
+    const service = new NoteService(
+      create_mock_notes_port(),
+      create_mock_index_port(),
+      {} as AssetsPort,
+      vault_store,
+      notes_store,
+      editor_store,
+      new OpStore(),
+      editor_service as unknown as EditorService,
+      () => 1,
+    );
+
+    await service.rename_note(note_meta, beta, false);
+
+    expect(editor_service.repath_open_note).toHaveBeenCalledWith(alpha, beta);
+  });
+
   it("calls link repair with correct path map when renaming a note", async () => {
     const vault_store = new VaultStore();
     const notes_store = new NotesStore();

@@ -25,7 +25,11 @@ import {
   is_valid_folder_name,
   parse_reveal_note_path,
 } from "$lib/features/folder/application/folder_action_helpers";
-import { delete_with_undo } from "$lib/features/folder/application/deleted_item_undo";
+import {
+  delete_with_undo,
+  flush_dirty_buffers_under,
+} from "$lib/features/folder/application/deleted_item_undo";
+import { toast_error } from "$lib/shared/ui/error_toast";
 import { PAGE_SIZE } from "$lib/shared/constants/pagination";
 import type {
   FolderLoadState,
@@ -229,6 +233,20 @@ export function register_folder_actions(input: ActionRegistrationInput) {
       return;
     }
 
+    for (const item of items) {
+      const flush_failure = await flush_dirty_buffers_under(input, item.path);
+      if (flush_failure) {
+        toast_error(
+          `Couldn't move ${folder_name_from_path(item.path)}`,
+          flush_failure,
+          {
+            description: `${flush_failure}. The unsaved changes could not be saved, so nothing was moved.`,
+          },
+        );
+        return;
+      }
+    }
+
     const result = await services.folder.move_items(
       items,
       target_folder,
@@ -355,6 +373,17 @@ export function register_folder_actions(input: ActionRegistrationInput) {
     parent: string,
   ): Promise<{ status: "ok" | "failed" | "aborted"; error?: string }> {
     try {
+      const flush_failure = await flush_dirty_buffers_under(input, folder_path);
+      if (flush_failure) {
+        toast_error(
+          `Couldn't rename ${folder_name_from_path(folder_path)}`,
+          flush_failure,
+          {
+            description: `${flush_failure}. The unsaved changes could not be saved, so nothing was renamed.`,
+          },
+        );
+        return { status: "failed", error: flush_failure };
+      }
       const result = await services.folder.rename_folder(folder_path, new_path);
       if (result.status !== "success") {
         return {

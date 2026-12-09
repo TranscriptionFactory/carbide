@@ -51,3 +51,4 @@ export type {
   FolderMutationResult,
   FolderMoveResult,
 } from "$lib/features/folder/types/folder_service_result";
+export { flush_dirty_buffers_under } from "$lib/features/folder/application/deleted_item_undo";

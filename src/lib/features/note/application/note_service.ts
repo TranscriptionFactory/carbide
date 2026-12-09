@@ -767,9 +767,7 @@ export class NoteService {
         this.notes_store.remove_recent_note(note.id);
       }
 
-      if (this.editor_store.open_note?.meta.id === note.id) {
-        this.editor_store.update_open_note_path(new_path);
-      }
+      this.repath_open_notes({ old_path: note.path, new_path });
 
       this.succeed_operation("note.rename");
       return { status: "renamed" };
@@ -786,6 +784,30 @@ export class NoteService {
         status: "failed",
         error: message,
       };
+    }
+  }
+
+  repath_open_notes(
+    repath:
+      | { old_path: NotePath; new_path: NotePath }
+      | { old_prefix: string; new_prefix: string },
+  ): void {
+    const repathed = (path: NotePath): NotePath | null => {
+      if (!("old_prefix" in repath)) {
+        return path === repath.old_path ? repath.new_path : null;
+      }
+      if (!path.startsWith(repath.old_prefix)) return null;
+      return as_note_path(
+        `${repath.new_prefix}${path.slice(repath.old_prefix.length)}`,
+      );
+    };
+    for (const target of ["primary", "secondary"] as const) {
+      const session = this.resolve_save_session(target);
+      const path = session?.editor_store.open_note?.meta.path;
+      const new_path = path ? repathed(path) : null;
+      if (session && path && new_path) {
+        session.editor_service.repath_open_note(path, new_path);
+      }
     }
   }
 

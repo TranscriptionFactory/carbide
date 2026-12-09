@@ -669,6 +669,9 @@ export function create_app_context(input: {
     now_ms,
     link_repair_service,
     watcher_service,
+    {
+      repath_open_notes: (repath) => note_service?.repath_open_notes(repath),
+    },
   );
 
   const shell_service = new ShellService(input.ports.shell);
