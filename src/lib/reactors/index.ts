@@ -391,6 +391,7 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
       context.graph_service,
       context.workspace_reconcile,
       context.document_service,
+      context.canvas_service,
     ),
     create_document_cache_reactor(
       context.tab_store,

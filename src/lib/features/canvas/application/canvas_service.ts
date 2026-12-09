@@ -23,7 +23,9 @@ import {
 } from "$lib/features/canvas/domain/canvas_note_renderer";
 
 export class CanvasService {
-  private open_canvas_revision = 0;
+  private reads = new Map<string, symbol>();
+  private board_status: Promise<void> | undefined;
+  private changing_board = false;
   private loading_tabs = new Set<string>();
 
   constructor(
@@ -35,6 +37,83 @@ export class CanvasService {
     private readonly notes_port?: NotesPort,
   ) {}
 
+  private load_board_status(): Promise<void> {
+    return (this.board_status ??= this.canvas_port
+      .watched_board_status()
+      .then((board) => {
+        this.canvas_store.watched_board = board;
+      })
+      .catch((error: unknown) => {
+        this.board_status = undefined;
+        throw error;
+      }));
+  }
+
+  async issue_board(tab_id: string): Promise<string> {
+    await this.load_board_status();
+    if (this.canvas_store.watched_board || this.changing_board) {
+      throw new Error("Revoke the existing board credential first.");
+    }
+    const tab = this.canvas_store.get_state(tab_id);
+    if (
+      !tab ||
+      tab.vault_id !== this.vault_store.vault?.id ||
+      tab.file_type !== "canvas" ||
+      tab.status !== "ready"
+    ) {
+      throw new Error("Open an existing .canvas file in Canvas view first.");
+    }
+    if (tab.is_dirty) throw new Error("Save your canvas edits before sharing.");
+    this.changing_board = true;
+    this.canvas_store.watched_board = {
+      vaultId: tab.vault_id,
+      path: tab.file_path,
+    };
+    try {
+      return await this.canvas_port.watched_board_issue(
+        tab.vault_id,
+        tab.file_path,
+      );
+    } catch (error) {
+      this.canvas_store.watched_board = null;
+      throw error;
+    } finally {
+      this.changing_board = false;
+    }
+  }
+
+  async revoke_board(): Promise<void> {
+    if (this.changing_board)
+      throw new Error("Board credential change in progress.");
+    this.changing_board = true;
+    try {
+      await this.canvas_port.watched_board_revoke();
+      // An older status read must settle before clearing the cached binding, even if it failed.
+      await Promise.allSettled([this.board_status]);
+      this.board_status = Promise.resolve();
+      const board = this.canvas_store.watched_board;
+      if (board) await this.reload_board(board.vaultId, board.path);
+      this.canvas_store.watched_board = null;
+    } finally {
+      this.changing_board = false;
+    }
+  }
+
+  async reload_board(vault_id: string, path: string): Promise<void> {
+    if (vault_id !== this.vault_store.vault?.id) return;
+    const tab = [...this.canvas_store.states.values()].find(
+      (state) => state.file_path === path && state.vault_id === vault_id,
+    );
+    if (!tab || tab.is_dirty || tab.file_type !== "canvas") return;
+    await this.load_board_status();
+    if (
+      !this.canvas_store.watches(vault_id, path) ||
+      !this.canvas_store.get_state(tab.tab_id)
+    )
+      return;
+    await this.load_canvas(tab.tab_id, path, vault_id, "canvas", false);
+  }
+
   async open_canvas(
     tab_id: string,
     file_path: string,
@@ -43,18 +122,39 @@ export class CanvasService {
     const vault_id = this.vault_store.vault?.id;
     if (!vault_id) return;
 
-    const revision = ++this.open_canvas_revision;
-
-    this.canvas_store.init_state(tab_id, file_path, file_type);
+    const prior = this.canvas_store.get_state(tab_id);
+    if (prior?.vault_id === vault_id && prior.is_dirty) return;
+    if (prior && (prior.vault_id !== vault_id || prior.file_path !== file_path))
+      this.close_canvas(tab_id);
+    this.canvas_store.init_state(tab_id, file_path, file_type, vault_id);
     this.canvas_store.set_status(tab_id, "loading");
+    await this.load_canvas(tab_id, file_path, vault_id, file_type, true);
+  }
+
+  private async load_canvas(
+    tab_id: string,
+    file_path: string,
+    vault_id: string,
+    file_type: "canvas" | "excalidraw",
+    restore_camera: boolean,
+  ): Promise<void> {
+    const revision = Symbol();
+    this.reads.set(tab_id, revision);
 
     try {
       const [content, camera] = await Promise.all([
         this.canvas_port.read_file(vault_id, file_path),
-        this.canvas_port.read_camera(vault_id, file_path),
+        restore_camera
+          ? this.canvas_port.read_camera(vault_id, file_path)
+          : null,
+        file_type === "canvas" ? this.load_board_status() : null,
       ]);
 
-      if (revision !== this.open_canvas_revision) return;
+      if (
+        revision !== this.reads.get(tab_id) ||
+        this.canvas_store.get_state(tab_id)?.is_dirty
+      )
+        return;
 
       if (file_type === "excalidraw") {
         const scene = JSON.parse(content) as ExcalidrawScene;
@@ -72,8 +172,8 @@ export class CanvasService {
         this.canvas_store.set_camera(tab_id, camera);
       }
     } catch (error) {
-      const message =
-        error instanceof Error ? error.message : "Failed to load canvas";
+      if (revision !== this.reads.get(tab_id)) return;
+      const message = error instanceof Error ? error.message : String(error);
       this.canvas_store.set_status(tab_id, "error", message);
     }
   }
@@ -83,7 +183,13 @@ export class CanvasService {
     if (!vault_id) return;
 
     const state = this.canvas_store.get_state(tab_id);
-    if (!state) return;
+    if (
+      !state ||
+      state.vault_id !== vault_id ||
+      this.canvas_store.watches(vault_id, state.file_path)
+    )
+      return;
+    if (state.file_type === "canvas" && !state.is_dirty) return;
 
     try {
       let content: string;
@@ -150,6 +256,7 @@ export class CanvasService {
   }
 
   close_canvas(tab_id: string): void {
+    this.reads.delete(tab_id);
     this.canvas_store.remove_state(tab_id);
   }
 

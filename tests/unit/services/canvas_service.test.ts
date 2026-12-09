@@ -48,6 +48,10 @@ function make_port(overrides: Partial<CanvasPort> = {}) {
   return {
     port: {
       ...mocks,
+      watched_board_status: () => Promise.resolve(null),
+      watched_board_issue: () => Promise.resolve("test-token"),
+      watched_board_revoke: () => Promise.resolve(),
+      ...overrides,
     } as CanvasPort,
     mocks,
   };
@@ -81,6 +85,95 @@ function get_state(canvas_store: CanvasStore): CanvasTabState {
 }
 
 describe("CanvasService", () => {
+  it("refuses to issue over edits or unfinished saves", async () => {
+    let finish!: () => void;
+    const issue = vi.fn().mockResolvedValue("board-token");
+    const { service, canvas_store } = make_service({
+      watched_board_issue: issue,
+      write_file: () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    });
+    await service.open_canvas("tab1", "board.canvas");
+    canvas_store.set_dirty("tab1", true);
+    await expect(service.issue_board("tab1")).rejects.toThrow(
+      "Save your canvas edits",
+    );
+    const saving = service.save_canvas("tab1");
+    await expect(service.issue_board("tab1")).rejects.toThrow(
+      "Save your canvas edits",
+    );
+    expect(issue).not.toHaveBeenCalled();
+    finish();
+    await saving;
+    await expect(service.issue_board("tab1")).resolves.toBe("board-token");
+  });
+
+  it("can revoke a corrupt persisted binding without first resolving it", async () => {
+    const revoke = vi.fn().mockResolvedValue(undefined);
+    const { service, canvas_store } = make_service({
+      watched_board_status: vi
+        .fn()
+        .mockRejectedValue(new Error("Invalid board binding")),
+      watched_board_revoke: revoke,
+    });
+    await service.open_canvas("tab1", "board.canvas");
+    expect(get_state(canvas_store).status).toBe("error");
+    await service.revoke_board();
+    await service.open_canvas("tab1", "board.canvas");
+    expect(revoke).toHaveBeenCalledOnce();
+    expect(get_state(canvas_store).status).toBe("ready");
+  });
+
+  it("locks only the shared board, including before issuance returns", async () => {
+    let issued!: () => void;
+    const { service, canvas_store, mocks } = make_service({
+      watched_board_issue: () =>
+        new Promise((resolve) => {
+          issued = () => {
+            resolve("token");
+          };
+        }),
+    });
+    await service.open_canvas("tab1", "board.canvas");
+    await service.open_canvas("tab2", "other.canvas");
+    const sharing = service.issue_board("tab1");
+    await vi.waitFor(() => {
+      expect(issued).toBeTypeOf("function");
+    });
+    const node = {
+      type: "text",
+      text: "draft",
+      id: "a",
+      x: 0,
+      y: 0,
+      width: 200,
+      height: 100,
+    } as const;
+    canvas_store.add_node("tab1", node);
+    expect(get_state(canvas_store).canvas_data?.nodes).toHaveLength(0);
+    await service.save_canvas("tab1");
+    expect(mocks.write_file).not.toHaveBeenCalled();
+    canvas_store.add_node("tab2", node);
+    await service.save_canvas("tab2");
+    expect(mocks.write_file).toHaveBeenCalledWith(
+      expect.any(String),
+      "other.canvas",
+      expect.stringContaining("draft"),
+    );
+    issued();
+    await sharing;
+    await service.revoke_board();
+    canvas_store.add_node("tab1", node);
+    await service.save_canvas("tab1");
+    expect(mocks.write_file).toHaveBeenCalledWith(
+      expect.any(String),
+      "board.canvas",
+      expect.stringContaining("draft"),
+    );
+  });
+
   it("opens a canvas file and loads data into the store", async () => {
     const canvas_content = JSON.stringify({
       nodes: [

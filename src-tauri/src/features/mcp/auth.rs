@@ -66,7 +66,7 @@ fn generate_and_save_token_in(config_dir: &Path) -> Result<String, String> {
     Ok(token)
 }
 
-fn random_token() -> String {
+pub(crate) fn random_token() -> String {
     let mut bytes = [0u8; TOKEN_BYTES];
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);
     hex::encode(bytes)

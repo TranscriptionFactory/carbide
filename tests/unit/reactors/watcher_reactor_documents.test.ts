@@ -3,6 +3,13 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { create_watcher_reactor } from "$lib/reactors/watcher.reactor.svelte";
+import {
+  mount as mount_component,
+  unmount,
+} from "../helpers/svelte_client_runtime";
+import CanvasSurface from "$lib/features/canvas/ui/canvas_surface.svelte";
+import { CanvasService, CanvasStore } from "$lib/features/canvas";
+import { OpStore } from "$lib/app/orchestration/op_store.svelte";
 import { DocumentService, DocumentStore } from "$lib/features/document";
 import { WatcherService } from "$lib/features/watcher/application/watcher_service";
 import { VaultStore } from "$lib/features/vault/state/vault_store.svelte";
@@ -52,6 +59,29 @@ function mount() {
     },
   );
 
+  const canvas_store = new CanvasStore();
+  const board_path = "board.canvas";
+  const canvas_service = new CanvasService(
+    {
+      ...document_port,
+      watched_board_status: () =>
+        Promise.resolve({
+          vaultId: vault.id,
+          path: board_path,
+        }),
+      watched_board_issue: vi.fn(),
+      watched_board_revoke: vi.fn(),
+      read_camera: () => Promise.resolve(null),
+      write_camera: vi.fn(),
+      rewrite_refs_for_rename: vi.fn(),
+      read_svg_preview: vi.fn(),
+      write_svg_preview: vi.fn(),
+    },
+    vault_store,
+    canvas_store,
+    new OpStore(),
+  );
+
   const unmount = create_watcher_reactor(
     vault_store,
     new EditorStore(),
@@ -66,6 +96,7 @@ function mount() {
     { invalidate_cache: vi.fn().mockResolvedValue(undefined) } as never,
     vi.fn().mockResolvedValue(undefined),
     document_service,
+    canvas_service,
   );
 
   return {
@@ -73,6 +104,9 @@ function mount() {
     document_store,
     document_service,
     document_port,
+    canvas_service,
+    canvas_store,
+    board_path,
     watcher_port,
     disk,
     unmount,
@@ -90,6 +124,70 @@ describe("watcher_reactor document tabs", () => {
   afterEach(() => {
     current?.unmount();
     current = null;
+  });
+
+  it("refreshes the watched canvas from asset events and renders the same data on reopen", async () => {
+    const t = (current = mount());
+    await flush_effects();
+    const { board_path, canvas_store, canvas_service } = t;
+    t.disk.content = '{"nodes":[],"edges":[]}';
+    await canvas_service.open_canvas(board_path, board_path);
+    const camera = { x: 41, y: -10, zoom: 1.5 };
+    canvas_store.set_camera(board_path, camera);
+    const target = document.createElement("div");
+    const surface = mount_component(CanvasSurface, {
+      target,
+      props: {
+        camera,
+        on_camera_change: (value: typeof camera) => {
+          canvas_store.set_camera(board_path, value);
+        },
+        get canvas_data() {
+          return (
+            canvas_store.get_state(board_path)?.canvas_data ?? {
+              nodes: [],
+              edges: [],
+            }
+          );
+        },
+      },
+    });
+    const node = {
+      id: "a",
+      type: "text",
+      text: "first",
+      x: 0,
+      y: 0,
+      width: 200,
+      height: 100,
+    };
+    const board = {
+      nodes: [node, { ...node, id: "b", text: "second", x: 250 }],
+      edges: [{ id: "e1", fromNode: "a", toNode: "b" }],
+    };
+    for (const text of ["first", "updated"]) {
+      node.text = text;
+      t.disk.content = JSON.stringify(board);
+      t.watcher_port._emit(asset_event(t.vault_id, board_path));
+      await flush_effects();
+      const state = canvas_store.get_state(board_path);
+      expect(
+        [...target.querySelectorAll(".CanvasNode--text")].map((el) =>
+          el.textContent?.trim(),
+        ),
+      ).toEqual([text, "second"]);
+      expect(target.querySelectorAll(".CanvasEdges__path")).toHaveLength(1);
+      expect(state?.canvas_data).toEqual(board);
+      expect(state?.camera).toEqual(camera);
+      expect(state?.is_dirty).toBe(false);
+    }
+    await unmount(surface);
+    canvas_service.close_canvas(board_path);
+    await canvas_service.open_canvas(board_path, board_path);
+    expect(canvas_store.get_state(board_path)?.canvas_data).toEqual(
+      JSON.parse(t.disk.content),
+    );
+    expect(t.document_port.write_file).not.toHaveBeenCalled();
   });
 
   it("reloads a clean document tab and bumps its revision", async () => {

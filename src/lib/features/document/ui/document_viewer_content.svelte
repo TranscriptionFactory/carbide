@@ -48,7 +48,11 @@
   const is_html = $derived(viewer_state.file_type === "html");
   const html_mode = $derived(viewer_state.html_view_mode);
   const has_source_view = $derived(
-    supports_source_view(viewer_state.file_type),
+    supports_source_view(viewer_state.file_type) &&
+      !stores.canvas.watches(
+        stores.vault.vault?.id ?? "",
+        viewer_state.file_path,
+      ),
   );
   const is_drawing = $derived(
     viewer_state.file_type === "canvas" ||

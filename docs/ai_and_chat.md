@@ -257,6 +257,68 @@ Claude Code) through two tools:
 
 See the MCP setup flows in [Plugin How-To](./plugin_howto.md).
 
+## Watch an agent update a JSON Canvas
+
+The laptop keeps the file. A board credential lets one remote MCP client read and update that
+board without access to other tools, resources, CLI routes, or a path selector. Closing the
+tab does not revoke the credential. Reopening it or restarting Carbide does not rotate it.
+
+1. On the laptop, turn on **Enable MCP Server** in Settings and check that **Server Status**
+   says it is running. The default laptop port is 3457.
+2. On the agent's compute node, with a running `smtunnel` job on that node, run
+   `fwd --reverse 13457 3457` (shellconfig). Run the printed **tunnel open** command on the
+   laptop. On the compute node, run `ss -ltn 'sport = :13457'`: proceed only if the listener
+   is on `127.0.0.1:13457`, never a wildcard. Check that
+   `curl --fail http://127.0.0.1:13457/health` reaches Carbide. If forwarding is denied or
+   the listener is not private, stop the tunnel; do not relax SSH or MCP security settings.
+3. Save edits and close other Carbide windows. Open an existing `.canvas` in the laptop
+   vault, switch out of source view, and choose **Share Canvas with Agent**. This copies the board credential. Do not
+   use the global token from MCP settings. Over an authenticated SSH session to the node,
+   enter the following in Bash (with shell tracing off). Paste the credential only at the
+   hidden prompt, not into the command or agent chat. Clear the laptop clipboard afterward.
+
+   ```bash
+   set +x
+   read -rs -p 'Board credential: ' CARBIDE_BOARD_TOKEN; printf '\n'
+   export CARBIDE_BOARD_TOKEN
+   codex mcp add carbide-board --url http://127.0.0.1:13457/mcp \
+     --bearer-token-env-var CARBIDE_BOARD_TOKEN
+   codex
+   ```
+
+   The client config names the environment variable; it does not contain its value. Start
+   each new client from a shell with that variable set. For a different client, use its
+   Streamable HTTP transport and a secret-backed bearer header.
+
+4. In the client, check that this server advertises only `canvas_read` and `canvas_apply`.
+   On a test board with unused IDs, ask it to apply this batch twice:
+
+   ```json
+   {
+     "operations": [
+       { "op": "add", "id": "smoke-a", "text": "First" },
+       { "op": "add", "id": "smoke-b", "text": "Second" },
+       {
+         "op": "connect",
+         "id": "smoke-edge",
+         "fromNode": "smoke-a",
+         "toNode": "smoke-b"
+       }
+     ]
+   }
+   ```
+
+   Then apply `{"operations":[{"op":"update","id":"smoke-a","text":"Done"}]}`.
+   The open board should show two new cards, one edge, and the changed text, with no
+   duplicates or movement. Compare `canvas_read({})` with the file and reopen the tab.
+   Use `disconnect` with an edge ID and `remove` with a card ID to clean up.
+
+5. Choose **Revoke Agent Board Access** on the laptop. A new `canvas_read` using the old
+   credential should fail even while the tunnel is up. On the laptop, run `tunnel list`
+   and `tunnel kill <exact-listed-id>`. On the node, exit the client and run
+   `unset CARBIDE_BOARD_TOKEN`; remove the client entry with `codex mcp remove carbide-board`
+   if you no longer need it.
+
 ## Storage
 
 - **Assistant sessions** live under `<VAULT>/.carbide/assistant/` — an `index.json` summary

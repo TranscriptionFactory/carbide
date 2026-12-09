@@ -5,6 +5,7 @@ import type { TabService } from "$lib/features/tab";
 import type { NoteService } from "$lib/features/note";
 import type { WatcherService } from "$lib/features/watcher";
 import type { GraphService } from "$lib/features/graph";
+import type { CanvasService } from "$lib/features/canvas";
 import type { DocumentService } from "$lib/features/document";
 import type { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import type { VaultFsEvent } from "$lib/features/watcher";
@@ -200,6 +201,7 @@ export function create_watcher_reactor(
     DocumentService,
     "find_open_document" | "reload_document"
   >,
+  canvas_service?: Pick<CanvasService, "reload_board">,
 ): () => void {
   return $effect.root(() => {
     let pending_tree_refresh = false;
@@ -293,6 +295,16 @@ export function create_watcher_reactor(
     }
 
     function handle_event(event: VaultFsEvent) {
+      if (
+        event.type === "asset_changed" &&
+        event.asset_path.endsWith(".canvas")
+      ) {
+        void canvas_service
+          ?.reload_board(event.vault_id, event.asset_path)
+          .catch((error: unknown) => {
+            log.from_error("Board reload failed", error);
+          });
+      }
       const written_path = self_write_path(event);
       if (written_path !== null && is_self_write(event, written_path)) {
         log.info("Suppressed self-triggered event", {

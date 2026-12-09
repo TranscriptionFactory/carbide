@@ -20,7 +20,8 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use crate::features::ai::agent_stream::ToolSelector;
 use crate::features::ai::permissions::SessionPolicy;
 use crate::features::mcp::auth::{self, ScopedTokenTable, TokenScope};
-use crate::features::mcp::cli_routes;
+use crate::features::canvas::watched_board::WatchedBoard;
+use crate::features::mcp::{cli_routes, tools::canvas};
 use crate::features::mcp::router::McpRouter;
 use crate::features::mcp::types::{
     method, JsonRpcError, JsonRpcRequest, JsonRpcResponse, ToolResult, PARSE_ERROR,
@@ -106,14 +107,29 @@ pub(crate) fn resolve_request_scope(
 static GLOBAL_TOKEN_POLICY: LazyLock<Arc<SessionPolicy>> =
     LazyLock::new(|| Arc::new(SessionPolicy::always_on()));
 
+#[derive(Clone)]
+enum McpAccess {
+    Session(TokenScope),
+    Board(WatchedBoard, String),
+}
+
 async fn auth_middleware(
-    State((token, scoped_tokens)): State<(String, Arc<ScopedTokenTable>)>,
+    State((global, scoped, board)): State<(String, Arc<ScopedTokenTable>, WatchedBoard)>,
     mut request: Request,
     next: Next,
 ) -> axum::response::Response {
-    match resolve_request_scope(extract_bearer_token(request.headers()), &token, &scoped_tokens) {
-        Some(scope) => {
-            request.extensions_mut().insert(scope);
+    let token = extract_bearer_token(request.headers());
+    let access = resolve_request_scope(token, &global, &scoped)
+        .map(McpAccess::Session)
+        .or_else(|| {
+            let token = token?;
+            board
+                .allows(token)
+                .then(|| McpAccess::Board(board, token.into()))
+        });
+    match access {
+        Some(access) => {
+            request.extensions_mut().insert(access);
             next.run(request).await
         }
         None => (
@@ -133,6 +149,7 @@ fn new_session_id() -> String {
 fn protected_routes(
     token: String,
     scoped_tokens: Arc<ScopedTokenTable>,
+    board: WatchedBoard,
     mcp: Router,
     cli: Router,
 ) -> Router {
@@ -146,7 +163,7 @@ fn protected_routes(
         },
     ));
     mcp.layer(middleware::from_fn_with_state(
-        (token, scoped_tokens),
+        (token, scoped_tokens, board),
         auth_middleware,
     ))
     .nest("/cli", cli)
@@ -157,9 +174,8 @@ pub fn build_router(state: HttpAppState) -> Router {
     let routes = protected_routes(
         state.token.clone(),
         state.scoped_tokens.clone(),
-        Router::new()
-            .route("/mcp", get(mcp_get_handler).post(mcp_post_handler))
-            .with_state(state.clone()),
+        state.app().state::<WatchedBoard>().inner().clone(),
+        mcp_routes(Some(state.app().clone())),
         cli_routes::cli_router().with_state(state),
     );
     Router::new()
@@ -291,9 +307,15 @@ pub(crate) fn handle_scoped_request(
     Some(response)
 }
 
+fn mcp_routes(app: Option<AppHandle>) -> Router {
+    Router::new()
+        .route("/mcp", get(mcp_get_handler).post(mcp_post_handler))
+        .with_state(app)
+}
+
 async fn mcp_post_handler(
-    State(state): State<Arc<HttpAppState>>,
-    Extension(scope): Extension<TokenScope>,
+    State(app): State<Option<AppHandle>>,
+    Extension(access): Extension<McpAccess>,
     headers: HeaderMap,
     body: String,
 ) -> impl IntoResponse {
@@ -316,8 +338,16 @@ async fn mcp_post_handler(
     };
 
     let is_initialize = request.method == "initialize";
-    let mut router = McpRouter::with_app(state.app().clone());
-
+    let scope = match access {
+        McpAccess::Board(board, token) => {
+            return match canvas::handle(board, token, &request).await {
+                Some(response) => Json(response).into_response(),
+                None => StatusCode::ACCEPTED.into_response(),
+            };
+        }
+        McpAccess::Session(scope) => scope,
+    };
+    let mut router = app.map(McpRouter::with_app).unwrap_or_else(McpRouter::new);
     match handle_scoped_request(&mut router, &request, &scope) {
         None => StatusCode::NO_CONTENT.into_response(),
         Some(resp) if wants_sse(&headers) => {
@@ -341,9 +371,13 @@ async fn mcp_post_handler(
     }
 }
 
-async fn mcp_get_handler() -> impl IntoResponse {
+async fn mcp_get_handler(Extension(access): Extension<McpAccess>) -> impl IntoResponse {
+    if matches!(access, McpAccess::Board(..)) {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
     Sse::new(stream::empty::<Result<Event, std::convert::Infallible>>())
         .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 pub fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
@@ -553,56 +587,97 @@ mod tests {
     use axum::http::Request;
     use tower::ServiceExt;
 
-    async fn mcp_post_handler_no_app(headers: HeaderMap, body: String) -> impl IntoResponse {
-        let request = match serde_json::from_str::<JsonRpcRequest>(&body) {
-            Ok(req) => req,
-            Err(e) => {
-                return (
-                    StatusCode::OK,
-                    Json(JsonRpcResponse::error(
-                        None,
-                        JsonRpcError {
-                            code: PARSE_ERROR,
-                            message: format!("Parse error: {}", e),
-                            data: None,
-                        },
-                    )),
-                )
-                    .into_response();
-            }
+    fn test_board() -> WatchedBoard {
+        WatchedBoard::load(
+            tempfile::tempdir()
+                .unwrap()
+                .path()
+                .join("watched-board.json"),
+        )
+    }
+
+    #[tokio::test]
+    async fn board_bearer_can_only_call_its_canvas_tools() {
+        use serde_json::json;
+        let dir = tempfile::tempdir().unwrap();
+        let board = WatchedBoard::load(dir.path().join("binding.json"));
+        let path = dir.path().join("remote.canvas");
+        std::fs::write(&path, r#"{"nodes":[],"edges":[],"custom":true}"#).unwrap();
+        let token = board
+            .issue(dir.path(), "vault".into(), "remote.canvas".into())
+            .unwrap();
+        let routes = protected_routes(
+            "global".into(),
+            Arc::default(),
+            board.clone(),
+            mcp_routes(None),
+            Router::new().route("/write", axum::routing::post(|| async { StatusCode::OK })),
+        );
+        let rpc = |method, params| {
+            let body = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string();
+            let req = mcp_request(routes.clone(), &token, &body);
+            let routes = routes.clone();
+            async move { response_json(routes.oneshot(req).await.unwrap()).await }
         };
-
-        let is_initialize = request.method == "initialize";
-        let mut router = McpRouter::new();
-
-        match router.handle_request(&request) {
-            None => StatusCode::NO_CONTENT.into_response(),
-            Some(resp) if wants_sse(&headers) => {
-                let mut response = sse_response(resp).into_response();
-                if is_initialize {
-                    response
-                        .headers_mut()
-                        .insert("Mcp-Session-Id", new_session_id().parse().unwrap());
-                }
-                response
-            }
-            Some(resp) => {
-                let mut response = (StatusCode::OK, Json(resp)).into_response();
-                if is_initialize {
-                    response
-                        .headers_mut()
-                        .insert("Mcp-Session-Id", new_session_id().parse().unwrap());
-                }
-                response
-            }
+        let listed = rpc("tools/list", json!({})).await;
+        let names: Vec<_> = listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["canvas_read", "canvas_apply"]);
+        assert!(
+            rpc("resources/read", json!({"uri":"carbide://vaults"})).await["error"].is_object()
+        );
+        let call = |name, arguments| rpc("tools/call", json!({"name":name,"arguments":arguments}));
+        for (name, args) in [
+            ("list_vaults", json!({})),
+            ("canvas_read", json!({"path":"other.canvas"})),
+        ] {
+            assert_eq!(call(name, args).await["result"]["isError"], true);
         }
+        let batch = json!({"operations":[
+            {"op":"add","id":"a","text":"first"},{"op":"add","id":"b","text":"second"},
+            {"op":"connect","id":"edge","fromNode":"a","toNode":"b"}
+        ]});
+        for args in [
+            batch.clone(),
+            batch,
+            json!({"operations":[{"op":"update","id":"a","text":"changed"}]}),
+        ] {
+            assert_eq!(call("canvas_apply", args).await["result"]["isError"], false);
+        }
+        let result = call("canvas_read", json!({})).await;
+        let read: serde_json::Value =
+            serde_json::from_str(result["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(read, saved);
+        assert_eq!(saved["nodes"].as_array().unwrap().len(), 2);
+        assert_eq!(saved["nodes"][0]["text"], "changed");
+        assert_eq!(saved["edges"][0]["id"], "edge");
+        assert_eq!(saved["custom"], true);
+        let mut cli_req = mcp_request(routes.clone(), &token, "{}");
+        *cli_req.uri_mut() = "/cli/write".parse().unwrap();
+        assert_eq!(
+            routes.clone().oneshot(cli_req).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        board.revoke().unwrap();
+        let req = mcp_request(routes.clone(), &token, "{}");
+        assert_eq!(
+            routes.oneshot(req).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
     }
 
     fn test_mcp_router(token: &str) -> Router {
         protected_routes(
             token.into(),
             Arc::default(),
-            Router::new().route("/mcp", get(mcp_get_handler).post(mcp_post_handler_no_app)),
+            test_board(),
+            mcp_routes(None),
             Router::new(),
         )
     }
@@ -614,6 +689,7 @@ mod tests {
         let routes = protected_routes(
             "global".into(),
             tokens,
+            test_board(),
             Router::new().route("/mcp", get(|| async { "mcp" })),
             Router::new().route("/write", get(|| async { "ran" })),
         );
@@ -622,10 +698,15 @@ mod tests {
             ("/cli/write", scoped.as_str(), StatusCode::UNAUTHORIZED),
             ("/cli/write", "global", StatusCode::OK),
         ] {
-            let request = Request::builder().uri(path)
+            let request = Request::builder()
+                .uri(path)
                 .header("Authorization", format!("Bearer {token}"))
-                .body(Body::empty()).unwrap();
-            assert_eq!(routes.clone().oneshot(request).await.unwrap().status(), expected);
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(
+                routes.clone().oneshot(request).await.unwrap().status(),
+                expected
+            );
         }
     }
 

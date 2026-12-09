@@ -1522,6 +1522,7 @@ export function create_app_context(input: {
 
   register_canvas_actions({
     ...base_action_input,
+    document_store: stores.document,
     canvas_service,
   });
 

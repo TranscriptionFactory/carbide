@@ -1,4 +1,8 @@
-import type { Camera, CanvasData } from "$lib/features/canvas/types/canvas";
+import type {
+  Camera,
+  CanvasData,
+  WatchedBoard,
+} from "$lib/features/canvas/types/canvas";
 
 export type ExcalidrawScene = {
   type?: string;
@@ -10,6 +14,7 @@ export type ExcalidrawScene = {
 };
 
 export type CanvasTabState = {
+  vault_id: string;
   tab_id: string;
   file_path: string;
   file_type: "canvas" | "excalidraw";
@@ -23,6 +28,15 @@ export type CanvasTabState = {
 };
 
 export class CanvasStore {
+  watched_board = $state<WatchedBoard | null>();
+
+  watches(vault_id: string, path: string): boolean {
+    return (
+      this.watched_board?.vaultId === vault_id &&
+      this.watched_board.path === path
+    );
+  }
+
   states = $state<Map<string, CanvasTabState>>(new Map());
   #scene_providers = new Map<string, () => Promise<ExcalidrawScene>>();
   #svg_export_providers = new Map<string, () => Promise<string>>();
@@ -79,10 +93,12 @@ export class CanvasStore {
     tab_id: string,
     file_path: string,
     file_type: "canvas" | "excalidraw" = "canvas",
+    vault_id = "",
   ): void {
     if (this.states.has(tab_id)) return;
     this.set_state(tab_id, {
       tab_id,
+      vault_id,
       file_path,
       file_type,
       canvas_data: null,
@@ -137,7 +153,8 @@ export class CanvasStore {
     fields: Record<string, unknown>,
   ): void {
     const state = this.states.get(tab_id);
-    if (!state?.canvas_data) return;
+    if (!state?.canvas_data || this.watches(state.vault_id, state.file_path))
+      return;
     const nodes = state.canvas_data.nodes.map((n) =>
       n.id === node_id ? { ...n, ...fields } : n,
     );
@@ -150,7 +167,8 @@ export class CanvasStore {
 
   add_node(tab_id: string, node: CanvasData["nodes"][number]): void {
     const state = this.states.get(tab_id);
-    if (!state?.canvas_data) return;
+    if (!state?.canvas_data || this.watches(state.vault_id, state.file_path))
+      return;
     this.set_state(tab_id, {
       ...state,
       canvas_data: {
@@ -163,7 +181,8 @@ export class CanvasStore {
 
   remove_node(tab_id: string, node_id: string): void {
     const state = this.states.get(tab_id);
-    if (!state?.canvas_data) return;
+    if (!state?.canvas_data || this.watches(state.vault_id, state.file_path))
+      return;
     this.set_state(tab_id, {
       ...state,
       canvas_data: {
@@ -179,7 +198,8 @@ export class CanvasStore {
 
   add_edge(tab_id: string, edge: CanvasData["edges"][number]): void {
     const state = this.states.get(tab_id);
-    if (!state?.canvas_data) return;
+    if (!state?.canvas_data || this.watches(state.vault_id, state.file_path))
+      return;
     this.set_state(tab_id, {
       ...state,
       canvas_data: {
@@ -192,7 +212,8 @@ export class CanvasStore {
 
   remove_edge(tab_id: string, edge_id: string): void {
     const state = this.states.get(tab_id);
-    if (!state?.canvas_data) return;
+    if (!state?.canvas_data || this.watches(state.vault_id, state.file_path))
+      return;
     this.set_state(tab_id, {
       ...state,
       canvas_data: {

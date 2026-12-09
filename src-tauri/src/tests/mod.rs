@@ -15,6 +15,8 @@ mod export_pdf_page_size;
 
 #[path = "../../tests/atomic_write_concurrency.rs"]
 mod atomic_write_concurrency;
+#[path = "../../tests/watched_board.rs"]
+mod watched_board;
 #[path = "../../tests/notes_service_safety.rs"]
 mod notes_service_safety;
 
@@ -273,6 +275,9 @@ mod specta_export {
                 crate::features::canvas::extract_canvas_text,
                 crate::features::canvas::rewrite_canvas_file_refs,
                 crate::features::canvas::rewrite_canvas_refs_for_rename,
+                crate::features::canvas::watched_board::watched_board_status,
+                crate::features::canvas::watched_board::watched_board_issue,
+                crate::features::canvas::watched_board::watched_board_revoke,
                 // Tasks commands (5)
                 crate::features::tasks::tasks_query,
                 crate::features::tasks::tasks_get_for_note,

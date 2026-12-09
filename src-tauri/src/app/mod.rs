@@ -137,6 +137,7 @@ pub fn run() {
         .manage(std::sync::Arc::new(features::ai::permissions::PermissionEngine::default()))
         .manage(shared::asset_cache::AssetCacheState::new())
         .manage(shared::live_html::LiveHtmlStore::default())
+        .manage(features::canvas::watched_board::WatchedBoard::default())
         .manage(features::mcp::http::HttpServerState::default())
         .manage(features::mcp::rag_bridge::RagBridgeState::default())
         .manage(features::external_mcp::ExternalMcpState::default())
@@ -386,6 +387,9 @@ pub fn run() {
             features::canvas::extract_canvas_text,
             features::canvas::rewrite_canvas_file_refs,
             features::canvas::rewrite_canvas_refs_for_rename,
+            features::canvas::watched_board::watched_board_status,
+            features::canvas::watched_board::watched_board_issue,
+            features::canvas::watched_board::watched_board_revoke,
             features::lint::lint_start,
             features::lint::lint_stop,
             features::lint::lint_open_file,

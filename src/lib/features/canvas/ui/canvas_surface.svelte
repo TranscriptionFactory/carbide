@@ -132,8 +132,7 @@
 
   .CanvasSurface__world {
     position: absolute;
-    top: 0;
-    left: 0;
+    inset: 0;
     transform-origin: 0 0;
     pointer-events: none;
   }

@@ -414,6 +414,8 @@ export const ACTION_IDS = {
   window_open_viewer: "window.open_viewer",
   window_open_new: "window.open_new",
 
+  canvas_issue_board: "canvas.issue_board",
+  canvas_revoke_board: "canvas.revoke_board",
   canvas_open: "canvas.open",
   canvas_close: "canvas.close",
   canvas_save: "canvas.save",

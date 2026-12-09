@@ -247,12 +247,21 @@ export function register_document_actions(
     file_path: string,
     file_type: DocumentFileType,
   ): Promise<void> {
-    if (document_store.get_viewer_state(tab_id)?.source_view) return;
+    const can_enter = () =>
+      file_type !== "canvas" ||
+      (canvas_store.watched_board !== undefined &&
+        !canvas_store.watches(stores.vault.vault?.id ?? "", file_path));
+    if (!can_enter() || document_store.get_viewer_state(tab_id)?.source_view)
+      return;
     if (canvas_store.get_state(tab_id)?.is_dirty) {
       await registry.execute(ACTION_IDS.canvas_save, tab_id);
       if (canvas_store.get_state(tab_id)?.is_dirty) return;
     }
     await document_service.open_document(tab_id, file_path, file_type);
+    if (!can_enter()) {
+      document_service.close_document(tab_id);
+      return;
+    }
     document_store.set_source_view(tab_id, true);
     await registry.execute(ACTION_IDS.canvas_close, tab_id);
   }

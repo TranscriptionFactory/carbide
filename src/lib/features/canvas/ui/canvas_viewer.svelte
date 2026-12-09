@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { onMount } from "svelte";
+  import { Button } from "$lib/components/ui/button";
   import { ACTION_IDS } from "$lib/app";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import type {
@@ -21,6 +23,15 @@
   const canvas_state: CanvasTabState | undefined = $derived(
     stores.canvas.get_state(tab_id),
   );
+
+  onMount(() => {
+    if (
+      file_type === "canvas" &&
+      (!canvas_state || canvas_state.vault_id !== stores.vault.vault?.id)
+    ) {
+      void action_registry.execute(ACTION_IDS.canvas_open, file_path);
+    }
+  });
 
   let excalidraw_host: ExcalidrawHost | undefined = $state();
 
@@ -122,6 +133,28 @@
         on_save_requested={handle_save_requested}
       />
     {:else if canvas_state.canvas_data}
+      <div class="flex items-center gap-2 border-b px-2 py-1">
+        {#if stores.canvas.watched_board}
+          {#if stores.canvas.watches(canvas_state.vault_id, file_path)}
+            <span class="text-sm text-muted-foreground">Watch-only board</span>
+          {/if}
+          <Button
+            size="sm"
+            variant="outline"
+            onclick={() =>
+              action_registry.execute(ACTION_IDS.canvas_revoke_board)}
+            >Revoke Agent Board Access</Button
+          >
+        {:else}
+          <Button
+            size="sm"
+            variant="outline"
+            onclick={() =>
+              action_registry.execute(ACTION_IDS.canvas_issue_board, tab_id)}
+            >Share Canvas with Agent</Button
+          >
+        {/if}
+      </div>
       <CanvasSurface
         canvas_data={canvas_state.canvas_data}
         camera={canvas_state.camera}

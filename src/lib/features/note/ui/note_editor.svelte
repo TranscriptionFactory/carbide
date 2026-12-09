@@ -120,13 +120,17 @@
   {:else if is_canvas_tab && active_tab?.kind === "document" && !document_viewer_state?.source_view}
     {@const file_type = active_tab.file_type as "canvas" | "excalidraw"}
     <div class="NoteEditor__drawing">
-      <SourceViewToggle {file_type} source_view={false} />
+      {#if !stores.canvas.watches(stores.vault.vault?.id ?? "", active_tab.file_path)}
+        <SourceViewToggle {file_type} source_view={false} />
+      {/if}
       <div class="NoteEditor__drawing-body">
-        <CanvasViewer
-          tab_id={active_tab.id}
-          file_path={active_tab.file_path}
-          {file_type}
-        />
+        {#key active_tab.id}
+          <CanvasViewer
+            tab_id={active_tab.id}
+            file_path={active_tab.file_path}
+            {file_type}
+          />
+        {/key}
       </div>
     </div>
   {:else if active_tab?.kind === "bases"}

@@ -238,6 +238,10 @@ fn classify_event(
             note_path: rel_path,
             mtime_ms,
         }),
+        EventKind::Create(_) if rel_path.ends_with(".canvas") => Some(VaultFsEvent::AssetChanged {
+            vault_id: vault_id.to_string(),
+            asset_path: rel_path,
+        }),
         EventKind::Modify(_) => Some(VaultFsEvent::AssetChanged {
             vault_id: vault_id.to_string(),
             asset_path: rel_path,
@@ -483,6 +487,16 @@ mod tests {
             result.is_none(),
             "Modify on directory should be filtered out"
         );
+    }
+
+    #[test]
+    fn replaced_canvas_is_an_asset_change() {
+        for kind in [EventKind::Create(CreateKind::File), EventKind::Modify(ModifyKind::Name(RenameMode::To))] {
+            assert!(matches!(
+                classify_event(&kind, "v1", "board.canvas".into(), false, false, None),
+                Some(VaultFsEvent::AssetChanged { asset_path, .. }) if asset_path == "board.canvas"
+            ));
+        }
     }
 
     #[test]

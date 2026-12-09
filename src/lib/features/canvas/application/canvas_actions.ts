@@ -1,6 +1,9 @@
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import type { CanvasService } from "$lib/features/canvas/application/canvas_service";
+import { toast } from "$lib/shared/ui/toast";
+import { toast_error } from "$lib/shared/ui/error_toast";
+import type { DocumentStore } from "$lib/features/document";
 import { format_note_name } from "$lib/features/note";
 
 function sanitize_canvas_name(name: string): string {
@@ -20,9 +23,57 @@ function build_canvas_path(folder: string, name: string): string {
 export function register_canvas_actions(
   input: ActionRegistrationInput & {
     canvas_service: CanvasService;
+    document_store: DocumentStore;
   },
 ) {
-  const { registry, stores, canvas_service } = input;
+  const { registry, stores, canvas_service, document_store } = input;
+
+  registry.register({
+    id: ACTION_IDS.canvas_issue_board,
+    label: "Share Canvas with Agent",
+    execute: async (...args: unknown[]) => {
+      const tab_id =
+        typeof args[0] === "string" ? args[0] : stores.tab.active_tab_id;
+      if (
+        !tab_id ||
+        document_store.get_viewer_state(tab_id)?.source_view ||
+        document_store.get_content_state(tab_id)?.is_dirty
+      ) {
+        toast.error(
+          "Save your changes and open the .canvas file in Canvas view first.",
+        );
+        return;
+      }
+      try {
+        const token = await canvas_service.issue_board(tab_id);
+        try {
+          await input.services.clipboard.copy_text(token);
+          toast.success(
+            "Board credential copied. Paste it into the agent’s secret prompt.",
+          );
+        } catch {
+          toast.error(
+            "Clipboard unavailable. Revoke the board credential and try again.",
+          );
+        }
+      } catch (error) {
+        toast_error("Couldn't share the board", error);
+      }
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.canvas_revoke_board,
+    label: "Revoke Agent Board Access",
+    execute: async () => {
+      try {
+        await canvas_service.revoke_board();
+        toast.success("Board access revoked");
+      } catch (error) {
+        toast_error("Couldn't revoke board access", error);
+      }
+    },
+  });
 
   registry.register({
     id: ACTION_IDS.canvas_open,

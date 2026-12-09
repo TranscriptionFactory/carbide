@@ -1,6 +1,8 @@
 export type NodeSide = "top" | "right" | "bottom" | "left";
 export type EndStyle = "none" | "arrow";
 
+export type WatchedBoard = { vaultId: string; path: string };
+
 export type Camera = {
   x: number;
   y: number;

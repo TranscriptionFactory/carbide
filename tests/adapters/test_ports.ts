@@ -160,6 +160,9 @@ export function create_test_ports(): Ports {
       install_plugin: () => Promise.resolve(),
     },
     canvas: {
+      watched_board_status: () => Promise.resolve(null),
+      watched_board_issue: () => Promise.resolve("test-board-token"),
+      watched_board_revoke: () => Promise.resolve(),
       read_file: () => Promise.resolve('{"nodes":[],"edges":[]}'),
       write_file: () => Promise.resolve(),
       read_camera: () => Promise.resolve(null),

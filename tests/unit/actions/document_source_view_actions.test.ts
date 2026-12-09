@@ -229,6 +229,23 @@ describe("document source view: excalidraw", () => {
   });
 });
 
+describe("document source view: agent board", () => {
+  it("cannot enter the JSON editor for a managed board", async () => {
+    const { registry, canvas_store, document_store, tab_id, port } =
+      create_harness("board.canvas", "canvas");
+    canvas_store.watched_board = {
+      vaultId: create_test_vault().id,
+      path: "board.canvas",
+    };
+    await registry.execute(ACTION_IDS.document_set_source_view, true);
+    expect(port.read_file).not.toHaveBeenCalled();
+    expect(document_store.get_viewer_state(tab_id)).toBeUndefined();
+    canvas_store.watched_board = null;
+    await registry.execute(ACTION_IDS.document_set_source_view, true);
+    expect(document_store.get_viewer_state(tab_id)?.source_view).toBe(true);
+  });
+});
+
 describe("document save on drawing tabs", () => {
   it("saves the drawing through the canvas service", async () => {
     const { registry, canvas_save, port } = open_drawing(true);

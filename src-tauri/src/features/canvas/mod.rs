@@ -1,7 +1,8 @@
 pub mod canvas_link_extractor;
+pub mod watched_board;
 
 use crate::shared::storage;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 #[tauri::command]
 #[specta::specta]
@@ -118,7 +119,12 @@ pub fn rewrite_canvas_file_refs_inner(
 
     if changed {
         let output = serde_json::to_string_pretty(&json).map_err(|e| e.to_string())?;
-        crate::shared::io_utils::atomic_write(&abs, output.as_bytes())?;
+        if app.state::<watched_board::WatchedBoard>()
+            .local_write(&abs, || crate::shared::io_utils::atomic_write(&abs, output.as_bytes()))?
+            .is_none()
+        {
+            return Ok(false);
+        }
     }
 
     Ok(changed)
@@ -219,8 +225,12 @@ pub fn rewrite_canvas_refs_for_rename_inner(
 
         if changed {
             if let Ok(output) = serde_json::to_string_pretty(&json) {
-                let _ = crate::shared::io_utils::atomic_write(abs, output.as_bytes());
-                count += 1;
+                if app.state::<watched_board::WatchedBoard>()
+                    .local_write(abs, || crate::shared::io_utils::atomic_write(abs, output.as_bytes()))?
+                    .is_some()
+                {
+                    count += 1;
+                }
             }
         }
     }

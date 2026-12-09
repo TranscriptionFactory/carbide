@@ -669,7 +669,7 @@ pub fn write_note_inner(args: NoteWriteArgs, app: AppHandle) -> Result<i64, Stri
         })?;
 
     // Persist buffer to disk
-    buffer_manager.save_buffer(buffer_id)?;
+    buffer_manager.save_buffer(buffer_id, &app)?;
 
     let (new_mtime, _, _) = file_meta(&abs)?;
     Ok(new_mtime)
@@ -735,7 +735,7 @@ pub fn write_and_index_note_inner(
             buffer_manager.update_buffer(buffer_id.clone(), &args.markdown)
         })?;
 
-    buffer_manager.save_buffer(buffer_id)?;
+    buffer_manager.save_buffer(buffer_id, &app)?;
 
     let (new_mtime, _, _) = file_meta(&abs)?;
     let blurb = extract_blurb_from_content(&args.markdown);
@@ -2295,7 +2295,8 @@ pub fn write_vault_file_inner(
     }
     let root = storage::vault_path(&app, &vault_id)?;
     let abs = safe_vault_abs(&root, &relative_path)?;
-    io_utils::atomic_write(&abs, content.as_bytes())
+    app.state::<crate::features::canvas::watched_board::WatchedBoard>()
+        .write_local_file(&abs, content.as_bytes())
 }
 
 #[tauri::command]

@@ -4,6 +4,10 @@ import type { Camera } from "$lib/features/canvas/types/canvas";
 
 export function create_canvas_tauri_adapter(): CanvasPort {
   return {
+    watched_board_status: () => invoke("watched_board_status"),
+    watched_board_issue: (vaultId, path) =>
+      invoke("watched_board_issue", { vaultId, path }),
+    watched_board_revoke: () => invoke("watched_board_revoke"),
     async read_file(vault_id: string, relative_path: string): Promise<string> {
       return invoke<string>("read_vault_file", {
         vaultId: vault_id,

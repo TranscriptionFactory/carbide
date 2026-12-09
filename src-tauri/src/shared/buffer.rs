@@ -79,11 +79,11 @@ impl BufferManager {
         }
     }
 
-    pub fn save_buffer(&self, id: String) -> Result<(), String> {
+    pub fn save_buffer(&self, id: String, app: &tauri::AppHandle) -> Result<(), String> {
         let buffer = self.get_buffer(&id).ok_or("Buffer not found")?;
         let content = buffer.rope.to_string();
-        io_utils::atomic_write(&buffer.path, content)?;
-        Ok(())
+        app.state::<crate::features::canvas::watched_board::WatchedBoard>()
+            .write_local_file(std::path::Path::new(&buffer.path), content.as_bytes())
     }
 
     pub fn get_buffer(&self, id: &str) -> Option<Arc<ManagedBuffer>> {
@@ -153,7 +153,7 @@ pub async fn save_buffer(id: String, app: tauri::AppHandle) -> Result<(), String
 
 pub fn save_buffer_inner(id: String, app: tauri::AppHandle) -> Result<(), String> {
     let manager = app.state::<BufferManager>();
-    manager.save_buffer(id)
+    manager.save_buffer(id, &app)
 }
 
 #[tauri::command]
