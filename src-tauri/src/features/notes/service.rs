@@ -2244,6 +2244,9 @@ pub fn read_vault_file_inner(
         return Err(format!("file_too_large:{}", meta.len()));
     }
 
+    if abs.extension().is_some_and(|ext| ext == "canvas") {
+        return std::fs::read_to_string(&abs).map_err(|e| format!("Cannot read UTF-8 board: {e}"));
+    }
     io_utils::read_file_to_string(&abs)
 }
 
@@ -2276,10 +2279,11 @@ pub async fn write_vault_file(
     relative_path: String,
     content: String,
     create_only: Option<bool>,
+    expected_content: Option<String>,
 ) -> Result<(), String> {
     crate::shared::blocking::blocking("write_vault_file", move || {
         write_vault_file_inner(
-            app, vault_id, relative_path, content, create_only.unwrap_or(false),
+            app, vault_id, relative_path, content, create_only.unwrap_or(false), expected_content,
         )
     })
     .await
@@ -2291,6 +2295,7 @@ fn write_vault_file_inner(
     relative_path: String,
     content: String,
     create_only: bool,
+    expected_content: Option<String>,
 ) -> Result<(), String> {
     if relative_path.starts_with(constants::APP_DIR) {
         if storage::vault_mode_for_id(&app, &vault_id)? == storage::VaultMode::Browse {
@@ -2300,6 +2305,12 @@ fn write_vault_file_inner(
     let root = storage::vault_path(&app, &vault_id)?;
     let abs = safe_vault_abs(&root, &relative_path)?;
     let board = app.state::<crate::features::canvas::watched_board::WatchedBoard>();
+    if let Some(expected) = expected_content {
+        if create_only {
+            return Err("Cannot compare existing content when creating a file".into());
+        }
+        return board.save_local_board(&abs, &content, &expected);
+    }
     if create_only {
         return board
             .local_write(&abs, || io_utils::create_file(&abs, content.as_bytes()))?

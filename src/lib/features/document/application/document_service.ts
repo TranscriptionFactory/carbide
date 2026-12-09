@@ -489,11 +489,28 @@ export class DocumentService {
     if (content === null) return;
 
     this.on_file_written?.(content_state.file_path);
-    await this.document_port.write_file(
-      vault_id,
-      content_state.file_path,
-      content,
-    );
+    if (content_state.file_path.endsWith(".canvas")) {
+      if (content_state.content === null)
+        throw new Error("Cannot save a board before reading its source");
+      await this.document_port.write_file(
+        vault_id,
+        content_state.file_path,
+        content,
+        content_state.content,
+      );
+      const latest = this.document_store.get_content_state(tab_id);
+      if (!latest || latest.file_path !== content_state.file_path) return;
+      if (latest.edited_content !== content_state.edited_content) {
+        this.document_store.set_content_state(tab_id, { ...latest, content });
+        return;
+      }
+    } else {
+      await this.document_port.write_file(
+        vault_id,
+        content_state.file_path,
+        content,
+      );
+    }
     this.document_store.mark_clean(tab_id, content);
   }
 

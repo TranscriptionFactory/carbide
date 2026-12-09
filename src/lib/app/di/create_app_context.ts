@@ -23,7 +23,7 @@ import { ClipService } from "$lib/features/clip";
 import { ClipboardService } from "$lib/features/clipboard";
 import { ShellService } from "$lib/features/shell";
 import { TabService } from "$lib/features/tab";
-import { GitService } from "$lib/features/git";
+import { GitService, register_git_actions } from "$lib/features/git";
 import { HotkeyService } from "$lib/features/hotkey";
 import { ThemeService } from "$lib/features/theme";
 import {
@@ -1083,6 +1083,12 @@ export function create_app_context(input: {
   };
 
   register_actions(base_action_input);
+  register_git_actions({
+    ...base_action_input,
+    canvas_service,
+    canvas_store: stores.canvas,
+    document_store: stores.document,
+  });
 
   register_links_actions(action_registry, editor_service, links_service);
 

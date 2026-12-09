@@ -7,6 +7,7 @@ import { create_test_vault } from "../helpers/test_fixtures";
 import { CanvasStore } from "$lib/features/canvas";
 import { DocumentStore } from "$lib/features/document";
 import { TabStore } from "$lib/features/tab";
+import { GitStore } from "$lib/features/git/state/git_store.svelte";
 import { VaultStore } from "$lib/features/vault";
 import type { AppContext } from "$lib/app/di/create_app_context";
 
@@ -30,6 +31,7 @@ function create_stores() {
     tab: new TabStore(),
     document: new DocumentStore(),
     canvas: new CanvasStore(),
+    git: new GitStore(),
     vault,
   };
 }

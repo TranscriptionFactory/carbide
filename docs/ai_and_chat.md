@@ -273,8 +273,9 @@ tab does not revoke the credential. Reopening it or restarting Carbide does not 
    the listener is not private, stop the tunnel; do not relax SSH or MCP security settings.
 3. Save edits and close other Carbide windows. Choose **New Board** in the empty workspace or from
    the tab-bar **+** menu to create a `.canvas` in the selected vault folder (the vault root if none is selected).
-   You can also open an existing board. Switch out of source view if needed, then choose
-   **Share Canvas with Agent**. This copies the board credential. Do not
+   You can also open an existing board. In Canvas view, **Add card** inserts a text card; type into it and drag **Move** to position it. **Undo** and **Redo** apply to the local editing session. **Save** writes the board immediately.
+   In a Git vault, **Board versions** lists commits that changed this file. Select a commit to preview its JSON. Checkpoint any uncommitted board changes, then use **Restore This Version** to replace the working board without changing other files, the index, or commit history.
+   Choose **Share Canvas with Agent** to flush pending edits and copy the board credential. If saving fails, sharing stops and the draft stays open. While shared, the board is watch-only on the laptop. Do not
    use the global token from MCP settings. Over an authenticated SSH session to the node,
    enter the following in Bash (with shell tracing off). Paste the credential only at the
    hidden prompt, not into the command or agent chat. Clear the laptop clipboard afterward.
@@ -304,15 +305,35 @@ tab does not revoke the credential. Reopening it or restarting Carbide does not 
          "op": "connect",
          "id": "smoke-edge",
          "fromNode": "smoke-a",
-         "toNode": "smoke-b"
+         "toNode": "smoke-b",
+         "label": "depends on"
        }
      ]
    }
    ```
 
+   In the first receipt, `results` lists `smoke-a`, `smoke-b`, and `smoke-edge` in order,
+   each with its original `op` and status `created`. Replay reports three `unchanged`
+   results without rewriting the file. Removing a card reports its `removedEdgeIds`.
+   A conflicting operation identifies its zero-based index and ID; nothing in that batch
+   is written.
+
+   Omit `label` to create an unlabeled edge or keep an existing label. If you supply a
+   label for an existing edge, it must match; otherwise the entire batch fails.
+
    Then apply `{"operations":[{"op":"update","id":"smoke-a","text":"Done"}]}`.
    The open board should show two new cards, one edge, and the changed text, with no
-   duplicates or movement. Compare `canvas_read({})` with the file and reopen the tab.
+   duplicates or movement. Compare the first `canvas_read({})` text block with the file and reopen the tab.
+   The second text block contains `displayName` (the filename), `boardId` and `revision`.
+   To guard a batch, copy the ID into `expectedBoardId` and the revision into `expectedRevision`.
+   Either guard can be omitted. The receipt includes the resulting revision, unchanged for a no-op.
+   If the response is lost, read again and reconcile rather than dropping the guards.
+
+   The board ID identifies the share: restarting Carbide or replacing the regular file at the
+   same path keeps the ID; revoking and sharing again changes it. The revision hashes the exact
+   file bytes, including whitespace. Carbide checks guards and writes under one process-local lock.
+   It detects an external edit present at the check, but cannot lock out another application.
+
    Use `disconnect` with an edge ID and `remove` with a card ID to clean up.
 
 5. Choose **Revoke Agent Board Access** on the laptop. A new `canvas_read` using the old

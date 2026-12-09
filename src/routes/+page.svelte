@@ -6,6 +6,7 @@
   import { provide_app_context } from "$lib/app/context/app_context.svelte";
   import { as_vault_path } from "$lib/shared/types/ids";
   import { AppShell, ViewerShell, ACTION_IDS } from "$lib/app";
+  import { VersionHistoryDialog } from "$lib/features/git";
   import { parse_window_init } from "$lib/features/window";
   import { to_editor_slash_commands } from "$lib/features/plugin";
   import { resolve_instructions } from "$lib/shared/domain/prompt_recipes";
@@ -165,3 +166,24 @@
 {:else}
   <AppShell />
 {/if}
+
+<VersionHistoryDialog
+  open={app.stores.ui.version_history_dialog.open}
+  note_path={app.stores.ui.version_history_dialog.note_path}
+  commits={app.stores.git.history}
+  is_loading={app.stores.git.is_loading_history}
+  has_more={app.stores.git.has_more_history}
+  is_loading_more={app.stores.git.is_loading_more_history}
+  is_restoring={app.stores.op.is_pending("git.restore")}
+  selected_commit={app.stores.git.selected_commit}
+  diff={app.stores.git.selected_diff}
+  file_content={app.stores.git.selected_file_content}
+  on_close={() =>
+    void app.action_registry.execute(ACTION_IDS.git_close_history)}
+  on_select_commit={(commit) =>
+    void app.action_registry.execute(ACTION_IDS.git_select_commit, commit)}
+  on_load_more={() =>
+    void app.action_registry.execute(ACTION_IDS.git_load_more_history)}
+  on_restore={(commit) =>
+    void app.action_registry.execute(ACTION_IDS.git_restore_version, commit)}
+/>

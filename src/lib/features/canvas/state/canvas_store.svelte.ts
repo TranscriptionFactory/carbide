@@ -13,16 +13,27 @@ export type ExcalidrawScene = {
   files?: Record<string, unknown>;
 };
 
+export type BoardDraft = {
+  base: string;
+  document: CanvasData | null;
+  readonly_reason: string | null;
+  past: CanvasData[];
+  future: CanvasData[];
+  saving: boolean;
+  save_error: string | null;
+};
+
 export type CanvasTabState = {
   vault_id: string;
   tab_id: string;
   file_path: string;
   file_type: "canvas" | "excalidraw";
   canvas_data: CanvasData | null;
+  board?: BoardDraft;
   excalidraw_scene: ExcalidrawScene | null;
   camera: Camera;
   is_dirty: boolean;
-  status: "idle" | "loading" | "ready" | "error";
+  status: "idle" | "loading" | "restoring" | "ready" | "error";
   error_message: string | null;
   note_contents: Map<string, string>;
 };
@@ -111,9 +122,25 @@ export class CanvasStore {
     });
   }
 
-  set_canvas_data(tab_id: string, data: CanvasData): void {
+  set_canvas_data(
+    tab_id: string,
+    data: CanvasData,
+    base = JSON.stringify(data),
+    document: CanvasData | null = data,
+  ): void {
     this.#patch(tab_id, {
       canvas_data: data,
+      board: {
+        base,
+        document,
+        readonly_reason: document
+          ? null
+          : "Read-only: this board contains data the editor cannot safely rewrite.",
+        past: [],
+        future: [],
+        saving: false,
+        save_error: null,
+      },
       status: "ready",
       error_message: null,
     });
@@ -147,81 +174,98 @@ export class CanvasStore {
     this.#patch(tab_id, { note_contents: contents });
   }
 
+  can_edit(tab_id: string): boolean {
+    const tab = this.get_state(tab_id);
+    return !!(
+      tab?.board?.document &&
+      tab.status === "ready" &&
+      this.watched_board !== undefined &&
+      !this.watches(tab.vault_id, tab.file_path)
+    );
+  }
+
+  patch_board(
+    tab_id: string,
+    fields: Partial<BoardDraft>,
+    dirty?: boolean,
+  ): void {
+    const tab = this.get_state(tab_id);
+    if (tab?.board)
+      this.#patch(tab_id, {
+        board: { ...tab.board, ...fields },
+        is_dirty: dirty ?? tab.is_dirty,
+      });
+  }
+
+  private edit(tab_id: string, change: (doc: CanvasData) => CanvasData): void {
+    const board = this.get_state(tab_id)?.board;
+    if (!board?.document || !this.can_edit(tab_id)) return;
+    const next = change(board.document);
+    if (next === board.document) return;
+    this.#patch(tab_id, {
+      board: {
+        ...board,
+        document: next,
+        past: [...board.past.slice(-99), board.document],
+        future: [],
+      },
+      canvas_data: next,
+      is_dirty: true,
+    });
+  }
+
+  step_history(tab_id: string, redo: boolean): void {
+    const board = this.get_state(tab_id)?.board;
+    if (!board?.document || !this.can_edit(tab_id)) return;
+    const from = redo ? board.future : board.past;
+    const next = from.at(-1);
+    if (!next) return;
+    const past = redo ? [...board.past, board.document] : from.slice(0, -1);
+    const future = redo ? from.slice(0, -1) : [...board.future, board.document];
+    this.#patch(tab_id, {
+      board: { ...board, document: next, past, future },
+      canvas_data: next,
+      is_dirty: true,
+    });
+  }
+
   update_node(
     tab_id: string,
     node_id: string,
     fields: Record<string, unknown>,
   ): void {
-    const state = this.states.get(tab_id);
-    if (!state?.canvas_data || this.watches(state.vault_id, state.file_path))
-      return;
-    const nodes = state.canvas_data.nodes.map((n) =>
-      n.id === node_id ? { ...n, ...fields } : n,
-    );
-    this.set_state(tab_id, {
-      ...state,
-      canvas_data: { ...state.canvas_data, nodes },
-      is_dirty: true,
+    this.edit(tab_id, (doc) => {
+      const node = doc.nodes.find((n) => n.id === node_id);
+      if (!node || Object.entries(fields).every(([k, v]) => node[k] === v))
+        return doc;
+      return {
+        ...doc,
+        nodes: doc.nodes.map((n) => (n === node ? { ...n, ...fields } : n)),
+      };
     });
   }
 
   add_node(tab_id: string, node: CanvasData["nodes"][number]): void {
-    const state = this.states.get(tab_id);
-    if (!state?.canvas_data || this.watches(state.vault_id, state.file_path))
-      return;
-    this.set_state(tab_id, {
-      ...state,
-      canvas_data: {
-        ...state.canvas_data,
-        nodes: [...state.canvas_data.nodes, node],
-      },
-      is_dirty: true,
-    });
+    this.edit(tab_id, (doc) => ({ ...doc, nodes: [...doc.nodes, node] }));
   }
 
-  remove_node(tab_id: string, node_id: string): void {
-    const state = this.states.get(tab_id);
-    if (!state?.canvas_data || this.watches(state.vault_id, state.file_path))
-      return;
-    this.set_state(tab_id, {
-      ...state,
-      canvas_data: {
-        ...state.canvas_data,
-        nodes: state.canvas_data.nodes.filter((n) => n.id !== node_id),
-        edges: state.canvas_data.edges.filter(
-          (e) => e.fromNode !== node_id && e.toNode !== node_id,
-        ),
-      },
-      is_dirty: true,
-    });
+  remove_node(tab_id: string, id: string): void {
+    this.edit(tab_id, (doc) => ({
+      ...doc,
+      nodes: doc.nodes.filter((n) => n.id !== id),
+      edges: doc.edges.filter((e) => e.fromNode !== id && e.toNode !== id),
+    }));
   }
 
   add_edge(tab_id: string, edge: CanvasData["edges"][number]): void {
-    const state = this.states.get(tab_id);
-    if (!state?.canvas_data || this.watches(state.vault_id, state.file_path))
-      return;
-    this.set_state(tab_id, {
-      ...state,
-      canvas_data: {
-        ...state.canvas_data,
-        edges: [...state.canvas_data.edges, edge],
-      },
-      is_dirty: true,
-    });
+    this.edit(tab_id, (doc) => ({ ...doc, edges: [...doc.edges, edge] }));
   }
 
-  remove_edge(tab_id: string, edge_id: string): void {
-    const state = this.states.get(tab_id);
-    if (!state?.canvas_data || this.watches(state.vault_id, state.file_path))
-      return;
-    this.set_state(tab_id, {
-      ...state,
-      canvas_data: {
-        ...state.canvas_data,
-        edges: state.canvas_data.edges.filter((e) => e.id !== edge_id),
-      },
-      is_dirty: true,
-    });
+  remove_edge(tab_id: string, id: string): void {
+    this.edit(tab_id, (doc) => ({
+      ...doc,
+      edges: doc.edges.filter((e) => e.id !== id),
+    }));
   }
 
   #patch(tab_id: string, fields: Partial<CanvasTabState>): void {

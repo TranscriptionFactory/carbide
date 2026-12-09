@@ -115,6 +115,99 @@ export function register_canvas_actions(
     },
   });
 
+  registry.register({
+    id: ACTION_IDS.canvas_add_card,
+    label: "Add Board Card",
+    execute: (tab, x, y) => {
+      if (
+        typeof tab !== "string" ||
+        typeof x !== "number" ||
+        typeof y !== "number" ||
+        !Number.isFinite(x) ||
+        !Number.isFinite(y)
+      )
+        return;
+      canvas_service.add_card(tab, x, y);
+    },
+  });
+  registry.register({
+    id: ACTION_IDS.canvas_edit_text,
+    label: "Edit Board Card",
+    execute: (tab, id, text) => {
+      if (
+        typeof tab === "string" &&
+        typeof id === "string" &&
+        typeof text === "string"
+      )
+        canvas_service.edit_card(tab, id, { text });
+    },
+  });
+  registry.register({
+    id: ACTION_IDS.canvas_move_card,
+    label: "Move Board Card",
+    execute: (tab, id, x, y) => {
+      if (
+        typeof tab === "string" &&
+        typeof id === "string" &&
+        typeof x === "number" &&
+        typeof y === "number" &&
+        Number.isFinite(x) &&
+        Number.isFinite(y)
+      )
+        canvas_service.edit_card(tab, id, { x, y });
+    },
+  });
+  registry.register({
+    id: ACTION_IDS.canvas_resize_card,
+    label: "Resize Board Card",
+    execute: (tab, id, width, height) => {
+      if (
+        typeof tab === "string" &&
+        typeof id === "string" &&
+        typeof width === "number" &&
+        Number.isFinite(width) &&
+        width > 0 &&
+        typeof height === "number" &&
+        Number.isFinite(height) &&
+        height > 0
+      )
+        canvas_service.edit_card(tab, id, { width, height });
+    },
+  });
+  registry.register({
+    id: ACTION_IDS.canvas_connect,
+    label: "Connect Board Items",
+    execute: (tab, from, to, label) => {
+      if (
+        typeof tab === "string" &&
+        typeof from === "string" &&
+        typeof to === "string" &&
+        (typeof label === "string" || label === undefined)
+      )
+        canvas_service.connect(tab, from, to, label);
+    },
+  });
+  registry.register({
+    id: ACTION_IDS.canvas_delete_item,
+    label: "Delete Board Item",
+    execute: (tab, id) => {
+      if (typeof tab === "string" && typeof id === "string")
+        canvas_service.delete_item(tab, id);
+    },
+  });
+  for (const [id, label, redo] of [
+    [ACTION_IDS.canvas_undo, "Undo Board Edit", false],
+    [ACTION_IDS.canvas_redo, "Redo Board Edit", true],
+  ] as const) {
+    registry.register({
+      id,
+      label,
+      execute: (tab) => {
+        if (typeof tab === "string") canvas_service.step_history(tab, redo);
+      },
+    });
+  }
+
   function request_create(
     file_type: "canvas" | "excalidraw",
     folder_path: string,

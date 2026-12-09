@@ -51,6 +51,7 @@ export interface GitPort {
     vault_path: VaultPath,
     file_path: string,
     commit_hash: string,
+    expected_content?: string,
   ): Promise<string>;
   discard_file(vault_path: VaultPath, file_path: string): Promise<void>;
   discard_all(vault_path: VaultPath, paths: string[]): Promise<string[]>;

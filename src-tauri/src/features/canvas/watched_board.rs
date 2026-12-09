@@ -24,6 +24,10 @@ struct Binding {
 }
 
 impl Binding {
+    fn board_id(&self) -> String {
+        blake3::hash(self.digest.as_bytes()).to_hex().to_string()
+    }
+
     fn matches(&self, token: &str) -> bool {
         auth::verify_token(&self.digest, &blake3::hash(token.as_bytes()).to_hex())
     }
@@ -75,7 +79,7 @@ impl WatchedBoard {
         if absolute.extension().and_then(|v| v.to_str()) != Some("canvas") {
             return Err("Select an existing .canvas file".into());
         }
-        read_board(&absolute)?;
+        parse_board(&read_board_bytes(&absolute)?)?;
         let token = auth::random_token();
         let binding = Binding {
             location: BoardLocation { vault_id, path },
@@ -110,13 +114,26 @@ impl WatchedBoard {
         path: &Path,
         write: impl FnOnce() -> Result<T, String>,
     ) -> Result<Option<T>, String> {
-        if path.extension().and_then(|ext| ext.to_str()) != Some("canvas") {
+        self.local_writes(&[path], write)
+    }
+
+    pub(crate) fn local_writes<T>(
+        &self,
+        paths: &[impl AsRef<Path>],
+        write: impl FnOnce() -> Result<T, String>,
+    ) -> Result<Option<T>, String> {
+        if !paths
+            .iter()
+            .any(|p| p.as_ref().extension().is_some_and(|ext| ext == "canvas"))
+        {
             return write().map(Some);
         }
         let state = self.lock();
         if let Some(board) = state.as_ref().map_err(Clone::clone)? {
-            if path == board.absolute || path.canonicalize().ok().as_ref() == Some(&board.absolute)
-            {
+            if paths.iter().any(|p| {
+                let path = p.as_ref();
+                path == board.absolute || path.canonicalize().ok().as_ref() == Some(&board.absolute)
+            }) {
                 return Ok(None);
             }
         }
@@ -128,7 +145,27 @@ impl WatchedBoard {
             .ok_or_else(|| "This agent-managed canvas is watch-only".into())
     }
 
-    pub fn call(&self, token: &str, name: &str, args: Value) -> Result<Value, String> {
+    pub(crate) fn save_local_board(
+        &self,
+        path: &Path,
+        content: &str,
+        expected: &str,
+    ) -> Result<(), String> {
+        if !path.extension().is_some_and(|ext| ext == "canvas") {
+            return Err("Expected a .canvas board".into());
+        }
+        self.local_write(path, || {
+            if read_board_bytes(path)? != expected.as_bytes() {
+                return Err(
+                    "Board changed on disk. Keep your edits and reconcile before saving.".into(),
+                );
+            }
+            replace_board(path, content.as_bytes())
+        })?
+        .ok_or_else(|| "This agent-managed canvas is watch-only".into())
+    }
+
+    pub fn call(&self, token: &str, name: &str, args: Value) -> Result<Vec<Value>, String> {
         let state = self.lock();
         let binding = state
             .as_ref()
@@ -138,37 +175,56 @@ impl WatchedBoard {
             .ok_or("Board access revoked")?;
         let path = &binding.absolute;
         match name {
-            "canvas_read" if args == json!({}) => read_board(path),
+            "canvas_read" if args == json!({}) => {
+                let bytes = read_board_bytes(path)?;
+                Ok(vec![
+                    parse_board(&bytes)?,
+                    json!({
+                        "displayName":path.file_name().and_then(|v| v.to_str()),
+                        "boardId":binding.board_id(), "revision":board_revision(&bytes)
+                    }),
+                ])
+            }
             "canvas_apply" => {
                 let batch: Batch = serde_json::from_value(args)
                     .map_err(|e| format!("Invalid canvas_apply arguments: {e}"))?;
-                let mut board = read_board(path)?;
+                if batch
+                    .expected_board_id
+                    .is_some_and(|id| id != binding.board_id())
+                {
+                    return Err("Wrong board: use canvas_read to confirm the shared board".into());
+                }
+                let bytes = read_board_bytes(path)?;
+                let mut revision = board_revision(&bytes);
+                if batch.expected_revision.is_some_and(|r| r != revision) {
+                    return Err(
+                        "Stale revision: use canvas_read and reconcile before retrying".into(),
+                    );
+                }
+                let mut board = parse_board(&bytes)?;
                 let original = board.clone();
-                for op in batch.operations {
-                    apply_op(&mut board, op)?;
+                let mut results = Vec::with_capacity(batch.operations.len());
+                for (index, raw) in batch.operations.iter().enumerate() {
+                    let context = || format!("operation {index} (id: {})", raw["id"]);
+                    let op =
+                        Operation::deserialize(raw).map_err(|e| format!("{}: {e}", context()))?;
+                    let mut removed_edges = Vec::new();
+                    let status = apply_op(&mut board, op, &mut removed_edges)
+                        .map_err(|e| format!("{}: {e}", context()))?;
+                    let mut result = json!({"op":raw["op"],"id":raw["id"],"status":status});
+                    if raw["op"] == "remove" && status == "removed" {
+                        result["removedEdgeIds"] = json!(removed_edges);
+                    }
+                    results.push(result);
                 }
                 if board != original {
                     let bytes = serde_json::to_vec_pretty(&board).map_err(|e| e.to_string())?;
-                    if bytes.len() > MAX_BOARD_BYTES {
-                        return Err("Board exceeds the canvas viewer's 5 MiB limit".into());
-                    }
-                    // A unique staging file cannot follow a pre-existing .tmp symlink.
-                    let mut tmp = tempfile::NamedTempFile::new_in(
-                        path.parent().ok_or("Missing board directory")?,
-                    )
-                    .map_err(|e| e.to_string())?;
-                    tmp.as_file()
-                        .set_permissions(
-                            fs::metadata(path).map_err(|e| e.to_string())?.permissions(),
-                        )
-                        .map_err(|e| e.to_string())?;
-                    tmp.write_all(&bytes)
-                        .and_then(|_| tmp.as_file().sync_all())
-                        .map_err(|e| e.to_string())?;
-                    tmp.persist(path)
-                        .map_err(|e| format!("Cannot replace board: {e}"))?;
+                    replace_board(path, &bytes)?;
+                    revision = board_revision(&bytes);
                 }
-                Ok(json!({"ok":true}))
+                Ok(vec![
+                    json!({"ok":true,"results":results,"revision":revision}),
+                ])
             }
             _ => {
                 Err("Expected canvas_read with no arguments or canvas_apply with operations".into())
@@ -179,7 +235,29 @@ impl WatchedBoard {
 
 const MAX_BOARD_BYTES: usize = 5 * 1024 * 1024;
 
-fn read_board(path: &Path) -> Result<Value, String> {
+fn replace_board(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() > MAX_BOARD_BYTES {
+        return Err("Board exceeds the canvas viewer's 5 MiB limit".into());
+    }
+    // A unique staging file cannot follow a pre-existing .tmp symlink.
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().ok_or("Missing board directory")?)
+        .map_err(|e| e.to_string())?;
+    tmp.as_file()
+        .set_permissions(fs::metadata(path).map_err(|e| e.to_string())?.permissions())
+        .map_err(|e| e.to_string())?;
+    tmp.write_all(bytes)
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    tmp.persist(path)
+        .map_err(|e| format!("Cannot replace board: {e}"))?;
+    Ok(())
+}
+
+fn board_revision(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
+fn read_board_bytes(path: &Path) -> Result<Vec<u8>, String> {
     if fs::canonicalize(path).map_err(|e| format!("Cannot resolve board: {e}"))? != path {
         return Err("Board path must not traverse symlinks".into());
     }
@@ -187,8 +265,12 @@ fn read_board(path: &Path) -> Result<Value, String> {
     if !meta.is_file() || meta.len() > MAX_BOARD_BYTES as u64 {
         return Err("Board must be a regular .canvas file of at most 5 MiB".into());
     }
-    let board: Value = serde_json::from_slice(&fs::read(path).map_err(|e| e.to_string())?)
-        .map_err(|e| format!("Invalid board JSON: {e}"))?;
+    fs::read(path).map_err(|e| e.to_string())
+}
+
+pub(crate) fn parse_board(bytes: &[u8]) -> Result<Value, String> {
+    let board: Value =
+        serde_json::from_slice(bytes).map_err(|e| format!("Invalid board JSON: {e}"))?;
     let mut ids = HashSet::new();
     for key in ["nodes", "edges"] {
         for item in board[key]
@@ -208,9 +290,17 @@ fn read_board(path: &Path) -> Result<Value, String> {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Batch {
-    operations: Vec<Operation>,
+    #[serde(default, deserialize_with = "expected_string")]
+    expected_board_id: Option<String>,
+    #[serde(default, deserialize_with = "expected_string")]
+    expected_revision: Option<String>,
+    operations: Vec<Value>,
+}
+
+fn expected_string<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(input).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -235,13 +325,19 @@ enum Operation {
         from: String,
         #[serde(rename = "toNode")]
         to: String,
+        #[serde(default, deserialize_with = "expected_string")]
+        label: Option<String>,
     },
     Disconnect {
         id: String,
     },
 }
 
-fn apply_op(board: &mut Value, op: Operation) -> Result<(), String> {
+fn apply_op(
+    board: &mut Value,
+    op: Operation,
+    removed_edges: &mut Vec<Value>,
+) -> Result<&'static str, String> {
     let id = match &op {
         Operation::Add { id, .. }
         | Operation::Update { id, .. }
@@ -257,7 +353,7 @@ fn apply_op(board: &mut Value, op: Operation) -> Result<(), String> {
     let node = nodes.iter().position(|v| v["id"] == *id);
     let edge = edges.iter().position(|v| v["id"] == *id);
     let conflict = format!("Incompatible canvas id: {id}");
-    match op {
+    Ok(match op {
         Operation::Add { id, text, x, y } => {
             if x.is_some() != y.is_some() {
                 return Err("Provide both x and y or neither".into());
@@ -269,7 +365,7 @@ fn apply_op(board: &mut Value, op: Operation) -> Result<(), String> {
                 if nodes[i]["type"] != "text" || nodes[i]["text"] != text {
                     return Err(conflict);
                 }
-                return Ok(());
+                return Ok("unchanged");
             }
             let x = x.unwrap_or_else(|| {
                 nodes
@@ -281,13 +377,18 @@ fn apply_op(board: &mut Value, op: Operation) -> Result<(), String> {
                 return Err("Cannot place card outside finite canvas coordinates".into());
             }
             board["nodes"].as_array_mut().unwrap().push(json!({"id":id,"type":"text","text":text,"x":x,"y":y.unwrap_or(0.0),"width":280,"height":160}));
+            "created"
         }
         Operation::Update { id, text } => {
             let i = node.ok_or_else(|| format!("Missing card: {id}"))?;
             if nodes[i]["type"] != "text" {
                 return Err(conflict);
             }
+            if nodes[i]["text"] == text {
+                return Ok("unchanged");
+            }
             board["nodes"][i]["text"] = Value::String(text);
+            "updated"
         }
         Operation::Remove { id } => {
             if edge.is_some() {
@@ -295,13 +396,24 @@ fn apply_op(board: &mut Value, op: Operation) -> Result<(), String> {
             }
             if let Some(i) = node {
                 board["nodes"].as_array_mut().unwrap().remove(i);
-                board["edges"]
-                    .as_array_mut()
-                    .unwrap()
-                    .retain(|e| e["fromNode"] != id && e["toNode"] != id);
+                board["edges"].as_array_mut().unwrap().retain(|e| {
+                    let incident = e["fromNode"] == id || e["toNode"] == id;
+                    if incident {
+                        removed_edges.push(e["id"].clone());
+                    }
+                    !incident
+                });
+                "removed"
+            } else {
+                "unchanged"
             }
         }
-        Operation::Connect { id, from, to } => {
+        Operation::Connect {
+            id,
+            from,
+            to,
+            label,
+        } => {
             if node.is_some() {
                 return Err(conflict);
             }
@@ -311,15 +423,22 @@ fn apply_op(board: &mut Value, op: Operation) -> Result<(), String> {
                 }
             }
             if let Some(i) = edge {
-                if edges[i]["fromNode"] != from || edges[i]["toNode"] != to {
+                if edges[i]["fromNode"] != from
+                    || edges[i]["toNode"] != to
+                    || label
+                        .as_deref()
+                        .is_some_and(|label| edges[i]["label"].as_str() != Some(label))
+                {
                     return Err(conflict);
                 }
-                return Ok(());
+                return Ok("unchanged");
             }
-            board["edges"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({"id":id,"fromNode":from,"toNode":to}));
+            let mut edge = json!({"id":id,"fromNode":from,"toNode":to});
+            if let Some(label) = label {
+                edge["label"] = Value::String(label);
+            }
+            board["edges"].as_array_mut().unwrap().push(edge);
+            "created"
         }
         Operation::Disconnect { .. } => {
             if node.is_some() {
@@ -327,10 +446,12 @@ fn apply_op(board: &mut Value, op: Operation) -> Result<(), String> {
             }
             if let Some(i) = edge {
                 board["edges"].as_array_mut().unwrap().remove(i);
+                "removed"
+            } else {
+                "unchanged"
             }
         }
-    }
-    Ok(())
+    })
 }
 
 #[tauri::command]

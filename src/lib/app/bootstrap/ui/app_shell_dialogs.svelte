@@ -22,7 +22,6 @@
   import { Omnibar, type OmnibarAskStatus } from "$lib/features/search";
   import { TabCloseConfirmDialog } from "$lib/features/tab";
   import {
-    VersionHistoryDialog,
     CheckpointDialog,
     AddRemoteDialog,
     DiffViewerDialog,
@@ -522,26 +521,6 @@
   on_toggle_apply_to_all={(checked) => {
     stores.ui.tab_close_confirm.apply_to_all = checked;
   }}
-/>
-
-<VersionHistoryDialog
-  open={stores.ui.version_history_dialog.open}
-  note_path={stores.ui.version_history_dialog.note_path}
-  commits={stores.git.history}
-  is_loading={stores.git.is_loading_history}
-  has_more={stores.git.has_more_history}
-  is_loading_more={stores.git.is_loading_more_history}
-  is_restoring={stores.op.is_pending("git.restore")}
-  selected_commit={stores.git.selected_commit}
-  diff={stores.git.selected_diff}
-  file_content={stores.git.selected_file_content}
-  on_close={() => void action_registry.execute(ACTION_IDS.git_close_history)}
-  on_select_commit={(commit) =>
-    void action_registry.execute(ACTION_IDS.git_select_commit, commit)}
-  on_load_more={() =>
-    void action_registry.execute(ACTION_IDS.git_load_more_history)}
-  on_restore={(commit) =>
-    void action_registry.execute(ACTION_IDS.git_restore_version, commit)}
 />
 
 <CheckpointDialog

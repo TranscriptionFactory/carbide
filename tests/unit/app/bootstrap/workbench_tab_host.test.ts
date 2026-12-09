@@ -99,7 +99,7 @@ describe("workbench tab host", () => {
     cleanup();
   });
 
-  it("offers Move view to and Reset from a tab's context menu", () => {
+  it("offers Move view to and Reset from a tab's context menu", async () => {
     const { target, execute, cleanup } = render_host(["links", "outline"]);
     open_menu(tab(target, "links"));
     expect(
@@ -112,5 +112,8 @@ describe("workbench tab host", () => {
     flushSync();
     expect(execute).toHaveBeenCalledWith(ACTION_IDS.ui_reset_view_locations);
     cleanup();
+    await vi.waitFor(() => {
+      expect(document.body.style.overflow).toBe("");
+    });
   });
 });
