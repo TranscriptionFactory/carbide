@@ -25,6 +25,7 @@ type StringifyState = {
   enter: (s: string) => () => void;
   containerPhrasing: (n: unknown, i: unknown) => string;
   containerFlow: (n: unknown, i: unknown) => string;
+  stack: string[];
 };
 
 type TableNode = {
@@ -71,6 +72,16 @@ function raw_value_handler(node: { value: string }): string {
   return node.value;
 }
 
+function wiki_link_handler(
+  node: { value: string },
+  _parent: unknown,
+  state: StringifyState,
+): string {
+  return state.stack.includes("tableCell")
+    ? node.value.replaceAll("|", "\\|")
+    : node.value;
+}
+
 type JoinNode = { type: string; tight?: boolean };
 
 function join_tight_footnote_definitions(
@@ -98,7 +109,7 @@ const stringify_options: StringifyOptions = {
     ...inline_html_to_markdown,
     table: table_handler,
     wikiEmbed: raw_value_handler,
-    wikiLink: raw_value_handler,
+    wikiLink: wiki_link_handler,
     rawFootnoteDefinition: raw_value_handler,
     commentBlock: raw_value_handler,
     rawInline: raw_value_handler,
