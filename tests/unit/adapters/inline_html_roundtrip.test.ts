@@ -157,4 +157,20 @@ describe("empty inline html pairs", () => {
       expect(roundtrip(roundtrip(once))).toBe(input);
     },
   );
+
+  it.each([
+    '<u>a <span id="x"></span> b</u>',
+    "<u><span></span></u>",
+    "**bold <span></span> text**",
+  ])("keeps an empty pair nested in %j through three cycles", (input) => {
+    const once = roundtrip(input);
+    expect(once).toBe(input);
+    expect(roundtrip(roundtrip(once))).toBe(input);
+  });
+
+  it("keeps the enclosing pair as a mark around an empty pair", () => {
+    const input = '<u>a <span id="x"></span> b</u>';
+    expect(html_tags_on(input, "a ")).toEqual(["<u></u>"]);
+    expect(html_tags_on(input, " b")).toEqual(["<u></u>"]);
+  });
 });
