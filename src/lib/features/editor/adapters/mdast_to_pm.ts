@@ -193,6 +193,7 @@ function flatten_inline(
           schema.nodes.math_inline.create(
             null,
             val ? schema.text(val) : undefined,
+            marks.length > 0 ? marks : undefined,
           ),
         );
         break;
@@ -309,7 +310,7 @@ function build_block(
       );
       if (node.ordered) {
         return schema.nodes.ordered_list.create(
-          { order: (node.start as number) || 1 },
+          { order: (node.start as number) ?? 1 },
           items,
         );
       }

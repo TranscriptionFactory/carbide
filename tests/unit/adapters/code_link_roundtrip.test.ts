@@ -24,3 +24,16 @@ describe("links whose text is inline code", () => {
     expect(round_trip(round_trip(round_trip(markdown)))).toBe(markdown);
   });
 });
+
+describe("inline math inside marks", () => {
+  it.each([
+    "[see $x$ here](u)\n",
+    "**a $x$ b**\n",
+    "*a $x$ b*\n",
+    "~~a $x$ b~~\n",
+  ])("round-trips %j through three cycles", (markdown) => {
+    const once = round_trip(markdown);
+    expect(once).toBe(markdown);
+    expect(round_trip(round_trip(once))).toBe(markdown);
+  });
+});

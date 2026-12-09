@@ -93,7 +93,7 @@ function phrasing_text(nodes: PhrasingContent[]): string {
 function wrap_in_mdast_mark(
   mark: Mark,
   children: PhrasingContent[],
-): PhrasingContent {
+): PhrasingContent | null {
   switch (mark.type.name) {
     case "em":
       return { type: "emphasis", children } as PhrasingContent;
@@ -138,7 +138,7 @@ function wrap_in_mdast_mark(
       return { type: "inlineCode", value: text_value } as PhrasingContent;
     }
     default:
-      return children[0] ?? ({ type: "text", value: "" } as PhrasingContent);
+      return null;
   }
 }
 
@@ -201,7 +201,9 @@ function build_mdast_inline(items: InlineItem[]): PhrasingContent[] {
     }));
 
     const children = build_mdast_inline(inner);
-    result.push(wrap_in_mdast_mark(captured_mark, children));
+    const wrapped = wrap_in_mdast_mark(captured_mark, children);
+    if (wrapped) result.push(wrapped);
+    else result.push(...children);
     i = best_end;
   }
 
@@ -348,7 +350,7 @@ function convert_block_node(node: PmNode): MdastNode | MdastNode[] | null {
       return {
         type: "list",
         ordered: true,
-        start: (node.attrs["order"] as number) || 1,
+        start: (node.attrs["order"] as number) ?? 1,
         spread: false,
         children: items,
       };
