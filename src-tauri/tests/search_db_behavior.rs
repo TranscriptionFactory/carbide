@@ -11,6 +11,7 @@ use crate::features::search::model::{
     BaseFilter, BaseQuery, IndexNoteMeta, ScopeFilter, SearchScope, SectionFilter,
 };
 use crate::features::search::vector_db;
+use crate::features::tasks::service::{extract_tasks, get_tasks_for_path};
 use rusqlite::Connection;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -639,6 +640,101 @@ fn rename_note_path_moves_note_record() {
 
     assert_eq!(new_count, 1);
     assert_eq!(old_count, 0);
+}
+
+fn task_ids_and_paths(conn: &Connection, path: &str) -> Vec<(String, String)> {
+    get_tasks_for_path(conn, path)
+        .expect("tasks should load")
+        .into_iter()
+        .map(|t| (t.id, t.path))
+        .collect()
+}
+
+fn expected_task_ids_and_paths(path: &str, body: &str) -> Vec<(String, String)> {
+    extract_tasks(path, body)
+        .into_iter()
+        .map(|t| (t.id, t.path))
+        .collect()
+}
+
+fn assert_tasks_moved(conn: &Connection, old_path: &str, new_path: &str, body: &str) {
+    assert_eq!(
+        task_ids_and_paths(conn, new_path),
+        expected_task_ids_and_paths(new_path, body)
+    );
+    assert!(task_ids_and_paths(conn, old_path).is_empty());
+}
+
+#[test]
+fn rename_note_path_moves_tasks_with_rewritten_ids() {
+    let tmp = TempDir::new().expect("temp dir");
+    let conn = open_search_db_at_path(&tmp.path().join("test.db")).expect("open db");
+    let body = "# Plan\n- [ ] x\n- [x] y";
+    upsert_note(&conn, &note_meta("docs/old.md", "old", "old"), body).expect("upsert");
+
+    rename_note_path(&conn, "docs/old.md", "docs/new.md").expect("rename should succeed");
+
+    assert_eq!(expected_task_ids_and_paths("docs/new.md", body).len(), 2);
+    assert_tasks_moved(&conn, "docs/old.md", "docs/new.md", body);
+}
+
+#[test]
+fn rename_folder_paths_moves_tasks_with_rewritten_ids() {
+    let tmp = TempDir::new().expect("temp dir");
+    let conn = open_search_db_at_path(&tmp.path().join("test.db")).expect("open db");
+    let tasks_body = "- [ ] first\ntext\n- [ ] second";
+    let plain_body = "no tasks here";
+    upsert_note(&conn, &note_meta("proj/a.md", "a", "a"), tasks_body).expect("upsert a");
+    upsert_note(&conn, &note_meta("proj/b.md", "b", "b"), plain_body).expect("upsert b");
+
+    let renamed = rename_folder_paths(&conn, "proj/", "archive/proj/").expect("rename should succeed");
+
+    assert_eq!(renamed, 2);
+    assert_tasks_moved(&conn, "proj/a.md", "archive/proj/a.md", tasks_body);
+    assert_tasks_moved(&conn, "proj/b.md", "archive/proj/b.md", plain_body);
+}
+
+#[test]
+fn reindexing_old_path_after_rename_does_not_collide_with_moved_task_ids() {
+    let tmp = TempDir::new().expect("temp dir");
+    let conn = open_search_db_at_path(&tmp.path().join("test.db")).expect("open db");
+    let body = "- [ ] x";
+    upsert_note(&conn, &note_meta("old.md", "old", "old"), body).expect("upsert");
+    rename_note_path(&conn, "old.md", "new.md").expect("rename should succeed");
+
+    upsert_note(&conn, &note_meta("old.md", "old", "old"), body)
+        .expect("indexing a new note at the old path should succeed");
+
+    assert_eq!(task_ids_and_paths(&conn, "old.md"), expected_task_ids_and_paths("old.md", body));
+    assert_eq!(task_ids_and_paths(&conn, "new.md"), expected_task_ids_and_paths("new.md", body));
+}
+
+#[test]
+fn rename_with_failing_commit_rolls_back_and_frees_the_connection() {
+    let tmp = TempDir::new().expect("temp dir");
+    let conn = open_search_db_at_path(&tmp.path().join("test.db")).expect("open db");
+    upsert_note(&conn, &note_meta("old.md", "old", "old"), "body").expect("upsert");
+    conn.execute_batch(
+        "CREATE TEMP TRIGGER orphan_task_on_rename AFTER UPDATE OF path ON main.notes
+         BEGIN
+           INSERT INTO tasks (id, path, text, status, line_number)
+           VALUES ('missing.md:1', 'missing.md', 'orphan', 'todo', 1);
+         END;",
+    )
+    .expect("trigger");
+
+    let result = rename_note_path(&conn, "old.md", "new.md");
+
+    let err = result.expect_err("the deferred foreign key violation must fail the commit");
+    assert!(err.contains("FOREIGN KEY"), "unexpected error: {err}");
+    assert!(conn.is_autocommit(), "the failed commit must not leave a transaction open");
+    conn.execute_batch("DROP TRIGGER orphan_task_on_rename").expect("drop trigger");
+    upsert_note(&conn, &note_meta("next.md", "next", "next"), "body")
+        .expect("the next write should succeed");
+    let old_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM notes WHERE path = 'old.md'", [], |r| r.get(0))
+        .expect("count");
+    assert_eq!(old_count, 1, "the rolled-back rename must keep the old path");
 }
 
 #[test]
