@@ -288,6 +288,10 @@ describe("register_vault_actions", () => {
     expect(services.vault.change_vault_by_id).toHaveBeenCalledWith(
       as_vault_id("vault-next"),
     );
+    const save_order = services.note.save_note.mock.invocationCallOrder[0];
+    const change_order =
+      services.vault.change_vault_by_id.mock.invocationCallOrder[0];
+    expect(save_order).toBeLessThan(change_order as number);
   });
 
   it("saves a dirty background tab when the primary pane holds no note", async () => {
@@ -377,29 +381,37 @@ describe("register_vault_actions", () => {
       expect(stores.tab.get_dirty_tabs().map((t) => t.id)).toContain(
         dirty_tab.id,
       );
+      expect(stores.tab.get_cached_note(dirty_tab.id)?.markdown).toBe(
+        "content",
+      );
     },
   );
 
-  it("keeps the dialog open when a dirty draft tab needs a path", async () => {
+  it("keeps the dialog open without discarding a dirty background draft that needs a path", async () => {
     const { registry, stores, services } = create_vault_actions_harness();
     const draft = create_test_note("draft:untitled-1", "Untitled-1");
-    stores.editor.set_open_note({
-      ...create_open_note_state(draft),
-      is_dirty: true,
-    });
-    const tab = stores.tab.open_tab(draft.path, draft.title);
-    stores.tab.set_dirty(tab.id, true);
-    services.note.save_note = vi.fn().mockResolvedValue({
-      status: "saved",
-      saved_path: draft.path,
-    });
+    const cached_draft = create_open_note_state(draft, "draft text");
+    const draft_tab = stores.tab.open_tab(draft.path, draft.title);
+    stores.tab.set_cached_note(draft_tab.id, cached_draft);
+    stores.tab.set_dirty(draft_tab.id, true);
+    stores.tab.open_tab("docs/first.md" as never, "First");
 
     await registry.execute(ACTION_IDS.vault_select, as_vault_id("vault-next"));
     await registry.execute(ACTION_IDS.vault_confirm_save_change);
 
     expect(services.vault.change_vault_by_id).not.toHaveBeenCalled();
     expect(stores.ui.change_vault.confirm_discard_open).toBe(true);
-    expect(stores.ui.change_vault.error).toContain("Untitled-1");
+    expect(stores.ui.change_vault.is_loading).toBe(false);
+    expect(stores.ui.change_vault.error).toBe(
+      'Could not save "Untitled-1" before switching vault (needs_path).',
+    );
+    expect(stores.tab.get_dirty_tabs().map((t) => t.id)).toContain(
+      draft_tab.id,
+    );
+    expect(stores.tab.get_cached_note(draft_tab.id)?.markdown).toBe(
+      "draft text",
+    );
+    expect(services.note.write_note_content).not.toHaveBeenCalled();
   });
 
   it("marks selected vault unavailable when open fails with missing path", async () => {
