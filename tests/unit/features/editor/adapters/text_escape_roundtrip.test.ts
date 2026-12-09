@@ -355,11 +355,12 @@ describe("escaped bracket literals through the editor pipeline", () => {
       },
     );
 
-    it("leaves wikilinks to a defined label unescaped", () => {
-      expect_stable_for_three_cycles(
-        "[[foo]] and [[foo|alias]]" + FOO_DEFINITION,
-      );
-    });
+    it.each(["[[foo]]", "[[foo]] and [[foo|alias]]"])(
+      "leaves the wikilink %j to a defined label unescaped",
+      (paragraph) => {
+        expect_stable_for_three_cycles(paragraph + FOO_DEFINITION);
+      },
+    );
   });
 
   describe("brackets without a definition", () => {
