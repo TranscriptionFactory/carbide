@@ -314,3 +314,70 @@ describe("prosemirror dirty state with ephemeral attrs", () => {
     session.destroy();
   });
 });
+
+describe("prosemirror session mount with wiki links", () => {
+  let root: HTMLElement | null = null;
+
+  afterEach(() => {
+    root?.remove();
+    root = null;
+  });
+
+  async function mount(initial_markdown: string) {
+    const on_dirty = vi.fn();
+    const on_markdown = vi.fn();
+    root = document.createElement("div");
+    document.body.appendChild(root);
+
+    const session = await create_prosemirror_editor_port().start_session({
+      root,
+      initial_markdown,
+      note_path: "first.md",
+      vault_id: null,
+      syntax_reveal_enabled: true,
+      events: {
+        on_markdown_change: on_markdown,
+        on_dirty_state_change: on_dirty,
+        on_cursor_change: vi.fn(),
+        on_selection_change: vi.fn(),
+      },
+    });
+    return { session, on_dirty, on_markdown };
+  }
+
+  it("stays clean without a dirty event for a canonical note", async () => {
+    const { session, on_dirty } = await mount("see [[note]]\n");
+
+    expect(on_dirty).not.toHaveBeenCalled();
+    expect(session.is_dirty()).toBe(false);
+
+    session.destroy();
+  });
+
+  it("keeps a non-canonical note's markdown as loaded", async () => {
+    const input = "* see [[note]]\n";
+    const { session, on_dirty, on_markdown } = await mount(input);
+
+    expect(on_markdown).not.toHaveBeenCalled();
+    expect(on_dirty).not.toHaveBeenCalled();
+    expect(session.get_markdown()).toBe(input);
+    expect(session.is_dirty()).toBe(false);
+
+    session.destroy();
+  });
+
+  it("turns dirty and updates the markdown on the first typed character", async () => {
+    const { session, on_dirty, on_markdown } = await mount("see [[note]]\n");
+
+    session.insert_text_at_cursor("x");
+    const markdown = session.get_markdown();
+
+    expect(on_dirty).toHaveBeenCalledWith(true);
+    expect(markdown).toContain("x");
+    expect(markdown).toContain("[[note]]");
+    expect(on_markdown).toHaveBeenLastCalledWith(markdown);
+    expect(session.is_dirty()).toBe(true);
+
+    session.destroy();
+  });
+});

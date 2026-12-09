@@ -950,7 +950,13 @@ export function create_prosemirror_editor_port(args?: {
 
       if (!is_large_note) {
         run_view_action((v) => {
-          dispatch_full_scan(v);
+          suppress_change_echo = true;
+          try {
+            dispatch_full_scan(v);
+          } finally {
+            suppress_change_echo = false;
+          }
+          cancel_pending_serialize();
         });
       }
 
