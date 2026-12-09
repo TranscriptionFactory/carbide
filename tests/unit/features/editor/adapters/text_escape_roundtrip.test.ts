@@ -198,11 +198,10 @@ function inline_parts(block: PmNode): Array<[string, string]> {
   return parts;
 }
 
-function contains_node(doc: PmNode, type_name: string): boolean {
-  let found = false;
+function nodes_of_type(doc: PmNode, type_name: string): PmNode[] {
+  const found: PmNode[] = [];
   doc.descendants((node) => {
-    if (node.type.name === type_name) found = true;
-    return !found;
+    if (node.type.name === type_name) found.push(node);
   });
   return found;
 }
@@ -230,6 +229,21 @@ describe("escaped bracket literals through the editor pipeline", () => {
       expect(item.attrs).toMatchObject({ checked: null, task_status: null });
       expect(item.textContent).toBe(literal);
     });
+
+    it.each(["> - \\[ ] literal\n", "- a\n  - \\[ ] literal\n"])(
+      "keeps the escaped task marker in %j a plain list item",
+      (md) => {
+        expect_stable_for_three_cycles(md);
+        const items = nodes_of_type(parse_markdown(md), "list_item");
+        expect(items).not.toHaveLength(0);
+        for (const item of items) {
+          expect(item.attrs).toMatchObject({
+            checked: null,
+            task_status: null,
+          });
+        }
+      },
+    );
 
     it.each(["[-] literal", "[/] literal"])(
       "escapes the doing marker %j in a plain list item",
@@ -277,7 +291,7 @@ describe("escaped bracket literals through the editor pipeline", () => {
       "keeps the escaped definition %j text inside its container",
       (md) => {
         expect_stable_for_three_cycles(md);
-        expect(contains_node(parse_markdown(md), "raw_block")).toBe(false);
+        expect(nodes_of_type(parse_markdown(md), "raw_block")).toHaveLength(0);
       },
     );
 
@@ -319,7 +333,7 @@ describe("escaped bracket literals through the editor pipeline", () => {
     ])("round-trips the escaped reference %j inside its container", (block) => {
       const md = block + FOO_DEFINITION;
       expect_stable_for_three_cycles(md);
-      expect(contains_node(parse_markdown(md), "raw_inline")).toBe(false);
+      expect(nodes_of_type(parse_markdown(md), "raw_inline")).toHaveLength(0);
     });
 
     it("escapes a bracket after a literal backslash", () => {
@@ -337,7 +351,7 @@ describe("escaped bracket literals through the editor pipeline", () => {
       (paragraph) => {
         const md = paragraph + FOO_DEFINITION;
         expect_stable_for_three_cycles(md);
-        expect(contains_node(parse_markdown(md), "raw_inline")).toBe(true);
+        expect(nodes_of_type(parse_markdown(md), "raw_inline")).toHaveLength(1);
       },
     );
 
@@ -365,7 +379,7 @@ describe("escaped bracket literals through the editor pipeline", () => {
     it("leaves a real footnote reference unescaped", () => {
       const md = "[^1] x\n\n[^1]: note\n";
       expect_stable_for_three_cycles(md);
-      expect(contains_node(parse_markdown(md), "footnote_ref")).toBe(true);
+      expect(nodes_of_type(parse_markdown(md), "footnote_ref")).toHaveLength(1);
     });
   });
 });
