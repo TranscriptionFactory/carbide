@@ -1,5 +1,11 @@
 # carbide
 
+## 2.49.2
+
+### Patch Changes
+
+- 4b2755d: Drawings and canvases load when you open them in their own window. An `.excalidraw` or `.canvas` file opened with Open in New Window used to stay on "Loading document…" and never show the drawing.
+
 ## 2.49.1
 
 ### Patch Changes
