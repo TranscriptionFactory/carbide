@@ -1,5 +1,27 @@
 # carbide
 
+## 2.49.1
+
+### Patch Changes
+
+- f33ae60: Opening a note with a wikilink no longer marks it as edited. Windows line endings no longer cause the editor to drop the first character of the next line.
+
+  Saving a note preserves wikilink aliases in tables, empty inline HTML tags, formatting around inline math, and numbered lists that start at zero. Text inside an unsupported formatting mark is kept even when the mark itself cannot be saved. Details summaries no longer gain backslashes on each save, and the opening tag keeps attributes such as `class` and `name`.
+
+- f33ae60: When you rename or move a note or folder, Carbide saves pending edits first and keeps open tabs pointed at the new paths. Tasks stay indexed at their new paths, and a failed index commit no longer blocks later writes.
+
+  **Save and change vault** saves dirty tabs, including the note open in the split pane. If a tab cannot be saved, the current vault stays open.
+
+- 6644a28: Emoji shortcodes such as `:smile:` in a note are no longer converted to emoji when the note is opened. The file keeps what you wrote, and a link that contains a shortcode stays intact. Shortcode text that is already in a note now shows as text. Typing a shortcode in the editor still inserts the emoji.
+- 6644a28: Escaped square brackets keep their backslash when a note is saved. `\[ ]` and `\[x]` at the start of a list item stay text instead of becoming a task, and `\[-]` and `\[/]` are no longer read as an in-progress task. `\[label]: text` stays a paragraph instead of becoming a link definition, and `\[label]` stays text when the note defines that label. Real tasks, links and references are written as before.
+- 6644a28: Opening or saving a note no longer rewrites its text to mark line breaks. Trailing spaces in frontmatter, code blocks, HTML, comments and link definitions stay as written. A table whose rows end in spaces stays a table, and headings and horizontal rules no longer gain a backslash. Zero-width spaces in your text are kept. Source mode saves trailing spaces as you typed them.
+
+  In the visual editor, a line break written as two trailing spaces is still saved as a backslash break once you edit the note. The invisible spacer that the editor adds after a link is no longer written to the file.
+
+- 6644a28: Blocks inside a list item survive repeated saves. An embed, a horizontal rule, a link definition, a `<details>` block or a custom HTML block that follows a paragraph keeps its blank line and is no longer merged into the paragraph. Embeds that follow each other stay embeds, and a paragraph that follows an embed or an HTML block stays a paragraph.
+
+  A list item that starts with an embed can be split with Enter, and a task that starts with an embed keeps its checkbox.
+
 ## 2.49.0
 
 ### Minor Changes
