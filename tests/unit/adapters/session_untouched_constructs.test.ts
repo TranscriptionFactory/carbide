@@ -85,6 +85,10 @@ const ROWS: Array<{ name: string; file: string; saved: string }> = [
     name: "a U+200B inside frontmatter",
     file: "---\ntitle: a\u200Bb\n---\n\nlast\n",
   },
+  {
+    name: "a U+200B inside a paragraph",
+    file: "a\u200Bb\n\nlast\n",
+  },
 ].map((row) => ({ ...row, saved: typed(row.file) }));
 
 const TRIMMED_ROWS: Array<{ name: string; file: string; saved: string }> = [
