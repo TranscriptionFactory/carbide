@@ -210,16 +210,59 @@ function build_mdast_inline(items: InlineItem[]): PhrasingContent[] {
   return result;
 }
 
-function convert_pm_inline(parent: PmNode): PhrasingContent[] {
+// The link plugins put one U+200B right after a converted link so the caret
+// can leave the mark; it is editor state, not note content.
+const LINK_CARET_SPACER = "\u200B";
+
+function is_link_text(node: PmNode | null): boolean {
+  return (
+    node !== null &&
+    node.isText &&
+    node.marks.some((mark) => mark.type.name === "link")
+  );
+}
+
+function without_link_caret_spacer(text: string, previous: PmNode | null) {
+  return is_link_text(previous) && text.startsWith(LINK_CARET_SPACER)
+    ? text.slice(LINK_CARET_SPACER.length)
+    : text;
+}
+
+// Markdown has no hard break at the end of a block: a trailing `\` comes back
+// as a literal backslash, so a break with nothing after it is not written.
+function drop_trailing_hard_breaks(items: InlineItem[]): InlineItem[] {
+  let end = items.length;
+  while (end > 0) {
+    const last = items[end - 1];
+    if (last?.kind !== "node" || last.pm_node.type.name !== "hardbreak") break;
+    end--;
+  }
+  return items.slice(0, end);
+}
+
+function collect_inline_items(parent: PmNode): InlineItem[] {
   const items: InlineItem[] = [];
+  let previous: PmNode | null = null;
   parent.forEach((child) => {
     if (child.isText) {
-      items.push({ kind: "text", value: child.text || "", marks: child.marks });
+      const value = without_link_caret_spacer(child.text || "", previous);
+      if (value !== "") items.push({ kind: "text", value, marks: child.marks });
     } else {
       items.push({ kind: "node", pm_node: child, marks: child.marks });
     }
+    previous = child;
   });
-  return build_mdast_inline(items);
+  return items;
+}
+
+function convert_pm_inline(parent: PmNode): PhrasingContent[] {
+  return build_mdast_inline(collect_inline_items(parent));
+}
+
+function convert_block_inline(block: PmNode): PhrasingContent[] {
+  return build_mdast_inline(
+    drop_trailing_hard_breaks(collect_inline_items(block)),
+  );
 }
 
 function trim_trailing_phrasing_whitespace(children: PhrasingContent[]): void {
@@ -255,7 +298,7 @@ function convert_bare_inline_section(node: PmNode): MdastNode | null {
 function convert_block_node(node: PmNode): MdastNode | MdastNode[] | null {
   switch (node.type.name) {
     case "paragraph": {
-      const children = convert_pm_inline(node);
+      const children = convert_block_inline(node);
       trim_trailing_phrasing_whitespace(children);
       return {
         type: "paragraph",
@@ -265,7 +308,7 @@ function convert_block_node(node: PmNode): MdastNode | MdastNode[] | null {
     }
 
     case "heading": {
-      const children = convert_pm_inline(node);
+      const children = convert_block_inline(node);
       trim_trailing_phrasing_whitespace(children);
       return {
         type: "heading",
