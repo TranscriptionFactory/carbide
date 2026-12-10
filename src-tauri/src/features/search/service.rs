@@ -2416,7 +2416,7 @@ fn handle_sync_paths(
 /// encoder discards everything past its token budget anyway — without the
 /// cut, a 50 KB note is WordPiece-tokenized in full to keep 256 tokens of it,
 /// which at batch width 32 is the dominant cost of the fallback pass.
-fn embed_text_for_note(conn: &Connection, path: &str) -> Option<String> {
+pub(crate) fn embed_text_for_note(conn: &Connection, path: &str) -> Option<String> {
     let body = search_db::get_fts_body(conn, path)?;
     let title = search_db::get_note_title(conn, path).unwrap_or_default();
     note_embed_text(&title, &body)

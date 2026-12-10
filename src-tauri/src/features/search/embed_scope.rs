@@ -11,7 +11,7 @@ pub(crate) enum EmbeddingScope {
 pub(crate) struct NoteEmbedFacts {
     pub file_type: Option<String>,
     pub source: Option<String>,
-    pub char_count: i64,
+    pub word_count: i64,
 }
 
 pub(crate) fn embedding_scope_from_editor(editor: Option<&Value>) -> EmbeddingScope {
@@ -25,8 +25,12 @@ pub(crate) fn embedding_scope_from_editor(editor: Option<&Value>) -> EmbeddingSc
     }
 }
 
+/// A body with no words is whitespace only, which the pass skips as blank
+/// (`note_embed_text`). Length is the wrong test: a scanned PDF extracts to
+/// page breaks, and a note the pass skips but the plan keeps is planned again
+/// on every launch.
 pub(crate) fn note_embed_eligible(facts: &NoteEmbedFacts, scope: EmbeddingScope) -> bool {
-    if facts.char_count <= 0 {
+    if facts.word_count <= 0 {
         return false;
     }
     let documents_or_wider = scope != EmbeddingScope::Markdown;

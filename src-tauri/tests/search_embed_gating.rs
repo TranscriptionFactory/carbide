@@ -4,11 +4,11 @@ use crate::features::search::embed_scope::{
     embedding_scope_from_editor, note_embed_eligible, EmbeddingScope, NoteEmbedFacts,
 };
 use crate::features::search::hnsw_index::{SharedVectorIndex, VectorIndex};
-use crate::features::search::model::IndexNoteMeta;
+use crate::features::search::model::{IndexNoteMeta, LinkedSourceMeta};
 use crate::features::search::service::{
     apply_note_embedding_on_save, block_embed_work_pending, embed_attempt_completed, embed_coverage,
-    embedding_flags, embedding_scope_code, embedding_work_enabled, notes_pending_embedding,
-    sweep_orphan_block_vectors, sweep_stale_note_vectors, SaveEncoder,
+    embed_text_for_note, embedding_flags, embedding_scope_code, embedding_work_enabled,
+    notes_pending_embedding, sweep_orphan_block_vectors, sweep_stale_note_vectors, SaveEncoder,
 };
 use crate::features::search::vector_db;
 use crate::features::settings::service::SettingsStore;
@@ -532,11 +532,11 @@ fn a_title_only_change_re_encodes_exactly_that_notes_sections() {
     );
 }
 
-fn facts(file_type: Option<&str>, source: &str, char_count: i64) -> NoteEmbedFacts {
+fn facts(file_type: Option<&str>, source: &str, word_count: i64) -> NoteEmbedFacts {
     NoteEmbedFacts {
         file_type: file_type.map(str::to_string),
         source: Some(source.to_string()),
-        char_count,
+        word_count,
     }
 }
 
@@ -589,12 +589,12 @@ fn scope_parses_each_value() {
 }
 
 #[test]
-fn eligibility_rejects_empty_body_in_every_scope() {
+fn eligibility_rejects_a_body_with_no_words_in_every_scope() {
     for scope in ALL_SCOPES {
         for file_type in ["markdown", "canvas", "pdf", "text", "code"] {
             assert!(
                 !note_embed_eligible(&facts(Some(file_type), "vault", 0), scope),
-                "{file_type} with an empty body under {scope:?}"
+                "{file_type} with a wordless body under {scope:?}"
             );
         }
         assert!(!note_embed_eligible(&facts(Some("pdf"), "linked", 0), scope));
@@ -1026,7 +1026,7 @@ fn markdown_facts(path: &str) -> BTreeMap<String, NoteEmbedFacts> {
         NoteEmbedFacts {
             file_type: Some("markdown".to_string()),
             source: None,
-            char_count: 200,
+            word_count: 200,
         },
     )])
 }
@@ -1073,6 +1073,81 @@ fn a_note_without_a_vector_is_still_planned() {
         notes_pending_embedding(&conn, &cache, &facts, false, EmbeddingScope::Markdown).is_empty(),
         "a disabled note pass plans nothing"
     );
+}
+
+fn search_db_with_vectors() -> (tempfile::TempDir, Connection) {
+    let tmp = tempfile::TempDir::new().expect("temp dir");
+    let conn =
+        search_db::open_search_db_at_path(&tmp.path().join("search.db")).expect("db open");
+    vector_db::init_vector_schema(&conn).expect("vector schema");
+    (tmp, conn)
+}
+
+fn index_linked_pdf(conn: &Connection, file: &str, body: &str) -> IndexNoteMeta {
+    search_db::upsert_linked_content(
+        conn,
+        "refs",
+        "/refs",
+        &format!("/refs/{file}"),
+        file,
+        body,
+        &[],
+        "pdf",
+        0,
+        &LinkedSourceMeta::default(),
+    )
+    .expect("index linked pdf")
+    .0
+}
+
+/// A scanned PDF extracts to page breaks: a body with length and no text. The
+/// pass skips a blank body, so a plan that kept it would find the same work on
+/// every launch and pay the cold model load each time for nothing.
+#[test]
+fn a_document_with_no_extracted_text_is_never_planned() {
+    let (_tmp, conn) = search_db_with_vectors();
+    let scanned = index_linked_pdf(&conn, "scanned.pdf", "\u{c}\n \u{c}\n");
+    let readable = index_linked_pdf(&conn, "readable.pdf", "\u{c}extracted text\n");
+    let readable_path = readable.path.clone();
+    let cache = BTreeMap::from([
+        (scanned.path.clone(), scanned),
+        (readable_path.clone(), readable),
+    ]);
+    let facts = search_db::note_embed_facts(&conn).expect("note facts");
+
+    assert_eq!(
+        notes_pending_embedding(&conn, &cache, &facts, true, EmbeddingScope::Documents),
+        vec![readable_path],
+        "only the document with text is work for the pass"
+    );
+    let coverage = embed_coverage(&conn, &facts, EmbeddingScope::Documents, true);
+    assert_eq!(
+        (coverage.eligible_notes, coverage.skipped_notes),
+        (1, 1),
+        "the scanned document is a skip, not coverage that never arrives"
+    );
+}
+
+/// The plan reads `notes.word_count` and the pass reads the FTS body. Indexing
+/// writes both from one text, and this holds them to one answer for it.
+#[test]
+fn the_plan_and_the_pass_agree_on_which_bodies_have_text() {
+    for (body, has_text) in [
+        ("", false),
+        (" \t\n", false),
+        ("\u{c}\u{c}", false),
+        ("word", true),
+        ("\u{c} word \n", true),
+    ] {
+        let (_tmp, conn) = search_db_with_vectors();
+        let doc = index_linked_pdf(&conn, "doc.pdf", body);
+        let facts = search_db::note_embed_facts(&conn).expect("note facts");
+
+        let planned = note_embed_eligible(&facts[&doc.path], EmbeddingScope::Documents);
+        let embedded = embed_text_for_note(&conn, &doc.path).is_some();
+
+        assert_eq!((planned, embedded), (has_text, has_text), "body {body:?}");
+    }
 }
 
 /// A section query that cannot run reports work pending, not an empty plan: the
