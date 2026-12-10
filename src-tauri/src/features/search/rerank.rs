@@ -4,10 +4,9 @@ use crate::features::search::hnsw_index::VectorIndex;
 use crate::features::search::hybrid;
 use crate::features::search::model::{HybridSearchHit, ScopeFilter};
 use crate::features::search::service::{note_embed_text, SearchQueryInput};
-use crate::features::search::vector_db::parse_block_window_key;
+use crate::features::search::vector_db::nearest_block_window;
 use rusqlite::Connection;
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
 
 /// Scores (query, passage) pairs jointly. Higher is more relevant; the scale
 /// is the scorer's own (a cross-encoder logit).
@@ -61,7 +60,6 @@ impl RerankCandidates {
 pub fn rerank_candidates(
     conn: &Connection,
     note_index: &VectorIndex,
-    block_index: &VectorIndex,
     model: &EmbeddingService,
     query: &SearchQueryInput,
     limit: usize,
@@ -84,7 +82,7 @@ pub fn rerank_candidates(
         .embed_query(&query.text)
         .ok()
         .and_then(|v| usable_query_vector(v, &query.text));
-    let sources = passage_sources(conn, block_index, query_vec.as_deref(), &hits);
+    let sources = passage_sources(conn, query_vec.as_deref(), &hits)?;
     Ok(RerankCandidates { hits, sources })
 }
 
@@ -92,53 +90,24 @@ pub fn rerank_candidates(
 /// its section window nearest the query, if it has section vectors.
 pub fn passage_sources(
     conn: &Connection,
-    block_index: &VectorIndex,
     query_vec: Option<&[f32]>,
     hits: &[HybridSearchHit],
-) -> Vec<PassageSource> {
-    let window = &hits[..hits.len().min(RERANK_CANDIDATES)];
-    let keys_by_path = query_vec
-        .map(|_| block_keys_by_path(block_index, window))
-        .unwrap_or_default();
-
-    window
-        .iter()
+) -> Result<Vec<PassageSource>, String> {
+    hits.iter()
+        .take(RERANK_CANDIDATES)
         .map(|hit| {
-            let nearest = query_vec
-                .zip(keys_by_path.get(hit.note.path.as_str()))
-                .and_then(|(query, keys)| {
-                    let (key, _) = block_index
-                        .search_within(query, keys.iter().copied(), 1)
-                        .into_iter()
-                        .next()?;
-                    let (_, heading_id, window_index) = parse_block_window_key(&key)?;
-                    Some((heading_id.to_string(), window_index))
-                });
-            PassageSource {
+            let window = match query_vec {
+                Some(query) => nearest_block_window(conn, &hit.note.path, query)
+                    .map_err(|e| format!("rerank candidate {}: {e}", hit.note.path))?,
+                None => None,
+            };
+            Ok(PassageSource {
                 title: hit.note.title.clone(),
                 body: search_db::get_fts_body(conn, &hit.note.path),
-                window: nearest,
-            }
+                window,
+            })
         })
         .collect()
-}
-
-// One pass over the block keys: probing per note with a prefix filter would
-// scan every key once per candidate.
-fn block_keys_by_path<'a>(
-    block_index: &'a VectorIndex,
-    hits: &[HybridSearchHit],
-) -> HashMap<&'a str, Vec<&'a str>> {
-    let candidates: HashSet<&str> = hits.iter().map(|h| h.note.path.as_str()).collect();
-    let mut by_path: HashMap<&str, Vec<&str>> = HashMap::new();
-    for key in block_index.keys() {
-        if let Some((path, _, _)) = parse_block_window_key(key) {
-            if candidates.contains(path) {
-                by_path.entry(path).or_default().push(key);
-            }
-        }
-    }
-    by_path
 }
 
 /// The text each source is scored as: its matched section window, exactly as

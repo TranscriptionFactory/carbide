@@ -187,7 +187,7 @@ describe("omnibar # tags", () => {
     await type(h, "#planned foo");
     expect(h.services.search.search_omnibar).toHaveBeenCalledWith(
       "#planned foo",
-      true,
+      false,
       true,
       null,
     );

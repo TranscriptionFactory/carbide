@@ -446,7 +446,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   semantic_similarity_threshold: 0.5,
   semantic_suggested_links_limit: 5,
   semantic_graph_edges_per_note: 3,
-  semantic_omnibar_enabled: true,
+  semantic_omnibar_enabled: false,
   graph_force_link_distance: 80,
   graph_force_charge_strength: -200,
   graph_force_collision_radius: 20,

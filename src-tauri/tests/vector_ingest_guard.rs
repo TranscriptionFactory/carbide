@@ -1,4 +1,5 @@
-use crate::features::search::hnsw_index::VectorIndex;
+use crate::features::search::graph_cache::{GraphCache, GraphKind};
+use crate::features::search::hnsw_index::{ReconcileDelta, VectorIndex};
 use crate::features::search::vector_db;
 use rusqlite::Connection;
 
@@ -81,7 +82,7 @@ fn rebuild_skips_unusable_rows_already_on_disk() {
         .expect("seed unusable row");
     }
 
-    let idx = VectorIndex::rebuild_from_sqlite(&conn, "notes", DIMS);
+    let idx = VectorIndex::rebuild_from_sqlite(&conn, "notes", DIMS).unwrap();
 
     assert_eq!(idx.len(), 1, "only the usable row is indexed");
     assert!(idx.get_vector("good.md").is_some());
@@ -107,7 +108,7 @@ fn reconcile_skips_unusable_rows_already_on_disk() {
     .expect("seed unusable row");
 
     let mut idx = VectorIndex::new(DIMS);
-    idx.reconcile_from_sqlite(&conn, "notes");
+    idx.reconcile_from_sqlite(&conn, "notes").unwrap();
 
     assert_eq!(idx.len(), 1);
     assert!(idx.get_vector("nan.md").is_none());
@@ -127,9 +128,59 @@ fn block_rebuild_skips_unusable_rows_already_on_disk() {
     )
     .expect("seed unusable row");
 
-    let idx = VectorIndex::rebuild_from_sqlite(&conn, "blocks", DIMS);
+    let idx = VectorIndex::rebuild_from_sqlite(&conn, "blocks", DIMS).unwrap();
 
     assert_eq!(idx.len(), 1);
     assert!(idx.get_vector(&vector_db::block_window_key(NOTE, "live", 0)).is_some());
     assert!(idx.get_vector(&vector_db::block_window_key(NOTE, "degenerate", 0)).is_none());
+}
+
+#[test]
+fn reconcile_counts_each_delta_and_agrees_with_sqlite_search() {
+    let conn = conn_with_vector_schema();
+    let mut idx = VectorIndex::new(2);
+    for key in ["changed", "unchanged", "removed"] {
+        idx.insert(key, vec![0.0, 1.0]);
+    }
+    for (key, vector) in [("changed", [1.0, 0.0]), ("unchanged", [0.0, 1.0]), ("added", [1.0, 0.0])] {
+        vector_db::upsert_embedding(&conn, key, &vector).unwrap();
+    }
+    assert_eq!(idx.reconcile_from_sqlite(&conn, "notes").unwrap(),
+               ReconcileDelta { inserted: 1, changed: 1, removed: 1 });
+    let expected = VectorIndex::rebuild_from_sqlite(&conn, "notes", 2).unwrap();
+    for query in [[0.0, 1.0], [1.0, 0.0]] {
+        assert_eq!(idx.search(&query, 4), expected.search(&query, 4));
+    }
+    idx.mark_clean();
+    assert!(idx.reconcile_from_sqlite(&conn, "notes").unwrap().is_empty());
+    assert!(!idx.is_dirty());
+}
+
+#[test]
+fn replacing_all_keys_can_change_dimension() {
+    let conn = conn_with_vector_schema();
+    vector_db::upsert_embedding(&conn, "new", &[1.0, 0.0]).unwrap();
+    let mut idx = VectorIndex::new(3);
+    idx.insert("old", vec![0.0, 1.0, 0.0]);
+    assert_eq!(idx.reconcile_from_sqlite(&conn, "notes").unwrap(),
+               ReconcileDelta { inserted: 1, changed: 0, removed: 1 });
+    assert_eq!(idx.search(&[1.0, 0.0], 1), [("new".into(), 0.0)]);
+}
+
+#[test]
+fn failed_cold_scan_does_not_publish_a_partial_index_and_can_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let conn = Connection::open(tmp.path().join("vault.db")).unwrap();
+    vector_db::init_vector_schema(&conn).unwrap();
+    vector_db::upsert_embedding(&conn, "good", &good()).unwrap();
+    let version = vector_db::get_model_version(&conn).unwrap();
+    VectorIndex::rebuild_from_sqlite(&conn, "notes", DIMS).unwrap()
+        .dump(tmp.path(), "vault-notes", &version).unwrap();
+
+    conn.execute("INSERT INTO note_embeddings(path, embedding) VALUES ('bad', 'not a blob')", []).unwrap();
+    let cache = GraphCache::new(tmp.path().into(), "vault".into(), DIMS);
+    assert!(cache.acquire(GraphKind::Notes).is_err());
+    assert!(cache.resident(GraphKind::Notes).is_none());
+    vector_db::upsert_embedding(&conn, "bad", &good()).unwrap();
+    assert_eq!(cache.acquire(GraphKind::Notes).unwrap().read().unwrap().len(), 2);
 }

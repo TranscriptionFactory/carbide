@@ -86,7 +86,7 @@ fn windows_persist_and_note_pooling_weights_every_window() {
     let pooled = vector_db::get_embedding(&conn, "n.md").unwrap();
     let expected = vector_db::mean_pool_normalize(&[vec![1., 0.], vec![1., 0.], vec![1., 0.], vec![0., 1.]]);
     assert_eq!(pooled, expected);
-    let restored = VectorIndex::rebuild_from_sqlite(&conn, "blocks", 2);
+    let restored = VectorIndex::rebuild_from_sqlite(&conn, "blocks", 2).unwrap();
     assert_eq!(restored.len(), 4);
     for key in bi.read().unwrap().keys() {
         assert!(restored.get_vector(key).is_some(), "{key}");
@@ -281,4 +281,135 @@ fn external_sync_prunes_changed_windows_before_model_load_and_bulk_publish_repla
     publish_section_windows(&mut index, "n.md", &heading, &[vec![1., 0.]]);
     assert_eq!(index.keys_with_prefix(&format!("n.md\0{heading}\0")).len(), 1);
     assert_eq!(index.len(), 2);
+}
+
+#[test]
+fn cold_graph_mutations_reconcile_on_next_passage_query() {
+    use crate::features::search::graph_cache::{GraphCache, GraphKind};
+    use crate::features::search::service::{writer_thread_loop, DbCommand};
+    use std::sync::mpsc::{channel, sync_channel};
+    use std::time::{Duration, Instant};
+
+    let (tmp, conn) = db();
+    vector_db::set_model_version(&conn, "model").unwrap();
+    let cache = GraphCache::new(tmp.path().into(), "search".into(), 2);
+    let before = markdown(false);
+    for path in ["edit.md", "old/n.md", "deleted.md"] {
+        note(&conn, path, &before);
+        apply_note_embedding_on_save(
+            &conn,
+            path,
+            "Alpha",
+            &before,
+            cache.slot(GraphKind::Notes),
+            cache.slot(GraphKind::Blocks),
+            true,
+            true,
+            Some(&Encoder),
+        );
+    }
+    assert!(cache.resident(GraphKind::Notes).is_none());
+    assert!(cache.resident(GraphKind::Blocks).is_none());
+    let notes = cache.acquire(GraphKind::Notes).unwrap();
+    assert_eq!(notes.read().unwrap().len(), 3);
+    assert!(cache.resident(GraphKind::Blocks).is_none());
+
+    let future = Instant::now() + Duration::from_secs(600);
+    let initial = cache.acquire(GraphKind::Blocks).unwrap();
+    assert_eq!(initial.read().unwrap().len(), 6);
+    assert!(
+        !cache.evict_idle_blocks(&conn, future),
+        "active lease must pin the graph"
+    );
+    drop(initial);
+    assert!(cache.evict_idle_blocks(&conn, future + Duration::from_secs(600)));
+    assert!(cache.resident(GraphKind::Blocks).is_none());
+
+    let changed = markdown(true);
+    note(&conn, "edit.md", &changed);
+    apply_note_embedding_on_save(
+        &conn,
+        "edit.md",
+        "Alpha",
+        &changed,
+        cache.slot(GraphKind::Notes),
+        cache.slot(GraphKind::Blocks),
+        true,
+        true,
+        Some(&Encoder),
+    );
+    std::thread::scope(|scope| {
+        let (tx, rx) = channel();
+        let cache = &cache;
+        let handle =
+            scope.spawn(move || writer_thread_loop(rx, conn, cache, &AtomicBool::new(false)));
+        let (reply, done) = sync_channel(1);
+        tx.send(DbCommand::RenamePaths {
+            old_prefix: "old/".into(),
+            new_prefix: "new/".into(),
+            reply,
+        })
+        .unwrap();
+        assert_eq!(done.recv().unwrap().unwrap(), 1);
+        let (reply, done) = sync_channel(1);
+        tx.send(DbCommand::RemoveNote {
+            note_id: "deleted.md".into(),
+            reply,
+        })
+        .unwrap();
+        done.recv().unwrap().unwrap();
+        assert!(cache.resident(GraphKind::Blocks).is_none());
+        tx.send(DbCommand::Shutdown).unwrap();
+        handle.join().unwrap();
+    });
+    let note_graph = notes.read().unwrap();
+    assert!(note_graph.get_vector("new/n.md").is_some());
+    assert!(note_graph.get_vector("old/n.md").is_none());
+    assert!(note_graph.get_vector("deleted.md").is_none());
+    assert!(cache.resident(GraphKind::Blocks).is_none());
+    let warm = cache.acquire(GraphKind::Blocks).unwrap();
+    let index = warm.read().unwrap();
+    assert_eq!(index.keys_with_prefix("edit.md\0").len(), 4);
+    assert_eq!(index.keys_with_prefix("new/n.md\0").len(), 2);
+    assert!(index.keys_with_prefix("deleted.md\0").is_empty());
+    assert!(index.keys_with_prefix("old/n.md\0").is_empty());
+    let hits = index.search(&[1., 0.], 1);
+    assert!(hits[0].0.starts_with("edit.md\0"));
+}
+
+#[test]
+fn concurrent_first_queries_share_one_pinned_graph() {
+    use crate::features::search::graph_cache::{GraphCache, GraphKind};
+    use std::sync::Barrier;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    let (tmp, conn) = db();
+    vector_db::set_model_version(&conn, "model").unwrap();
+    let cache = GraphCache::new(tmp.path().into(), "search".into(), 2);
+    let start = Barrier::new(2);
+    let (one, two) = thread::scope(|scope| {
+        let query = || {
+            start.wait();
+            cache.acquire(GraphKind::Blocks).unwrap()
+        };
+        let one = scope.spawn(query);
+        let two = scope.spawn(query);
+        (one.join().unwrap(), two.join().unwrap())
+    });
+    assert!(Arc::ptr_eq(&one, &two));
+    assert!(!cache.evict_idle_blocks(&conn, Instant::now() + Duration::from_secs(600)));
+}
+
+#[test]
+fn publishing_windows_already_present_in_a_cold_snapshot_does_not_change_topology() {
+    let mut index = VectorIndex::new(2);
+    let windows = [vec![1., 0.], vec![0., 1.]];
+    publish_section_windows(&mut index, "n", "h", &windows);
+    index.mark_clean();
+    publish_section_windows(&mut index, "n", "h", &windows);
+    assert!(!index.is_dirty());
+    publish_section_windows(&mut index, "n", "h", &windows[..1]);
+    assert!(index.is_dirty());
+    assert_eq!(index.len(), 1);
 }

@@ -218,7 +218,7 @@ export const LINKS_SETTINGS: SettingEntry[] = [
     section: "Search",
     label: "Semantic Search in Omnibar",
     description:
-      "Use semantic search in omnibar (falls back to keyword-only if embeddings unavailable)",
+      "Include semantically related notes in ordinary searches. Title and content filters always use keyword search.",
     keywords: ["omnibar", "hybrid", "search", "semantic", "vector"],
   }),
   toggle("search_rerank_enabled", {

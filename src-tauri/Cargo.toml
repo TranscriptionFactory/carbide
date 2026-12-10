@@ -3,7 +3,7 @@ members = [".", "crates/carbide-cli"]
 
 [package]
 name = "carbide"
-version = "2.50.0"
+version = "2.50.2"
 description = "Local-first markdown vault"
 authors = ["altamkhan"]
 edition = "2021"
@@ -115,6 +115,8 @@ javascriptcore-rs = "=1.1.2"
 filetime = "0.2"
 
 [patch.crates-io]
+# Return the graph-owned point on insert; upstream 0.3.4 returns ().
+hnsw_rs = { path = "patches/hnsw_rs-0.3.4" }
 wry = { path = "patches/wry-0.55.1" }
 
 [profile.release]

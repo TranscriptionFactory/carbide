@@ -406,7 +406,6 @@ fn run_hybrid(
 fn run_hybrid_rerank(
     conn: &Connection,
     note_index: &SharedVectorIndex,
-    block_index: &SharedVectorIndex,
     model: &EmbeddingService,
     reranker: &dyn PassageScorer,
     query: &str,
@@ -422,8 +421,7 @@ fn run_hybrid_rerank(
     };
     let candidates = {
         let notes = note_index.read().expect("index lock");
-        let blocks = block_index.read().expect("index lock");
-        rerank::rerank_candidates(conn, &notes, &blocks, model, &query_input, limit, date_range, true, scope)
+        rerank::rerank_candidates(conn, &notes, model, &query_input, limit, date_range, true, scope)
     };
     let Ok(candidates) = candidates else {
         return Vec::new();
@@ -574,7 +572,7 @@ fn retrieval_eval_report() {
         hybrid_ms.push(started.elapsed().as_millis());
         let started = Instant::now();
         let reranked_hits = run_hybrid_rerank(
-            &conn, &note_index, &block_index, &model, &reranker, &q.query, limit, date_range, scope_ref,
+            &conn, &note_index, &model, &reranker, &q.query, limit, date_range, scope_ref,
         );
         rerank_ms.push(started.elapsed().as_millis());
 
@@ -672,12 +670,10 @@ fn rerank_real_vault_probe() {
     let token = vector_db::get_model_version(&conn).expect("stored model version");
     let short_id = token.split('@').next().expect("model id in token");
     let dims = embedding_model::lookup(short_id).dims;
-    let load = |name: &str| -> SharedVectorIndex {
-        let basename = format!("{vault_id}-{name}");
-        Arc::new(RwLock::new(VectorIndex::load_or_rebuild(&conn, name, dims, &dir, &basename, &token)))
-    };
-    let note_index = load("notes");
-    let block_index = load("blocks");
+    let basename = format!("{vault_id}-notes");
+    let note_index = Arc::new(RwLock::new(VectorIndex::load_or_rebuild(
+        &conn, "notes", dims, &dir, &basename, &token,
+    ).unwrap()));
     let model = EmbeddingService::new(model_cache_dir(), short_id).expect("load embedding model");
     let reranker = CrossEncoder::new(model_cache_dir()).expect("load reranker");
 
@@ -687,7 +683,7 @@ fn rerank_real_vault_probe() {
         let fused_ms = started.elapsed().as_millis();
         let started = Instant::now();
         let reranked =
-            run_hybrid_rerank(&conn, &note_index, &block_index, &model, &reranker, query, TOP_N, None, None);
+            run_hybrid_rerank(&conn, &note_index, &model, &reranker, query, TOP_N, None, None);
         let reranked_ms = started.elapsed().as_millis();
 
         println!("\n=== {query:?} ===");

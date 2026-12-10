@@ -103,15 +103,16 @@ fn compute_with(
             |row| row.get(0),
         )
         .unwrap_or(384);
-    let note_index = VectorIndex::rebuild_from_sqlite(conn, "notes", dims);
-    let block_index = VectorIndex::rebuild_from_sqlite(conn, "blocks", dims);
+    let (notes, blocks) = crate::features::smart_links::enabled_rule_graphs(groups);
+    let note_index = notes.then(|| VectorIndex::rebuild_from_sqlite(conn, "notes", dims).unwrap());
+    let block_index = blocks.then(|| VectorIndex::rebuild_from_sqlite(conn, "blocks", dims).unwrap());
     crate::features::smart_links::rules::execute_rules(
         conn,
         note_path,
         groups,
         20,
-        &note_index,
-        &block_index,
+        note_index.as_ref(),
+        block_index.as_ref(),
         promoted,
     )
     .expect("execute_rules")
@@ -329,7 +330,7 @@ fn multi_rule_scores_aggregate() {
 
 #[test]
 fn no_results_for_missing_note() {
-    let (_tmp, conn) = setup_db();
+    let (_tmp, conn) = setup_db_with_vectors();
     let groups = default_rules();
     let results = compute(&conn, "nonexistent.md", &groups);
     assert!(results.is_empty());

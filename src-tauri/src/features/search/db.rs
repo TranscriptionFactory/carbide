@@ -2973,7 +2973,7 @@ pub fn get_fts_body(conn: &Connection, path: &str) -> Option<String> {
 
 pub fn note_embed_facts(conn: &Connection) -> Result<BTreeMap<String, NoteEmbedFacts>, String> {
     let mut stmt = conn
-        .prepare("SELECT path, file_type, source, char_count FROM notes")
+        .prepare("SELECT path, file_type, source, word_count FROM notes")
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([], |row| {
@@ -2982,7 +2982,7 @@ pub fn note_embed_facts(conn: &Connection) -> Result<BTreeMap<String, NoteEmbedF
                 NoteEmbedFacts {
                     file_type: row.get(1)?,
                     source: row.get(2)?,
-                    char_count: row.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                    word_count: row.get::<_, Option<i64>>(3)?.unwrap_or(0),
                 },
             ))
         })

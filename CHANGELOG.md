@@ -1,5 +1,21 @@
 # carbide
 
+## 2.50.2
+
+### Patch Changes
+
+- 2f3c635: Opening a vault and searching by keyword no longer load semantic search graphs. The omnibar uses keyword search by default; you can still enable semantic note search in settings. Passage search loads its graph on demand and releases it after idle.
+
+  If Carbide cannot read note metadata during embedding cleanup, it reports the failure and keeps existing note and passage embeddings instead of treating the vault as empty.
+
+## 2.50.1
+
+### Patch Changes
+
+- b4f2a6a: Carbide no longer loads the embedding model at every launch because of a document with no extractable text. A scanned PDF, or any file whose text is only whitespace, was planned for embedding at each start and then skipped, so the model loaded for nothing and the file stayed counted as pending work. Such a file is now counted as skipped, and an up-to-date vault opens without loading the model.
+- 946b874: Semantic search uses less memory in open vaults. Exact and scoped searches now read the same embeddings as the search graph, without keeping a second copy.
+- 0ed43f4: Opening an indexed vault no longer loads a second index's worth of embeddings from SQLite at once. Carbide checks one embedding at a time and updates the search graph only where the stored data differs.
+
 ## 2.50.0
 
 ### Minor Changes

@@ -8,6 +8,9 @@ use crate::features::search::embeddings::{
     self, embed_with_singles_fallback, estimated_chunk_count, is_cancellation,
     usable_query_vector, EmbeddingService, EmbeddingServiceState,
 };
+use crate::features::search::graph_cache::{
+    update_if_resident, GraphCache, GraphKind, GraphSlot, ResidentGraph, BLOCK_IDLE,
+};
 use crate::features::search::hnsw_index::{SharedVectorIndex, VectorIndex};
 use crate::features::search::cross_encoder::{CrossEncoder, RerankerState, RERANKER_ID};
 use crate::features::search::model_slot::ModelLoadNotify;
@@ -33,7 +36,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex};
+#[cfg(test)]
+use std::sync::RwLock;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
@@ -84,7 +89,7 @@ fn resolve_embedding_scope(app: &AppHandle, vault_id: &str) -> EmbeddingScope {
 /// evicted by a command drained mid-pass is caught by the following pass.
 pub(crate) fn sweep_stale_note_vectors(
     conn: &Connection,
-    note_index: &SharedVectorIndex,
+    note_index: &dyn ResidentGraph,
     facts: &BTreeMap<String, NoteEmbedFacts>,
     scope: EmbeddingScope,
 ) -> usize {
@@ -101,7 +106,7 @@ pub(crate) fn sweep_stale_note_vectors(
         removed += 1;
     }
     let embedded = vector_db::get_embedded_paths(conn);
-    if let Ok(mut ni) = note_index.write() {
+    update_if_resident(note_index, |ni| {
         for key in ni.keys_with_prefix("") {
             if !embedded.contains(&key) {
                 ni.remove(&key);
@@ -110,7 +115,7 @@ pub(crate) fn sweep_stale_note_vectors(
                 }
             }
         }
-    }
+    });
     removed
 }
 
@@ -120,14 +125,15 @@ pub(crate) fn sweep_stale_note_vectors(
 /// sections would only have the next pass re-embed them.
 pub(crate) fn sweep_orphan_block_vectors(
     conn: &Connection,
-    block_index: &SharedVectorIndex,
+    block_index: &dyn ResidentGraph,
     facts: &BTreeMap<String, NoteEmbedFacts>,
 ) -> usize {
     let mut orphans: BTreeSet<String> = vector_db::get_block_embedded_paths(conn)
         .into_iter()
         .filter(|path| !facts.contains_key(path))
         .collect();
-    if let Ok(bi) = block_index.read() {
+    if let Some(blocks) = block_index.resident() {
+        let bi = blocks.read().expect("graph poisoned");
         orphans.extend(
             bi.keys_with_prefix("")
                 .into_iter()
@@ -140,11 +146,11 @@ pub(crate) fn sweep_orphan_block_vectors(
             log::warn!("embed_sweep: block remove failed for {path}: {e}");
         }
     }
-    if let Ok(mut bi) = block_index.write() {
+    update_if_resident(block_index, |bi| {
         for path in &orphans {
             bi.remove_by_prefix(&format!("{path}\0"));
         }
-    }
+    });
     orphans.len()
 }
 
@@ -240,8 +246,8 @@ fn resolve_embedding_dims(app: &AppHandle) -> usize {
 pub(crate) fn reconcile_model_version(
     conn: &Connection,
     short_id: &str,
-    note_index: &SharedVectorIndex,
-    block_index: &SharedVectorIndex,
+    note_index: &dyn ResidentGraph,
+    block_index: &dyn ResidentGraph,
 ) {
     let expected = embedding_model::model_version_token(short_id);
     let stored = vector_db::get_model_version(conn);
@@ -255,12 +261,8 @@ pub(crate) fn reconcile_model_version(
     if let Err(e) = vector_db::set_model_version(conn, &expected) {
         log::warn!("embed_batch: failed to update model version: {e}");
     }
-    if let Ok(mut ni) = note_index.write() {
-        ni.clear();
-    }
-    if let Ok(mut bi) = block_index.write() {
-        bi.clear();
-    }
+    update_if_resident(note_index, |ni| ni.clear());
+    update_if_resident(block_index, |bi| bi.clear());
 }
 
 /// Encoder batch width. `BatchLongest` padding means one long text pads all the
@@ -516,7 +518,6 @@ pub(crate) enum DbCommand {
         new_path: String,
         reply: SyncSender<Result<(), String>>,
     },
-    RebuildIndex,
     Shutdown,
 }
 
@@ -528,10 +529,6 @@ struct VaultWorker {
     // embedding pass, whose remaining sections were then never re-scheduled.
     cancel: Arc<AtomicBool>,
     embed_cancel: Arc<AtomicBool>,
-    // Raised once, by `shutdown_worker`. Unlike the per-job tokens above it is
-    // never replaced, so writer-level work outside any job (compaction) can
-    // watch it for the worker's whole life.
-    shutdown: Arc<AtomicBool>,
     is_embedding: Arc<AtomicBool>,
     // Set when an EmbedBatch is enqueued, cleared when the worker dequeues it.
     // Closes the window between enqueue and dequeue where is_embedding is still
@@ -548,8 +545,7 @@ struct VaultWorker {
     embed_attempts: AtomicU64,
     embed_attempt_scope: AtomicU8,
     join_handle: Option<JoinHandle<()>>,
-    note_index: SharedVectorIndex,
-    block_index: SharedVectorIndex,
+    graphs: Arc<GraphCache>,
 }
 
 #[derive(Default)]
@@ -587,7 +583,7 @@ impl Drop for SearchDbState {
 }
 
 fn shutdown_worker(worker: &mut VaultWorker) {
-    worker.shutdown.store(true, Ordering::Relaxed);
+    worker.graphs.shutdown.store(true, Ordering::Release);
     worker.cancel.store(true, Ordering::Relaxed);
     worker.embed_cancel.store(true, Ordering::Relaxed);
     let _ = worker.write_tx.send(DbCommand::Shutdown);
@@ -964,29 +960,12 @@ pub(crate) fn ensure_worker(app: &AppHandle, vault_id: &str) -> Result<(), Strin
     let dump_dir = search_db::db_cache_dir(app)?;
 
     let dims = resolve_embedding_dims(app);
-    let note_index = Arc::new(RwLock::new(VectorIndex::new(dims)));
-    let block_index = Arc::new(RwLock::new(VectorIndex::new(dims)));
-
+    let graphs = Arc::new(GraphCache::new(dump_dir, vault_id.to_string(), dims));
+    let writer_graphs = graphs.clone();
     let (tx, rx) = mpsc::channel::<DbCommand>();
-    let _ = tx.send(DbCommand::RebuildIndex);
-
-    let ni = Arc::clone(&note_index);
-    let bi = Arc::clone(&block_index);
-    let vid_for_writer = vault_id.to_string();
-    let shutdown = Arc::new(AtomicBool::new(false));
-    let shutdown_for_writer = Arc::clone(&shutdown);
     let handle = std::thread::spawn(move || {
         set_current_thread_to_utility_qos();
-        writer_thread_loop(
-            vid_for_writer,
-            dump_dir,
-            dims,
-            rx,
-            write_conn,
-            ni,
-            bi,
-            &shutdown_for_writer,
-        );
+        writer_thread_loop(rx, write_conn, &writer_graphs, &writer_graphs.shutdown);
     });
 
     let worker = VaultWorker {
@@ -994,36 +973,25 @@ pub(crate) fn ensure_worker(app: &AppHandle, vault_id: &str) -> Result<(), Strin
         read_conn: Arc::new(Mutex::new(read_conn)),
         cancel: Arc::new(AtomicBool::new(false)),
         embed_cancel: Arc::new(AtomicBool::new(false)),
-        shutdown,
         is_embedding: Arc::new(AtomicBool::new(false)),
         embed_queued: Arc::new(AtomicBool::new(false)),
         embed_rearm: Arc::new(AtomicBool::new(false)),
         embed_attempts: AtomicU64::new(0),
         embed_attempt_scope: AtomicU8::new(embedding_scope_code(EmbeddingScope::Markdown)),
         join_handle: Some(handle),
-        note_index,
-        block_index,
+        graphs,
     };
     map.insert(vault_id.to_string(), worker);
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn writer_thread_loop(
-    vault_id: String,
-    dump_dir: PathBuf,
-    dims: usize,
+pub(crate) fn writer_thread_loop(
     rx: Receiver<DbCommand>,
     conn: Connection,
-    note_index: SharedVectorIndex,
-    block_index: SharedVectorIndex,
+    graphs: &GraphCache,
     shutdown: &AtomicBool,
 ) {
-    let ctx = PersistCtx {
-        dir: dump_dir,
-        vault_id,
-        dims,
-    };
+    let (note_index, block_index) = (&graphs.notes, &graphs.blocks);
     let mut notes_cache: BTreeMap<String, IndexNoteMeta> =
         match search_db::get_all_notes_from_db(&conn) {
             Ok(map) => map,
@@ -1035,16 +1003,13 @@ fn writer_thread_loop(
 
     let mut startup_qos = true;
 
-    for cmd in &rx {
-        // RebuildIndex is the startup population step: load the persisted graph
-        // (or rebuild from SQLite), then persist a freshly-built graph for the
-        // next launch. It is only ever enqueued once, at worker spawn.
-        if let DbCommand::RebuildIndex = &cmd {
-            load_or_rebuild_indices(&conn, &ctx, &note_index, &block_index);
-            maybe_dump_indices(&conn, &ctx, &note_index, &block_index);
-            continue;
-        }
-
+    loop {
+        graphs.evict_idle_blocks(&conn, Instant::now());
+        let cmd = match rx.recv_timeout(BLOCK_IDLE) {
+            Ok(cmd) => cmd,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         // The big "settle" moments; persist the graph once they complete so the
         // dump stays fresh without write-amplifying on every keystroke upsert.
         let is_settle = matches!(
@@ -1052,7 +1017,7 @@ fn writer_thread_loop(
             DbCommand::EmbedBatch { .. } | DbCommand::RebuildEmbeddings { .. }
         );
 
-        match dispatch_command(&conn, cmd, &mut notes_cache, &rx, &note_index, &block_index) {
+        match dispatch_command(&conn, cmd, &mut notes_cache, &rx, note_index, block_index) {
             LoopAction::Continue => {}
             LoopAction::Break => break,
         }
@@ -1060,15 +1025,13 @@ fn writer_thread_loop(
         // Between commands rather than inside them, so the stale nodes that
         // saves and embed passes leave behind are reclaimed before the settle
         // dump persists them.
-        compact_indices_if_stale(&note_index, &block_index, shutdown);
+        compact_indices_if_stale(note_index, block_index, shutdown);
 
         if is_settle {
-            maybe_dump_indices(&conn, &ctx, &note_index, &block_index);
+            graphs.dump_resident(&conn);
         }
 
-        // The startup population is RebuildIndex, the first Sync and the first
-        // EmbedBatch; an embed pass is the last of the three to arrive, so its
-        // completion is where the thread hands its priority back. (ref: D7)
+        // Once the initial embed pass settles, return to background priority. (ref: D7)
         if startup_qos && is_settle {
             startup_qos = false;
             set_current_thread_to_background_qos();
@@ -1078,84 +1041,7 @@ fn writer_thread_loop(
     // Shutdown (loop broke) or channel closed: persist any unsaved mutations.
     // The dump is atomic, so a mid-write join timeout never corrupts on-disk
     // state — next start simply falls back to a rebuild.
-    maybe_dump_indices(&conn, &ctx, &note_index, &block_index);
-}
-
-/// Persistence context for the writer thread: the shared cache dir plus the
-/// vault id used to derive per-index dump basenames.
-struct PersistCtx {
-    dir: PathBuf,
-    vault_id: String,
-    // Width to build a fresh index at. Only used when SQLite holds no vectors
-    // to infer it from.
-    dims: usize,
-}
-
-impl PersistCtx {
-    fn basename(&self, index_name: &str) -> String {
-        format!("{}-{}", self.vault_id, index_name)
-    }
-}
-
-fn load_or_rebuild_indices(
-    conn: &Connection,
-    ctx: &PersistCtx,
-    note_index: &SharedVectorIndex,
-    block_index: &SharedVectorIndex,
-) {
-    let model_version = vector_db::get_model_version(conn).unwrap_or_default();
-    let new_note_index = VectorIndex::load_or_rebuild(
-        conn,
-        "notes",
-        ctx.dims,
-        &ctx.dir,
-        &ctx.basename("notes"),
-        &model_version,
-    );
-    let new_block_index = VectorIndex::load_or_rebuild(
-        conn,
-        "blocks",
-        ctx.dims,
-        &ctx.dir,
-        &ctx.basename("blocks"),
-        &model_version,
-    );
-    if let Ok(mut ni) = note_index.write() {
-        *ni = new_note_index;
-    }
-    if let Ok(mut bi) = block_index.write() {
-        *bi = new_block_index;
-    }
-}
-
-fn maybe_dump_indices(
-    conn: &Connection,
-    ctx: &PersistCtx,
-    note_index: &SharedVectorIndex,
-    block_index: &SharedVectorIndex,
-) {
-    let model_version = vector_db::get_model_version(conn).unwrap_or_default();
-    dump_index_if_dirty(ctx, "notes", note_index, &model_version);
-    dump_index_if_dirty(ctx, "blocks", block_index, &model_version);
-}
-
-fn dump_index_if_dirty(
-    ctx: &PersistCtx,
-    index_name: &str,
-    index: &SharedVectorIndex,
-    model_version: &str,
-) {
-    let Ok(mut idx) = index.write() else { return };
-    if !idx.is_dirty() {
-        return;
-    }
-    match idx.dump(&ctx.dir, &ctx.basename(index_name), model_version) {
-        Ok(()) => {
-            idx.mark_clean();
-            log::info!("{index_name}_index dumped: {} vectors persisted", idx.len());
-        }
-        Err(e) => log::warn!("{index_name}_index dump failed: {e}"),
-    }
+    graphs.dump_resident(&conn);
 }
 
 enum LoopAction {
@@ -1166,16 +1052,12 @@ enum LoopAction {
 fn forget_note(
     note_path: &str,
     notes_cache: &mut BTreeMap<String, IndexNoteMeta>,
-    note_index: &SharedVectorIndex,
-    block_index: &SharedVectorIndex,
+    note_index: &dyn ResidentGraph,
+    block_index: &dyn ResidentGraph,
 ) {
     notes_cache.remove(note_path);
-    if let Ok(mut ni) = note_index.write() {
-        ni.remove(note_path);
-    }
-    if let Ok(mut bi) = block_index.write() {
-        bi.remove_by_prefix(&format!("{note_path}\0"));
-    }
+    update_if_resident(note_index, |ni| ni.remove(note_path));
+    update_if_resident(block_index, |bi| bi.remove_by_prefix(&format!("{note_path}\0")));
 }
 
 fn dispatch_command(
@@ -1183,8 +1065,8 @@ fn dispatch_command(
     cmd: DbCommand,
     notes_cache: &mut BTreeMap<String, IndexNoteMeta>,
     rx: &Receiver<DbCommand>,
-    note_index: &SharedVectorIndex,
-    block_index: &SharedVectorIndex,
+    note_index: &GraphSlot,
+    block_index: &GraphSlot,
 ) -> LoopAction {
     match cmd {
         DbCommand::UpsertNote {
@@ -1263,16 +1145,16 @@ fn dispatch_command(
                 for id in &note_ids {
                     notes_cache.remove(id);
                 }
-                if let Ok(mut ni) = note_index.write() {
+                update_if_resident(note_index, |ni| {
                     for id in &note_ids {
                         ni.remove(id);
                     }
-                }
-                if let Ok(mut bi) = block_index.write() {
+                });
+                update_if_resident(block_index, |bi| {
                     for id in &note_ids {
                         bi.remove_by_prefix(&format!("{id}\0"));
                     }
-                }
+                });
             }
             let _ = reply.send(result);
         }
@@ -1289,12 +1171,8 @@ fn dispatch_command(
                 for key in matching_keys {
                     notes_cache.remove(&key);
                 }
-                if let Ok(mut ni) = note_index.write() {
-                    ni.remove_by_prefix(&prefix);
-                }
-                if let Ok(mut bi) = block_index.write() {
-                    bi.remove_by_prefix(&prefix);
-                }
+                update_if_resident(note_index, |ni| ni.remove_by_prefix(&prefix));
+                update_if_resident(block_index, |bi| bi.remove_by_prefix(&prefix));
             }
             let _ = reply.send(result);
         }
@@ -1385,12 +1263,8 @@ fn dispatch_command(
                             notes_cache.insert(meta.id.clone(), meta);
                         }
                     }
-                    if let Ok(mut ni) = note_index.write() {
-                        ni.rename_by_prefix(&old_prefix, &new_prefix);
-                    }
-                    if let Ok(mut bi) = block_index.write() {
-                        bi.rename_by_prefix(&old_prefix, &new_prefix);
-                    }
+                    update_if_resident(note_index, |ni| ni.rename_by_prefix(&old_prefix, &new_prefix));
+                    update_if_resident(block_index, |bi| bi.rename_by_prefix(&old_prefix, &new_prefix));
                 }
             }
             let _ = reply.send(result);
@@ -1410,12 +1284,8 @@ fn dispatch_command(
                 if retitled {
                     evict_note_from_indices(note_index, block_index, &[old_path.as_str()]);
                 } else {
-                    if let Ok(mut ni) = note_index.write() {
-                        ni.rename(&old_path, &new_path);
-                    }
-                    if let Ok(mut bi) = block_index.write() {
-                        bi.rename_by_prefix(&format!("{old_path}\0"), &format!("{new_path}\0"));
-                    }
+                    update_if_resident(note_index, |ni| ni.rename(&old_path, &new_path));
+                    update_if_resident(block_index, |bi| bi.rename_by_prefix(&format!("{old_path}\0"), &format!("{new_path}\0")));
                 }
             }
             let _ = reply.send(result.map(|_| ()));
@@ -1426,7 +1296,7 @@ fn dispatch_command(
             app_handle,
             vault_id,
         } => {
-            handle_rebuild(
+            return handle_rebuild(
                 conn,
                 &vault_root,
                 &cancel,
@@ -1444,7 +1314,7 @@ fn dispatch_command(
             app_handle,
             vault_id,
         } => {
-            handle_sync(
+            return handle_sync(
                 conn,
                 &vault_root,
                 &cancel,
@@ -1464,7 +1334,7 @@ fn dispatch_command(
             changed_paths,
             removed_paths,
         } => {
-            handle_sync_paths(
+            return handle_sync_paths(
                 conn,
                 &vault_root,
                 &cancel,
@@ -1535,13 +1405,6 @@ fn dispatch_command(
             }
             rearm_embed_pass(&app_handle, &vault_id);
         }
-        DbCommand::RebuildIndex => {
-            // Only ever enqueued once at worker spawn and intercepted by
-            // writer_thread_loop before dispatch (load_or_rebuild_indices +
-            // maybe_dump_indices). Reaching this arm means a new sender routed
-            // it through dispatch/deferred-replay, bypassing persistence.
-            log::warn!("RebuildIndex reached dispatch_command; it is handled at the loop level");
-        }
         DbCommand::Shutdown => {
             return LoopAction::Break;
         }
@@ -1555,8 +1418,8 @@ fn drop_excluded_note(
     conn: &Connection,
     note_id: &str,
     notes_cache: &mut BTreeMap<String, IndexNoteMeta>,
-    note_index: &SharedVectorIndex,
-    block_index: &SharedVectorIndex,
+    note_index: &dyn ResidentGraph,
+    block_index: &dyn ResidentGraph,
 ) {
     let _ = search_db::remove_note(conn, note_id);
     forget_note(note_id, notes_cache, note_index, block_index);
@@ -1586,8 +1449,8 @@ fn handle_upsert(
     vault_id: &str,
     note_id: &str,
     notes_cache: &mut BTreeMap<String, IndexNoteMeta>,
-    note_index: &SharedVectorIndex,
-    block_index: &SharedVectorIndex,
+    note_index: &dyn ResidentGraph,
+    block_index: &dyn ResidentGraph,
     app_handle: &AppHandle,
 ) -> Result<(), String> {
     let abs = notes_service::safe_vault_abs(vault_root, note_id)?;
@@ -1600,12 +1463,8 @@ fn handle_upsert(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let _ = search_db::remove_note(conn, note_id);
             notes_cache.remove(note_id);
-            if let Ok(mut ni) = note_index.write() {
-                ni.remove(note_id);
-            }
-            if let Ok(mut bi) = block_index.write() {
-                bi.remove_by_prefix(&format!("{note_id}\0"));
-            }
+            update_if_resident(note_index, |ni| ni.remove(note_id));
+            update_if_resident(block_index, |bi| bi.remove_by_prefix(&format!("{note_id}\0")));
             return Ok(());
         }
         Err(e) => return Err(e.to_string()),
@@ -1638,8 +1497,8 @@ fn handle_upsert_with_content(
     markdown: &str,
     mtime_ms: Option<i64>,
     notes_cache: &mut BTreeMap<String, IndexNoteMeta>,
-    note_index: &SharedVectorIndex,
-    block_index: &SharedVectorIndex,
+    note_index: &dyn ResidentGraph,
+    block_index: &dyn ResidentGraph,
     app_handle: &AppHandle,
 ) -> Result<(), String> {
     let abs = notes_service::safe_vault_abs(vault_root, note_id)?;
@@ -1666,8 +1525,8 @@ fn embed_note_on_save(
     note_id: &str,
     title: &str,
     markdown: &str,
-    note_index: &SharedVectorIndex,
-    block_index: &SharedVectorIndex,
+    note_index: &dyn ResidentGraph,
+    block_index: &dyn ResidentGraph,
     app_handle: &AppHandle,
 ) {
     // Flags gate before get_or_init so a disabled setting never loads (or
@@ -1730,8 +1589,8 @@ pub(crate) fn apply_note_embedding_on_save(
     note_id: &str,
     title: &str,
     markdown: &str,
-    note_index: &SharedVectorIndex,
-    block_index: &SharedVectorIndex,
+    note_index: &dyn ResidentGraph,
+    block_index: &dyn ResidentGraph,
     note_embed_enabled: bool,
     block_embed_enabled: bool,
     model: Option<&dyn SaveEncoder>,
@@ -1758,11 +1617,9 @@ pub(crate) fn apply_note_embedding_on_save(
     // search, self-healing only on the next restart's `reconcile_from_sqlite`.
     // Dropping it here pairs the two deletions; the recompose below re-inserts.
     if invalidated {
-        if let Ok(mut ni) = note_index.write() {
-            ni.remove(note_id);
-        }
+        update_if_resident(note_index, |ni| ni.remove(note_id));
     }
-    if let Ok(mut bi) = block_index.write() {
+    update_if_resident(block_index, |bi| {
         let prefix = format!("{note_id}\0");
         let orphaned_keys: Vec<String> = bi
             .keys_with_prefix(&prefix)
@@ -1775,7 +1632,7 @@ pub(crate) fn apply_note_embedding_on_save(
         for key in orphaned_keys {
             bi.remove(&key);
         }
-    }
+    });
 
     let Some(model) = model else {
         // No model: this save cannot recompose the note vector, so anything
@@ -1793,9 +1650,7 @@ pub(crate) fn apply_note_embedding_on_save(
             if let Err(e) = vector_db::remove_embedding(conn, note_id) {
                 log::warn!("embed_on_save: clearing {note_id} failed: {e}");
             }
-            if let Ok(mut ni) = note_index.write() {
-                ni.remove(note_id);
-            }
+            update_if_resident(note_index, |ni| ni.remove(note_id));
         }
         return;
     };
@@ -1822,9 +1677,7 @@ pub(crate) fn apply_note_embedding_on_save(
                             log::warn!("embed_on_save: block storage failed for {note_id}: {e}");
                             continue;
                         }
-                        if let Ok(mut bi) = block_index.write() {
-                            publish_section_windows(&mut bi, note_id, heading_id, embedding);
-                        }
+                        update_if_resident(block_index, |bi| publish_section_windows(bi, note_id, heading_id, embedding));
                     }
                 }
                 Err(e) => {
@@ -1855,10 +1708,9 @@ pub(crate) fn apply_note_embedding_on_save(
         if let Some(embedding) = note_vec {
             if let Err(e) = vector_db::upsert_embedding(conn, note_id, &embedding) {
                 log::warn!("embed_on_save: note upsert failed for {note_id}: {e}");
+                return;
             }
-            if let Ok(mut ni) = note_index.write() {
-                ni.insert(note_id, embedding);
-            }
+            update_if_resident(note_index, |ni| ni.insert(note_id, embedding));
         }
     }
 }
@@ -1867,8 +1719,8 @@ pub(crate) fn apply_note_embedding_on_save(
 /// Every re-embed overwrites a key, leaving a dead node `hnsw_rs` cannot delete;
 /// without this, the graph grows unbounded across edits until the next restart.
 fn compact_indices_if_stale(
-    note_index: &SharedVectorIndex,
-    block_index: &SharedVectorIndex,
+    note_index: &GraphSlot,
+    block_index: &GraphSlot,
     shutdown: &AtomicBool,
 ) {
     compact_index_if_stale("note_index", note_index, shutdown);
@@ -1878,7 +1730,8 @@ fn compact_indices_if_stale(
 /// Builds under the read lock so searches keep answering from the old graph,
 /// then swaps under the write lock. Nothing can mutate the index in between:
 /// the writer thread, which runs this, is its only mutator.
-fn compact_index_if_stale(name: &str, index: &SharedVectorIndex, shutdown: &AtomicBool) {
+fn compact_index_if_stale(name: &str, index: &GraphSlot, shutdown: &AtomicBool) {
+    let Some(index) = index.current() else { return };
     let compacted = match index.read() {
         Ok(idx) if idx.needs_rebuild() => idx.build_compacted(shutdown),
         _ => return,
@@ -1890,7 +1743,7 @@ fn compact_index_if_stale(name: &str, index: &SharedVectorIndex, shutdown: &Atom
     if let Ok(mut idx) = index.write() {
         idx.apply_compacted(compacted);
         log::info!("{name} compacted: stale nodes reclaimed");
-    }
+    };
 }
 
 pub(crate) fn publish_section_windows(
@@ -1899,7 +1752,11 @@ pub(crate) fn publish_section_windows(
     heading_id: &str,
     windows: &[Vec<f32>],
 ) {
-    index.remove_by_prefix(&format!("{path}\0{heading_id}\0"));
+    for key in index.keys_with_prefix(&format!("{path}\0{heading_id}\0")) {
+        if !vector_db::parse_block_window_key(&key).is_some_and(|(_, _, n)| n < windows.len()) {
+            index.remove(&key);
+        }
+    }
     for (window, vector) in windows.iter().enumerate() {
         index.insert(&vector_db::block_window_key(path, heading_id, window), vector.clone());
     }
@@ -1908,9 +1765,13 @@ pub(crate) fn publish_section_windows(
 pub(crate) fn prune_note_embedding_indices(
     conn: &Connection,
     path: &str,
-    note_index: &SharedVectorIndex,
-    block_index: &SharedVectorIndex,
+    note_index: &dyn ResidentGraph,
+    block_index: &dyn ResidentGraph,
 ) -> Result<(), String> {
+    if !vector_db::has_embedding(conn, path) {
+        update_if_resident(note_index, |idx| idx.remove(path));
+    }
+    let Some(blocks) = block_index.resident() else { return Ok(()) };
     let mut stmt = conn.prepare(
         "SELECT heading_id, window_index FROM block_embeddings WHERE path = ?1",
     ).map_err(|e| e.to_string())?;
@@ -1920,10 +1781,7 @@ pub(crate) fn prune_note_embedding_indices(
         Ok(vector_db::block_window_key(path, &heading, window))
     }).map_err(|e| e.to_string())?
         .collect::<Result<_, _>>().map_err(|e| e.to_string())?;
-    if !vector_db::has_embedding(conn, path) {
-        note_index.write().map_err(|e| e.to_string())?.remove(path);
-    }
-    let mut index = block_index.write().map_err(|e| e.to_string())?;
+    let mut index = blocks.write().map_err(|e| e.to_string())?;
     for key in index.keys_with_prefix(&format!("{path}\0")) {
         if !keys.contains(&key) {
             index.remove(&key);
@@ -1934,23 +1792,23 @@ pub(crate) fn prune_note_embedding_indices(
 
 /// Drops deleted notes' vectors from both in-memory HNSW indices by note prefix.
 fn evict_note_from_indices(
-    note_index: &SharedVectorIndex,
-    block_index: &SharedVectorIndex,
+    note_index: &dyn ResidentGraph,
+    block_index: &dyn ResidentGraph,
     paths: &[&str],
 ) {
     if paths.is_empty() {
         return;
     }
-    if let Ok(mut ni) = note_index.write() {
+    update_if_resident(note_index, |ni| {
         for path in paths {
             ni.remove(path);
         }
-    }
-    if let Ok(mut bi) = block_index.write() {
+    });
+    update_if_resident(block_index, |bi| {
         for path in paths {
             bi.remove_by_prefix(&format!("{path}\0"));
         }
-    }
+    });
 }
 
 /// CPU yield between embedding batches. The worker runs at background QoS, so a
@@ -2056,8 +1914,7 @@ pub(crate) fn command_kind(cmd: &DbCommand) -> DbCommandKind {
         | DbCommand::Sync { .. }
         | DbCommand::SyncPaths { .. }
         | DbCommand::EmbedBatch { .. }
-        | DbCommand::RebuildEmbeddings { .. }
-        | DbCommand::RebuildIndex => DbCommandKind::Reentrant,
+        | DbCommand::RebuildEmbeddings { .. } => DbCommandKind::Reentrant,
         DbCommand::Shutdown => DbCommandKind::Shutdown,
         DbCommand::UpsertNote { .. } | DbCommand::UpsertNoteWithContent { .. } => {
             DbCommandKind::ContentUpsert
@@ -2083,9 +1940,9 @@ fn run_index_op(
     notes_cache: &mut BTreeMap<String, IndexNoteMeta>,
     label: &str,
     index_fn: IndexFn,
-    note_index: &SharedVectorIndex,
-    block_index: &SharedVectorIndex,
-) {
+    note_index: &GraphSlot,
+    block_index: &GraphSlot,
+) -> LoopAction {
     let start = Instant::now();
     let vid = vault_id.to_string();
     let app = app_handle.clone();
@@ -2217,11 +2074,10 @@ fn run_index_op(
     }
 
     if reconcile_vectors {
-        if let Ok(mut index) = note_index.write() {
-            index.reconcile_from_sqlite(conn, "notes");
-        }
-        if let Ok(mut index) = block_index.write() {
-            index.reconcile_from_sqlite(conn, "blocks");
+        for (slot, kind) in [(note_index, GraphKind::Notes), (block_index, GraphKind::Blocks)] {
+            if let Err(e) = slot.reconcile(conn, kind) {
+                log::warn!("{label}: {e}");
+            }
         }
     }
 
@@ -2235,9 +2091,10 @@ fn run_index_op(
             dispatch_command(conn, cmd, notes_cache, rx, note_index, block_index),
             LoopAction::Break
         ) {
-            break;
+            return LoopAction::Break;
         }
     }
+    LoopAction::Continue
 }
 
 fn create_next_sync_cancel_token(
@@ -2262,9 +2119,9 @@ fn handle_rebuild(
     vault_id: &str,
     rx: &Receiver<DbCommand>,
     notes_cache: &mut BTreeMap<String, IndexNoteMeta>,
-    note_index: &SharedVectorIndex,
-    block_index: &SharedVectorIndex,
-) {
+    note_index: &GraphSlot,
+    block_index: &GraphSlot,
+) -> LoopAction {
     run_index_op(
         conn,
         vault_root,
@@ -2277,7 +2134,7 @@ fn handle_rebuild(
         search_db::rebuild_index,
         note_index,
         block_index,
-    );
+    )
 }
 
 fn handle_sync(
@@ -2288,9 +2145,9 @@ fn handle_sync(
     vault_id: &str,
     rx: &Receiver<DbCommand>,
     notes_cache: &mut BTreeMap<String, IndexNoteMeta>,
-    note_index: &SharedVectorIndex,
-    block_index: &SharedVectorIndex,
-) {
+    note_index: &GraphSlot,
+    block_index: &GraphSlot,
+) -> LoopAction {
     run_index_op(
         conn,
         vault_root,
@@ -2303,7 +2160,7 @@ fn handle_sync(
         search_db::sync_index,
         note_index,
         block_index,
-    );
+    )
 }
 
 fn handle_sync_paths(
@@ -2316,9 +2173,9 @@ fn handle_sync_paths(
     notes_cache: &mut BTreeMap<String, IndexNoteMeta>,
     changed_paths: &[String],
     removed_paths: &[String],
-    note_index: &SharedVectorIndex,
-    block_index: &SharedVectorIndex,
-) {
+    note_index: &GraphSlot,
+    block_index: &GraphSlot,
+) -> LoopAction {
     let start = Instant::now();
     let deferred: RefCell<Vec<DbCommand>> = RefCell::new(Vec::new());
 
@@ -2389,9 +2246,7 @@ fn handle_sync_paths(
         }
     }
 
-    // sync_index_paths deletes removed notes from SQLite (remove_note) but never
-    // touches the in-memory HNSW, so it would keep serving vectors for deleted
-    // notes until the next full RebuildIndex.
+    // Sync invalidates persisted embeddings; mirror those removals in any warm graph.
     evict_note_from_indices(note_index, block_index, &evicted);
     for path in changed_paths {
         if let Err(e) = prune_note_embedding_indices(conn, path, note_index, block_index) {
@@ -2404,9 +2259,10 @@ fn handle_sync_paths(
             dispatch_command(conn, cmd, notes_cache, rx, note_index, block_index),
             LoopAction::Break
         ) {
-            break;
+            return LoopAction::Break;
         }
     }
+    LoopAction::Continue
 }
 
 /// Text for the whole-note fallback embed, or `None` when the body is missing
@@ -2416,7 +2272,7 @@ fn handle_sync_paths(
 /// encoder discards everything past its token budget anyway — without the
 /// cut, a 50 KB note is WordPiece-tokenized in full to keep 256 tokens of it,
 /// which at batch width 32 is the dominant cost of the fallback pass.
-fn embed_text_for_note(conn: &Connection, path: &str) -> Option<String> {
+pub(crate) fn embed_text_for_note(conn: &Connection, path: &str) -> Option<String> {
     let body = search_db::get_fts_body(conn, path)?;
     let title = search_db::get_note_title(conn, path).unwrap_or_default();
     note_embed_text(&title, &body)
@@ -2435,8 +2291,8 @@ fn drain_pending_commands(
     conn: &Connection,
     rx: &Receiver<DbCommand>,
     notes_cache: &mut BTreeMap<String, IndexNoteMeta>,
-    note_index: &SharedVectorIndex,
-    block_index: &SharedVectorIndex,
+    note_index: &GraphSlot,
+    block_index: &GraphSlot,
     deferred: &mut Vec<DbCommand>,
 ) {
     while let Ok(cmd) = rx.try_recv() {
@@ -2446,7 +2302,6 @@ fn drain_pending_commands(
             | DbCommand::SyncPaths { .. }
             | DbCommand::EmbedBatch { .. }
             | DbCommand::RebuildEmbeddings { .. }
-            | DbCommand::RebuildIndex
             | DbCommand::Shutdown => deferred.push(cmd),
             _ => {
                 dispatch_command(conn, cmd, notes_cache, rx, note_index, block_index);
@@ -2462,7 +2317,7 @@ fn drain_pending_commands(
 /// then keeps it out of `get_embedded_paths` and re-tried by every later pass.
 fn store_note_embedding(
     conn: &Connection,
-    note_index: &SharedVectorIndex,
+    note_index: &dyn ResidentGraph,
     path: &str,
     embedding: Vec<f32>,
 ) -> bool {
@@ -2470,9 +2325,7 @@ fn store_note_embedding(
         log::warn!("embed_batch: upsert failed for {path}: {e}");
         return false;
     }
-    if let Ok(mut ni) = note_index.write() {
-        ni.insert(path, embedding);
-    }
+    update_if_resident(note_index, |ni| ni.insert(path, embedding));
     true
 }
 
@@ -2566,6 +2419,25 @@ pub(crate) fn block_embed_work_pending(conn: &Connection) -> bool {
     }
 }
 
+pub(crate) fn sweep_stale_embeddings(
+    conn: &Connection,
+    note_index: &dyn ResidentGraph,
+    block_index: &dyn ResidentGraph,
+    vault_id: &str,
+    scope: EmbeddingScope,
+) -> Result<BTreeMap<String, NoteEmbedFacts>, String> {
+    let facts = search_db::note_embed_facts(conn)?;
+    let swept = sweep_stale_note_vectors(conn, note_index, &facts, scope);
+    if swept > 0 {
+        log::info!("embed_batch: swept {swept} stale note vectors for {vault_id}");
+    }
+    let swept_blocks = sweep_orphan_block_vectors(conn, block_index, &facts);
+    if swept_blocks > 0 {
+        log::info!("embed_batch: swept block vectors of {swept_blocks} orphaned paths for {vault_id}");
+    }
+    Ok(facts)
+}
+
 fn handle_embed_batch(
     conn: &Connection,
     _vault_root: &Path,
@@ -2574,8 +2446,8 @@ fn handle_embed_batch(
     vault_id: &str,
     notes_cache: &mut BTreeMap<String, IndexNoteMeta>,
     clear_first: bool,
-    note_index: &SharedVectorIndex,
-    block_index: &SharedVectorIndex,
+    note_index: &GraphSlot,
+    block_index: &GraphSlot,
     rx: &Receiver<DbCommand>,
 ) -> LoopAction {
     // Embedding pipeline for a vault. Runs in two ordered phases:
@@ -2616,15 +2488,24 @@ fn handle_embed_batch(
     // it to find out it has nothing to embed. The sweep belongs on this side
     // too — it is pure SQL, and a pass that ends early still owes the resident
     // index its stale rows dropped. (ref: R1)
-    let facts = search_db::note_embed_facts(conn).unwrap_or_default();
-    let swept = sweep_stale_note_vectors(conn, note_index, &facts, scope);
-    if swept > 0 {
-        log::info!("embed_batch: swept {swept} stale note vectors for {vault_id}");
-    }
-    let swept_blocks = sweep_orphan_block_vectors(conn, block_index, &facts);
-    if swept_blocks > 0 {
-        log::info!("embed_batch: swept block vectors of {swept_blocks} orphaned paths for {vault_id}");
-    }
+    let fail_pass = |error: String| {
+        log::warn!("embed_batch for {vault_id}: {error}");
+        record_embed_attempt(app_handle, vault_id, scope);
+        let _ = app_handle.emit(
+            "embedding_progress",
+            EmbeddingProgressEvent::Failed {
+                vault_id: vault_id.to_string(),
+                error,
+            },
+        );
+    };
+    let facts = match sweep_stale_embeddings(conn, note_index, block_index, vault_id, scope) {
+        Ok(facts) => facts,
+        Err(e) => {
+            fail_pass(format!("Cannot read note metadata before embedding cleanup: {e}"));
+            return LoopAction::Continue;
+        }
+    };
     let notes_needing_embedding =
         notes_pending_embedding(conn, notes_cache, &facts, note_embed_enabled, scope);
 
@@ -2648,17 +2529,7 @@ fn handle_embed_batch(
     ) {
         Ok(m) => m,
         Err(e) => {
-            log::warn!("embed_batch: model unavailable: {e}");
-            let _ = app_handle.emit(
-                "embedding_progress",
-                EmbeddingProgressEvent::Failed {
-                    vault_id: vault_id.to_string(),
-                    error: format!("Embedding model unavailable: {e}"),
-                },
-            );
-            // A failed attempt is an ended one: readiness must be able to report
-            // incomplete coverage rather than wait for a pass that gave up.
-            record_embed_attempt(app_handle, vault_id, scope);
+            fail_pass(format!("Embedding model unavailable: {e}"));
             return LoopAction::Continue;
         }
     };
@@ -2667,12 +2538,8 @@ fn handle_embed_batch(
         if let Err(e) = vector_db::clear_all_embeddings(conn) {
             log::warn!("embed_batch: clear failed: {e}");
         }
-        if let Ok(mut ni) = note_index.write() {
-            ni.clear();
-        }
-        if let Ok(mut bi) = block_index.write() {
-            bi.clear();
-        }
+        update_if_resident(note_index, |ni| ni.clear());
+        update_if_resident(block_index, |bi| bi.clear());
     }
 
     // A save that arrived while this pass held `init_lock` skipped embedding
@@ -2684,7 +2551,13 @@ fn handle_embed_batch(
     // Re-planned after the drain: the saves applied above (and `clear_first`'s
     // wipe) moved the work on, and the pass must run against the rows as they
     // are now rather than against the state the pre-load gate saw.
-    let facts = search_db::note_embed_facts(conn).unwrap_or_default();
+    let facts = match search_db::note_embed_facts(conn) {
+        Ok(facts) => facts,
+        Err(e) => {
+            fail_pass(format!("Cannot replan embedding after pending writes: {e}"));
+            return dispatch_deferred(conn, deferred, notes_cache, rx, note_index, block_index);
+        }
+    };
     let notes_needing_embedding =
         notes_pending_embedding(conn, notes_cache, &facts, note_embed_enabled, scope);
 
@@ -2921,6 +2794,17 @@ fn handle_embed_batch(
     // written to note_embeddings, not raw model invocations. (ref: DL-003)
     finish_embed_pass(app_handle, vault_id, scope, cancel, embedded, pass_start.elapsed());
 
+    dispatch_deferred(conn, deferred, notes_cache, rx, note_index, block_index)
+}
+
+fn dispatch_deferred(
+    conn: &Connection,
+    deferred: Vec<DbCommand>,
+    notes_cache: &mut BTreeMap<String, IndexNoteMeta>,
+    rx: &Receiver<DbCommand>,
+    note_index: &GraphSlot,
+    block_index: &GraphSlot,
+) -> LoopAction {
     // A deferred Shutdown must reach the writer loop, or it blocks on the
     // channel until the exit join times out and the dump is lost.
     for cmd in deferred {
@@ -2976,8 +2860,8 @@ struct BlockEmbedPass<'a> {
     model: &'a EmbeddingService,
     vault_id: &'a str,
     app_handle: &'a AppHandle,
-    note_index: &'a SharedVectorIndex,
-    block_index: &'a SharedVectorIndex,
+    note_index: &'a GraphSlot,
+    block_index: &'a GraphSlot,
     notes_cache: &'a mut BTreeMap<String, IndexNoteMeta>,
     rx: &'a Receiver<DbCommand>,
     deferred: &'a mut Vec<DbCommand>,
@@ -3023,9 +2907,7 @@ impl BlockEmbedPass<'_> {
                         embeddings::mark_unusable_content(text);
                         continue;
                     }
-                    if let Ok(mut bi) = self.block_index.write() {
-                        publish_section_windows(&mut bi, path, heading_id, embedding);
-                    }
+                    update_if_resident(self.block_index, |bi| publish_section_windows(bi, path, heading_id, embedding));
                     stored += 1;
                 }
                 if let Some((key, error)) = refused {
@@ -3079,10 +2961,10 @@ fn handle_block_embed_batch(
     model: &EmbeddingService,
     vault_id: &str,
     app_handle: &AppHandle,
-    block_index: &SharedVectorIndex,
+    block_index: &GraphSlot,
     notes_cache: &mut BTreeMap<String, IndexNoteMeta>,
     rx: &Receiver<DbCommand>,
-    note_index: &SharedVectorIndex,
+    note_index: &GraphSlot,
     deferred: &mut Vec<DbCommand>,
 ) {
     let sections = match search_db::get_embeddable_sections(
@@ -3218,78 +3100,32 @@ pub(crate) fn with_read_conn<F, T>(app: &AppHandle, vault_id: &str, f: F) -> Res
 where
     F: FnOnce(&Connection) -> Result<T, String>,
 {
-    let read_conn = {
-        ensure_worker(app, vault_id)?;
-        let state = app.state::<SearchDbState>();
-        let map = state.workers.lock().map_err(|e| e.to_string())?;
-        let worker = map.get(vault_id).ok_or("vault worker not found")?;
-        Arc::clone(&worker.read_conn)
-    };
+    let (read_conn, _) = read_handles(app, vault_id)?;
     let conn = read_conn.lock().map_err(|e| e.to_string())?;
     f(&conn)
 }
 
-/// Runs `f` against a vault's index with the worker *map* lock released, the way
-/// [`with_read_conn`] already does. Holding it across the search serialized
-/// every query against every `ensure_worker`, `send_write` and connection
-/// handout — for every vault, not just this one.
-fn with_index<F, T>(
+fn with_index<T>(
     app: &AppHandle,
     vault_id: &str,
-    pick: impl FnOnce(&VaultWorker) -> SharedVectorIndex,
-    f: F,
-) -> Result<T, String>
-where
-    F: FnOnce(&VectorIndex) -> T,
-{
-    let index = {
-        ensure_worker(app, vault_id)?;
-        let state = app.state::<SearchDbState>();
-        let map = state.workers.lock().map_err(|e| e.to_string())?;
-        let worker = map.get(vault_id).ok_or("vault worker not found")?;
-        pick(worker)
-    };
+    kind: GraphKind,
+    f: impl FnOnce(&VectorIndex) -> T,
+) -> Result<T, String> {
+    let (_, graphs) = read_handles(app, vault_id)?;
+    let index = graphs.acquire(kind)?;
     let idx = index.read().map_err(|e| e.to_string())?;
     Ok(f(&idx))
 }
 
-fn with_note_index<F, T>(app: &AppHandle, vault_id: &str, f: F) -> Result<T, String>
-where
-    F: FnOnce(&VectorIndex) -> T,
-{
-    with_index(app, vault_id, |w| Arc::clone(&w.note_index), f)
-}
-
-fn with_block_index<F, T>(app: &AppHandle, vault_id: &str, f: F) -> Result<T, String>
-where
-    F: FnOnce(&VectorIndex) -> T,
-{
-    with_index(app, vault_id, |w| Arc::clone(&w.block_index), f)
-}
-
-pub(crate) fn get_read_conn_arc(
+pub(crate) fn read_handles(
     app: &AppHandle,
     vault_id: &str,
-) -> Result<Arc<Mutex<Connection>>, String> {
+) -> Result<(Arc<Mutex<Connection>>, Arc<GraphCache>), String> {
     ensure_worker(app, vault_id)?;
     let state = app.state::<SearchDbState>();
     let map = state.workers.lock().map_err(|e| e.to_string())?;
     let worker = map.get(vault_id).ok_or("vault worker not found")?;
-    Ok(Arc::clone(&worker.read_conn))
-}
-
-pub(crate) fn get_index_arcs(
-    app: &AppHandle,
-    vault_id: &str,
-) -> Result<(SharedVectorIndex, SharedVectorIndex), String> {
-    ensure_worker(app, vault_id)?;
-    let state = app.state::<SearchDbState>();
-    let map = state.workers.lock().map_err(|e| e.to_string())?;
-    let worker = map.get(vault_id).ok_or("vault worker not found")?;
-    Ok((
-        Arc::clone(&worker.note_index),
-        Arc::clone(&worker.block_index),
-    ))
+    Ok((worker.read_conn.clone(), worker.graphs.clone()))
 }
 
 fn send_write(app: &AppHandle, vault_id: &str, cmd: DbCommand) -> Result<(), String> {
@@ -4178,7 +4014,7 @@ pub fn semantic_search_inner(
     let limit = limit.unwrap_or(20);
 
     let hits = match usable_query_vector(query_vec, &query) {
-        Some(query_vec) => with_note_index(&app, &vault_id, |idx| idx.search(&query_vec, limit))?,
+        Some(query_vec) => with_index(&app, &vault_id, GraphKind::Notes, |idx| idx.search(&query_vec, limit))?,
         None => Vec::new(),
     };
 
@@ -4236,15 +4072,13 @@ pub fn find_similar_notes_inner(
     let exclude = exclude_already_linked.unwrap_or(false);
     let include_sources = include_linked_sources.unwrap_or(true);
 
-    let query_vec = with_note_index(&app, &vault_id, |idx| idx.get_vector(&note_path).cloned())?;
-    let query_vec = match query_vec {
-        Some(v) => v,
-        None => return Ok(vec![]),
-    };
-
     let extra = if exclude { 20 } else { 1 };
     let fetch_limit = if include_sources { limit + extra } else { limit + extra + 20 };
-    let hits = with_note_index(&app, &vault_id, |idx| idx.search(&query_vec, fetch_limit))?;
+    let Some(hits) = with_index(&app, &vault_id, GraphKind::Notes, |idx| {
+        idx.get_vector(&note_path).map(|query| idx.search(query, fetch_limit))
+    })? else {
+        return Ok(vec![]);
+    };
 
     with_read_conn(&app, &vault_id, |conn| {
         let linked: std::collections::HashSet<String> = if exclude {
@@ -4313,7 +4147,7 @@ pub fn find_similar_blocks_inner(
 ) -> Result<Vec<BlockSearchHit>, String> {
     let limit = limit.unwrap_or(10).min(50);
 
-    with_block_index(&app, &vault_id, |idx| {
+    with_index(&app, &vault_id, GraphKind::Blocks, |idx| {
         similar_blocks_indexed(idx, &note_path, &heading_id, limit)
     })
 }
@@ -4424,7 +4258,7 @@ pub fn find_missing_links_inner(
         Ok((linked, sections))
     })?;
 
-    with_block_index(&app, &vault_id, |idx| {
+    with_index(&app, &vault_id, GraphKind::Blocks, |idx| {
         missing_links_indexed(idx, &note_path, &sections, &linked, k, min_score)
     })
 }
@@ -4537,17 +4371,33 @@ pub fn search_blocks_inner(
     date_range: Option<DateRange>,
     scope: Option<ScopeFilter>,
 ) -> Result<Vec<BlockSectionHit>, String> {
-    let model = query_model(&app)?;
+    if limit == Some(0) || query.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    // An explicit passage request has no lexical fallback. Wait on its
+    // blocking task without holding a graph or the shared SQLite reader.
+    let model = app.state::<EmbeddingServiceState>().get_or_init(
+        resolve_embedding_cache_dir(&app),
+        &resolve_embedding_model_id(&app),
+        &app,
+        ModelLoadNotify::Emit,
+    )?;
     let query_vec = model.embed_query(&query)?;
     let Some(query_vec) = usable_query_vector(query_vec, &query) else {
         return Ok(Vec::new());
     };
-    with_read_conn(&app, &vault_id, |conn| {
-        with_block_index(&app, &vault_id, |idx| {
-            search_blocks_indexed(conn, idx, &query_vec, limit.unwrap_or(15),
-                date_range.map(|d| (d.start_ms, d.end_ms)), scope.as_ref())
-        })?
-    })
+    let (read_conn, graphs) = read_handles(&app, &vault_id)?;
+    let blocks = graphs.acquire(GraphKind::Blocks)?;
+    let conn = read_conn.lock().map_err(|e| e.to_string())?;
+    let idx = blocks.read().map_err(|e| e.to_string())?;
+    search_blocks_indexed(
+        &conn,
+        &idx,
+        &query_vec,
+        limit.unwrap_or(15),
+        date_range.map(|d| (d.start_ms, d.end_ms)),
+        scope.as_ref(),
+    )
 }
 
 pub(crate) fn search_blocks_indexed(
@@ -4623,10 +4473,9 @@ pub async fn semantic_search_batch(
     distance_threshold: f32,
 ) -> Result<Vec<BatchSemanticEdge>, String> {
     // The O(paths²) KNN would stall the main thread as a sync command
-    let read_conn = get_read_conn_arc(&app, &vault_id)?;
-    let (ni, _) = get_index_arcs(&app, &vault_id)?;
-
+    let (read_conn, graphs) = read_handles(&app, &vault_id)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let ni = graphs.acquire(GraphKind::Notes)?;
         let linked_sets = {
             let conn = read_conn.lock().map_err(|e| e.to_string())?;
             search_db::get_linked_paths_batch(&conn, &paths)?
@@ -4722,8 +4571,8 @@ fn run_hybrid_search(
 ) -> Result<Vec<HybridSearchHit>, String> {
     let model = query_model(app)?;
     let reranker = rerank.then(|| query_reranker(app)).flatten();
-    let read_conn = get_read_conn_arc(app, vault_id)?;
-    let (note_index, block_index) = get_index_arcs(app, vault_id)?;
+    let (read_conn, graphs) = read_handles(app, vault_id)?;
+    let note_index = graphs.acquire(GraphKind::Notes)?;
     let conn = read_conn.lock().map_err(|e| e.to_string())?;
     let notes = note_index.read().map_err(|e| e.to_string())?;
 
@@ -4740,11 +4589,9 @@ fn run_hybrid_search(
         );
     };
 
-    let blocks = block_index.read().map_err(|e| e.to_string())?;
     let candidates = rerank::rerank_candidates(
         &conn,
         &notes,
-        &blocks,
         &model,
         query,
         limit,
@@ -4752,7 +4599,7 @@ fn run_hybrid_search(
         include_linked,
         scope,
     )?;
-    drop((blocks, notes, conn));
+    drop((notes, conn));
     Ok(candidates.rerank(
         &query.text,
         reranker.as_ref(),

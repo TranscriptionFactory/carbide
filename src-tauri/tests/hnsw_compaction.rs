@@ -81,3 +81,77 @@ fn a_compacted_index_keeps_accepting_inserts() {
     assert_eq!(idx.len(), 81);
     assert_eq!(top_hit(&idx, 500).as_deref(), Some("fresh"));
 }
+
+#[test]
+fn exact_and_scoped_rankings_survive_compaction_and_reload() {
+    let mut idx = VectorIndex::new(2);
+    idx.insert("a", vec![1.0, 0.0]);
+    idx.insert("b", vec![0.0, 1.0]);
+    idx.insert("old", vec![-1.0, 0.0]);
+    idx.rename("old", "c");
+    idx.insert("c", vec![1.0, 0.0]);
+    idx.insert("removed", vec![1.0, 0.0]);
+    idx.remove("removed");
+
+    let check = |index: &VectorIndex| {
+        let q = [1.0, 0.0];
+        assert_eq!(index.search(&q, 4), [("a".into(), 0.0), ("c".into(), 0.0), ("b".into(), 1.0)]);
+        assert_eq!(index.search_within(&q, ["removed", "b", "old", "c"].into_iter(), 3),
+                   [("c".into(), 0.0), ("b".into(), 1.0)]);
+    };
+    check(&idx);
+    idx.compact_from_vectors();
+    check(&idx);
+    let dir = tempfile::tempdir().unwrap();
+    idx.dump(dir.path(), "test", "model").unwrap();
+    check(&VectorIndex::load_from_dump(dir.path(), "test", "model", 2).unwrap());
+}
+
+#[test]
+fn truncated_vector_payload_falls_back_instead_of_exiting_on_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut index = VectorIndex::new(DIMS);
+    index.insert("note", unit_vec(7));
+    index.dump(dir.path(), "test", "model").unwrap();
+    let data = std::fs::read_dir(dir.path()).unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|extension| extension == "data"))
+        .unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(data).unwrap();
+    file.set_len(file.metadata().unwrap().len() - 1).unwrap();
+
+    assert!(VectorIndex::load_from_dump(dir.path(), "test", "model", DIMS).is_none());
+}
+
+#[test]
+fn first_query_after_cold_folder_rename_compacts_the_reconciled_dump() {
+    use crate::features::search::vector_db;
+
+    let dir = tempfile::tempdir().unwrap();
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    vector_db::init_vector_schema(&conn).unwrap();
+    for i in 0..128 {
+        vector_db::upsert_block_embeddings(
+            &conn,
+            &format!("before/{i}.md"),
+            "h",
+            &[unit_vec(i)],
+            "hash",
+        )
+        .unwrap();
+    }
+    let original = VectorIndex::rebuild_from_sqlite(&conn, "blocks", DIMS).unwrap();
+    original.dump(dir.path(), "vault-blocks", "model").unwrap();
+    drop(original);
+    vector_db::rename_block_embeddings_by_prefix(&conn, "before/", "after/").unwrap();
+    let graph =
+        VectorIndex::load_or_rebuild(&conn, "blocks", DIMS, dir.path(), "vault-blocks", "model")
+            .unwrap();
+    assert_eq!(graph.len(), 128);
+    assert!(
+        !graph.needs_rebuild(),
+        "the first search must not overfetch the entire old folder"
+    );
+    assert!(graph.keys().all(|key| key.starts_with("after/")));
+    assert!(!graph.search(&unit_vec(0), 5).is_empty());
+}

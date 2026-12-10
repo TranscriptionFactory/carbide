@@ -1,6 +1,8 @@
 pub(crate) mod config;
 pub(crate) mod rules;
 
+use crate::features::search::graph_cache::{GraphCache, GraphKind};
+use crate::features::search::hnsw_index::SharedVectorIndex;
 use crate::features::search::service as search_service;
 use crate::shared::storage;
 use rules::execute_rules;
@@ -157,6 +159,33 @@ pub fn smart_links_save_rules_inner(
     config::save_rules(&root, &rules)
 }
 
+pub(crate) fn enabled_rule_graphs(groups: &[SmartLinkRuleGroup]) -> (bool, bool) {
+    let enabled = |id| {
+        groups
+            .iter()
+            .filter(|group| group.enabled)
+            .flat_map(|group| &group.rules)
+            .any(|rule| rule.enabled && rule.id == id)
+    };
+    let blocks = enabled("block_semantic_similarity");
+    (blocks || enabled("semantic_similarity"), blocks)
+}
+
+fn acquire_rule_graphs(
+    graphs: &GraphCache,
+    groups: &[SmartLinkRuleGroup],
+) -> Result<(Option<SharedVectorIndex>, Option<SharedVectorIndex>), String> {
+    let (notes, blocks) = enabled_rule_graphs(groups);
+    Ok((
+        notes
+            .then(|| graphs.acquire(GraphKind::Notes))
+            .transpose()?,
+        blocks
+            .then(|| graphs.acquire(GraphKind::Blocks))
+            .transpose()?,
+    ))
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn smart_links_compute_suggestions(
@@ -181,22 +210,30 @@ pub fn smart_links_compute_suggestions_inner(
     let rule_groups = config::load_rules(&root)?;
     let limit = limit.unwrap_or(20).min(100);
 
-    let (ni, bi) = search_service::get_index_arcs(&app, &vault_id)?;
-    let ni_guard = ni.read().map_err(|e| e.to_string())?;
-    let bi_guard = bi.read().map_err(|e| e.to_string())?;
+    let (read_conn, graphs) = search_service::read_handles(&app, &vault_id)?;
+    let (ni, bi) = acquire_rule_graphs(&graphs, &rule_groups)?;
+    let conn = read_conn.lock().map_err(|e| e.to_string())?;
 
-    search_service::with_read_conn(&app, &vault_id, |conn| {
-        let promoted = search_service::resolve_promoted_set(&app, &vault_id, conn)?;
-        execute_rules(
-            conn,
-            &note_path,
-            &rule_groups,
-            limit,
-            &ni_guard,
-            &bi_guard,
-            &promoted,
-        )
-    })
+    let ni_guard = ni
+        .as_ref()
+        .map(|i| i.read())
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let bi_guard = bi
+        .as_ref()
+        .map(|i| i.read())
+        .transpose()
+        .map_err(|e| e.to_string())?;
+    let promoted = search_service::resolve_promoted_set(&app, &vault_id, &conn)?;
+    execute_rules(
+        &conn,
+        &note_path,
+        &rule_groups,
+        limit,
+        ni_guard.as_deref(),
+        bi_guard.as_deref(),
+        &promoted,
+    )
 }
 
 #[tauri::command]
@@ -214,10 +251,9 @@ pub async fn smart_links_compute_vault_edges(
 
     // Rule execution walks the whole manifest; as a sync command it would
     // stall the main thread for the duration
-    let read_conn = search_service::get_read_conn_arc(&app, &vault_id)?;
-    let (ni, bi) = search_service::get_index_arcs(&app, &vault_id)?;
-
+    let (read_conn, graphs) = search_service::read_handles(&app, &vault_id)?;
     crate::shared::blocking::blocking("smart_links_compute_vault_edges", move || {
+        let (ni, bi) = acquire_rule_graphs(&graphs, &rule_groups)?;
         let (note_paths, promoted): (Vec<String>, _) = {
             let conn = read_conn.lock().map_err(|e| e.to_string())?;
             let paths = crate::features::search::db::get_manifest(&conn)?
@@ -234,16 +270,24 @@ pub async fn smart_links_compute_vault_edges(
         // commands (search, indexing) are not starved for the whole walk
         for source_path in &note_paths {
             let suggestions = {
-                let ni_guard = ni.read().map_err(|e| e.to_string())?;
-                let bi_guard = bi.read().map_err(|e| e.to_string())?;
                 let conn = read_conn.lock().map_err(|e| e.to_string())?;
+                let ni_guard = ni
+                    .as_ref()
+                    .map(|i| i.read())
+                    .transpose()
+                    .map_err(|e| e.to_string())?;
+                let bi_guard = bi
+                    .as_ref()
+                    .map(|i| i.read())
+                    .transpose()
+                    .map_err(|e| e.to_string())?;
                 execute_rules(
                     &conn,
                     source_path,
                     &rule_groups,
                     limit,
-                    &ni_guard,
-                    &bi_guard,
+                    ni_guard.as_deref(),
+                    bi_guard.as_deref(),
                     &promoted,
                 )?
             };
