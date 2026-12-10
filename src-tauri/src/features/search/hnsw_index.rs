@@ -1,7 +1,8 @@
 use hnsw_rs::anndists::dist::distances::DistCosine;
 use hnsw_rs::api::AnnT;
-use hnsw_rs::hnsw::Hnsw;
+use hnsw_rs::hnsw::{Hnsw, Point};
 use hnsw_rs::hnswio::HnswIo;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -70,18 +71,19 @@ impl ReconcileDelta {
     }
 }
 
+type LivePoints = HashMap<String, Arc<Point<'static, f32>>>;
+
 /// A graph rebuilt from an index's live vectors, ids dense from zero.
 pub struct CompactedGraph {
     hnsw: Hnsw<'static, f32, DistCosine>,
-    id_to_key: HashMap<usize, String>,
+    points: LivePoints,
 }
 
 pub struct VectorIndex {
     dims: usize,
     hnsw: Hnsw<'static, f32, DistCosine>,
-    key_to_id: HashMap<String, usize>,
+    points: LivePoints,
     id_to_key: HashMap<usize, String>,
-    vectors: HashMap<String, Vec<f32>>,
     next_id: usize,
     dirty: bool,
 }
@@ -113,9 +115,8 @@ impl VectorIndex {
         Self {
             dims,
             hnsw: new_graph(0),
-            key_to_id: HashMap::new(),
+            points: HashMap::new(),
             id_to_key: HashMap::new(),
-            vectors: HashMap::new(),
             next_id: 0,
             dirty: false,
         }
@@ -236,7 +237,7 @@ impl VectorIndex {
         // If the dimension actually changes (embedding model switched), rebuild
         // the empty graph so no stale points of the old dimension remain — a
         // cosine distance across mismatched lengths would otherwise be invalid.
-        if self.key_to_id.is_empty() && vector.len() != self.dims {
+        if self.points.is_empty() && vector.len() != self.dims {
             self.dims = vector.len();
             self.hnsw = new_graph(0);
             self.id_to_key.clear();
@@ -253,36 +254,26 @@ impl VectorIndex {
             return;
         }
 
-        // If key already exists, mark old entry stale (we can't remove from HNSW)
-        // and overwrite key maps + vectors
-        if let Some(&old_id) = self.key_to_id.get(str_key) {
-            self.id_to_key.remove(&old_id);
-            // old_id stays in HNSW but won't map to any key → filtered out in search
-        }
-
         let id = self.next_id;
         self.next_id += 1;
-
-        // hnsw_rs clones the slice internally via to_vec()
-        self.hnsw.insert((&vector, id));
-
-        self.key_to_id.insert(str_key.to_string(), id);
-        self.id_to_key.insert(id, str_key.to_string());
-        self.vectors.insert(str_key.to_string(), vector);
+        let point = self.hnsw.insert_point((&vector, id));
+        if let Some(old) = self.points.insert(str_key.to_owned(), point) {
+            self.id_to_key.remove(&old.get_origin_id());
+        }
+        self.id_to_key.insert(id, str_key.to_owned());
         self.dirty = true;
     }
 
     pub fn remove(&mut self, str_key: &str) {
-        if let Some(id) = self.key_to_id.remove(str_key) {
-            self.id_to_key.remove(&id);
-            self.vectors.remove(str_key);
+        if let Some(point) = self.points.remove(str_key) {
+            self.id_to_key.remove(&point.get_origin_id());
             self.dirty = true;
         }
     }
 
     pub fn remove_by_prefix(&mut self, prefix: &str) {
         let keys: Vec<String> = self
-            .key_to_id
+            .points
             .keys()
             .filter(|k| k.starts_with(prefix))
             .cloned()
@@ -293,19 +284,16 @@ impl VectorIndex {
     }
 
     pub fn rename(&mut self, old_key: &str, new_key: &str) {
-        if let Some(id) = self.key_to_id.remove(old_key) {
-            if let Some(vec) = self.vectors.remove(old_key) {
-                self.vectors.insert(new_key.to_string(), vec);
-            }
-            self.key_to_id.insert(new_key.to_string(), id);
-            self.id_to_key.insert(id, new_key.to_string());
+        if let Some(point) = self.points.remove(old_key) {
+            self.id_to_key.insert(point.get_origin_id(), new_key.to_owned());
+            self.points.insert(new_key.to_owned(), point);
             self.dirty = true;
         }
     }
 
     pub fn rename_by_prefix(&mut self, old_prefix: &str, new_prefix: &str) {
         let keys: Vec<String> = self
-            .key_to_id
+            .points
             .keys()
             .filter(|k| k.starts_with(old_prefix))
             .cloned()
@@ -320,16 +308,15 @@ impl VectorIndex {
         // A clear is almost always followed by a refill of comparable size (it
         // runs on every model-version change), so the pre-clear population is
         // the best capacity hint available.
-        self.hnsw = new_graph(self.key_to_id.len());
-        self.key_to_id.clear();
+        self.hnsw = new_graph(self.points.len());
+        self.points.clear();
         self.id_to_key.clear();
-        self.vectors.clear();
         self.next_id = 0;
         self.dirty = true;
     }
 
     pub fn search(&self, query: &[f32], limit: usize) -> Vec<(String, f32)> {
-        if self.key_to_id.is_empty() {
+        if self.points.is_empty() {
             return vec![];
         }
         if query.len() != self.dims {
@@ -341,17 +328,8 @@ impl VectorIndex {
             return vec![];
         }
 
-        if self.key_to_id.len() <= EXACT_SEARCH_MAX_POINTS {
-            if self.vectors.len() == self.key_to_id.len() {
-                return self.exact_search(query, limit);
-            }
-            // Silently reverting here is the difference between an exact answer
-            // and a ~6.7%-lossy one, so it must be visible when it happens.
-            log::debug!(
-                "VectorIndex::search: {} vectors for {} keys — falling back to the graph path",
-                self.vectors.len(),
-                self.key_to_id.len()
-            );
+        if self.points.len() <= EXACT_SEARCH_MAX_POINTS {
+            return self.exact_search(query, limit);
         }
 
         self.graph_search(query, limit)
@@ -401,7 +379,7 @@ impl VectorIndex {
     /// f32 path runs three f64 accumulators and a `sqrt` per vector, two of
     /// which are pure waste once the norms are known to be 1.
     fn exact_search(&self, query: &[f32], limit: usize) -> Vec<(String, f32)> {
-        self.search_within(query, self.vectors.keys().map(String::as_str), limit)
+        self.search_within(query, self.keys(), limit)
     }
 
     /// Exhaustive nearest-neighbour scan restricted to `keys`, for a caller that
@@ -430,8 +408,7 @@ impl VectorIndex {
         // per vector per query.
         let mut scored: Vec<(f32, &str)> = keys
             .filter_map(|k| {
-                self.vectors
-                    .get(k)
+                self.get_vector(k)
                     .map(|v| (super::vector_db::dot_distance(query, v), k))
             })
             .collect();
@@ -456,20 +433,20 @@ impl VectorIndex {
             .collect()
     }
 
-    pub fn get_vector(&self, str_key: &str) -> Option<&Vec<f32>> {
-        self.vectors.get(str_key)
+    pub fn get_vector(&self, str_key: &str) -> Option<&[f32]> {
+        self.points.get(str_key).map(|point| point.get_v())
     }
 
     pub fn len(&self) -> usize {
-        self.key_to_id.len()
+        self.points.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.key_to_id.is_empty()
+        self.points.is_empty()
     }
 
     pub fn keys_with_prefix(&self, prefix: &str) -> Vec<String> {
-        self.key_to_id
+        self.points
             .keys()
             .filter(|k| k.starts_with(prefix))
             .cloned()
@@ -477,11 +454,11 @@ impl VectorIndex {
     }
 
     pub fn keys(&self) -> impl Iterator<Item = &str> {
-        self.key_to_id.keys().map(String::as_str)
+        self.points.keys().map(String::as_str)
     }
 
     fn stale_count(&self) -> usize {
-        self.next_id.saturating_sub(self.key_to_id.len())
+        self.next_id.saturating_sub(self.points.len())
     }
 
     pub fn needs_rebuild(&self) -> bool {
@@ -502,39 +479,30 @@ impl VectorIndex {
     /// so it can run under a read lock while searches keep using the current
     /// graph. `None` once `cancel` is raised, checked between chunks.
     pub fn build_compacted(&self, cancel: &AtomicBool) -> Option<CompactedGraph> {
-        let live: Vec<(&String, &Vec<f32>)> = self.vectors.iter().collect();
+        let live: Vec<_> = self.points.iter().collect();
         let hnsw = new_graph(live.len());
+        let mut points = LivePoints::with_capacity(live.len());
         for (chunk_index, chunk) in live.chunks(COMPACTION_CHUNK).enumerate() {
             if cancel.load(Ordering::Relaxed) {
                 return None;
             }
             let first_id = chunk_index * COMPACTION_CHUNK;
-            let points: Vec<(&[f32], usize)> = chunk
-                .iter()
-                .enumerate()
-                .map(|(offset, (_, vector))| (vector.as_slice(), first_id + offset))
-                .collect();
-            hnsw.parallel_insert_slice(&points);
+            points.par_extend(chunk.par_iter().enumerate().map(|(offset, &(key, point))| {
+                (key.clone(), hnsw.insert_point((point.get_v(), first_id + offset)))
+            }));
         }
-        let id_to_key: HashMap<usize, String> = live
-            .iter()
-            .enumerate()
-            .map(|(id, (key, _))| (id, (*key).clone()))
-            .collect();
-        Some(CompactedGraph { hnsw, id_to_key })
+        Some(CompactedGraph { hnsw, points })
     }
 
     /// Swaps in a graph from [`Self::build_compacted`]. The caller must not have
     /// mutated the index in between, or those writes are lost.
     pub fn apply_compacted(&mut self, compacted: CompactedGraph) {
         self.hnsw = compacted.hnsw;
-        self.key_to_id = compacted
-            .id_to_key
-            .iter()
-            .map(|(id, key)| (key.clone(), *id))
+        self.points = compacted.points;
+        self.id_to_key = self.points.iter()
+            .map(|(key, point)| (point.get_origin_id(), key.clone()))
             .collect();
-        self.next_id = compacted.id_to_key.len();
-        self.id_to_key = compacted.id_to_key;
+        self.next_id = self.points.len();
         self.dirty = true;
     }
 
@@ -617,7 +585,7 @@ impl VectorIndex {
     /// Loads a previously dumped graph if the companion meta matches the
     /// expected model/layout. Returns `None` (never an error) on any mismatch
     /// or missing/corrupt file, so the caller falls back to a clean rebuild.
-    /// The reloaded index recovers its `vectors` map from the graph points, so
+    /// The reloaded index maps live keys to their graph points, so
     /// it answers searches identically to the index it was dumped from; call
     /// [`Self::reconcile_from_sqlite`] to apply deltas taken since the dump.
     pub fn load_from_dump(
@@ -676,17 +644,7 @@ impl VectorIndex {
 
         let mut id_to_key: HashMap<usize, String> = meta.id_to_key.into_iter().collect();
 
-        // Recover `vectors` from the graph points rather than leaving the index
-        // half-initialised until `reconcile_from_sqlite` runs: `search` selects
-        // its exact path on `vectors` being complete, so a bare load would
-        // otherwise answer differently from the index that produced the dump.
-        // Points whose id no longer maps to a key are stale and stay dropped.
-        // A dump persists whatever was in the graph, so a vector that predates
-        // the ingest guard — or was corrupted on disk — arrives here unchecked
-        // and would otherwise feed `exact_search` directly. Unusable points are
-        // unmapped as well as skipped, so the graph path filters them out too.
-        let mut vectors: HashMap<String, Vec<f32>> = HashMap::with_capacity(id_to_key.len());
-        let mut rejected: Vec<usize> = Vec::new();
+        let mut points = LivePoints::with_capacity(id_to_key.len());
         if hnsw.get_point_indexation().get_nb_point() > 0 {
             for point in hnsw.get_point_indexation().into_iter() {
                 let id = point.get_origin_id();
@@ -695,36 +653,25 @@ impl VectorIndex {
                 };
                 let vector = point.get_v();
                 if is_usable_vector(vector) {
-                    vectors.insert(key.clone(), vector.to_vec());
+                    points.insert(key.clone(), point);
                 } else {
                     log::warn!("VectorIndex::load_from_dump({basename}): dropping unusable {key}");
-                    rejected.push(id);
+                    id_to_key.remove(&id);
                 }
             }
         }
-        for id in rejected {
-            id_to_key.remove(&id);
-        }
-
-        let key_to_id: HashMap<String, usize> =
-            id_to_key.iter().map(|(id, key)| (key.clone(), *id)).collect();
 
         Some(Self {
             dims: meta.dims,
             hnsw,
-            key_to_id,
+            points,
             id_to_key,
-            vectors,
             next_id: meta.next_id,
             dirty: false,
         })
     }
 
-    /// Repopulates the `vectors` map from SQLite and applies any deltas since the
-    /// dump: inserts keys new to the graph, re-inserts keys whose vector changed
-    /// (marking the old graph point stale), removes loaded keys no longer in
-    /// SQLite. Makes a slightly-stale dump correct and restores `get_vector` /
-    /// `compact_from_vectors`. Only flips `dirty` when a delta is applied.
+    /// Applies new, changed, and removed SQLite rows to the live graph mappings.
     pub fn reconcile_from_sqlite(
         &mut self,
         conn: &rusqlite::Connection,
@@ -735,29 +682,13 @@ impl VectorIndex {
             sqlite_vecs.insert(key, vec);
         });
 
-        // Graph points own the vectors used for search ranking, and SQLite is
-        // updated on every save while the graph is only dumped on settle. A key
-        // whose SQLite vector no longer matches its graph point (crash between
-        // save and dump) must be re-inserted, not just refreshed in `vectors`.
-        // `hnsw_rs` panics on an `Option::unwrap` when its point indexation is
-        // iterated while empty, so an index reconciled before anything was ever
-        // inserted (an empty dump reloaded, or a first-run rebuild) must not
-        // enter the loop. `load_from_dump` already guards its own iteration.
-        let mut changed: HashSet<String> = HashSet::new();
-        if self.hnsw.get_point_indexation().get_nb_point() > 0 {
-            for point in self.hnsw.get_point_indexation().into_iter() {
-                if let Some(key) = self.id_to_key.get(&point.get_origin_id()) {
-                    if let Some(vec) = sqlite_vecs.get(key) {
-                        if point.get_v() != vec.as_slice() {
-                            changed.insert(key.clone());
-                        }
-                    }
-                }
-            }
-        }
+        let changed: HashSet<_> = sqlite_vecs.iter()
+            .filter(|(key, vec)| self.get_vector(key).is_some_and(|old| old != vec.as_slice()))
+            .map(|(key, _)| key.clone())
+            .collect();
 
         let removed: Vec<String> = self
-            .key_to_id
+            .points
             .keys()
             .filter(|k| !sqlite_vecs.contains_key(*k))
             .cloned()
@@ -765,7 +696,7 @@ impl VectorIndex {
         let delta = ReconcileDelta {
             inserted: sqlite_vecs
                 .keys()
-                .filter(|k| !self.key_to_id.contains_key(*k))
+                .filter(|k| !self.points.contains_key(*k))
                 .count(),
             changed: changed.len(),
             removed: removed.len(),
@@ -775,9 +706,7 @@ impl VectorIndex {
         }
 
         for (key, vec) in sqlite_vecs {
-            if self.key_to_id.contains_key(&key) && !changed.contains(&key) {
-                self.vectors.insert(key, vec);
-            } else {
+            if !self.points.contains_key(&key) || changed.contains(&key) {
                 self.insert(&key, vec);
             }
         }
@@ -900,7 +829,7 @@ mod tests {
             for i in 0..16 {
                 idx.insert(&format!("k{i}"), unit_vec(0.031 * (i as f32 + 1.0), 8));
             }
-            let probe = idx.get_vector("k0").unwrap().clone();
+            let probe = idx.get_vector("k0").unwrap().to_vec();
             idx.insert("fresh", unit_vec(0.7315, 8));
 
             let hits = idx.search(&probe, 17);
@@ -1113,9 +1042,9 @@ mod tests {
 
         let baseline = |query: &[f32], limit: usize| -> Vec<(String, f32)> {
             let mut scored: Vec<(String, f32)> = idx
-                .vectors
+                .points
                 .iter()
-                .map(|(key, vector)| (key.clone(), DistCosine.eval(query, vector)))
+                .map(|(key, vector)| (key.clone(), DistCosine.eval(query, vector.get_v())))
                 .collect();
             scored.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
             scored.truncate(limit);
@@ -1189,9 +1118,7 @@ mod tests {
         let bad_id = idx.next_id;
         idx.next_id += 1;
         idx.hnsw.insert((&bad, bad_id));
-        idx.key_to_id.insert("bad".to_string(), bad_id);
         idx.id_to_key.insert(bad_id, "bad".to_string());
-        idx.vectors.insert("bad".to_string(), bad);
         idx.dump(&dir, "notes-test", "m1").unwrap();
 
         let loaded = VectorIndex::load_from_dump(&dir, "notes-test", "m1", 8).unwrap();
@@ -1482,8 +1409,6 @@ mod tests {
 
     #[test]
     fn loaded_dump_has_complete_vectors() {
-        // A load that left `vectors` empty would silently route searches down a
-        // different path than the index it was dumped from.
         let dir = scratch_dir("loaded-vectors");
         let mut idx = VectorIndex::new(8);
         for i in 0..12 {
@@ -1656,7 +1581,7 @@ mod tests {
                 removed: 0
             }
         );
-        assert_eq!(loaded.get_vector("a"), Some(&va_new));
+        assert_eq!(loaded.get_vector("a"), Some(va_new.as_slice()));
         assert_eq!(loaded.len(), 1);
         // Search must rank by the fresh vector, not the dumped pre-edit point.
         let hits = loaded.search(&va_new, 5);

@@ -81,3 +81,28 @@ fn a_compacted_index_keeps_accepting_inserts() {
     assert_eq!(idx.len(), 81);
     assert_eq!(top_hit(&idx, 500).as_deref(), Some("fresh"));
 }
+
+#[test]
+fn exact_and_scoped_rankings_survive_compaction_and_reload() {
+    let mut idx = VectorIndex::new(2);
+    idx.insert("a", vec![1.0, 0.0]);
+    idx.insert("b", vec![0.0, 1.0]);
+    idx.insert("old", vec![-1.0, 0.0]);
+    idx.rename("old", "c");
+    idx.insert("c", vec![1.0, 0.0]);
+    idx.insert("removed", vec![1.0, 0.0]);
+    idx.remove("removed");
+
+    let check = |index: &VectorIndex| {
+        let q = [1.0, 0.0];
+        assert_eq!(index.search(&q, 4), [("a".into(), 0.0), ("c".into(), 0.0), ("b".into(), 1.0)]);
+        assert_eq!(index.search_within(&q, ["removed", "b", "old", "c"].into_iter(), 3),
+                   [("c".into(), 0.0), ("b".into(), 1.0)]);
+    };
+    check(&idx);
+    idx.compact_from_vectors();
+    check(&idx);
+    let dir = tempfile::tempdir().unwrap();
+    idx.dump(dir.path(), "test", "model").unwrap();
+    check(&VectorIndex::load_from_dump(dir.path(), "test", "model", 2).unwrap());
+}

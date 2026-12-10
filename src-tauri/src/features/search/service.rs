@@ -4236,15 +4236,13 @@ pub fn find_similar_notes_inner(
     let exclude = exclude_already_linked.unwrap_or(false);
     let include_sources = include_linked_sources.unwrap_or(true);
 
-    let query_vec = with_note_index(&app, &vault_id, |idx| idx.get_vector(&note_path).cloned())?;
-    let query_vec = match query_vec {
-        Some(v) => v,
-        None => return Ok(vec![]),
-    };
-
     let extra = if exclude { 20 } else { 1 };
     let fetch_limit = if include_sources { limit + extra } else { limit + extra + 20 };
-    let hits = with_note_index(&app, &vault_id, |idx| idx.search(&query_vec, fetch_limit))?;
+    let Some(hits) = with_note_index(&app, &vault_id, |idx| {
+        idx.get_vector(&note_path).map(|query| idx.search(query, fetch_limit))
+    })? else {
+        return Ok(vec![]);
+    };
 
     with_read_conn(&app, &vault_id, |conn| {
         let linked: std::collections::HashSet<String> = if exclude {

@@ -180,11 +180,11 @@ fn query_semantic_similarity(
     note_index: &VectorIndex,
 ) -> Result<Vec<RuleHit>, String> {
     let query_vec = match note_index.get_vector(note_path) {
-        Some(v) => v.clone(),
+        Some(v) => v,
         None => return Ok(vec![]),
     };
 
-    let knn_results = note_index.search(&query_vec, 51);
+    let knn_results = note_index.search(query_vec, 51);
 
     let hit_paths: Vec<String> = knn_results
         .iter()
