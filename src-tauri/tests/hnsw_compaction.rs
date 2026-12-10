@@ -106,3 +106,19 @@ fn exact_and_scoped_rankings_survive_compaction_and_reload() {
     idx.dump(dir.path(), "test", "model").unwrap();
     check(&VectorIndex::load_from_dump(dir.path(), "test", "model", 2).unwrap());
 }
+
+#[test]
+fn truncated_vector_payload_falls_back_instead_of_exiting_on_reload() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut index = VectorIndex::new(DIMS);
+    index.insert("note", unit_vec(7));
+    index.dump(dir.path(), "test", "model").unwrap();
+    let data = std::fs::read_dir(dir.path()).unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|extension| extension == "data"))
+        .unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(data).unwrap();
+    file.set_len(file.metadata().unwrap().len() - 1).unwrap();
+
+    assert!(VectorIndex::load_from_dump(dir.path(), "test", "model", DIMS).is_none());
+}

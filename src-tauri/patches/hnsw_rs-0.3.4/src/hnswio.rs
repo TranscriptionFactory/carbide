@@ -436,15 +436,31 @@ impl HnswIo {
         D: Distance<T> + Default + Send + Sync,
         'a: 'b,
     {
-        //
-        debug!("HnswIo::load_hnsw ");
-        let start_t = SystemTime::now();
-        //
-        let init = self.init();
-        if init.is_err() {
-            return Err(anyhow!("could not reload HNSW structure"));
+        if self.options.use_mmap().0 {
+            self.datamap = Some(DataMap::from_hnswdump::<T>(self.dir.as_path(), &self.basename)
+                .map_err(anyhow::Error::msg)?);
+        } else {
+            self.datamap = None;
         }
-        let mut init = init.unwrap();
+        self.read_hnsw(self.datamap.as_ref())
+    }
+
+    /// Load owned point data. The graph does not borrow a loader or mapping.
+    pub fn load_hnsw_owned<T, D>(&self) -> Result<Hnsw<'static, T, D>>
+    where
+        T: 'static + Serialize + DeserializeOwned + Clone + Sized + Send + Sync + std::fmt::Debug,
+        D: Distance<T> + Default + Send + Sync,
+    {
+        self.read_hnsw(None)
+    }
+
+    fn read_hnsw<'b, T, D>(&self, datamap: Option<&'b DataMap>) -> Result<Hnsw<'b, T, D>>
+    where
+        T: 'static + Serialize + DeserializeOwned + Clone + Sized + Send + Sync + std::fmt::Debug,
+        D: Distance<T> + Default + Send + Sync,
+    {
+        let start_t = SystemTime::now();
+        let mut init = self.init()?;
         let data_in = &mut init.datafile;
         let graph_in = &mut init.graphfile;
         let description = init.descr;
@@ -492,18 +508,8 @@ impl HnswIo {
         }
         let t_type = description.t_name.clone();
         debug!("T type name in dump = {:?}", t_type);
-        // Do we use mmap at reload
-        if self.options.use_mmap().0 {
-            let datamap_res = DataMap::from_hnswdump::<T>(self.dir.as_path(), &self.basename);
-            if datamap_res.is_err() {
-                error!("load_hnsw could not initialize mmap")
-            } else {
-                info!("reload using mmap");
-                self.datamap = Some(datamap_res.unwrap());
-            }
-        }
-        // reloader can use datamap
-        let layer_point_indexation = self.load_point_indexation(graph_in, &description, data_in)?;
+        let layer_point_indexation =
+            self.load_point_indexation(graph_in, &description, data_in, datamap)?;
         let data_dim = layer_point_indexation.get_data_dimension();
         //
         let hnsw: Hnsw<T, D> = Hnsw {
@@ -592,7 +598,8 @@ impl HnswIo {
         info!("T type name in dump = {:?}", t_type);
         //
         //
-        let layer_point_indexation = self.load_point_indexation(graph_in, &description, data_in)?;
+        let layer_point_indexation =
+            self.load_point_indexation(graph_in, &description, data_in, self.datamap.as_ref())?;
         let data_dim = layer_point_indexation.get_data_dimension();
         //
         let hnsw: Hnsw<T, D> = Hnsw {
@@ -614,15 +621,15 @@ impl HnswIo {
         Ok(hnsw)
     } // end of load_hnsw_with_dist
 
-    fn load_point_indexation<'b, 'a, T>(
-        &'a self,
+    fn load_point_indexation<'b, T>(
+        &self,
         graph_in: &mut dyn Read,
         descr: &Description,
         data_in: &mut dyn Read,
+        datamap: Option<&'b DataMap>,
     ) -> anyhow::Result<PointIndexation<'b, T>>
     where
         T: 'static + Serialize + DeserializeOwned + Clone + Sized + Send + Sync + std::fmt::Debug,
-        'a: 'b,
     {
         //
         debug!(" in load_point_indexation");
@@ -653,7 +660,7 @@ impl HnswIo {
         //
         let mut nb_points_loaded: usize = 0;
         let mut nb_still_to_load = descr.nb_point as i64;
-        let (use_mmap, max_nbpoint_in_memory) = self.options.use_mmap();
+        let (_, max_nbpoint_in_memory) = self.options.use_mmap();
         //
         for l in 0..nb_layer as usize {
             // read and check magic
@@ -674,7 +681,7 @@ impl HnswIo {
                 // do we use mmap? for this point. We must load into memory up to threshold points, and we also want the  most
                 // frequently accessed points, i.e those in upper layers! to be physically loaded.
                 // So we do use mmap from the moment the number of points yet to be loaded is less than threshold.
-                let point_use_mmap = match use_mmap {
+                let point_use_mmap = match datamap.is_some() {
                     false => false,
                     true => {
                         if nb_still_to_load <= max_nbpoint_in_memory as i64 {
@@ -692,7 +699,8 @@ impl HnswIo {
                         }
                     }
                 };
-                let load_point_res = self.load_point(graph_in, descr, data_in, point_use_mmap);
+                let load_point_res =
+                    self.load_point(graph_in, descr, data_in, datamap.filter(|_| point_use_mmap));
                 if let Err(other) = load_point_res {
                     error!("in load_point_indexation, loading of point {} failed", r);
                     return Err(anyhow!(other));
@@ -792,16 +800,15 @@ impl HnswIo {
     // the data vector itself is loaded from data_in
     //
     #[allow(clippy::type_complexity)]
-    fn load_point<'b, 'a, T>(
-        &'a self,
+    fn load_point<'b, T>(
+        &self,
         graph_in: &mut dyn Read,
         descr: &Description,
         data_in: &mut dyn Read,
-        point_use_mmap: bool,
+        datamap: Option<&'b DataMap>,
     ) -> Result<(Arc<Point<'b, T>>, Vec<Vec<Neighbour>>)>
     where
         T: 'static + DeserializeOwned + Clone + Sized + Send + Sync + std::fmt::Debug,
-        'a: 'b,
     {
         //
         //    debug!(" point load {:?} {:?}  ", p_id, origin_id);
@@ -813,20 +820,18 @@ impl HnswIo {
         }
         let (origin_id, p_id, neighborhood) = load_res.unwrap();
         //
-        let point = match point_use_mmap {
-            false => {
-                let v = load_point_data::<T>(origin_id, data_in, descr);
-                if v.is_err() {
-                    error!("loading point {:?}", origin_id);
-                    std::process::exit(1);
-                }
-                Point::<T>::new(v.unwrap(), origin_id, p_id)
-            }
-            true => {
-                skip_point_data(origin_id, data_in, descr)?; // keep cohrence between data file and graph file!
-                debug!("constructing point from datamap, dataid : {:?}", origin_id);
-                let s: Option<&'b [T]> = self.datamap.as_ref().unwrap().get_data::<T>(&origin_id);
-                Point::<T>::new_from_mmap(s.unwrap(), origin_id, p_id)
+        let point = match datamap {
+            None => Point::<T>::new(
+                load_point_data::<T>(origin_id, data_in, descr)?,
+                origin_id,
+                p_id,
+            ),
+            Some(map) => {
+                skip_point_data(origin_id, data_in, descr)?;
+                let s = map
+                    .get_data::<T>(&origin_id)
+                    .ok_or_else(|| anyhow!("missing mapped point {origin_id}"))?;
+                Point::<T>::new_from_mmap(s, origin_id, p_id)
             }
         };
         self.nb_point_loaded.fetch_add(1, Ordering::Relaxed);
@@ -1152,6 +1157,12 @@ where
     data_in.read_exact(&mut it_slice)?;
     let serialized_len = u64::from_ne_bytes(it_slice);
     trace!("serialized len to reload {:?}", serialized_len);
+    if matches!(descr.format_version, 3 | 4)
+        && std::any::TypeId::of::<T>() != std::any::TypeId::of::<NoData>()
+        && descr.dimension.checked_mul(std::mem::size_of::<T>()) != Some(serialized_len as usize)
+    {
+        return Err(anyhow!("inconsistent point data length for {origin_id}"));
+    }
     let mut v_serialized = vec![0; serialized_len as usize];
     data_in.read_exact(&mut v_serialized)?;
 
@@ -1164,13 +1175,7 @@ where
                 };
                 slice_t.to_vec()
             }
-            _ => {
-                error!(
-                    "error in load_point, unknow format_version : {:?}",
-                    descr.format_version
-                );
-                std::process::exit(1);
-            }
+            version => return Err(anyhow!("unsupported point format version {version}")),
         }
     } else {
         Vec::new()

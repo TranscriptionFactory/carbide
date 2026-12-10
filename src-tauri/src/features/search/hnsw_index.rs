@@ -614,22 +614,9 @@ impl VectorIndex {
             return None;
         }
 
-        // `load_hnsw` borrows the `HnswIo` for the lifetime of the returned
-        // graph. With default (non-mmap) reload the points own their data, so we
-        // leak the small `HnswIo` to obtain the `'static` the field requires.
-        // This is a rare (per index load, startup only), few-KB intentional leak.
-        // The leak lives inside the closure so the returned graph borrows only
-        // the leaked `'static` heap — not a captured variable — which lets
-        // `catch_unwind` backstop a corrupt/truncated graph (surfaced as a panic
-        // mid-read rather than an `Err`) without the borrow escaping.
-        let dir_owned = dir.to_path_buf();
-        let graph_basename = meta.graph_basename;
-        let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-            move || -> anyhow::Result<Hnsw<'static, f32, DistCosine>> {
-                let hnswio = Box::leak(Box::new(HnswIo::new(&dir_owned, &graph_basename)));
-                HnswIo::load_hnsw::<f32, DistCosine>(hnswio)
-            },
-        ));
+        let loaded = std::panic::catch_unwind(|| {
+            HnswIo::new(dir, &meta.graph_basename).load_hnsw_owned::<f32, DistCosine>()
+        });
         let hnsw = match loaded {
             Ok(Ok(h)) => h,
             Ok(Err(e)) => {
