@@ -677,37 +677,39 @@ impl VectorIndex {
         conn: &rusqlite::Connection,
         index_name: &str,
     ) -> ReconcileDelta {
-        let mut sqlite_vecs: HashMap<String, Vec<f32>> = HashMap::new();
-        Self::for_each_embedding(conn, index_name, |key, vec| {
-            sqlite_vecs.insert(key, vec);
+        let mut unseen: HashSet<usize> =
+            self.points.values().map(|point| point.get_origin_id()).collect();
+        let mut delta = ReconcileDelta::default();
+        let mut mismatched = 0usize;
+        Self::for_each_embedding(conn, index_name, |key, vector| {
+            if let Some(point) = self.points.get(&key) {
+                unseen.remove(&point.get_origin_id());
+                if point.get_v() == vector.as_slice() {
+                    return;
+                }
+                delta.changed += 1;
+            } else {
+                delta.inserted += 1;
+            }
+            if !self.is_empty() && self.dims != vector.len() {
+                mismatched += 1;
+                return;
+            }
+            self.insert(&key, vector);
         });
 
-        let changed: HashSet<_> = sqlite_vecs.iter()
-            .filter(|(key, vec)| self.get_vector(key).is_some_and(|old| old != vec.as_slice()))
-            .map(|(key, _)| key.clone())
-            .collect();
-
-        let removed: Vec<String> = self
-            .points
-            .keys()
-            .filter(|k| !sqlite_vecs.contains_key(*k))
-            .cloned()
-            .collect();
-        let delta = ReconcileDelta {
-            inserted: sqlite_vecs
-                .keys()
-                .filter(|k| !self.points.contains_key(*k))
-                .count(),
-            changed: changed.len(),
-            removed: removed.len(),
-        };
-        for key in removed {
-            self.remove(&key);
+        delta.removed = unseen.len();
+        for id in unseen {
+            let key = self.id_to_key.remove(&id).expect("live point has a key");
+            self.points.remove(&key);
+            self.dirty = true;
         }
-
-        for (key, vec) in sqlite_vecs {
-            if !self.points.contains_key(&key) || changed.contains(&key) {
-                self.insert(&key, vec);
+        // Removing the last old key lets an empty index adopt the new model's dimension.
+        if mismatched > 0 {
+            if self.is_empty() {
+                Self::for_each_embedding(conn, index_name, |key, vector| self.insert(&key, vector));
+            } else {
+                log::warn!("VectorIndex::reconcile_from_sqlite({index_name}): {mismatched} vectors with incompatible dimensions");
             }
         }
         delta
