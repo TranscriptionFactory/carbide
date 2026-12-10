@@ -2419,6 +2419,25 @@ pub(crate) fn block_embed_work_pending(conn: &Connection) -> bool {
     }
 }
 
+pub(crate) fn sweep_stale_embeddings(
+    conn: &Connection,
+    note_index: &dyn ResidentGraph,
+    block_index: &dyn ResidentGraph,
+    vault_id: &str,
+    scope: EmbeddingScope,
+) -> Result<BTreeMap<String, NoteEmbedFacts>, String> {
+    let facts = search_db::note_embed_facts(conn)?;
+    let swept = sweep_stale_note_vectors(conn, note_index, &facts, scope);
+    if swept > 0 {
+        log::info!("embed_batch: swept {swept} stale note vectors for {vault_id}");
+    }
+    let swept_blocks = sweep_orphan_block_vectors(conn, block_index, &facts);
+    if swept_blocks > 0 {
+        log::info!("embed_batch: swept block vectors of {swept_blocks} orphaned paths for {vault_id}");
+    }
+    Ok(facts)
+}
+
 fn handle_embed_batch(
     conn: &Connection,
     _vault_root: &Path,
@@ -2469,15 +2488,24 @@ fn handle_embed_batch(
     // it to find out it has nothing to embed. The sweep belongs on this side
     // too — it is pure SQL, and a pass that ends early still owes the resident
     // index its stale rows dropped. (ref: R1)
-    let facts = search_db::note_embed_facts(conn).unwrap_or_default();
-    let swept = sweep_stale_note_vectors(conn, note_index, &facts, scope);
-    if swept > 0 {
-        log::info!("embed_batch: swept {swept} stale note vectors for {vault_id}");
-    }
-    let swept_blocks = sweep_orphan_block_vectors(conn, block_index, &facts);
-    if swept_blocks > 0 {
-        log::info!("embed_batch: swept block vectors of {swept_blocks} orphaned paths for {vault_id}");
-    }
+    let fail_pass = |error: String| {
+        log::warn!("embed_batch for {vault_id}: {error}");
+        record_embed_attempt(app_handle, vault_id, scope);
+        let _ = app_handle.emit(
+            "embedding_progress",
+            EmbeddingProgressEvent::Failed {
+                vault_id: vault_id.to_string(),
+                error,
+            },
+        );
+    };
+    let facts = match sweep_stale_embeddings(conn, note_index, block_index, vault_id, scope) {
+        Ok(facts) => facts,
+        Err(e) => {
+            fail_pass(format!("Cannot read note metadata before embedding cleanup: {e}"));
+            return LoopAction::Continue;
+        }
+    };
     let notes_needing_embedding =
         notes_pending_embedding(conn, notes_cache, &facts, note_embed_enabled, scope);
 
@@ -2501,17 +2529,7 @@ fn handle_embed_batch(
     ) {
         Ok(m) => m,
         Err(e) => {
-            log::warn!("embed_batch: model unavailable: {e}");
-            let _ = app_handle.emit(
-                "embedding_progress",
-                EmbeddingProgressEvent::Failed {
-                    vault_id: vault_id.to_string(),
-                    error: format!("Embedding model unavailable: {e}"),
-                },
-            );
-            // A failed attempt is an ended one: readiness must be able to report
-            // incomplete coverage rather than wait for a pass that gave up.
-            record_embed_attempt(app_handle, vault_id, scope);
+            fail_pass(format!("Embedding model unavailable: {e}"));
             return LoopAction::Continue;
         }
     };
@@ -2533,7 +2551,13 @@ fn handle_embed_batch(
     // Re-planned after the drain: the saves applied above (and `clear_first`'s
     // wipe) moved the work on, and the pass must run against the rows as they
     // are now rather than against the state the pre-load gate saw.
-    let facts = search_db::note_embed_facts(conn).unwrap_or_default();
+    let facts = match search_db::note_embed_facts(conn) {
+        Ok(facts) => facts,
+        Err(e) => {
+            fail_pass(format!("Cannot replan embedding after pending writes: {e}"));
+            return dispatch_deferred(conn, deferred, notes_cache, rx, note_index, block_index);
+        }
+    };
     let notes_needing_embedding =
         notes_pending_embedding(conn, notes_cache, &facts, note_embed_enabled, scope);
 
@@ -2770,6 +2794,17 @@ fn handle_embed_batch(
     // written to note_embeddings, not raw model invocations. (ref: DL-003)
     finish_embed_pass(app_handle, vault_id, scope, cancel, embedded, pass_start.elapsed());
 
+    dispatch_deferred(conn, deferred, notes_cache, rx, note_index, block_index)
+}
+
+fn dispatch_deferred(
+    conn: &Connection,
+    deferred: Vec<DbCommand>,
+    notes_cache: &mut BTreeMap<String, IndexNoteMeta>,
+    rx: &Receiver<DbCommand>,
+    note_index: &GraphSlot,
+    block_index: &GraphSlot,
+) -> LoopAction {
     // A deferred Shutdown must reach the writer loop, or it blocks on the
     // channel until the exit join times out and the dump is lost.
     for cmd in deferred {

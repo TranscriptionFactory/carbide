@@ -8,7 +8,7 @@ use crate::features::search::model::{IndexNoteMeta, LinkedSourceMeta};
 use crate::features::search::service::{
     apply_note_embedding_on_save, block_embed_work_pending, embed_attempt_completed, embed_coverage,
     embed_text_for_note, embedding_flags, embedding_scope_code, embedding_work_enabled,
-    notes_pending_embedding, sweep_orphan_block_vectors, sweep_stale_note_vectors, SaveEncoder,
+    notes_pending_embedding, sweep_orphan_block_vectors, sweep_stale_embeddings, sweep_stale_note_vectors, SaveEncoder,
 };
 use crate::features::search::vector_db;
 use crate::features::settings::service::SettingsStore;
@@ -786,6 +786,40 @@ fn block_paths(block_index: &SharedVectorIndex) -> Vec<String> {
         .collect();
     paths.dedup();
     paths
+}
+
+#[test]
+fn unreadable_note_facts_preserve_vectors_until_cleanup_can_retry() {
+    let (_tmp, conn) = search_db_with_vectors();
+    search_db::upsert_note_simple(&conn, &cached_note(NOTE), "some words").unwrap();
+    conn.execute("ALTER TABLE notes RENAME TO unavailable_notes", []).unwrap();
+    let note_index = shared_index();
+    let block_index = shared_index();
+    seed_note_vector(&conn, &note_index, NOTE);
+    seed_block_vector(&conn, &block_index, NOTE);
+    let sweep = || {
+        sweep_stale_embeddings(&conn, &note_index, &block_index, "test", EmbeddingScope::Documents)
+    };
+    let counts = || {
+        (
+            vector_db::get_embedded_paths(&conn).len(),
+            vector_db::get_block_embedded_paths(&conn).len(),
+            embedded_keys(&note_index).len(),
+            embedded_keys(&block_index).len(),
+        )
+    };
+
+    let failed = sweep();
+    assert_eq!(counts(), (1, 1, 1, 1), "a failed read must not sweep either table or graph");
+    assert!(failed.unwrap_err().contains("no such table"));
+
+    conn.execute_batch("ALTER TABLE unavailable_notes RENAME TO notes").unwrap();
+    assert!(sweep().unwrap().contains_key(NOTE));
+    assert_eq!(counts(), (1, 1, 1, 1));
+
+    conn.execute("DELETE FROM notes", []).unwrap();
+    assert!(sweep().unwrap().is_empty());
+    assert_eq!(counts(), (0, 0, 0, 0));
 }
 
 // The reported failure: an excluded folder's notes rows were deleted and its
