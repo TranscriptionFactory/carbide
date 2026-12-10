@@ -12,7 +12,8 @@ binary falls back to a text/code editor.
 | EPUB        | `.epub`                                     | EPUB reader (Foliate.js)                                               |
 | Image       | `.png` `.jpg` `.jpeg` `.gif` `.svg` `.webp` | Image viewer (zoom/pan, background style)                              |
 | HTML        | `.html` `.htm`                              | Source / Safe / Live modes — see [HTML Artifacts](./html_artifacts.md) |
-| Canvas      | `.canvas` `.excalidraw`                     | Excalidraw canvas                                                      |
+| Board       | `.canvas`                                   | [JSON Canvas board](./boards.md)                                       |
+| Drawing     | `.excalidraw`                               | Excalidraw canvas                                                      |
 | CSV         | `.csv`                                      | Sortable table (virtualized rows, click-to-copy cells)                 |
 | Code / text | any other non-binary extension              | CodeMirror editor with syntax highlighting                             |
 

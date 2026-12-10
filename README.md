@@ -68,6 +68,7 @@ You can also open **System Settings → Privacy & Security** and choose **Open A
 - [AI & Vault Chat](docs/ai_and_chat.md): providers, inline ask/edit, retrieval, citations, and MCP chat tools.
 - [Markdown Syntax Guide](docs/markdown-syntax-guide.md): supported Markdown, embeds, callouts, math, and diagrams.
 - [HTML Artifacts](docs/html_artifacts.md): render modes, trust grants, transclusion, paste-as-artifact, and provenance.
+- [Boards](docs/boards.md): create and edit JSON Canvas boards, or share one with a local or remote MCP agent.
 - [Document Viewers](docs/document_viewers.md): PDF, EPUB, image, HTML, CSV, code, and reading-position support.
 - [Web Clipping](docs/web_clipping.md): clip pages to Markdown, HTML artifacts, or EPUB with image localization and provenance.
 - [Data Storage](docs/data_storage_locations.md): vault data, app settings, caches, indexes, plugins, and logs.

@@ -75,6 +75,11 @@ export const GUIDES: GuideEntry[] = [
     description: "Render, embed, and trust .html files in the vault",
   },
   {
+    slug: "boards",
+    title: "Boards",
+    description: "Edit a board and connect a local or remote MCP agent",
+  },
+  {
     slug: "document_viewers",
     title: "Document Viewers",
     description: "PDF, EPUB, and other in-app document viewers",
