@@ -111,12 +111,6 @@ fn real_commands_map_to_the_action_the_drain_loop_takes() {
             DrainAction::Defer,
         ),
         (
-            DbCommand::RebuildIndex,
-            DbCommandKind::Reentrant,
-            DrainAction::Defer,
-            DrainAction::Defer,
-        ),
-        (
             DbCommand::RemoveNote {
                 note_id: "note-a".into(),
                 reply: reply(),
@@ -176,7 +170,6 @@ fn draining_a_real_channel_defers_shutdown_and_applies_structural_mutations() {
     })
     .unwrap();
     tx.send(DbCommand::Shutdown).unwrap();
-    tx.send(DbCommand::RebuildIndex).unwrap();
 
     let mut applied = Vec::new();
     let mut deferred = Vec::new();
@@ -194,7 +187,7 @@ fn draining_a_real_channel_defers_shutdown_and_applies_structural_mutations() {
 
     assert_eq!(applied.len(), 1, "only the removal should have been applied");
     assert_eq!(resyncs, 1, "a removal invalidates the running scan's plan");
-    assert_eq!(deferred.len(), 2, "shutdown and rebuild both defer");
+    assert_eq!(deferred.len(), 1, "shutdown defers");
     assert!(
         deferred.iter().any(|c| matches!(c, DbCommand::Shutdown)),
         "a shutdown drained mid-scan must be deferred, not applied"

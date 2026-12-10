@@ -3,6 +3,7 @@ use hnsw_rs::api::AnnT;
 use hnsw_rs::hnsw::{Hnsw, Point};
 use hnsw_rs::hnswio::HnswIo;
 use rayon::prelude::*;
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -129,89 +130,52 @@ impl VectorIndex {
         conn: &rusqlite::Connection,
         index_name: &str,
         mut f: impl FnMut(String, Vec<f32>),
-    ) {
-        match index_name {
-            "notes" => {
-                let mut stmt = match conn.prepare("SELECT path, embedding FROM note_embeddings") {
-                    Ok(s) => s,
-                    Err(e) => {
-                        log::warn!("VectorIndex::for_each_embedding(notes): {e}");
-                        return;
-                    }
+    ) -> rusqlite::Result<()> {
+        let sql = match index_name {
+            "notes" => "SELECT path, embedding FROM note_embeddings",
+            "blocks" => "SELECT path, embedding, heading_id, window_index FROM block_embeddings",
+            _ => return Err(rusqlite::Error::InvalidParameterName(index_name.to_string())),
+        };
+        let mut stmt = conn.prepare(sql)?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let vec = super::vector_db::bytes_to_floats(row.get_ref(1)?.as_blob()?);
+            if is_usable_vector(&vec) {
+                let path = row.get_ref(0)?.as_str()?;
+                let key = if index_name == "blocks" {
+                    super::vector_db::block_window_key(path, row.get_ref(2)?.as_str()?, row.get(3)?)
+                } else {
+                    path.to_owned()
                 };
-                let rows = match stmt.query_map([], |row| {
-                    let path: String = row.get(0)?;
-                    let blob: Vec<u8> = row.get(1)?;
-                    Ok((path, blob))
-                }) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        log::warn!("VectorIndex::for_each_embedding(notes): {e}");
-                        return;
-                    }
-                };
-                for row in rows.flatten() {
-                    let vec = super::vector_db::bytes_to_floats(&row.1);
-                    if is_usable_vector(&vec) {
-                        f(row.0, vec);
-                    }
-                }
-            }
-            "blocks" => {
-                let mut stmt = match conn
-                    .prepare("SELECT path, heading_id, embedding, window_index FROM block_embeddings")
-                {
-                    Ok(s) => s,
-                    Err(e) => {
-                        log::warn!("VectorIndex::for_each_embedding(blocks): {e}");
-                        return;
-                    }
-                };
-                let rows = match stmt.query_map([], |row| {
-                    let path: String = row.get(0)?;
-                    let heading_id: String = row.get(1)?;
-                    let blob: Vec<u8> = row.get(2)?;
-                    Ok((path, heading_id, blob, row.get::<_, usize>(3)?))
-                }) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        log::warn!("VectorIndex::for_each_embedding(blocks): {e}");
-                        return;
-                    }
-                };
-                for row in rows.flatten() {
-                    let key = super::vector_db::block_window_key(&row.0, &row.1, row.3);
-                    let vec = super::vector_db::bytes_to_floats(&row.2);
-                    if is_usable_vector(&vec) {
-                        f(key, vec);
-                    }
-                }
-            }
-            _ => {
-                log::warn!("VectorIndex::for_each_embedding: unknown index_name={index_name}");
+                f(key, vec);
             }
         }
+        Ok(())
     }
 
-    fn peek_dims(conn: &rusqlite::Connection, index_name: &str) -> Option<usize> {
+    fn peek_dims(conn: &rusqlite::Connection, index_name: &str) -> rusqlite::Result<Option<usize>> {
         let sql = match index_name {
             "notes" => "SELECT embedding FROM note_embeddings LIMIT 1",
             "blocks" => "SELECT embedding FROM block_embeddings LIMIT 1",
-            _ => return None,
+            _ => return Err(rusqlite::Error::InvalidParameterName(index_name.to_string())),
         };
-        conn.query_row(sql, [], |row| row.get::<_, Vec<u8>>(0))
-            .ok()
-            .map(|blob| super::vector_db::bytes_to_floats(&blob).len())
-            .filter(|n| *n > 0)
+        Ok(conn
+            .query_row(sql, [], |row| Ok(row.get_ref(0)?.as_blob()?.len() / 4))
+            .optional()?
+            .filter(|n| *n > 0))
     }
 
-    pub fn rebuild_from_sqlite(conn: &rusqlite::Connection, index_name: &str, dims: usize) -> Self {
+    pub fn rebuild_from_sqlite(
+        conn: &rusqlite::Connection,
+        index_name: &str,
+        dims: usize,
+    ) -> rusqlite::Result<Self> {
         let mut idx = Self::new(dims);
         let start = std::time::Instant::now();
 
         Self::for_each_embedding(conn, index_name, |key, vec| {
             idx.insert(&key, vec);
-        });
+        })?;
 
         let elapsed = start.elapsed();
         log::info!(
@@ -220,7 +184,7 @@ impl VectorIndex {
             elapsed.as_secs_f64() * 1000.0
         );
 
-        idx
+        Ok(idx)
     }
 
     pub fn insert(&mut self, str_key: &str, vector: Vec<f32>) {
@@ -251,6 +215,10 @@ impl VectorIndex {
                 vector.len(),
                 self.dims
             );
+            return;
+        }
+
+        if self.get_vector(str_key) == Some(vector.as_slice()) {
             return;
         }
 
@@ -663,7 +631,7 @@ impl VectorIndex {
         &mut self,
         conn: &rusqlite::Connection,
         index_name: &str,
-    ) -> ReconcileDelta {
+    ) -> rusqlite::Result<ReconcileDelta> {
         let mut unseen: HashSet<usize> =
             self.points.values().map(|point| point.get_origin_id()).collect();
         let mut delta = ReconcileDelta::default();
@@ -683,7 +651,7 @@ impl VectorIndex {
                 return;
             }
             self.insert(&key, vector);
-        });
+        })?;
 
         delta.removed = unseen.len();
         for id in unseen {
@@ -694,15 +662,15 @@ impl VectorIndex {
         // Removing the last old key lets an empty index adopt the new model's dimension.
         if mismatched > 0 {
             if self.is_empty() {
-                Self::for_each_embedding(conn, index_name, |key, vector| self.insert(&key, vector));
+                Self::for_each_embedding(conn, index_name, |key, vector| self.insert(&key, vector))?;
             } else {
                 log::warn!("VectorIndex::reconcile_from_sqlite({index_name}): {mismatched} vectors with incompatible dimensions");
             }
         }
-        delta
+        Ok(delta)
     }
 
-    /// Startup entry point: load the persisted graph and reconcile against
+    /// Load the persisted graph and reconcile against
     /// SQLite, or rebuild from scratch when no valid dump exists. A freshly
     /// rebuilt (or delta-reconciled) index is left `dirty` so the caller can
     /// persist it for the next launch.
@@ -713,12 +681,12 @@ impl VectorIndex {
         dir: &Path,
         basename: &str,
         model_version: &str,
-    ) -> Self {
+    ) -> rusqlite::Result<Self> {
         let start = std::time::Instant::now();
-        let expected_dims = Self::peek_dims(conn, index_name).unwrap_or(dims);
+        let expected_dims = Self::peek_dims(conn, index_name)?.unwrap_or(dims);
         let idx = match Self::load_from_dump(dir, basename, model_version, expected_dims) {
             Some(mut idx) => {
-                let delta = idx.reconcile_from_sqlite(conn, index_name);
+                let delta = idx.reconcile_from_sqlite(conn, index_name)?;
                 log::info!(
                     "VectorIndex::load_or_rebuild({index_name}): loaded {} vectors from dump",
                     idx.len()
@@ -730,18 +698,17 @@ impl VectorIndex {
                         delta.changed,
                         delta.removed
                     );
+                    idx.compact_if_stale();
                 }
                 idx
             }
-            None => Self::rebuild_from_sqlite(conn, index_name, expected_dims),
+            None => Self::rebuild_from_sqlite(conn, index_name, expected_dims)?,
         };
-        // The dump load's own cost, so a slow vault open can attribute the
-        // startup to the load rather than to the reconcile the line above covers.
         log::info!(
             "VectorIndex::load_or_rebuild({index_name}): ready in {:.1}ms",
             start.elapsed().as_secs_f64() * 1000.0
         );
-        idx
+        Ok(idx)
     }
 }
 
@@ -1463,7 +1430,7 @@ mod tests {
         let conn = mem_conn(&[("a", va.clone()), ("c", vc.clone())]);
 
         let mut loaded = VectorIndex::load_from_dump(&dir, "notes-test", "m1", 8).unwrap();
-        let delta = loaded.reconcile_from_sqlite(&conn, "notes");
+        let delta = loaded.reconcile_from_sqlite(&conn, "notes").unwrap();
 
         assert_eq!(
             delta,
@@ -1489,10 +1456,10 @@ mod tests {
         let dir = scratch_dir("fresh-load");
         let va = unit_vec(0.1, 8);
         let conn = mem_conn(&[("a", va.clone())]);
-        let idx = VectorIndex::rebuild_from_sqlite(&conn, "notes", 8);
+        let idx = VectorIndex::rebuild_from_sqlite(&conn, "notes", 8).unwrap();
         idx.dump(&dir, "notes-test", "m1").unwrap();
 
-        let loaded = VectorIndex::load_or_rebuild(&conn, "notes", 8, &dir, "notes-test", "m1");
+        let loaded = VectorIndex::load_or_rebuild(&conn, "notes", 8, &dir, "notes-test", "m1").unwrap();
 
         assert_eq!(loaded.len(), 1);
         assert!(!loaded.is_dirty());
@@ -1505,10 +1472,10 @@ mod tests {
         let va = unit_vec(0.1, 8);
         let vb = unit_vec(0.5, 8);
         let conn = mem_conn(&[("a", va.clone()), ("b", vb)]);
-        let idx = VectorIndex::rebuild_from_sqlite(&conn, "notes", 8);
+        let idx = VectorIndex::rebuild_from_sqlite(&conn, "notes", 8).unwrap();
         idx.dump(&dir, "notes-test", "m1").unwrap();
 
-        let rebuilt = VectorIndex::load_or_rebuild(&conn, "notes", 8, &dir, "notes-test", "m2");
+        let rebuilt = VectorIndex::load_or_rebuild(&conn, "notes", 8, &dir, "notes-test", "m2").unwrap();
 
         assert_eq!(rebuilt.len(), 2);
         // A rebuilt index must stay dirty so the caller re-dumps it under the new model.
@@ -1521,11 +1488,11 @@ mod tests {
         let dir = scratch_dir("corrupt-meta");
         let va = unit_vec(0.1, 8);
         let conn = mem_conn(&[("a", va.clone())]);
-        let idx = VectorIndex::rebuild_from_sqlite(&conn, "notes", 8);
+        let idx = VectorIndex::rebuild_from_sqlite(&conn, "notes", 8).unwrap();
         idx.dump(&dir, "notes-test", "m1").unwrap();
         std::fs::write(dir.join("notes-test.hnsw.meta"), b"{not json").unwrap();
 
-        let rebuilt = VectorIndex::load_or_rebuild(&conn, "notes", 8, &dir, "notes-test", "m1");
+        let rebuilt = VectorIndex::load_or_rebuild(&conn, "notes", 8, &dir, "notes-test", "m1").unwrap();
 
         assert_eq!(rebuilt.len(), 1);
         assert!(rebuilt.is_dirty());
@@ -1537,11 +1504,11 @@ mod tests {
         let dir = scratch_dir("corrupt-graph");
         let va = unit_vec(0.1, 8);
         let conn = mem_conn(&[("a", va.clone())]);
-        let idx = VectorIndex::rebuild_from_sqlite(&conn, "notes", 8);
+        let idx = VectorIndex::rebuild_from_sqlite(&conn, "notes", 8).unwrap();
         idx.dump(&dir, "notes-test", "m1").unwrap();
         std::fs::write(&graph_files(&dir)[0], b"garbage").unwrap();
 
-        let rebuilt = VectorIndex::load_or_rebuild(&conn, "notes", 8, &dir, "notes-test", "m1");
+        let rebuilt = VectorIndex::load_or_rebuild(&conn, "notes", 8, &dir, "notes-test", "m1").unwrap();
 
         assert_eq!(rebuilt.len(), 1);
         assert!(rebuilt.is_dirty());
@@ -1560,7 +1527,7 @@ mod tests {
         // SQLite was updated after the dump (save without settle, then crash).
         let conn = mem_conn(&[("a", va_new.clone())]);
         let mut loaded = VectorIndex::load_from_dump(&dir, "notes-test", "m1", 8).unwrap();
-        let delta = loaded.reconcile_from_sqlite(&conn, "notes");
+        let delta = loaded.reconcile_from_sqlite(&conn, "notes").unwrap();
 
         assert_eq!(
             delta,

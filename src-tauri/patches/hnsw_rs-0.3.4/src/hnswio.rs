@@ -725,27 +725,6 @@ impl HnswIo {
             }
             points_by_layer.push(vlayer);
         }
-        // at this step all points are loaded , but without their neighbours fileds are not yet initialized
-        let mut nbp: usize = 0;
-        for (p_id, neighbours) in &neighbourhood_map {
-            let point = &points_by_layer[p_id.0 as usize][p_id.1 as usize];
-            for (l, neighbours) in neighbours.iter().enumerate() {
-                for n in neighbours {
-                    let n_point = &points_by_layer[n.p_id.0 as usize][n.p_id.1 as usize];
-                    // now n_point is the Arc<Point> corresponding to neighbour n of point,
-                    // construct a corresponding PointWithOrder
-                    let n_pwo = PointWithOrder::<T>::new(n_point, n.distance);
-                    point.neighbours.write()[l].push(Arc::new(n_pwo));
-                } // end of for n
-                //  must sort
-                point.neighbours.write()[l].sort_unstable();
-            } // end of for l
-            nbp += 1;
-            if nbp.is_multiple_of(500_000) {
-                debug!("reloading nb_points neighbourhood completed : {}", nbp);
-            }
-        } // end loop in neighbourhood_map
-        //
         // get id of entry_point
         // load entry point
         info!(
@@ -789,6 +768,29 @@ impl HnswIo {
             entry_point: Arc::new(RwLock::new(Some(entry_point))),
         };
         //
+        // PointIndexation owns cleanup of cyclic neighbor Arcs, including on unwind.
+        {
+            let points_by_layer = point_indexation.points_by_layer.read();
+            let mut nbp: usize = 0;
+            for (p_id, neighbours) in &neighbourhood_map {
+                let point = &points_by_layer[p_id.0 as usize][p_id.1 as usize];
+                for (l, neighbours) in neighbours.iter().enumerate() {
+                    for n in neighbours {
+                        let n_point = &points_by_layer[n.p_id.0 as usize][n.p_id.1 as usize];
+                        // now n_point is the Arc<Point> corresponding to neighbour n of point,
+                        // construct a corresponding PointWithOrder
+                        let n_pwo = PointWithOrder::<T>::new(n_point, n.distance);
+                        point.neighbours.write()[l].push(Arc::new(n_pwo));
+                    } // end of for n
+                    //  must sort
+                    point.neighbours.write()[l].sort_unstable();
+                } // end of for l
+                nbp += 1;
+                if nbp.is_multiple_of(500_000) {
+                    debug!("reloading nb_points neighbourhood completed : {}", nbp);
+                }
+            } // end loop in neighbourhood_map
+        }
         debug!("Exiting load_pointIndexation");
         Ok(point_indexation)
     } // end of load_pointIndexation

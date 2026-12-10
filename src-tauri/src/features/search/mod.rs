@@ -4,6 +4,7 @@ pub mod embed_scope;
 pub mod embedding_model;
 pub mod embeddings;
 pub mod epub_extractor;
+pub(crate) mod graph_cache;
 pub mod hnsw_index;
 pub mod html_extractor;
 pub mod hybrid;

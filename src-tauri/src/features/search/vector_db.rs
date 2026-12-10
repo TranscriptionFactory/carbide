@@ -261,6 +261,36 @@ pub fn parse_block_window_key(key: &str) -> Option<(&str, &str, usize)> {
     Some((path, heading_id, window.parse().ok()?))
 }
 
+/// Score only this candidate's windows and keep the same key tie-break as VectorIndex::search_within.
+pub(crate) fn nearest_block_window(
+    conn: &Connection,
+    path: &str,
+    query: &[f32],
+) -> rusqlite::Result<Option<(String, usize)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT heading_id, window_index, embedding FROM block_embeddings WHERE path = ?1",
+    )?;
+    let mut rows = stmt.query([path])?;
+    let mut best: Option<(f32, String)> = None;
+    while let Some(row) = rows.next()? {
+        let embedding = bytes_to_floats(row.get_ref(2)?.as_blob()?);
+        if embedding.len() != query.len() || !is_usable_vector(&embedding) {
+            continue;
+        }
+        let distance = dot_distance(query, &embedding);
+        let key = block_window_key(path, row.get_ref(0)?.as_str()?, row.get(1)?);
+        if best.as_ref().is_none_or(|(best_distance, best_key)| {
+            distance.total_cmp(best_distance).then_with(|| key.cmp(best_key)).is_lt()
+        }) {
+            best = Some((distance, key));
+        }
+    }
+    Ok(best.and_then(|(_, key)| {
+        let (_, heading, window) = parse_block_window_key(&key)?;
+        Some((heading.to_owned(), window))
+    }))
+}
+
 pub fn upsert_block_embeddings(
     conn: &Connection,
     path: &str,

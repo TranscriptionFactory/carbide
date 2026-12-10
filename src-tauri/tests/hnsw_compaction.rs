@@ -122,3 +122,36 @@ fn truncated_vector_payload_falls_back_instead_of_exiting_on_reload() {
 
     assert!(VectorIndex::load_from_dump(dir.path(), "test", "model", DIMS).is_none());
 }
+
+#[test]
+fn first_query_after_cold_folder_rename_compacts_the_reconciled_dump() {
+    use crate::features::search::vector_db;
+
+    let dir = tempfile::tempdir().unwrap();
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    vector_db::init_vector_schema(&conn).unwrap();
+    for i in 0..128 {
+        vector_db::upsert_block_embeddings(
+            &conn,
+            &format!("before/{i}.md"),
+            "h",
+            &[unit_vec(i)],
+            "hash",
+        )
+        .unwrap();
+    }
+    let original = VectorIndex::rebuild_from_sqlite(&conn, "blocks", DIMS).unwrap();
+    original.dump(dir.path(), "vault-blocks", "model").unwrap();
+    drop(original);
+    vector_db::rename_block_embeddings_by_prefix(&conn, "before/", "after/").unwrap();
+    let graph =
+        VectorIndex::load_or_rebuild(&conn, "blocks", DIMS, dir.path(), "vault-blocks", "model")
+            .unwrap();
+    assert_eq!(graph.len(), 128);
+    assert!(
+        !graph.needs_rebuild(),
+        "the first search must not overfetch the entire old folder"
+    );
+    assert!(graph.keys().all(|key| key.starts_with("after/")));
+    assert!(!graph.search(&unit_vec(0), 5).is_empty());
+}

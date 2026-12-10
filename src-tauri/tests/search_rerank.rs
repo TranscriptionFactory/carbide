@@ -1,12 +1,11 @@
 use crate::features::search::cross_encoder::CrossEncoder;
 use crate::features::search::db::{embeddable_sections, open_search_db_at_path, upsert_note};
-use crate::features::search::hnsw_index::VectorIndex;
 use crate::features::search::model::{HitSource, HybridSearchHit, IndexNoteMeta};
 use crate::features::search::rerank::{
     candidate_pool, passage_sources, passage_texts, rerank, PassageScorer, RERANK_CANDIDATES,
 };
 use crate::features::search::service::rerank_enabled;
-use crate::features::search::vector_db::block_window_key;
+use crate::features::search::vector_db::{init_vector_schema, nearest_block_window, upsert_block_embeddings};
 use crate::features::settings::service::SettingsStore;
 use crate::tests::retrieval_eval::model_cache_dir;
 use rusqlite::Connection;
@@ -399,6 +398,7 @@ for each channel, then repeat the dark frame before any sample is measured.\n";
 
 fn indexed_conn(tmp: &TempDir) -> Connection {
     let conn = open_search_db_at_path(&tmp.path().join("rerank.db")).expect("db open");
+    init_vector_schema(&conn).expect("vector schema");
     upsert_note(&conn, &meta("hub.md", "Digest"), HUB_MARKDOWN).expect("index hub");
     upsert_note(&conn, &meta("short.md", "Tiny"), "just a short line").expect("index short");
     conn
@@ -418,12 +418,11 @@ fn whole(text: &str) -> Vec<String> {
 
 fn select_passages(
     conn: &Connection,
-    block_index: &VectorIndex,
     query_vec: Option<&[f32]>,
     hits: &[HybridSearchHit],
     split: impl Fn(&str) -> Vec<String>,
 ) -> Vec<String> {
-    passage_texts(&passage_sources(conn, block_index, query_vec, hits), split)
+    passage_texts(&passage_sources(conn, query_vec, hits).unwrap(), split)
 }
 
 fn section_text(markdown: &str, title: &str, needle: &str) -> String {
@@ -440,13 +439,11 @@ fn passage_is_the_section_nearest_the_query_exactly_as_it_was_embedded() {
     let conn = indexed_conn(&tmp);
     let meetings = heading_id(HUB_MARKDOWN, "Digest", "Weekly sync");
     let spectro = heading_id(HUB_MARKDOWN, "Digest", "reference lamp");
-    let mut block_index = VectorIndex::new(2);
-    block_index.insert(&block_window_key("hub.md", &meetings, 0), vec![1.0, 0.0]);
-    block_index.insert(&block_window_key("hub.md", &spectro, 0), vec![0.0, 1.0]);
+    upsert_block_embeddings(&conn, "hub.md", &meetings, &[vec![1.0, 0.0]], "hash").unwrap();
+    upsert_block_embeddings(&conn, "hub.md", &spectro, &[vec![0.0, 1.0]], "hash").unwrap();
 
     let passages = select_passages(
         &conn,
-        &block_index,
         Some(&[0.1, 0.99]),
         &[titled_hit("hub.md", "Digest", 0.03)],
         whole,
@@ -463,13 +460,10 @@ fn passage_uses_the_matched_window_of_a_split_section() {
     let tmp = TempDir::new().expect("tmp");
     let conn = indexed_conn(&tmp);
     let spectro = heading_id(HUB_MARKDOWN, "Digest", "reference lamp");
-    let mut block_index = VectorIndex::new(2);
-    block_index.insert(&block_window_key("hub.md", &spectro, 0), vec![1.0, 0.0]);
-    block_index.insert(&block_window_key("hub.md", &spectro, 1), vec![0.0, 1.0]);
+    upsert_block_embeddings(&conn, "hub.md", &spectro, &[vec![1.0, 0.0], vec![0.0, 1.0]], "hash").unwrap();
 
     let passages = select_passages(
         &conn,
-        &block_index,
         Some(&[0.0, 1.0]),
         &[titled_hit("hub.md", "Digest", 0.03)],
         |text: &str| {
@@ -484,14 +478,32 @@ fn passage_uses_the_matched_window_of_a_split_section() {
 }
 
 #[test]
+fn nearest_window_breaks_ties_by_full_key_and_ignores_incompatible_vectors() {
+    let conn = Connection::open_in_memory().unwrap();
+    init_vector_schema(&conn).unwrap();
+    let mut windows = vec![vec![0.0, 1.0]; 11];
+    windows[2] = vec![1.0, 0.0];
+    windows[10] = vec![1.0, 0.0];
+    upsert_block_embeddings(&conn, "hub.md", "z", &windows, "hash").unwrap();
+    upsert_block_embeddings(&conn, "hub.md", "a", &[vec![1.0]], "hash").unwrap();
+    conn.execute(
+        "INSERT INTO block_embeddings VALUES ('hub.md','b',0,?1,'')",
+        [[f32::INFINITY.to_le_bytes(), 0f32.to_le_bytes()].concat()],
+    ).unwrap();
+
+    assert_eq!(
+        nearest_block_window(&conn, "hub.md", &[1.0, 0.0]).unwrap(),
+        Some(("z".into(), 10)),
+    );
+}
+
+#[test]
 fn note_without_section_vectors_falls_back_to_title_and_body() {
     let tmp = TempDir::new().expect("tmp");
     let conn = indexed_conn(&tmp);
-    let block_index = VectorIndex::new(2);
 
     let passages = select_passages(
         &conn,
-        &block_index,
         Some(&[0.0, 1.0]),
         &[titled_hit("short.md", "Tiny", 0.03)],
         whole,
@@ -505,12 +517,10 @@ fn unusable_query_vector_falls_back_to_title_and_body() {
     let tmp = TempDir::new().expect("tmp");
     let conn = indexed_conn(&tmp);
     let spectro = heading_id(HUB_MARKDOWN, "Digest", "reference lamp");
-    let mut block_index = VectorIndex::new(2);
-    block_index.insert(&block_window_key("hub.md", &spectro, 0), vec![0.0, 1.0]);
+    upsert_block_embeddings(&conn, "hub.md", &spectro, &[vec![0.0, 1.0]], "hash").unwrap();
 
     let passages = select_passages(
         &conn,
-        &block_index,
         None,
         &[titled_hit("hub.md", "Digest", 0.03)],
         whole,
@@ -527,11 +537,10 @@ fn unusable_query_vector_falls_back_to_title_and_body() {
 fn passages_cover_at_most_the_rerank_window_in_hit_order() {
     let tmp = TempDir::new().expect("tmp");
     let conn = indexed_conn(&tmp);
-    let block_index = VectorIndex::new(2);
     let mut hits = vec![titled_hit("short.md", "Tiny", 0.05)];
     hits.extend(rrf_hits(RERANK_CANDIDATES + 4));
 
-    let passages = select_passages(&conn, &block_index, Some(&[0.0, 1.0]), &hits, whole);
+    let passages = select_passages(&conn, Some(&[0.0, 1.0]), &hits, whole);
 
     assert_eq!(passages.len(), RERANK_CANDIDATES);
     assert_eq!(passages[0], "Tiny\n\njust a short line");

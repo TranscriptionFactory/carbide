@@ -17,8 +17,8 @@ pub fn execute_rules(
     note_path: &str,
     rule_groups: &[SmartLinkRuleGroup],
     limit: usize,
-    note_index: &VectorIndex,
-    block_index: &VectorIndex,
+    note_index: Option<&VectorIndex>,
+    block_index: Option<&VectorIndex>,
     promoted_tags: &HashSet<String>,
 ) -> Result<Vec<SmartLinkSuggestion>, String> {
     let mut hits: HashMap<String, SmartLinkSuggestion> = HashMap::new();
@@ -35,12 +35,19 @@ pub fn execute_rules(
                 "same_day" => query_same_day(conn, note_path)?,
                 "shared_tag" => query_shared_tag(conn, note_path, promoted_tags)?,
                 "shared_property" => query_shared_property(conn, note_path)?,
-                "semantic_similarity" => query_semantic_similarity(conn, note_path, note_index)?,
+                "semantic_similarity" => query_semantic_similarity(
+                    conn,
+                    note_path,
+                    note_index.ok_or("missing note index for semantic rule")?,
+                )?,
                 "title_overlap" => query_title_overlap(conn, note_path)?,
                 "shared_outlinks" => query_shared_outlinks(conn, note_path)?,
-                "block_semantic_similarity" => {
-                    query_block_semantic_similarity(conn, note_path, note_index, block_index)?
-                }
+                "block_semantic_similarity" => query_block_semantic_similarity(
+                    conn,
+                    note_path,
+                    note_index.ok_or("missing note index for block rule")?,
+                    block_index.ok_or("missing block index for block rule")?,
+                )?,
                 _ => continue,
             };
 

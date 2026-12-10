@@ -16,10 +16,16 @@ Two embedding tables serve distinct roles:
 Embedding pipeline order (invariant): block pass runs first; note composition
 depends on block embeddings existing in the DB.
 
-Two in-memory HNSW indices (`note_index`, `block_index`) mirror the DB tables.
-Each index also stores vectors in an internal `vectors` HashMap -- this is a
-redundant copy maintained by the index for fast sequential access; it is not
-modified by the embedding pipeline directly.
+SQLite owns the embeddings. Opening the vault, updating the index, and running
+a keyword or title search do not load a vector graph. The omnibar uses keyword
+search by default. Enabling semantic omnibar search adds note-level retrieval;
+explicit `title:` and `content:` queries still use FTS.
+
+A semantic request loads only the graph it searches. Each load reconciles the
+persisted graph with SQLite, including edits, renames, and deletions made while
+the graph was absent. The vault worker releases the passage graph after idle
+when no operation holds it. Note reranking reads the candidate notes’ passage
+vectors from SQLite rather than loading the passage graph.
 
 `embed_batch` runs on a dedicated background thread with `QOS_CLASS_BACKGROUND`
 on macOS. All embedding work inherits this priority; it does not block the UI.
