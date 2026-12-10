@@ -235,7 +235,7 @@ describe("SearchService.search_omnibar structured queries", () => {
     const hybrid_search = vi.spyOn(search_port, "hybrid_search");
     const { service } = make_service_with_backends(search_port);
 
-    await service.search_omnibar('path:"My Folder" text');
+    await service.search_omnibar('path:"My Folder" text', true);
 
     expect(hybrid_search).toHaveBeenCalledTimes(1);
     expect(hybrid_search.mock.calls[0]?.[1]).toMatchObject({
@@ -308,7 +308,7 @@ describe("SearchService.search_omnibar structured queries", () => {
       make_mock_search_port(hits),
     );
 
-    const result = await service.search_omnibar("general query");
+    const result = await service.search_omnibar("general query", true);
 
     expect(result.domain).toBe("notes");
     expect(result.items).toHaveLength(1);
@@ -327,7 +327,7 @@ describe("SearchService.search_omnibar structured queries", () => {
       make_mock_search_port(hits),
     );
 
-    const result = await service.search_omnibar("status = open");
+    const result = await service.search_omnibar("status = open", true);
 
     expect(result.domain).toBe("notes");
     expect(search_port.hybrid_search).toHaveBeenCalled();
@@ -351,7 +351,7 @@ describe("SearchService.search_omnibar structured queries", () => {
       tags_port,
     );
 
-    const result = await service.search_omnibar("notes with #broken");
+    const result = await service.search_omnibar("notes with #broken", true);
 
     expect(result.domain).toBe("notes");
     expect(search_port.hybrid_search).toHaveBeenCalled();
@@ -447,7 +447,7 @@ describe("SearchService.search_omnibar folder scope", () => {
     ];
     const { service } = make_service_with_backends(make_mock_search_port(hits));
 
-    const result = await service.search_omnibar("query");
+    const result = await service.search_omnibar("query", true);
 
     expect(note_paths(result.items)).toEqual(["Projects/a.md", "Other/c.md"]);
   });
@@ -500,7 +500,7 @@ describe("filename relevance through omnibar rendering", () => {
     const { service } = make_service_with_backends(
       make_mock_search_port([...hits].reverse()),
     );
-    const result = await service.search_omnibar("report.pdf");
+    const result = await service.search_omnibar("report.pdf", true);
     const sorted = sort_omnibar_items(
       result.items,
       "relevance",

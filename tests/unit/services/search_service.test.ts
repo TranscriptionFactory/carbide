@@ -739,7 +739,7 @@ describe("SearchService", () => {
       };
     }
 
-    it("uses hybrid search as the primary path for notes domain queries", async () => {
+    it("uses hybrid search for notes when semantic search is enabled", async () => {
       const hybrid_hit = make_note_hit("docs/semantic.md", 0.9);
       const search_port = make_search_port({
         hybrid_search_results: [hybrid_hit],
@@ -755,7 +755,7 @@ describe("SearchService", () => {
         () => 1,
       );
 
-      const result = await service.search_omnibar("notes");
+      const result = await service.search_omnibar("notes", true);
 
       expect(search_port.hybrid_search).toHaveBeenCalledTimes(1);
       expect(search_port.search_notes).not.toHaveBeenCalled();
@@ -769,30 +769,29 @@ describe("SearchService", () => {
       });
     });
 
-    it("passes SearchQueryInput with scope to hybrid_search", async () => {
-      const hybrid_hit = make_note_hit("docs/react.md", 0.9);
-      const search_port = make_search_port({
-        hybrid_search_results: [hybrid_hit],
-      });
+    it.each(["title", "content"])(
+      "keeps %s lookup lexical even with semantic search on",
+      async (scope) => {
+        const search_port = make_search_port({});
+        await make_omnibar_service(search_port).search_omnibar(
+          `${scope}:react`,
+          true,
+        );
 
-      const vault_store = new VaultStore();
-      vault_store.set_vault(create_test_vault());
+        expect(search_port.hybrid_search).not.toHaveBeenCalled();
+        expect(search_port.search_notes.mock.calls[0]?.[1]).toMatchObject({
+          text: "react",
+          scope,
+        });
+      },
+    );
 
-      const service = new SearchService(
-        search_port,
-        vault_store,
-        new OpStore(),
-        () => 1,
-      );
+    it("uses keyword search by default", async () => {
+      const search_port = make_search_port({});
+      await make_omnibar_service(search_port).search_omnibar("react");
 
-      await service.search_omnibar("title:react");
-
-      expect(search_port.hybrid_search).toHaveBeenCalledTimes(1);
-      const call_args = search_port.hybrid_search.mock.calls[0]!;
-      expect(call_args[1]).toMatchObject({
-        text: "react",
-        scope: "title",
-      });
+      expect(search_port.search_notes).toHaveBeenCalledTimes(1);
+      expect(search_port.hybrid_search).not.toHaveBeenCalled();
     });
 
     function make_omnibar_service(
@@ -813,6 +812,7 @@ describe("SearchService", () => {
 
       await make_omnibar_service(search_port).search_omnibar(
         "path:2_REFS text",
+        true,
       );
 
       expect(search_port.hybrid_search.mock.calls[0]?.[1]).toMatchObject({
@@ -847,6 +847,7 @@ describe("SearchService", () => {
       const result =
         await make_omnibar_service(search_port).search_omnibar(
           "path:2_REFS needle",
+          true,
         );
 
       expect(result.items[0]).toMatchObject({
@@ -861,6 +862,7 @@ describe("SearchService", () => {
 
       const result = await make_omnibar_service(search_port).search_omnibar(
         "path:2_REFS settings",
+        true,
       );
 
       expect(result.items.every((item) => item.kind === "note")).toBe(true);
@@ -882,7 +884,7 @@ describe("SearchService", () => {
         () => 1,
       );
 
-      await service.search_omnibar("some query");
+      await service.search_omnibar("some query", true);
 
       expect(search_port.hybrid_search).toHaveBeenCalledTimes(1);
       const call_args = search_port.hybrid_search.mock.calls[0]!;
@@ -907,7 +909,7 @@ describe("SearchService", () => {
         () => 1,
       );
 
-      await service.search_omnibar("photosynthesis");
+      await service.search_omnibar("photosynthesis", true);
 
       expect(search_port.hybrid_search.mock.calls[0]![4]).toBe(true);
     });
@@ -985,7 +987,7 @@ describe("SearchService", () => {
         () => 1,
       );
 
-      const result = await service.search_omnibar("test query");
+      const result = await service.search_omnibar("test query", true);
 
       expect(search_port.hybrid_search).toHaveBeenCalledTimes(1);
       expect(search_port.search_notes).toHaveBeenCalledTimes(1);

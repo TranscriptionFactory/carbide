@@ -382,7 +382,7 @@ describe("register_omnibar_actions", () => {
     expect(services.search.search_notes_all_vaults).not.toHaveBeenCalled();
     expect(services.search.search_omnibar).toHaveBeenCalledWith(
       "#planned docs",
-      true,
+      false,
       true,
       null,
     );

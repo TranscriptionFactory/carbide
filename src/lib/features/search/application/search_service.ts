@@ -39,6 +39,7 @@ import { fuzzy_score_fields } from "$lib/shared/utils/fuzzy_score";
 import type { Vault } from "$lib/shared/types/vault";
 import type { VaultId } from "$lib/shared/types/ids";
 import type { CachedHeading } from "$lib/features/metadata";
+import { DEFAULT_EDITOR_SETTINGS } from "$lib/shared/types/editor_settings";
 import { note_name_from_path } from "$lib/shared/utils/path";
 import { is_linked_note_path } from "$lib/shared/types/note";
 import type { PluginStore } from "$lib/features/plugin";
@@ -670,7 +671,7 @@ export class SearchService {
 
   async search_omnibar(
     raw_query: string,
-    semantic_enabled?: boolean,
+    semantic_enabled = DEFAULT_EDITOR_SETTINGS.semantic_omnibar_enabled,
     include_linked = true,
     folder_scope?: string | null,
   ): Promise<OmnibarSearchResult> {
@@ -736,7 +737,12 @@ export class SearchService {
       }
     }
 
-    if ((semantic_enabled ?? true) && vault_id !== null) {
+    if (
+      semantic_enabled &&
+      parsed.scope === "all" &&
+      parsed.text &&
+      vault_id !== null
+    ) {
       try {
         const { hits } = await this.run_search_pipeline(vault_id, raw_query, {
           include_linked,
