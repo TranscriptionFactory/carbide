@@ -1,5 +1,12 @@
 # carbide
 
+## 2.51.0
+
+### Minor Changes
+
+- 47dbc24: Board text cards render their Markdown, including single line breaks. Double-click a card or press Enter on it to edit the source; press Escape or click elsewhere to return to the formatted view.
+- 1628070: Sharing a board opens Connect an agent: copy-ready Codex or Claude Code commands for this machine or an SSH host, with the live MCP port filled in, a Copy credential button, and a Start MCP server button when the server is off.
+
 ## 2.50.2
 
 ### Patch Changes
