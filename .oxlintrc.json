@@ -10,7 +10,11 @@
     "node": true
   },
   "ignorePatterns": [
+    ".agent-handoff/**",
+    ".scratch/**",
     ".svelte-kit/**",
+    ".trash/**",
+    ".worktrees/**",
     "archive/**",
     "build/**",
     "private/**",

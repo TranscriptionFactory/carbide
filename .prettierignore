@@ -15,3 +15,8 @@ src-tauri/tauri.conf.json
 private
 # Retrieval evaluation fixtures retain their source formatting.
 src-tauri/tests/fixtures/retrieval_eval
+# Git-ignored agent work areas; they hold full repo copies and other sessions' files.
+.agent-handoff
+.scratch
+.trash
+.worktrees
