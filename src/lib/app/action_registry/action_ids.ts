@@ -416,6 +416,10 @@ export const ACTION_IDS = {
 
   canvas_issue_board: "canvas.issue_board",
   canvas_revoke_board: "canvas.revoke_board",
+  canvas_copy_board_credential: "canvas.copy_board_credential",
+  canvas_copy_board_command: "canvas.copy_board_command",
+  canvas_close_board_connect: "canvas.close_board_connect",
+  canvas_start_board_server: "canvas.start_board_server",
   canvas_open: "canvas.open",
   canvas_close: "canvas.close",
   canvas_add_card: "canvas.add_card",

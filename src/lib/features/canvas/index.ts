@@ -28,3 +28,4 @@ export { register_graph_canvas_actions } from "$lib/features/canvas/application/
 export { default as CanvasViewer } from "$lib/features/canvas/ui/canvas_viewer.svelte";
 export { default as CanvasPanel } from "$lib/features/canvas/ui/canvas_panel.svelte";
 export { default as SaveCanvasDialog } from "$lib/features/canvas/ui/save_canvas_dialog.svelte";
+export { default as BoardConnectDialog } from "$lib/features/canvas/ui/board_connect_dialog.svelte";

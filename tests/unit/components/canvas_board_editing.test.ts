@@ -65,6 +65,8 @@ async function editor(source: string) {
     canvas_service: service,
     services: {} as never,
     document_store: {} as never,
+    mcp_service: {} as never,
+    mcp_store: {} as never,
     default_mount_config: {
       reset_app_state: false,
       bootstrap_default_vault_path: null,

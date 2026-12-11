@@ -1541,6 +1541,8 @@ export function create_app_context(input: {
     ...base_action_input,
     document_store: stores.document,
     canvas_service,
+    mcp_service,
+    mcp_store: stores.mcp,
   });
 
   register_graph_canvas_actions({

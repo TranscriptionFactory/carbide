@@ -33,9 +33,9 @@ On subsequent launches, run `pnpm tauri dev`. It starts both the frontend and th
 
 On the machine that holds the vault:
 
-1. In **Settings**, find **MCP Server**, turn on **Enable MCP Server**, and check **Server Status**. The examples use the default port, `3457`; substitute the displayed port if different.
-2. Save your work, close other Carbide windows, and open the board in Canvas view. Choose **Share Canvas with Agent**. Carbide saves pending board edits, copies a board credential to the clipboard, and marks the board **Watch-only**. If saving fails, sharing stops. Only one board can be shared at a time.
-3. Choose the connection below based on **where the agent process runs**. Keep Carbide running. The board stays in your vault in both cases. Use the credential from the board, **not** the global MCP token from Settings.
+1. Save your work, close other Carbide windows, and open the board in Canvas view. Choose **Share Canvas with Agent**. Carbide saves pending board edits, copies a board credential to the clipboard, marks the board **Watch-only**, and opens **Connect an agent**. If saving fails, sharing stops. Only one board can be shared at a time.
+2. In **Connect an agent**, choose where the agent runs (**This machine** or **SSH host**) and the client (**Codex** or **Claude Code**). Copy each command in order; the dialog fills in the server port. If it says the MCP server is off, choose **Start MCP server**. Copying a command replaces the credential on the clipboard, so choose **Copy credential** just before you paste at the hidden prompt. Closing the dialog forgets the credential; to get a new one, revoke and share again.
+3. Keep Carbide running. The board stays in your vault in both cases. Use the credential from the board, **not** the global MCP token from Settings. The sections below explain each command and how to check the connection by hand. The examples use the default port, `3457`; substitute the port shown in the dialog or in **Settings → MCP Server** if different.
 
 The credential limits only this MCP connection. If the agent should see only the board, use a workspace without filesystem access to the vault and disable any other vault connections.
 
@@ -87,7 +87,7 @@ codex mcp add carbide-board --url "$BOARD_URL" \
 codex
 ```
 
-Codex stores the variable name. Start each new session from a shell with the credential set. For another MCP client, choose **Streamable HTTP**, use the same URL, and supply the credential as a bearer token through the client's secret settings. A successful health check tests the connection, **not** the credential.
+Codex stores the variable name. Start each new session from a shell with the credential set. For Claude Code, the dialog's command runs `claude mcp add-json --scope project`, which writes `.mcp.json` in the current folder with `Bearer ${CARBIDE_BOARD_TOKEN}` as the `Authorization` header; start `claude` from that folder with the variable set. For another MCP client, choose **Streamable HTTP**, use the same URL, and supply the credential as a bearer token through the client's secret settings. A successful health check tests the connection, **not** the credential.
 
 ## Instructions for the agent
 

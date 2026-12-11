@@ -4,6 +4,7 @@ import type { CanvasService } from "$lib/features/canvas/application/canvas_serv
 import { toast } from "$lib/shared/ui/toast";
 import { toast_error } from "$lib/shared/ui/error_toast";
 import type { DocumentStore } from "$lib/features/document";
+import type { McpService, McpStore } from "$lib/features/mcp";
 import { format_note_name } from "$lib/features/note";
 
 function sanitize_canvas_name(name: string): string {
@@ -28,9 +29,31 @@ export function register_canvas_actions(
   input: ActionRegistrationInput & {
     canvas_service: CanvasService;
     document_store: DocumentStore;
+    mcp_service: McpService;
+    mcp_store: McpStore;
   },
 ) {
-  const { registry, stores, canvas_service, document_store } = input;
+  const {
+    registry,
+    stores,
+    canvas_service,
+    document_store,
+    mcp_service,
+    mcp_store,
+  } = input;
+
+  const board_connect_open = () => stores.ui.board_connect_dialog.open;
+
+  async function copy_board_credential() {
+    try {
+      await input.services.clipboard.copy_text(
+        stores.ui.board_connect_dialog.credential,
+      );
+      toast.success("Board credential copied. Paste it at the hidden prompt.");
+    } catch (error) {
+      toast_error("Couldn't copy the board credential", error);
+    }
+  }
 
   registry.register({
     id: ACTION_IDS.canvas_issue_board,
@@ -48,21 +71,61 @@ export function register_canvas_actions(
         );
         return;
       }
+      let credential: string;
       try {
-        const token = await canvas_service.issue_board(tab_id);
-        try {
-          await input.services.clipboard.copy_text(token);
-          toast.success(
-            "Board credential copied. Paste it into the agent’s secret prompt.",
-          );
-        } catch {
-          toast.error(
-            "Clipboard unavailable. Revoke the board credential and try again.",
-          );
-        }
+        credential = await canvas_service.issue_board(tab_id);
       } catch (error) {
         toast_error("Couldn't share the board", error);
+        return;
       }
+      await Promise.all([
+        mcp_service.refresh_status(),
+        mcp_service.refresh_setup_status(),
+      ]);
+      stores.ui.board_connect_dialog = { open: true, credential };
+      await copy_board_credential();
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.canvas_copy_board_credential,
+    label: "Copy Board Credential",
+    when: board_connect_open,
+    execute: copy_board_credential,
+  });
+
+  registry.register({
+    id: ACTION_IDS.canvas_copy_board_command,
+    label: "Copy Board Setup Command",
+    when: board_connect_open,
+    execute: async (command: unknown) => {
+      if (typeof command !== "string") return;
+      try {
+        await input.services.clipboard.copy_text(command);
+        toast.success("Command copied");
+      } catch (error) {
+        toast_error("Couldn't copy the command", error);
+      }
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.canvas_start_board_server,
+    label: "Start MCP Server for Board",
+    when: board_connect_open,
+    execute: async () => {
+      await mcp_service.start();
+      await mcp_service.refresh_setup_status();
+      if (!mcp_store.is_running) toast.error("Couldn't start the MCP server");
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.canvas_close_board_connect,
+    label: "Close Board Connection Steps",
+    when: board_connect_open,
+    execute: () => {
+      stores.ui.board_connect_dialog = { open: false, credential: "" };
     },
   });
 

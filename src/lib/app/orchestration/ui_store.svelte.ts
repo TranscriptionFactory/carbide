@@ -107,6 +107,11 @@ const INITIAL_CREATE_CANVAS_DIALOG = {
   canvas_name: "",
 } as const;
 
+const INITIAL_BOARD_CONNECT_DIALOG = {
+  open: false,
+  credential: "",
+} as const;
+
 const INITIAL_RENAME_FOLDER_DIALOG = {
   open: false,
   folder_path: null,
@@ -386,6 +391,11 @@ export class UIStore {
     folder_path: string;
     canvas_name: string;
   }>({ ...INITIAL_CREATE_CANVAS_DIALOG });
+
+  board_connect_dialog = $state<{
+    open: boolean;
+    credential: string;
+  }>({ ...INITIAL_BOARD_CONNECT_DIALOG });
 
   rename_folder_dialog = $state<{
     open: boolean;
@@ -744,6 +754,7 @@ export class UIStore {
     };
     this.create_folder_dialog = { ...INITIAL_CREATE_FOLDER_DIALOG };
     this.create_canvas_dialog = { ...INITIAL_CREATE_CANVAS_DIALOG };
+    this.board_connect_dialog = { ...INITIAL_BOARD_CONNECT_DIALOG };
     this.rename_folder_dialog = { ...INITIAL_RENAME_FOLDER_DIALOG };
     this.inline_rename = null;
     this.settings_dialog = initial_settings_dialog(this.editor_settings);

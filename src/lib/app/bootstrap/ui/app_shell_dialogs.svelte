@@ -16,7 +16,7 @@
     CreateFolderDialog,
     FiletreeMoveConflictDialog,
   } from "$lib/features/folder";
-  import { SaveCanvasDialog } from "$lib/features/canvas";
+  import { BoardConnectDialog, SaveCanvasDialog } from "$lib/features/canvas";
   import { ClipWebPageDialog } from "$lib/features/clip";
   import type { ClipFormats } from "$lib/features/clip";
   import { Omnibar, type OmnibarAskStatus } from "$lib/features/search";
@@ -399,6 +399,21 @@
     void action_registry.execute(ACTION_IDS.canvas_confirm_create)}
   on_cancel={() =>
     void action_registry.execute(ACTION_IDS.canvas_cancel_create)}
+/>
+
+<BoardConnectDialog
+  open={stores.ui.board_connect_dialog.open}
+  board_path={stores.canvas.watched_board?.path ?? null}
+  server_running={stores.mcp.is_running}
+  port={stores.mcp.setup_status?.httpPort ?? null}
+  on_copy_credential={() =>
+    void action_registry.execute(ACTION_IDS.canvas_copy_board_credential)}
+  on_copy_command={(command: string) =>
+    void action_registry.execute(ACTION_IDS.canvas_copy_board_command, command)}
+  on_start_server={() =>
+    void action_registry.execute(ACTION_IDS.canvas_start_board_server)}
+  on_close={() =>
+    void action_registry.execute(ACTION_IDS.canvas_close_board_connect)}
 />
 
 <Omnibar
