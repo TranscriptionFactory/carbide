@@ -5,7 +5,7 @@ A board is a JSON Canvas file (`.canvas`) in your vault. You can arrange cards y
 ## Create and edit a board
 
 1. Open a vault in the Carbide desktop app. Select the folder where you want to keep the board, then choose **+ → New Board** in the tab bar. Give it a name. If no folder is selected, Carbide uses the vault root. To resume an existing board, open its `.canvas` file.
-2. Choose **Add card** and type into the card. Drag **Move** to position it or **Resize** to change its size. You can also focus either handle and use the arrow keys.
+2. Choose **Add card** and type into the card. Cards show their text as formatted Markdown: double-click a card, or focus it and press Enter, to edit the source, and press Escape or click elsewhere to finish. Drag **Move** to position it or **Resize** to change its size. You can also focus either handle and use the arrow keys.
 3. Add a second card. Select the first card in **Select an item…**, choose the second under **Connect to…**, enter an optional label, and click **Connect**. To remove the edge but keep both cards, select the connection and choose **Disconnect**. **Delete selection** on a card removes its connections too.
 4. **Undo** and **Redo** apply to the local editing session. Choose **Save** to write now and look for **Saved**. If you see **Not saved**, use **Retry save** or open **Recover unsaved board** and copy the draft before closing. If the editor cannot safely rewrite an imported board, it shows a read-only message.
 

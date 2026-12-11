@@ -1,6 +1,7 @@
-import { unified } from "unified";
+import { unified, type PluggableList } from "unified";
 import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
+import remarkBreaks from "remark-breaks";
 import remarkRehype from "remark-rehype";
 import rehypeSanitize, { defaultSchema } from "rehype-sanitize";
 import rehypeStringify from "rehype-stringify";
@@ -46,17 +47,27 @@ const sanitize_schema = {
   },
 };
 
-const processor = unified()
-  .use(remarkParse)
-  .use(remarkGfm)
-  .use(remarkRehype)
-  .use(rehypeSanitize, sanitize_schema)
-  .use(rehypeStringify);
+function create_html_processor(...markdown_plugins: PluggableList) {
+  return unified()
+    .use(remarkParse)
+    .use(remarkGfm)
+    .use(markdown_plugins)
+    .use(remarkRehype)
+    .use(rehypeSanitize, sanitize_schema)
+    .use(rehypeStringify);
+}
+
+const note_processor = create_html_processor();
+const card_processor = create_html_processor(remarkBreaks);
 
 const parse_processor = unified().use(remarkParse).use(remarkGfm);
 
 export function render_markdown_to_html(md: string): string {
-  return String(processor.processSync(md));
+  return String(note_processor.processSync(md));
+}
+
+export function render_card_markdown_to_html(md: string): string {
+  return String(card_processor.processSync(md));
 }
 
 export function extract_subpath_section(md: string, subpath: string): string {

@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  render_card_markdown_to_html,
   render_markdown_to_html,
   extract_subpath_section,
   truncate_for_canvas,
@@ -131,5 +132,23 @@ describe("truncate_for_canvas", () => {
     const text = "a".repeat(100);
     const result = truncate_for_canvas(text, 50);
     expect(result.length).toBeLessThanOrEqual(55);
+  });
+});
+
+describe("render_card_markdown_to_html", () => {
+  it("keeps single line breaks that note previews fold", () => {
+    expect(render_card_markdown_to_html("one\ntwo")).toBe(
+      "<p>one<br>\ntwo</p>",
+    );
+    expect(render_markdown_to_html("one\ntwo")).toBe("<p>one\ntwo</p>");
+  });
+
+  it("applies the note sanitizer", () => {
+    const html = render_card_markdown_to_html(
+      "**bold** <script>alert('xss')</script>\n\n![alt](image.png)",
+    );
+    expect(html).toContain("<strong>bold</strong>");
+    expect(html).not.toContain("<script");
+    expect(html).not.toContain("<img");
   });
 });

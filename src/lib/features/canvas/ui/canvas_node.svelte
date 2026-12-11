@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import type { CanvasNode } from "$lib/features/canvas/types/canvas";
+  import { render_card_markdown_to_html } from "$lib/features/canvas/domain/canvas_note_renderer";
 
   interface Props {
     node: CanvasNode;
@@ -64,6 +66,42 @@
   const node_color = $derived(
     node.color ? `var(--canvas-color-${node.color}, ${node.color})` : undefined,
   );
+
+  let editing = $state(false);
+  let textarea: HTMLTextAreaElement | undefined = $state();
+  let preview: HTMLDivElement | undefined = $state();
+  const card_text = $derived(node.type === "text" ? node.text : "");
+  const card_html = $derived(render_card_markdown_to_html(card_text));
+  const show_textarea = $derived(editing || !card_text.trim());
+
+  async function start_editing() {
+    editing = true;
+    await tick();
+    textarea?.focus();
+    textarea?.setSelectionRange(card_text.length, card_text.length);
+  }
+
+  async function stop_editing() {
+    editing = false;
+    await tick();
+    preview?.focus();
+  }
+
+  function handle_preview_keydown(event: KeyboardEvent) {
+    if (event.key !== "Enter" || event.target !== event.currentTarget) return;
+    event.preventDefault();
+    void start_editing();
+  }
+
+  function handle_textarea_keydown(event: KeyboardEvent) {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    void stop_editing();
+  }
+
+  function handle_textarea_blur() {
+    if (document.hasFocus()) editing = false;
+  }
 </script>
 
 <div
@@ -93,12 +131,31 @@
         onpointerdown={(event) => on_drag_start?.(event, node, false)}
         onkeydown={(event) => nudge(event, false)}>Move</button
       >
-      <textarea
-        aria-label="Card text"
-        class="min-h-0 flex-1 resize-none bg-transparent p-2 text-foreground"
-        value={node.text}
-        oninput={(event) => on_text?.(node.id, event.currentTarget.value)}
-      ></textarea>
+      {#if show_textarea}
+        <textarea
+          bind:this={textarea}
+          aria-label="Card text"
+          class="min-h-0 flex-1 resize-none bg-transparent p-2 text-foreground"
+          value={node.text}
+          onfocus={() => (editing = true)}
+          onblur={handle_textarea_blur}
+          onkeydown={handle_textarea_keydown}
+          oninput={(event) => on_text?.(node.id, event.currentTarget.value)}
+        ></textarea>
+      {:else}
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          bind:this={preview}
+          class="CanvasNode__markdown min-h-0 flex-1 overflow-y-auto p-2"
+          tabindex="0"
+          title="Double-click or press Enter to edit"
+          ondblclick={start_editing}
+          onkeydown={handle_preview_keydown}
+        >
+          {@html card_html}
+        </div>
+      {/if}
       {#if on_resize}
         <button
           type="button"
@@ -111,8 +168,8 @@
       {/if}
     </div>
   {:else if node.type === "text"}
-    <div class="CanvasNode__content CanvasNode__content--text">
-      {node.text}
+    <div class="CanvasNode__content CanvasNode__markdown">
+      {@html card_html}
     </div>
   {:else if node.type === "file"}
     {#if rendered_content}
@@ -120,7 +177,7 @@
         <div class="CanvasNode__note-header">
           {node.file.split("/").pop()}
         </div>
-        <div class="CanvasNode__note-body">
+        <div class="CanvasNode__note-body CanvasNode__markdown">
           {@html rendered_content}
         </div>
       </div>
@@ -176,11 +233,6 @@
     color: var(--foreground);
     height: 100%;
     overflow: hidden;
-  }
-
-  .CanvasNode__content--text {
-    white-space: pre-wrap;
-    word-break: break-word;
   }
 
   .CanvasNode__content--file,
@@ -242,36 +294,40 @@
     color: var(--foreground);
   }
 
-  .CanvasNode__note-body :global(h1) {
+  .CanvasNode__markdown {
+    word-break: break-word;
+  }
+
+  .CanvasNode__markdown :global(h1) {
     font-size: 15px;
     font-weight: 700;
     margin: 0 0 6px;
   }
-  .CanvasNode__note-body :global(h2) {
+  .CanvasNode__markdown :global(h2) {
     font-size: 14px;
     font-weight: 600;
     margin: 0 0 4px;
   }
-  .CanvasNode__note-body :global(h3),
-  .CanvasNode__note-body :global(h4),
-  .CanvasNode__note-body :global(h5),
-  .CanvasNode__note-body :global(h6) {
+  .CanvasNode__markdown :global(h3),
+  .CanvasNode__markdown :global(h4),
+  .CanvasNode__markdown :global(h5),
+  .CanvasNode__markdown :global(h6) {
     font-size: 13px;
     font-weight: 600;
     margin: 0 0 4px;
   }
-  .CanvasNode__note-body :global(p) {
+  .CanvasNode__markdown :global(p) {
     margin: 0 0 6px;
   }
-  .CanvasNode__note-body :global(ul),
-  .CanvasNode__note-body :global(ol) {
+  .CanvasNode__markdown :global(ul),
+  .CanvasNode__markdown :global(ol) {
     margin: 0 0 6px;
     padding-left: 16px;
   }
-  .CanvasNode__note-body :global(li) {
+  .CanvasNode__markdown :global(li) {
     margin-bottom: 2px;
   }
-  .CanvasNode__note-body :global(pre) {
+  .CanvasNode__markdown :global(pre) {
     margin: 0 0 6px;
     padding: 6px 8px;
     background: var(--muted);
@@ -279,43 +335,43 @@
     overflow-x: auto;
     font-size: 11px;
   }
-  .CanvasNode__note-body :global(code) {
+  .CanvasNode__markdown :global(code) {
     font-size: 11px;
     padding: 1px 3px;
     background: var(--muted);
     border-radius: 2px;
   }
-  .CanvasNode__note-body :global(pre code) {
+  .CanvasNode__markdown :global(pre code) {
     padding: 0;
     background: none;
   }
-  .CanvasNode__note-body :global(blockquote) {
+  .CanvasNode__markdown :global(blockquote) {
     margin: 0 0 6px;
     padding-left: 8px;
     border-left: 2px solid var(--border);
     color: var(--muted-foreground);
   }
-  .CanvasNode__note-body :global(a) {
+  .CanvasNode__markdown :global(a) {
     color: var(--primary);
     text-decoration: none;
   }
-  .CanvasNode__note-body :global(hr) {
+  .CanvasNode__markdown :global(hr) {
     border: none;
     border-top: 1px solid var(--border);
     margin: 6px 0;
   }
-  .CanvasNode__note-body :global(table) {
+  .CanvasNode__markdown :global(table) {
     border-collapse: collapse;
     margin: 0 0 6px;
     font-size: 11px;
     width: 100%;
   }
-  .CanvasNode__note-body :global(th),
-  .CanvasNode__note-body :global(td) {
+  .CanvasNode__markdown :global(th),
+  .CanvasNode__markdown :global(td) {
     border: 1px solid var(--border);
     padding: 3px 6px;
   }
-  .CanvasNode__note-body :global(th) {
+  .CanvasNode__markdown :global(th) {
     background: var(--muted);
     font-weight: 600;
   }

@@ -99,10 +99,16 @@ async function editor(source: string) {
     if (!el) throw new Error("No editable card");
     return el;
   }
+  function preview() {
+    const el = target.querySelector<HTMLElement>(".CanvasNode__markdown");
+    if (!el) throw new Error("No card preview");
+    return el;
+  }
   return {
     target,
     click,
     card,
+    preview,
     service,
     open,
     canvas,
@@ -166,11 +172,74 @@ it("adds, edits, drags once, undoes, redoes, saves and reopens a card", async ()
   e.service.close_canvas("tab");
   await e.open();
   flushSync();
-  expect(e.card().value).toBe("Plan");
+  expect(e.preview().textContent.trim()).toBe("Plan");
   e.click("Add card");
   expect(
     e.target.querySelectorAll('textarea[aria-label="Card text"]'),
-  ).toHaveLength(2);
+  ).toHaveLength(1);
+});
+
+function text_board(text: string) {
+  return JSON.stringify({
+    nodes: [
+      { id: "a", type: "text", text, x: 0, y: 0, width: 200, height: 120 },
+    ],
+    edges: [],
+  });
+}
+
+it("renders card markdown and edits the raw text on double-click or Enter", async () => {
+  const e = await editor(text_board("**Plan**\nnext"));
+  expect(e.target.querySelector("textarea")).toBeNull();
+  expect(e.preview().innerHTML).toContain("<strong>Plan</strong><br>");
+
+  e.preview().dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  await vi.waitFor(() => {
+    expect(document.activeElement).toBe(e.card());
+  });
+  expect(e.card().value).toBe("**Plan**\nnext");
+  e.card().value = "*Done*";
+  e.card().dispatchEvent(new Event("input", { bubbles: true }));
+  e.card().dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+  );
+  await vi.waitFor(() => {
+    expect(document.activeElement).toBe(e.preview());
+  });
+  expect(e.target.querySelector("textarea")).toBeNull();
+  expect(e.preview().innerHTML).toContain("<em>Done</em>");
+
+  e.preview().dispatchEvent(
+    new KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+  );
+  await vi.waitFor(() => {
+    expect(document.activeElement).toBe(e.card());
+  });
+  const has_focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  onTestFinished(() => {
+    has_focus.mockRestore();
+  });
+  e.card().blur();
+  flushSync();
+  expect(e.card().value).toBe("*Done*");
+  e.card().focus();
+  has_focus.mockReturnValue(true);
+  control<HTMLButtonElement>(e.target, "Move card").focus();
+  flushSync();
+  expect(e.target.querySelector("textarea")).toBeNull();
+  expect(e.canvas.get_state("tab")?.canvas_data?.nodes[0]).toMatchObject({
+    text: "*Done*",
+  });
+});
+
+it("renders sanitized card markdown on a watch-only board", async () => {
+  const e = await editor(text_board("# Goal\n<script>alert(1)</script>"));
+  if (!e.vault.vault) throw new Error("Missing test vault");
+  e.canvas.watched_board = { vaultId: e.vault.vault.id, path: "Board.canvas" };
+  flushSync();
+  expect(e.target.querySelector("textarea")).toBeNull();
+  expect(e.preview().innerHTML).toContain("<h1>Goal</h1>");
+  expect(e.preview().innerHTML).not.toContain("<script");
 });
 
 it("shows a copyable draft after a stale save without changing the external file", async () => {
