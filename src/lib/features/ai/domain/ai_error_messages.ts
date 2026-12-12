@@ -8,6 +8,10 @@ const AUTH_FAILURE =
   /please run \/login|not logged in|invalid api key|api key not found|unauthorized/i;
 const UNREACHABLE =
   /could not reach ai server|connection refused|connect(?:ion)? error|timed? ?out/i;
+// Carbide's own run limit, as the blocking pipeline (TIMED_OUT_ERROR) and the
+// streaming CLI (timeout_message) word it. Checked before UNREACHABLE, whose
+// "timed out" means a network timeout and blames the connection.
+const RUN_TIMEOUT = /^pipeline timed out$|did not finish within \d+s/i;
 
 // Returns null when the error matches no known AI failure.
 export function recognise_ai_error(
@@ -26,6 +30,9 @@ export function recognise_ai_error(
     return command
       ? `${provider.name} is not signed in — run \`${command}\` in a terminal to log in, then try again.`
       : `${provider.name} rejected the request — check your API key in Settings.`;
+  }
+  if (RUN_TIMEOUT.test(raw)) {
+    return `${provider.name} did not finish within the Execution Timeout — raise it in AI settings, or ask for a smaller change.`;
   }
   if (UNREACHABLE.test(raw)) {
     if (provider.transport?.kind === "api") {
