@@ -46,7 +46,7 @@
   }}
 >
   <Dialog.Content
-    class="max-w-md"
+    class="sm:max-w-md"
     onkeydown={submit_keydown(on_confirm, () => is_valid)}
   >
     <Dialog.Header>
@@ -61,7 +61,7 @@
     </Dialog.Header>
 
     <div class="space-y-4">
-      <p class="text-sm text-muted-foreground">
+      <p class="text-sm wrap-anywhere text-muted-foreground">
         Location: {folder_path ? folder_path + "/" : "Vault root"}
       </p>
       <div class="flex items-center">

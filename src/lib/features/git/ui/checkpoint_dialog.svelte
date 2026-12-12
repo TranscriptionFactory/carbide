@@ -34,7 +34,7 @@
   }}
 >
   <Dialog.Content
-    class="max-w-md"
+    class="sm:max-w-md"
     onkeydown={submit_keydown(on_confirm, can_submit)}
   >
     <Dialog.Header>

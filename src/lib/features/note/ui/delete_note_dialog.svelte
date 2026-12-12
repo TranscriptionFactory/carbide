@@ -31,7 +31,7 @@
     if (!value && !is_deleting) on_cancel();
   }}
 >
-  <Dialog.Content class="max-w-md">
+  <Dialog.Content class="sm:max-w-md">
     <Dialog.Header>
       <Dialog.Title
         >{error

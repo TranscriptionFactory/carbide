@@ -25,7 +25,7 @@
     if (!value) on_close();
   }}
 >
-  <Dialog.Content class="max-w-md">
+  <Dialog.Content class="sm:max-w-md">
     <Dialog.Header>
       <Dialog.Title>Note Details</Dialog.Title>
       <Dialog.Description>

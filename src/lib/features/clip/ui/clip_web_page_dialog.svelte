@@ -83,7 +83,7 @@
   }}
 >
   <Dialog.Content
-    class="max-w-md"
+    class="sm:max-w-md"
     onkeydown={submit_keydown(on_confirm, () => is_valid && !is_clipping)}
   >
     <Dialog.Header>

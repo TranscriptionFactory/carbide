@@ -125,7 +125,7 @@
 </script>
 
 <Dialog.Root {open} onOpenChange={handle_open_change}>
-  <Dialog.Content class="max-w-md">
+  <Dialog.Content class="sm:max-w-md">
     <Dialog.Header>
       <Dialog.Title class="text-base">Permission Request</Dialog.Title>
       <Dialog.Description class="text-sm text-muted-foreground">

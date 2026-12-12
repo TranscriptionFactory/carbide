@@ -31,7 +31,7 @@
   }}
 >
   <Dialog.Content
-    class="max-w-md"
+    class="sm:max-w-md"
     onOpenAutoFocus={(event: Event) => {
       event.preventDefault();
       cancel_button?.focus();

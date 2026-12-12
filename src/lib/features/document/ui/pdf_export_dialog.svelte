@@ -47,7 +47,7 @@
     if (!value) on_cancel();
   }}
 >
-  <Dialog.Content class="max-w-sm" onkeydown={submit_keydown(on_confirm)}>
+  <Dialog.Content class="sm:max-w-sm" onkeydown={submit_keydown(on_confirm)}>
     <Dialog.Header>
       <Dialog.Title>Export to PDF</Dialog.Title>
     </Dialog.Header>

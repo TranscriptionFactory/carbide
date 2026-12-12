@@ -33,7 +33,7 @@
   open={stores.ui.query_builder_open}
   onOpenChange={handle_open_change}
 >
-  <Dialog.Content class="max-w-2xl">
+  <Dialog.Content class="sm:max-w-2xl">
     <Dialog.Header>
       <Dialog.Title>Build query</Dialog.Title>
       <Dialog.Description>

@@ -109,12 +109,12 @@
   }}
 >
   <Dialog.Content
-    class="max-w-md"
+    class="sm:max-w-md"
     onkeydown={submit_keydown(on_confirm, can_submit)}
   >
     <Dialog.Header>
       <Dialog.Title>{get_title()}</Dialog.Title>
-      <Dialog.Description>
+      <Dialog.Description class="wrap-anywhere">
         {get_description()}
       </Dialog.Description>
     </Dialog.Header>

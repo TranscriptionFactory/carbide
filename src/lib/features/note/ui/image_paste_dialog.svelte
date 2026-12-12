@@ -81,7 +81,7 @@
   }}
 >
   <Dialog.Content
-    class="max-w-md"
+    class="sm:max-w-md"
     onkeydown={submit_keydown(on_confirm, can_submit)}
   >
     <Dialog.Header>
@@ -112,7 +112,9 @@
         </div>
         <div class="flex items-center justify-between text-sm">
           <span class="text-muted-foreground">Location:</span>
-          <span class="font-mono text-muted-foreground">{target_folder}/</span>
+          <span class="font-mono wrap-anywhere text-muted-foreground"
+            >{target_folder}/</span
+          >
         </div>
         <Input
           bind:ref={input_el}

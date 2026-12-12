@@ -61,7 +61,7 @@
     if (!value && !processing) dismiss();
   }}
 >
-  <Dialog.Content class="max-w-md">
+  <Dialog.Content class="sm:max-w-md">
     <Dialog.Header>
       <Dialog.Title class="flex items-center gap-2">
         <AlertTriangle class="w-4 h-4 text-warning" />

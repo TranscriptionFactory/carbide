@@ -158,7 +158,7 @@
 </script>
 
 <Dialog.Root {open} onOpenChange={handle_open_change}>
-  <Dialog.Content class="max-w-2xl">
+  <Dialog.Content class="sm:max-w-2xl">
     <Dialog.Header>
       <Dialog.Title class="text-base">Plugin Settings</Dialog.Title>
       <Dialog.Description class="text-sm text-muted-foreground">

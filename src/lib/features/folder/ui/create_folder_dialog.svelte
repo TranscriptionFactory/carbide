@@ -54,12 +54,12 @@
   }}
 >
   <Dialog.Content
-    class="max-w-md"
+    class="sm:max-w-md"
     onkeydown={submit_keydown(on_confirm, () => is_valid && !is_creating)}
   >
     <Dialog.Header>
       <Dialog.Title>New folder</Dialog.Title>
-      <Dialog.Description>
+      <Dialog.Description class="wrap-anywhere">
         Create in {parent_label}
       </Dialog.Description>
     </Dialog.Header>
