@@ -1,5 +1,12 @@
 # carbide
 
+## 2.51.1
+
+### Patch Changes
+
+- c9cac26: Connect an agent keeps its text and setup commands inside the dialog; long commands scroll within their code blocks.
+- 0e0f2af: Dialogs open at their intended widths: the omni query and plugin settings dialogs are wider, and small prompts such as rename, new folder, and delete are narrower. Long folder paths wrap instead of running past the dialog edge.
+
 ## 2.51.0
 
 ### Minor Changes
