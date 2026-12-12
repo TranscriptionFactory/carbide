@@ -154,6 +154,37 @@ function refresh_preset_stream_args(
   return { ...provider, transport: { ...stored, stream_args } };
 }
 
+// The args the codex preset shipped before its read-only sandbox. A stored
+// config still carrying them exactly was never customised, so it moves to the
+// current preset args; any other list is the user's and stays.
+const RETIRED_CODEX_ARGS = [
+  "exec",
+  "--skip-git-repo-check",
+  "--output-last-message",
+  "{output_file}",
+  "-",
+];
+
+function refresh_retired_codex_args(
+  provider: AiProviderConfig,
+): AiProviderConfig {
+  const stored = provider.transport;
+  if (
+    provider.id !== "codex" ||
+    stored?.kind !== "cli" ||
+    !same_args(stored.args, RETIRED_CODEX_ARGS)
+  ) {
+    return provider;
+  }
+
+  const preset = BUILTIN_PROVIDER_PRESETS.find((p) => p.id === "codex");
+  if (preset?.transport.kind !== "cli") return provider;
+  return {
+    ...provider,
+    transport: { ...stored, args: [...preset.transport.args] },
+  };
+}
+
 function refresh_preset_context_window(
   provider: AiProviderConfig,
 ): AiProviderConfig {
@@ -184,7 +215,9 @@ export function migrate_ai_settings(
     const providers = raw["ai_providers"] as WithLegacyAgent[];
     const converted = providers.map((provider) =>
       refresh_preset_context_window(
-        refresh_preset_stream_args(convert_agent_descriptor(provider)),
+        refresh_preset_stream_args(
+          refresh_retired_codex_args(convert_agent_descriptor(provider)),
+        ),
       ),
     );
     if (converted.some((p, i) => p !== providers[i])) {

@@ -39,6 +39,43 @@ function stored_before_stream_args(
   };
 }
 
+const RETIRED_CODEX_ARGS = [
+  "exec",
+  "--skip-git-repo-check",
+  "--output-last-message",
+  "{output_file}",
+  "-",
+];
+
+const CODEX_PRESET_ARGS = [
+  "exec",
+  "--skip-git-repo-check",
+  "--sandbox",
+  "read-only",
+  "--ephemeral",
+  "--output-last-message",
+  "{output_file}",
+  "-",
+];
+
+function stored_codex(args: string[]): Record<string, unknown> {
+  return {
+    ai_providers: [
+      {
+        id: "codex",
+        name: "Codex",
+        transport: {
+          kind: "cli",
+          command: "codex",
+          args,
+          acp: { kind: "preset", id: "codex" },
+        },
+      },
+    ],
+    ai_default_provider_id: "codex",
+  };
+}
+
 describe("upgrading a config stored before stream_args existed", () => {
   it("grants streaming to a stored preset that was never customised", () => {
     const result = migrate_ai_settings(stored_before_stream_args());
@@ -105,28 +142,8 @@ describe("upgrading a config stored before stream_args existed", () => {
     expect(result).toBeNull();
   });
 
-  it("leaves codex alone, because it declares no streaming invocation", () => {
-    const result = migrate_ai_settings({
-      ai_providers: [
-        {
-          id: "codex",
-          name: "Codex",
-          transport: {
-            kind: "cli",
-            command: "codex",
-            args: [
-              "exec",
-              "--skip-git-repo-check",
-              "--output-last-message",
-              "{output_file}",
-              "-",
-            ],
-            acp: { kind: "preset", id: "codex" },
-          },
-        },
-      ],
-      ai_default_provider_id: "codex",
-    });
+  it("leaves codex without stream_args, because it declares no streaming invocation", () => {
+    const result = migrate_ai_settings(stored_codex(CODEX_PRESET_ARGS));
 
     expect(result).toBeNull();
   });
@@ -145,6 +162,35 @@ describe("upgrading a config stored before stream_args existed", () => {
     const result = migrate_ai_settings(stored_before_stream_args());
 
     expect(result?.ai_providers[0]?.context_window_tokens).toBe(200_000);
+  });
+});
+
+describe("upgrading a codex preset stored before its read-only sandbox", () => {
+  it("moves an uncustomised codex preset to the read-only, ephemeral args", () => {
+    const result = migrate_ai_settings(stored_codex(RETIRED_CODEX_ARGS));
+
+    expect(result?.ai_providers).toEqual([
+      {
+        id: "codex",
+        name: "Codex",
+        transport: {
+          kind: "cli",
+          command: "codex",
+          args: CODEX_PRESET_ARGS,
+          acp: { kind: "preset", id: "codex" },
+        },
+      },
+    ]);
+  });
+
+  it("keeps codex args the user customised", () => {
+    const customised = ["exec", "--model", "o3", "{output_file}", "-"];
+
+    expect(migrate_ai_settings(stored_codex(customised))).toBeNull();
+  });
+
+  it("is idempotent — a codex config already on the current args is not rewritten", () => {
+    expect(migrate_ai_settings(stored_codex(CODEX_PRESET_ARGS))).toBeNull();
   });
 });
 

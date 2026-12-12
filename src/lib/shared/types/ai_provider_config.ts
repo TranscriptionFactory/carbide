@@ -78,9 +78,15 @@ export const BUILTIN_PROVIDER_PRESETS: AiProviderConfig[] = [
     transport: {
       kind: "cli",
       command: "codex",
+      // A text run only returns text: read-only keeps a trusted-project
+      // workspace-write default from letting it edit the vault, and
+      // ephemeral keeps each run out of the user's Codex session history.
       args: [
         "exec",
         "--skip-git-repo-check",
+        "--sandbox",
+        "read-only",
+        "--ephemeral",
         "--output-last-message",
         "{output_file}",
         "-",
