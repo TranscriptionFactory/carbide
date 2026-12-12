@@ -71,6 +71,7 @@ export function make_ask_harness(options: AskHarnessOptions = {}): AskHarness {
     // concrete id short-circuits it and would drop a port out of the zero-IO
     // proof it is supposed to anchor.
     default_provider_id: () => "auto",
+    execution_timeout_seconds: () => 300,
   });
 
   async function* query(

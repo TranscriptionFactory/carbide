@@ -405,11 +405,6 @@ pub async fn ai_stream_start(
                 .map(|parent| pipeline::path_with_dir_prepended(parent, &path))
                 .unwrap_or(path);
             let command = probe.resolved_path.unwrap_or_else(|| command.clone());
-            let stdin_input = if prompt_via_stdin {
-                Some(prompt_text)
-            } else {
-                None
-            };
 
             let stream_json = uses_stream_json(&final_args);
             let timeout = timeout_seconds.filter(|s| *s > 0).map(Duration::from_secs);
@@ -421,7 +416,8 @@ pub async fn ai_stream_start(
                     CliStream {
                         command: &command,
                         args: &final_args,
-                        stdin_input: stdin_input.as_deref(),
+                        prompt: &prompt_text,
+                        prompt_via_stdin,
                         path: &path,
                         cwd: vault_path.as_deref(),
                         stream_json,
@@ -456,9 +452,14 @@ pub async fn ai_stream_start(
                 .await
                 .insert(request_id.clone(), StreamHandle { abort_tx });
 
+            let timeout = timeout_seconds.filter(|s| *s > 0).map(Duration::from_secs);
+
             tokio::spawn(async move {
+                let emit = |event| {
+                    let _ = app.emit(&event_name, event);
+                };
                 let result =
-                    run_streaming_api(&app, &event_name, &url, body, auth_token, abort_rx).await;
+                    run_streaming_api(emit, &url, body, auth_token, abort_rx, timeout).await;
 
                 if let Err(e) = result {
                     let _ = app.emit(&event_name, AiStreamEvent::Error { error: e });
@@ -470,13 +471,13 @@ pub async fn ai_stream_start(
     }
 }
 
-async fn run_streaming_api(
-    app: &AppHandle,
-    event_name: &str,
+async fn run_streaming_api<F: FnMut(AiStreamEvent)>(
+    mut emit: F,
     url: &str,
     body: serde_json::Value,
     auth_token: Option<String>,
     abort_rx: tokio::sync::oneshot::Receiver<()>,
+    timeout: Option<Duration>,
 ) -> Result<(), String> {
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
@@ -488,31 +489,27 @@ async fn run_streaming_api(
         request = request.bearer_auth(token);
     }
 
-    tokio::select! {
-        result = stream_chat_completions(app, event_name, request) => result,
-        _ = abort_rx => {
-            let _ = app.emit(event_name, AiStreamEvent::Error {
-                error: "aborted".to_string(),
-            });
-            Ok(())
-        }
-    }
+    let ended = tokio::select! {
+        result = stream_chat_completions(request, &mut emit) => return result,
+        _ = elapse(timeout) => pipeline::TIMED_OUT_ERROR,
+        _ = abort_rx => pipeline::ABORTED_ERROR,
+    };
+    emit(AiStreamEvent::Error {
+        error: ended.to_string(),
+    });
+    Ok(())
 }
 
-async fn stream_chat_completions(
-    app: &AppHandle,
-    event_name: &str,
+async fn stream_chat_completions<F: FnMut(AiStreamEvent)>(
     request: reqwest::RequestBuilder,
+    emit: &mut F,
 ) -> Result<(), String> {
     let response = request
         .send()
         .await
         .map_err(|e| format!("Could not reach AI server: {e}"))?;
 
-    consume_sse_response(response, &mut |event| {
-        let _ = app.emit(event_name, event);
-    })
-    .await
+    consume_sse_response(response, emit).await
 }
 
 pub(crate) async fn consume_sse_response<F: FnMut(AiStreamEvent)>(
@@ -719,21 +716,11 @@ fn line_events(scanner: &mut ThinkScanner, line: &str, stream_json: bool) -> Vec
         .collect()
 }
 
-fn timeout_message(command: &str, timeout: Duration) -> String {
-    format!(
-        "`{command}` did not finish within {}s — raise the AI execution timeout in settings, or ask a narrower question",
-        timeout.as_secs()
-    )
-}
-
-// Yields the limit it waited out, so the message names a duration that was
-// really configured rather than a fallback for a state that cannot happen.
-async fn elapse(timeout: Option<Duration>) -> Duration {
+// Every channel reports an elapsed run as pipeline::TIMED_OUT_ERROR; the
+// kernel turns that sentinel into a message naming the configured limit.
+async fn elapse(timeout: Option<Duration>) {
     match timeout {
-        Some(duration) => {
-            tokio::time::sleep(duration).await;
-            duration
-        }
+        Some(duration) => tokio::time::sleep(duration).await,
         None => std::future::pending().await,
     }
 }
@@ -741,7 +728,8 @@ async fn elapse(timeout: Option<Duration>) -> Duration {
 struct CliStream<'a> {
     command: &'a str,
     args: &'a [String],
-    stdin_input: Option<&'a str>,
+    prompt: &'a str,
+    prompt_via_stdin: bool,
     path: &'a str,
     cwd: Option<&'a str>,
     stream_json: bool,
@@ -765,7 +753,8 @@ async fn run_streaming_cli(
         cmd.current_dir(dir);
     }
 
-    if run.stdin_input.is_some() {
+    let stdin_input = run.prompt_via_stdin.then_some(run.prompt);
+    if stdin_input.is_some() {
         cmd.stdin(std::process::Stdio::piped());
     }
 
@@ -773,7 +762,7 @@ async fn run_streaming_cli(
         .spawn()
         .map_err(|e| format!("Failed to spawn {command}: {e}"))?;
 
-    if let Some(input) = run.stdin_input {
+    if let Some(input) = stdin_input {
         if let Some(mut stdin) = child.stdin.take() {
             use tokio::io::AsyncWriteExt;
             stdin
@@ -822,7 +811,7 @@ async fn run_streaming_cli(
                         Some(error) => error,
                         None => {
                             let code = s.code().unwrap_or(-1);
-                            let detail = collect_stderr_tail(stderr_handle).await;
+                            let detail = collect_stderr_detail(stderr_handle, run.prompt).await;
                             if detail.is_empty() {
                                 format!(
                                     "`{command}` exited with code {code} with no output — check it is installed, authenticated, and the model is available"
@@ -841,16 +830,16 @@ async fn run_streaming_cli(
                 }
             }
         } => {}
-        limit = elapse(run.timeout) => {
+        _ = elapse(run.timeout) => {
             let _ = child.kill().await;
             let _ = app.emit(event_name, AiStreamEvent::Error {
-                error: timeout_message(command, limit),
+                error: pipeline::TIMED_OUT_ERROR.to_string(),
             });
         }
         _ = abort_rx => {
             let _ = child.kill().await;
             let _ = app.emit(event_name, AiStreamEvent::Error {
-                error: "aborted".to_string(),
+                error: pipeline::ABORTED_ERROR.to_string(),
             });
         }
     }
@@ -858,13 +847,24 @@ async fn run_streaming_cli(
     Ok(())
 }
 
-pub(crate) async fn collect_stderr_tail(
+async fn collect_stderr_detail(
     handle: Option<tokio::task::JoinHandle<String>>,
+    prompt: &str,
 ) -> String {
     let Some(handle) = handle else {
         return String::new();
     };
-    clamp_stderr(&handle.await.unwrap_or_default())
+    stderr_detail(&handle.await.unwrap_or_default(), prompt)
+}
+
+// `codex exec` echoes its whole prompt, note included, to stderr. Kept, that
+// echo would be shown as the error and scanned by the error classifier. Both
+// sides go through clean_cli_output so they compare in the same form, and only
+// whole lines are removed, so a short prompt cannot cut a word out.
+pub(crate) fn stderr_detail(stderr: &str, prompt: &str) -> String {
+    let echo = pipeline::clean_cli_output(prompt);
+    let lines = format!("\n{}\n", pipeline::clean_cli_output(stderr));
+    clamp_stderr(&lines.replace(&format!("\n{echo}\n"), "\n\n"))
 }
 
 pub(crate) fn clamp_stderr(raw: &str) -> String {
@@ -962,7 +962,7 @@ pub async fn ai_test_provider(provider_config: AiProviderConfig) -> Result<Strin
 mod tests {
     use super::{
         build_chat_request_body, build_prompt_text, chat_completions_url, clamp_stderr,
-        handle_sse_event, line_events, parse_stream_json_line, timeout_message, uses_stream_json,
+        handle_sse_event, line_events, parse_stream_json_line, stderr_detail, uses_stream_json,
         AiContentPart, AiMessage, AiMessageContent, AiStreamEvent, AiToolCall,
         SseDecoder, SseEvent, ThinkScanner, ThinkSegment, ToolCallAssembler, ToolDefinition,
     };
@@ -1662,10 +1662,42 @@ mod tests {
     }
 
     #[test]
-    fn timeout_message_names_the_command_and_the_limit() {
-        let message = timeout_message("claude", Duration::from_secs(300));
+    fn stderr_detail_drops_an_echoed_prompt_from_raw_terminal_output() {
+        let stderr = "\u{1b}[1mcodex\u{1b}[0m\nuser\nsecret note\r\nline two\r\n\nERROR: quota\n";
 
-        assert!(message.contains("claude"));
-        assert!(message.contains("300s"));
+        assert_eq!(
+            stderr_detail(stderr, "secret note\nline two"),
+            "codex\nuser\n\n\nERROR: quota"
+        );
+    }
+
+    #[tokio::test]
+    async fn api_stream_reports_the_timeout_sentinel_when_the_server_stalls() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (_conn, _) = listener.accept().unwrap();
+            std::thread::sleep(Duration::from_secs(5));
+        });
+        let (_abort_tx, abort_rx) = tokio::sync::oneshot::channel();
+        let mut events = Vec::new();
+
+        super::run_streaming_api(
+            |e| events.push(e),
+            &format!("http://{addr}/v1/chat/completions"),
+            serde_json::json!({}),
+            None,
+            abort_rx,
+            Some(Duration::from_millis(200)),
+        )
+        .await
+        .unwrap();
+
+        match events.as_slice() {
+            [AiStreamEvent::Error { error }] => {
+                assert_eq!(error, crate::features::pipeline::service::TIMED_OUT_ERROR);
+            }
+            other => panic!("expected one timeout error, got {other:?}"),
+        }
     }
 }

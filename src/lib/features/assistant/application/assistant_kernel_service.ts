@@ -1,6 +1,8 @@
 import {
+  describe_run_timeout,
   humanize_ai_error,
   provider_supports_streaming,
+  TIMED_OUT_ERROR,
 } from "$lib/features/ai";
 import { resolve_assistant_provider } from "$lib/features/assistant/domain/resolve_assistant_provider";
 import { is_unattended_kind } from "$lib/features/assistant/domain/unattended_policy";
@@ -19,6 +21,7 @@ import type {
   RunHandle,
   RunId,
   RunOutcome,
+  RunRequest,
   RunSink,
   RunSpec,
 } from "$lib/features/assistant/types/run";
@@ -30,6 +33,7 @@ export type AssistantKernelDeps = {
   vault_path: () => string | null;
   providers: () => AiProviderConfig[];
   default_provider_id: () => string;
+  execution_timeout_seconds: () => number;
 };
 
 const log = create_logger("assistant_kernel");
@@ -166,6 +170,17 @@ export class AssistantKernelService {
     return resolution.status === "resolved" ? resolution.provider : null;
   }
 
+  // The single owner of the default run limit: a text run that names no
+  // timeout gets the user's setting, so no caller can forget to pass it.
+  private with_timeout(request: RunRequest): RunRequest {
+    if (request.mode !== "text") return request;
+    return {
+      ...request,
+      timeout_seconds:
+        request.timeout_seconds ?? this.deps.execution_timeout_seconds(),
+    };
+  }
+
   private mint_id(): RunId {
     this.next_run_number += 1;
     return `run-${String(this.next_run_number)}`;
@@ -197,11 +212,12 @@ export class AssistantKernelService {
     sink?: RunSink,
   ): Promise<RunOutcome> {
     const runs = this.deps.run_store;
+    const request = this.with_timeout(spec.request);
 
     try {
       for await (const event of this.deps.transport.stream({
         provider_config: provider,
-        request: spec.request,
+        request,
         vault_path,
         signal,
         unattended: is_unattended_kind(spec.kind),
@@ -215,6 +231,20 @@ export class AssistantKernelService {
           if (event.message === ABORTED_ERROR) {
             runs.set_status(id, "aborted");
             return { status: "aborted", text: runs.text_of(id) };
+          }
+          if (event.message === TIMED_OUT_ERROR) {
+            const seconds =
+              request.mode === "text"
+                ? (request.timeout_seconds ?? null)
+                : null;
+            return this.fail(
+              id,
+              {
+                message: describe_run_timeout(provider, seconds),
+                detail: TIMED_OUT_ERROR,
+              },
+              sink,
+            );
           }
           return this.fail(
             id,

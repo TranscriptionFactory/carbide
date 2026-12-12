@@ -28,6 +28,7 @@ function run_spec(overrides: Partial<RunSpec> = {}): RunSpec {
 function create_kernel(
   transport: AssistantTransportPort,
   vault_path: string | null = "/vault",
+  execution_timeout_seconds = 300,
 ) {
   const run_store = new AssistantRunStore();
   const kernel = new AssistantKernelService({
@@ -37,6 +38,7 @@ function create_kernel(
     vault_path: () => vault_path,
     providers: () => [PROVIDER],
     default_provider_id: () => PROVIDER.id,
+    execution_timeout_seconds: () => execution_timeout_seconds,
   });
   return { kernel, run_store };
 }
@@ -446,6 +448,7 @@ describe("AssistantKernelService", () => {
         vault_path: () => "/vault",
         providers: () => [],
         default_provider_id: () => "none",
+        execution_timeout_seconds: () => 300,
       });
       const sink = create_recording_sink();
 
@@ -580,6 +583,76 @@ describe("AssistantKernelService", () => {
 
   // Rust emits the same "aborted" sentinel on both channels. It is a
   // cancellation ack, so humanizing it would show the user a fake failure.
+  describe("execution timeout", () => {
+    it("fills the user's Execution Timeout into a text run that names none", async () => {
+      const transport = create_mock_transport();
+      const { kernel } = create_kernel(transport, "/vault", 45);
+
+      await (
+        await kernel.start(run_spec())
+      ).outcome;
+
+      expect(transport._requests[0]?.request).toEqual({
+        ...run_spec().request,
+        timeout_seconds: 45,
+      });
+    });
+
+    it("keeps a timeout the request names", async () => {
+      const transport = create_mock_transport();
+      const { kernel } = create_kernel(transport, "/vault", 45);
+      const spec = run_spec({
+        request: {
+          mode: "text",
+          system_prompt: "",
+          messages: [],
+          timeout_seconds: 90,
+        },
+      });
+
+      await (
+        await kernel.start(spec)
+      ).outcome;
+
+      expect(transport._requests[0]?.request).toEqual(spec.request);
+    });
+
+    it("leaves an agent run's request as the caller built it", async () => {
+      const transport = create_mock_transport();
+      const { kernel } = create_kernel(transport, "/vault", 45);
+
+      await (
+        await kernel.start(agent_spec())
+      ).outcome;
+
+      expect(transport._requests[0]?.request).toEqual(agent_spec().request);
+    });
+
+    it("reports the timeout sentinel as a timeout that names the limit", async () => {
+      const { kernel, run_store } = create_kernel(
+        create_mock_transport([
+          { type: "error", message: "Pipeline timed out" },
+        ]),
+        "/vault",
+        45,
+      );
+
+      const handle = await kernel.start(run_spec());
+      const error = {
+        message:
+          "Claude Code did not finish within 45 s — raise the Execution Timeout in AI settings, or ask for a smaller change.",
+        detail: "Pipeline timed out",
+      };
+
+      expect(await handle.outcome).toEqual({
+        status: "error",
+        error,
+        text: "",
+      });
+      expect(run_store.get(handle.id)?.error).toEqual(error);
+    });
+  });
+
   it("treats the aborted sentinel as cancellation rather than an error", async () => {
     const transport = create_manual_transport();
     const { kernel, run_store } = create_kernel(transport);
@@ -655,6 +728,7 @@ describe("AssistantKernelService", () => {
         vault_path: () => "/vault",
         providers: () => [PROVIDER],
         default_provider_id: () => PROVIDER.id,
+        execution_timeout_seconds: () => 300,
       });
       return { kernel, run_store };
     }
@@ -753,6 +827,7 @@ describe("AssistantKernelService", () => {
         vault_path: () => "/vault",
         providers: () => [],
         default_provider_id: () => "none",
+        execution_timeout_seconds: () => 300,
       });
 
       const handle = await kernel.start(make_run_spec());

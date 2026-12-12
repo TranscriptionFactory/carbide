@@ -8,10 +8,21 @@ const AUTH_FAILURE =
   /please run \/login|not logged in|invalid api key|api key not found|unauthorized/i;
 const UNREACHABLE =
   /could not reach ai server|connection refused|connect(?:ion)? error|timed? ?out/i;
-// Carbide's own run limit, as the blocking pipeline (TIMED_OUT_ERROR) and the
-// streaming CLI (timeout_message) word it. Checked before UNREACHABLE, whose
+// The one sentinel every Rust channel emits when a run hits its timeout
+// (`pipeline::TIMED_OUT_ERROR`). Matched exactly and before UNREACHABLE, whose
 // "timed out" means a network timeout and blames the connection.
-const RUN_TIMEOUT = /^pipeline timed out$|did not finish within \d+s/i;
+export const TIMED_OUT_ERROR = "Pipeline timed out";
+
+export function describe_run_timeout(
+  provider: AiProviderConfig,
+  seconds: number | null,
+): string {
+  const limit =
+    seconds === null
+      ? "before the Execution Timeout"
+      : `within ${String(seconds)} s`;
+  return `${provider.name} did not finish ${limit} — raise the Execution Timeout in AI settings, or ask for a smaller change.`;
+}
 
 // Returns null when the error matches no known AI failure.
 export function recognise_ai_error(
@@ -31,9 +42,7 @@ export function recognise_ai_error(
       ? `${provider.name} is not signed in — run \`${command}\` in a terminal to log in, then try again.`
       : `${provider.name} rejected the request — check your API key in Settings.`;
   }
-  if (RUN_TIMEOUT.test(raw)) {
-    return `${provider.name} did not finish within the Execution Timeout — raise it in AI settings, or ask for a smaller change.`;
-  }
+  if (raw === TIMED_OUT_ERROR) return describe_run_timeout(provider, null);
   if (UNREACHABLE.test(raw)) {
     if (provider.transport?.kind === "api") {
       return `Could not reach ${provider.name} at ${provider.transport.base_url} — make sure the server is running, or check the base URL in Settings.`;

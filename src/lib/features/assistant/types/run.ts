@@ -112,8 +112,9 @@ export type RunRequest =
       messages: AiMessage[];
       model?: string;
       // A CLI provider that declares no streaming args runs one-shot instead;
-      // note_path is that call's working file. Both transports honour
-      // timeout_seconds — the run is killed when it elapses.
+      // note_path is that call's working file. Every channel honours
+      // timeout_seconds — the run is killed when it elapses. Left unset, the
+      // kernel fills in the user's Execution Timeout.
       note_path?: string;
       timeout_seconds?: number | null;
     }

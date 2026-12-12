@@ -53,6 +53,10 @@ presets (LM Studio, llama.cpp) are treated as always-available, since reachabili
 confirmed by an actual request. You can also add custom providers with your own command/args
 or base URL.
 
+**Execution Timeout.** Every text run — Ask, Edit, inline AI, generated titles and descriptions —
+stops at the **Execution Timeout** set in AI settings, on CLI and API providers alike. Agent turns
+are not bound by it.
+
 ### Placeholders in CLI args
 
 A CLI provider's **Args** (and its optional streaming args) are a template. Carbide substitutes
@@ -158,7 +162,7 @@ in proportion to the change rather than to the length of the note.
 - Each edit's search text must match exactly one place in the tab. When an edit matches no
   place or several, nothing is proposed and the chat names the edit that failed.
 - A reply with no edit blocks proposes nothing, and the chat shows the model's reason.
-- With a CLI provider, the run stops at the **Execution Timeout** set in AI settings.
+- The run stops at the **Execution Timeout** set in AI settings.
 - Selection-scoped edits live in the inline menu, not here.
 
 ## Ambient notices

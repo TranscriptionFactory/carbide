@@ -27,7 +27,6 @@ export function create_chat_seam(input: {
   // RetrievalService. Defaults to a vault with no memories.
   memory_index?: MemoryIndexPort;
   vault_path?: string;
-  timeout_seconds?: number;
   include_linked_sources?: () => boolean;
   // Pass a bare VaultStore to exercise the no-vault path.
   vault_store?: VaultStore;
@@ -67,14 +66,7 @@ export function create_chat_seam(input: {
   };
 
   return {
-    chat: new AssistantChatService(
-      retrieval,
-      memory_index,
-      input.run_starter,
-      () =>
-        input.timeout_seconds ??
-        DEFAULT_EDITOR_SETTINGS.ai_execution_timeout_seconds,
-    ),
+    chat: new AssistantChatService(retrieval, memory_index, input.run_starter),
     retrieval_service,
     retrieval,
     vault_store,

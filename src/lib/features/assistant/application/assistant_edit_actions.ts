@@ -145,8 +145,6 @@ export function register_assistant_edit_actions(
           provider_config: provider,
           target,
           instructions,
-          timeout_seconds:
-            stores.ui.editor_settings.ai_execution_timeout_seconds,
           on_run_started: (handle) => {
             run_id = handle.id;
           },
