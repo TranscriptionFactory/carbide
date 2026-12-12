@@ -882,6 +882,8 @@ export function create_app_context(input: {
     vault_path: () => stores.vault.vault?.path ?? null,
     providers: () => stores.ui.editor_settings.ai_providers,
     default_provider_id: () => stores.ui.editor_settings.ai_default_provider_id,
+    execution_timeout_seconds: () =>
+      stores.ui.editor_settings.ai_execution_timeout_seconds,
   });
 
   const ai_service = new AiService(
@@ -932,7 +934,6 @@ export function create_app_context(input: {
     retrieval,
     memory_index,
     assistant_kernel,
-    () => stores.ui.editor_settings.ai_execution_timeout_seconds,
   );
 
   const bases_service = new BasesService(input.ports.bases, stores.bases);

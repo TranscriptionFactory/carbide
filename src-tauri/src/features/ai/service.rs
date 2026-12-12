@@ -1,4 +1,4 @@
-use super::stream::clamp_stderr;
+use super::stream::stderr_detail;
 use crate::features::pipeline::service as pipeline;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -149,17 +149,6 @@ fn substitute_args(
         .collect()
 }
 
-// `codex exec` echoes its whole prompt, note included, to stderr. Kept, that
-// echo would be shown as the error and scanned by the error classifier, so a
-// note that mentions "timed out" would misname the failure.
-fn failure_detail(stderr: &str, prompt: &str) -> String {
-    // stderr arrives through clean_cli_output, so the echo is matched in the
-    // same form. Whole lines only: a short prompt must not cut a word out.
-    let echo = pipeline::clean_cli_output(prompt);
-    let lines = format!("\n{stderr}\n");
-    clamp_stderr(&lines.replace(&format!("\n{echo}\n"), "\n\n"))
-}
-
 fn args_contain(args: &[String], placeholder: &str) -> bool {
     args.iter().any(|a| a.contains(placeholder))
 }
@@ -277,7 +266,7 @@ pub async fn execute_cli(
             if !ai_res.success {
                 ai_res.error = ai_res
                     .error
-                    .map(|e| failure_detail(&e, &prompt))
+                    .map(|e| stderr_detail(&e, &prompt))
                     .map(|e| {
                         if e.contains("Command not found") {
                             not_found

@@ -38,7 +38,6 @@ describe("DocumentEditService.edit", () => {
       provider_config: provider,
       target: DOCUMENT_TARGET,
       instructions: "modernize",
-      timeout_seconds: null,
     });
 
     expect(result).toEqual({ status: "done", draft: "<h1>New</h1>" });
@@ -58,7 +57,6 @@ describe("DocumentEditService.edit", () => {
       provider_config: provider,
       target: { ...NOTE_TARGET, content: "# Plan\n\n- tomatos\n- herbs\n" },
       instructions: "fix spelling",
-      timeout_seconds: null,
     });
 
     expect(result).toEqual({
@@ -78,7 +76,6 @@ describe("DocumentEditService.edit", () => {
       provider_config: provider,
       target: NOTE_TARGET,
       instructions: "fix spelling",
-      timeout_seconds: null,
     });
 
     expect(result).toEqual({
@@ -101,7 +98,6 @@ describe("DocumentEditService.edit", () => {
       provider_config: provider,
       target: NOTE_TARGET,
       instructions: "rename",
-      timeout_seconds: null,
     });
 
     expect(result).toEqual({
@@ -122,7 +118,6 @@ describe("DocumentEditService.edit", () => {
       provider_config: provider,
       target: NOTE_TARGET,
       instructions: "rename",
-      timeout_seconds: null,
     });
 
     expect(result).toEqual({
@@ -130,24 +125,6 @@ describe("DocumentEditService.edit", () => {
       message:
         "Claude Code's edits do not match plan, so no changes were proposed. Edit 1 of 1: its search text was not found.",
     });
-  });
-
-  it("runs under the caller's execution timeout", async () => {
-    const starter = create_test_run_starter(() => [
-      { type: "text", text: "x" },
-      { type: "done" },
-    ]);
-    const service = new DocumentEditService(starter);
-
-    await service.edit({
-      provider_config: provider,
-      target: NOTE_TARGET,
-      instructions: "tighten",
-      timeout_seconds: 600,
-    });
-
-    const request = starter.specs[0]?.request;
-    expect(request?.mode === "text" ? request.timeout_seconds : null).toBe(600);
   });
 
   it("sends the document prompt through a text-mode kernel run", async () => {
@@ -161,7 +138,6 @@ describe("DocumentEditService.edit", () => {
       provider_config: provider,
       target: DOCUMENT_TARGET,
       instructions: "modernize",
-      timeout_seconds: null,
     });
 
     const spec = starter.specs[0];
@@ -186,7 +162,6 @@ describe("DocumentEditService.edit", () => {
       provider_config: provider,
       target: NOTE_TARGET,
       instructions: "tighten",
-      timeout_seconds: null,
     });
 
     const spec = starter.specs[0];
@@ -207,7 +182,6 @@ describe("DocumentEditService.edit", () => {
       provider_config: provider,
       target: DOCUMENT_TARGET,
       instructions: "modernize",
-      timeout_seconds: null,
     });
 
     expect(result).toEqual({ status: "stopped" });
@@ -223,7 +197,6 @@ describe("DocumentEditService.edit", () => {
       provider_config: provider,
       target: DOCUMENT_TARGET,
       instructions: "modernize",
-      timeout_seconds: null,
     });
 
     expect(result).toEqual({ status: "error", message: "provider exploded" });
@@ -240,7 +213,6 @@ describe("DocumentEditService.edit", () => {
       provider_config: provider,
       target: DOCUMENT_TARGET,
       instructions: "modernize",
-      timeout_seconds: null,
     });
 
     expect(result).toEqual({ status: "empty" });
@@ -258,7 +230,6 @@ describe("DocumentEditService.edit", () => {
       provider_config: provider,
       target: DOCUMENT_TARGET,
       instructions: "modernize",
-      timeout_seconds: null,
       on_run_started: (handle) => {
         run_id = handle.id;
       },

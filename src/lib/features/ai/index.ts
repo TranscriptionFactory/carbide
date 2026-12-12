@@ -57,7 +57,9 @@ export type {
   AiCliProbeStatus,
 } from "$lib/features/ai/domain/ai_types";
 export {
+  describe_run_timeout,
   humanize_ai_error,
+  TIMED_OUT_ERROR,
   type AiUserError,
 } from "$lib/features/ai/domain/ai_error_messages";
 export {

@@ -148,7 +148,6 @@ export class AssistantChatService {
     private readonly retrieval: RetrievalPort,
     private readonly memory_index: MemoryIndexPort,
     private readonly run_starter: RunStarter,
-    private readonly execution_timeout_seconds: () => number,
   ) {}
 
   check_readiness(): Promise<RetrievalReadiness> {
@@ -300,7 +299,6 @@ export class AssistantChatService {
               : user_prompt,
           },
         ],
-        timeout_seconds: this.execution_timeout_seconds(),
       },
       ...(input.session_id ? { origin: { session_id: input.session_id } } : {}),
     });

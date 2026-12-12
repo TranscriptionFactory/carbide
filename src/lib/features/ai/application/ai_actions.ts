@@ -975,7 +975,6 @@ export function register_ai_actions(
             target: "full_note",
           },
           mode: "ask",
-          timeout_seconds: settings.ai_execution_timeout_seconds,
           vault_context_settings: vault_context_settings(
             settings,
             settings.ai_vault_context_enabled,

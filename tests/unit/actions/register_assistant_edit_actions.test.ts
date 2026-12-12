@@ -328,15 +328,6 @@ describe("assistant.edit_open_tab", () => {
     );
   });
 
-  it("runs the edit under the execution timeout from settings", async () => {
-    const h = create_harness({ open_document: DOCUMENT });
-    h.stores.ui.editor_settings.ai_execution_timeout_seconds = 600;
-
-    await h.registry.execute(ACTION_IDS.assistant_edit_open_tab, "modernize");
-
-    expect(h.edit.mock.calls[0]?.[0].timeout_seconds).toBe(600);
-  });
-
   it("an identical rewrite produces NO proposal", async () => {
     const h = create_harness({
       open_document: DOCUMENT,

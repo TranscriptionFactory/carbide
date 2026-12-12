@@ -84,22 +84,13 @@ describe("humanize_ai_error", () => {
     expect(result.message).toContain("Could not reach LM Studio at");
   });
 
-  it.each([
-    ["the blocking pipeline", "Pipeline timed out"],
-    [
-      "the streaming CLI",
-      "`claude` did not finish within 300s — raise the AI execution timeout in settings, or ask a narrower question",
-    ],
-  ])(
-    "maps a run timeout from %s to the execution-timeout setting, not the network",
-    (_source, raw) => {
-      expect(humanize_ai_error(raw, cli_provider)).toEqual({
-        message:
-          "Claude Code did not finish within the Execution Timeout — raise it in AI settings, or ask for a smaller change.",
-        detail: raw,
-      });
-    },
-  );
+  it("maps the run-timeout sentinel to the Execution Timeout setting, not the network", () => {
+    expect(humanize_ai_error("Pipeline timed out", cli_provider)).toEqual({
+      message:
+        "Claude Code did not finish before the Execution Timeout — raise the Execution Timeout in AI settings, or ask for a smaller change.",
+      detail: "Pipeline timed out",
+    });
+  });
 
   it("points CLI providers at local causes, not the network", () => {
     const result = humanize_ai_error("connection refused", cli_provider);

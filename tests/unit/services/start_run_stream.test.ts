@@ -48,6 +48,7 @@ function create_kernel(
       options.vault_path === undefined ? "/vault" : options.vault_path,
     providers: () => providers,
     default_provider_id: () => providers[0]?.id ?? "none",
+    execution_timeout_seconds: () => 300,
   });
   return { kernel, run_store };
 }

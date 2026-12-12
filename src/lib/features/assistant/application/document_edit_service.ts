@@ -21,7 +21,6 @@ export type EditOpenTabRequest = {
   provider_config: AiProviderConfig;
   target: EditOpenTabTarget;
   instructions: string;
-  timeout_seconds: number | null;
   on_run_started?: (handle: RunHandle) => void;
 };
 
@@ -66,7 +65,6 @@ export class DocumentEditService {
         mode: "text",
         system_prompt: "",
         messages: [{ role: "user", content: prompt }],
-        timeout_seconds: request.timeout_seconds,
       },
     });
     request.on_run_started?.(handle);

@@ -109,7 +109,7 @@ export const AI_SETTINGS: SettingEntry[] = [
   select("ai_execution_timeout_seconds", {
     section: "Providers",
     label: "Execution Timeout",
-    description: "Maximum time to wait for an AI CLI response",
+    description: "Maximum time an AI text run may take before it is stopped",
     keywords: ["ai", "timeout", "seconds", "duration", "cli"],
     options: AI_TIMEOUT_OPTIONS,
     width: "w-28",
