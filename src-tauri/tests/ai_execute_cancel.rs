@@ -360,3 +360,75 @@ async fn child_that_ignores_stdin_is_judged_by_its_exit_status() {
     assert!(result.success, "unexpected failure: {:?}", result.error);
     assert_eq!(result.output, "hello");
 }
+
+#[tokio::test]
+async fn a_failed_run_reports_stderr_without_the_echoed_prompt() {
+    let vault = tempfile::tempdir().unwrap();
+    let state = AiExecState::default();
+    let prompt = "Note body: the build connection timed out yesterday.\n"
+        .repeat(30)
+        .trim_end()
+        .to_string();
+
+    let result = execute_cli(
+        &state,
+        cli_provider(&[
+            "-c",
+            "echo 'OpenAI Codex v1' >&2; echo user >&2; cat >&2; echo >&2; \
+             echo 'ERROR: unexpected status 429' >&2; exit 1",
+        ]),
+        vault.path().to_string_lossy().to_string(),
+        NOTE_PATH.to_string(),
+        prompt,
+        Some(30),
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert!(!result.success, "exit 1 should not report success");
+    assert_eq!(
+        result.error.as_deref(),
+        Some("OpenAI Codex v1\nuser\n\nERROR: unexpected status 429")
+    );
+}
+
+#[tokio::test]
+async fn a_short_prompt_never_cuts_words_out_of_the_error() {
+    let vault = tempfile::tempdir().unwrap();
+    let state = AiExecState::default();
+
+    let result = execute_cli(
+        &state,
+        cli_provider(&["-c", "echo 'ERROR: rate limit' >&2; exit 1"]),
+        vault.path().to_string_lossy().to_string(),
+        NOTE_PATH.to_string(),
+        "rate".to_string(),
+        Some(30),
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.error.as_deref(), Some("ERROR: rate limit"));
+}
+
+#[tokio::test]
+async fn a_crlf_prompt_echo_is_removed_like_any_other() {
+    let vault = tempfile::tempdir().unwrap();
+    let state = AiExecState::default();
+
+    let result = execute_cli(
+        &state,
+        cli_provider(&["-c", "cat >&2; echo >&2; echo 'ERROR: quota' >&2; exit 1"]),
+        vault.path().to_string_lossy().to_string(),
+        NOTE_PATH.to_string(),
+        "# Windows note\r\nwritten with CRLF line endings\r\n".to_string(),
+        Some(30),
+        None,
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.error.as_deref(), Some("ERROR: quota"));
+}
