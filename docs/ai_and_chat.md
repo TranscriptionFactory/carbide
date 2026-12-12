@@ -37,6 +37,10 @@ Built-in presets:
 | LM Studio (server)         | `lmstudio`     | API       | `http://localhost:1234/v1`        | native loop         |
 | llama.cpp (`llama-server`) | `llama-server` | API       | `http://localhost:8080/v1`        | native loop         |
 
+Codex text runs (Ask, Edit, inline) use `codex exec --sandbox read-only --ephemeral`: they cannot
+write to the vault, and they do not appear in Codex's own session history. Agent mode uses ACP
+instead.
+
 **Agent capability is derived from the transport, not chosen.** API providers always get the
 native OpenAI-compatible agent loop. CLI providers are agent-capable only when their transport
 names the harness protocol the CLI speaks (Claude Code, Codex, opencode, or pi); a plain CLI — e.g.
