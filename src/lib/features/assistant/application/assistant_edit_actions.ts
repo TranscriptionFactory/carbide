@@ -145,6 +145,8 @@ export function register_assistant_edit_actions(
           provider_config: provider,
           target,
           instructions,
+          timeout_seconds:
+            stores.ui.editor_settings.ai_execution_timeout_seconds,
           on_run_started: (handle) => {
             run_id = handle.id;
           },
@@ -157,6 +159,15 @@ export function register_assistant_edit_actions(
           return;
         }
         if (result.status === "stopped") {
+          chat_store.finish_streaming();
+          stores.op.succeed(CHAT_OP_KEY);
+          return;
+        }
+        if (result.status === "no_edits") {
+          chat_store.add_assistant_message(
+            `No changes to ${target.title} were proposed.\n\n${result.reply}`,
+            [],
+          );
           chat_store.finish_streaming();
           stores.op.succeed(CHAT_OP_KEY);
           return;
@@ -179,7 +190,7 @@ export function register_assistant_edit_actions(
               ? { kind: "document", file_path: target.path }
               : { kind: "note", note_path: target.path },
           original_text: target.content,
-          draft_text: result.output,
+          draft_text: result.draft,
           span: "full_note",
           origin: {
             session_id: chat_store.active_id ?? crypto.randomUUID(),

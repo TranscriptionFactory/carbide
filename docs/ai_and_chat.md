@@ -137,9 +137,12 @@ in progress is never re-scoped.
 
 ### Editing the open tab
 
-The composer's secondary **Edit** button proposes a rewrite of the open tab — a whole note,
-or an editable document such as an `.html` artifact. You can also attach the document with
-the **This document** button and ask questions about it.
+The composer's secondary **Edit** button proposes changes to the open tab — a note, or an
+editable document such as an `.html` artifact. You can also attach the document with the
+**This document** button and ask questions about it.
+
+The model replies with search/replace edit blocks, not the whole document, so a run takes time
+in proportion to the change rather than to the length of the note.
 
 - The result is never applied directly: it lands as a **proposal** in the review centre,
   exactly like an agent turn's edits (two explicit acts, never one).
@@ -148,6 +151,10 @@ the **This document** button and ask questions about it.
   checkpoint — the checkpoint is a disk undo unit.
 - A stopped, errored or empty run proposes nothing — a partial stream never becomes a
   whole-file rewrite.
+- Each edit's search text must match exactly one place in the tab. When an edit matches no
+  place or several, nothing is proposed and the chat names the edit that failed.
+- A reply with no edit blocks proposes nothing, and the chat shows the model's reason.
+- With a CLI provider, the run stops at the **Execution Timeout** set in AI settings.
 - Selection-scoped edits live in the inline menu, not here.
 
 ## Ambient notices

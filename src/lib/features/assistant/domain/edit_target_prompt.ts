@@ -1,9 +1,27 @@
-// Pin 5: one prompt module for "edit the open tab", both targets. The
-// document wording moved verbatim from ai_prompt_builder's
-// build_ai_document_prompt (edit branch); the note variant reuses the
-// full-note wording of build_ai_note_prompt without the vault-context block.
+// Pin 5: one prompt module for "edit the open tab", both targets. Replies are
+// edit blocks; edit_blocks.ts owns the format and why.
 
 import { section } from "$lib/features/assistant/domain/chat_prompt_builder";
+import { format_edit_block } from "$lib/features/assistant/domain/edit_blocks";
+
+function edit_block_rules(content_label: string): string {
+  return [
+    "Reply with edit blocks. Do not reply with the whole document.",
+    "Write each edit block in this format:",
+    format_edit_block(`text copied exactly from ${content_label}`, "new text"),
+    [
+      "Follow these rules:",
+      `- Copy the search text exactly from ${content_label}, character for character.`,
+      "- Make the search text match one location only. Include adjacent lines when a shorter text occurs more than once.",
+      "- Keep the search text short. Include only the lines that change and the lines that make the location unique.",
+      "- To delete text, leave replace empty.",
+      "- To insert text, search for an adjacent line. Write that line again in replace, together with the new text.",
+      `- If ${content_label} is empty, leave search empty and write the full content in replace.`,
+      "- If no change is necessary, write no edit blocks. Write one sentence that tells why.",
+      "- Do not use tools. Do not change files on disk. Do not put edit blocks in code fences.",
+    ].join("\n"),
+  ].join("\n");
+}
 
 export function build_document_edit_prompt(input: {
   file_path: string;
@@ -13,8 +31,7 @@ export function build_document_edit_prompt(input: {
 }): string {
   return [
     "You are editing a document. The document's format is indicated by its file extension.",
-    "Return ONLY the complete edited content for the document and retain all content that is not meant to be edited.",
-    "Do not include commentary, explanations, or enclose the content in code fences.",
+    edit_block_rules("current_content"),
     `Document: ${input.file_title} (${input.file_path})`,
     section("current_content", input.content),
     section("user_instructions", input.instructions.trim()),
@@ -28,8 +45,7 @@ export function build_note_edit_prompt(input: {
 }): string {
   return [
     "You are editing a markdown document.",
-    "Return ONLY the complete edited markdown for the document and retain all content that is not meant to be edited.",
-    "Do not include commentary, explanations, or enclose the markdown in code fences.",
+    edit_block_rules("current_markdown"),
     `Note path: ${input.note_path}`,
     section("current_markdown", input.content),
     section("user_instructions", input.instructions.trim()),

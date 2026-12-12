@@ -5,6 +5,10 @@ import {
   build_document_edit_prompt,
   build_note_edit_prompt,
 } from "$lib/features/assistant/domain/edit_target_prompt";
+import {
+  apply_edit_blocks,
+  parse_edit_blocks,
+} from "$lib/features/assistant/domain/edit_blocks";
 
 export type EditOpenTabTarget = {
   kind: "note" | "document";
@@ -17,14 +21,17 @@ export type EditOpenTabRequest = {
   provider_config: AiProviderConfig;
   target: EditOpenTabTarget;
   instructions: string;
+  timeout_seconds: number | null;
   on_run_started?: (handle: RunHandle) => void;
 };
 
+// `draft` is the target content with the reply's edit blocks applied.
 // `stopped` and `empty` are distinct non-results: neither may become a
 // proposal — a partial or vacuous stream must never turn into a whole-file
-// rewrite.
+// rewrite. `no_edits` carries the model's reason for proposing nothing.
 export type EditOpenTabResult =
-  | { status: "done"; output: string }
+  | { status: "done"; draft: string }
+  | { status: "no_edits"; reply: string }
   | { status: "stopped" }
   | { status: "empty" }
   | { status: "error"; message: string };
@@ -59,6 +66,7 @@ export class DocumentEditService {
         mode: "text",
         system_prompt: "",
         messages: [{ role: "user", content: prompt }],
+        timeout_seconds: request.timeout_seconds,
       },
     });
     request.on_run_started?.(handle);
@@ -78,9 +86,33 @@ export class DocumentEditService {
         }
       }
       if (output.trim() === "") return { status: "empty" };
-      return { status: "done", output };
+      return draft_from_reply(request, output);
     } finally {
       handle.stop();
     }
   }
+}
+
+function draft_from_reply(
+  request: EditOpenTabRequest,
+  reply: string,
+): EditOpenTabResult {
+  const parsed = parse_edit_blocks(reply);
+  if (parsed.status === "no_edits") return parsed;
+  const provider = request.provider_config.name;
+  const { title } = request.target;
+  if (parsed.status === "malformed") {
+    return {
+      status: "error",
+      message: `${provider} replied with an incomplete edit block, so no changes to ${title} were proposed.`,
+    };
+  }
+  const applied = apply_edit_blocks(request.target.content, parsed.blocks);
+  if (applied.status === "failed") {
+    return {
+      status: "error",
+      message: `${provider}'s edits do not match ${title}, so no changes were proposed. ${applied.message}`,
+    };
+  }
+  return { status: "done", draft: applied.content };
 }
