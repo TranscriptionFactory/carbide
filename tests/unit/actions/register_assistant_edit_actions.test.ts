@@ -99,7 +99,7 @@ function create_harness(options: HarnessOptions = {}) {
     Promise.resolve(
       options.edit_result ?? {
         status: "done" as const,
-        output: "<h1>New</h1>\nbody",
+        draft: "<h1>New</h1>\nbody",
       },
     ),
   );
@@ -203,7 +203,7 @@ describe("assistant.edit_open_tab", () => {
       });
       return Promise.resolve({
         status: "done" as const,
-        output: "<h1>New</h1>\nbody",
+        draft: "<h1>New</h1>\nbody",
       });
     });
 
@@ -230,7 +230,7 @@ describe("assistant.edit_open_tab", () => {
   it("edits the open note when no document tab is active", async () => {
     const h = create_harness({
       open_note: { path: "notes/plan.md", title: "plan", markdown: "# Plan" },
-      edit_result: { status: "done", output: "# Better plan" },
+      edit_result: { status: "done", draft: "# Better plan" },
     });
 
     await h.registry.execute(ACTION_IDS.assistant_edit_open_tab, "improve");
@@ -311,10 +311,36 @@ describe("assistant.edit_open_tab", () => {
     expect(h.chat_store.messages[1]?.content).toContain("nothing to apply");
   });
 
+  it("a no-edit reply produces NO proposal and shows the provider's reason", async () => {
+    const h = create_harness({
+      open_document: DOCUMENT,
+      edit_result: {
+        status: "no_edits",
+        reply: "The heading is already friendly.",
+      },
+    });
+
+    await h.registry.execute(ACTION_IDS.assistant_edit_open_tab, "modernize");
+
+    expect(h.assistant_proposals.proposals).toEqual([]);
+    expect(h.chat_store.messages[1]?.content).toBe(
+      "No changes to report were proposed.\n\nThe heading is already friendly.",
+    );
+  });
+
+  it("runs the edit under the execution timeout from settings", async () => {
+    const h = create_harness({ open_document: DOCUMENT });
+    h.stores.ui.editor_settings.ai_execution_timeout_seconds = 600;
+
+    await h.registry.execute(ACTION_IDS.assistant_edit_open_tab, "modernize");
+
+    expect(h.edit.mock.calls[0]?.[0].timeout_seconds).toBe(600);
+  });
+
   it("an identical rewrite produces NO proposal", async () => {
     const h = create_harness({
       open_document: DOCUMENT,
-      edit_result: { status: "done", output: DOCUMENT.content },
+      edit_result: { status: "done", draft: DOCUMENT.content },
     });
 
     await h.registry.execute(ACTION_IDS.assistant_edit_open_tab, "modernize");

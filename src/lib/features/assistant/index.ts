@@ -294,6 +294,11 @@ export {
   build_note_edit_prompt,
 } from "$lib/features/assistant/domain/edit_target_prompt";
 export {
+  apply_edit_blocks,
+  format_edit_block,
+  parse_edit_blocks,
+} from "$lib/features/assistant/domain/edit_blocks";
+export {
   DocumentEditService,
   type EditOpenTabRequest,
   type EditOpenTabResult,

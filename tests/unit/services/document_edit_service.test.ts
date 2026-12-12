@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { DocumentEditService } from "$lib/features/assistant";
+import {
+  DocumentEditService,
+  format_edit_block,
+} from "$lib/features/assistant";
 import type { EditOpenTabTarget } from "$lib/features/assistant";
 import { create_test_run_starter } from "../../adapters/test_run_starter";
 import { create_aborting_run_starter } from "../helpers/aborting_run_starter";
@@ -22,10 +25,11 @@ const NOTE_TARGET: EditOpenTabTarget = {
 };
 
 describe("DocumentEditService.edit", () => {
-  it("returns the full streamed output on a clean run", async () => {
+  it("applies the streamed edit blocks to the target content", async () => {
     const starter = create_test_run_starter(() => [
-      { type: "text", text: "<h1>" },
-      { type: "text", text: "New</h1>" },
+      { type: "text", text: "<edit>\n<search>\n<h1>Old" },
+      { type: "text", text: "</h1>\n</search>\n<replace>\n<h1>New</h1>\n" },
+      { type: "text", text: "</replace>\n</edit>" },
       { type: "done" },
     ]);
     const service = new DocumentEditService(starter);
@@ -34,9 +38,116 @@ describe("DocumentEditService.edit", () => {
       provider_config: provider,
       target: DOCUMENT_TARGET,
       instructions: "modernize",
+      timeout_seconds: null,
     });
 
-    expect(result).toEqual({ status: "done", output: "<h1>New</h1>" });
+    expect(result).toEqual({ status: "done", draft: "<h1>New</h1>" });
+  });
+
+  it("keeps every untouched byte of the note, including its final newline", async () => {
+    const starter = create_test_run_starter(() => [
+      {
+        type: "text",
+        text: format_edit_block("- tomatos", "- tomatoes"),
+      },
+      { type: "done" },
+    ]);
+    const service = new DocumentEditService(starter);
+
+    const result = await service.edit({
+      provider_config: provider,
+      target: { ...NOTE_TARGET, content: "# Plan\n\n- tomatos\n- herbs\n" },
+      instructions: "fix spelling",
+      timeout_seconds: null,
+    });
+
+    expect(result).toEqual({
+      status: "done",
+      draft: "# Plan\n\n- tomatoes\n- herbs\n",
+    });
+  });
+
+  it("returns the reply as the reason when the provider proposes no edits", async () => {
+    const starter = create_test_run_starter(() => [
+      { type: "text", text: "The plan has no spelling mistakes.\n" },
+      { type: "done" },
+    ]);
+    const service = new DocumentEditService(starter);
+
+    const result = await service.edit({
+      provider_config: provider,
+      target: NOTE_TARGET,
+      instructions: "fix spelling",
+      timeout_seconds: null,
+    });
+
+    expect(result).toEqual({
+      status: "no_edits",
+      reply: "The plan has no spelling mistakes.",
+    });
+  });
+
+  it("proposes nothing when an edit block never closes", async () => {
+    const starter = create_test_run_starter(() => [
+      {
+        type: "text",
+        text: "<edit>\n<search>\n# Plan\n</search>\n<replace>\n# P",
+      },
+      { type: "done" },
+    ]);
+    const service = new DocumentEditService(starter);
+
+    const result = await service.edit({
+      provider_config: provider,
+      target: NOTE_TARGET,
+      instructions: "rename",
+      timeout_seconds: null,
+    });
+
+    expect(result).toEqual({
+      status: "error",
+      message:
+        "Claude Code replied with an incomplete edit block, so no changes to plan were proposed.",
+    });
+  });
+
+  it("proposes nothing when an edit does not match the target, and names the edit", async () => {
+    const starter = create_test_run_starter(() => [
+      { type: "text", text: format_edit_block("# Roadmap", "# Road map") },
+      { type: "done" },
+    ]);
+    const service = new DocumentEditService(starter);
+
+    const result = await service.edit({
+      provider_config: provider,
+      target: NOTE_TARGET,
+      instructions: "rename",
+      timeout_seconds: null,
+    });
+
+    expect(result).toEqual({
+      status: "error",
+      message:
+        "Claude Code's edits do not match plan, so no changes were proposed. Edit 1 of 1: its search text was not found.",
+    });
+  });
+
+  it("runs under the caller's execution timeout", async () => {
+    const starter = create_test_run_starter(() => [
+      { type: "text", text: "x" },
+      { type: "done" },
+    ]);
+    const service = new DocumentEditService(starter);
+
+    await service.edit({
+      provider_config: provider,
+      target: NOTE_TARGET,
+      instructions: "tighten",
+      timeout_seconds: 600,
+    });
+
+    const request = starter.specs[0]?.request;
+    expect(request?.mode === "text" ? request.timeout_seconds : null).toBe(600);
   });
 
   it("sends the document prompt through a text-mode kernel run", async () => {
@@ -50,6 +161,7 @@ describe("DocumentEditService.edit", () => {
       provider_config: provider,
       target: DOCUMENT_TARGET,
       instructions: "modernize",
+      timeout_seconds: null,
     });
 
     const spec = starter.specs[0];
@@ -74,6 +186,7 @@ describe("DocumentEditService.edit", () => {
       provider_config: provider,
       target: NOTE_TARGET,
       instructions: "tighten",
+      timeout_seconds: null,
     });
 
     const spec = starter.specs[0];
@@ -94,6 +207,7 @@ describe("DocumentEditService.edit", () => {
       provider_config: provider,
       target: DOCUMENT_TARGET,
       instructions: "modernize",
+      timeout_seconds: null,
     });
 
     expect(result).toEqual({ status: "stopped" });
@@ -109,6 +223,7 @@ describe("DocumentEditService.edit", () => {
       provider_config: provider,
       target: DOCUMENT_TARGET,
       instructions: "modernize",
+      timeout_seconds: null,
     });
 
     expect(result).toEqual({ status: "error", message: "provider exploded" });
@@ -125,6 +240,7 @@ describe("DocumentEditService.edit", () => {
       provider_config: provider,
       target: DOCUMENT_TARGET,
       instructions: "modernize",
+      timeout_seconds: null,
     });
 
     expect(result).toEqual({ status: "empty" });
@@ -142,6 +258,7 @@ describe("DocumentEditService.edit", () => {
       provider_config: provider,
       target: DOCUMENT_TARGET,
       instructions: "modernize",
+      timeout_seconds: null,
       on_run_started: (handle) => {
         run_id = handle.id;
       },

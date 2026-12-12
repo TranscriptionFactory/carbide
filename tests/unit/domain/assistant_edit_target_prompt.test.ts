@@ -20,12 +20,15 @@ describe("build_document_edit_prompt", () => {
     expect(prompt).toContain(
       "<user_instructions>\nmake the heading friendlier\n</user_instructions>",
     );
-    expect(prompt).toContain("Return ONLY the complete edited content");
+    expect(prompt).toContain(
+      "Copy the search text exactly from current_content",
+    );
+    expect(prompt).not.toContain("Return ONLY the complete edited");
   });
 });
 
 describe("build_note_edit_prompt", () => {
-  it("uses the full-note markdown wording", () => {
+  it("asks for edit blocks against the note markdown", () => {
     const prompt = build_note_edit_prompt({
       note_path: "notes/plan.md",
       content: "# Plan",
@@ -37,6 +40,10 @@ describe("build_note_edit_prompt", () => {
     expect(prompt).toContain("<current_markdown>\n# Plan\n</current_markdown>");
     expect(prompt).toContain(
       "<user_instructions>\ntighten it\n</user_instructions>",
+    );
+    expect(prompt).toContain("Reply with edit blocks.");
+    expect(prompt).toContain(
+      "Copy the search text exactly from current_markdown",
     );
   });
 });
