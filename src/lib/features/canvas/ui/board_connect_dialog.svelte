@@ -89,7 +89,7 @@
     if (!value) on_close();
   }}
 >
-  <Dialog.Content class="max-w-2xl">
+  <Dialog.Content class="sm:max-w-2xl">
     <Dialog.Header>
       <Dialog.Title>Connect an agent</Dialog.Title>
       <Dialog.Description>
@@ -129,7 +129,7 @@
     </div>
 
     {#if steps}
-      <ol class="list-decimal space-y-3 pl-5 text-sm">
+      <ol class="min-w-0 list-decimal space-y-3 pl-5 text-sm">
         {#if steps.tunnel}
           <li>
             <p>
