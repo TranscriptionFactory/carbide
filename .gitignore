@@ -38,6 +38,7 @@ src-tauri/sheet-dist/
 # This repo is public: never version control it or refer to it in PRs/issues.
 # No trailing slash: git sees the symlink as a blob, so "private/" would not match.
 private
+/PRODUCT.md
 
 # Sidecar binaries built or downloaded at build time
 src-tauri/binaries/rumdl*
