@@ -1,0 +1,732 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-14T23:43:41.891Z",
+  "title": "Design System: Carbide",
+  "extensions": {
+    "colorMeta": {
+      "acetylene-violet": {
+        "role": "primary",
+        "displayName": "Acetylene Violet",
+        "canonical": "oklch(0.5337 0.2808 293.24)",
+        "tonalRamp": [
+          "oklch(0.15 0.1264 293.24)",
+          "oklch(0.27 0.2106 293.24)",
+          "oklch(0.39 0.2808 293.24)",
+          "oklch(0.51 0.2808 293.24)",
+          "oklch(0.63 0.2808 293.24)",
+          "oklch(0.75 0.2808 293.24)",
+          "oklch(0.86 0.2106 293.24)",
+          "oklch(0.95 0.1264 293.24)"
+        ]
+      },
+      "acetylene-violet-deep": {
+        "role": "primary",
+        "displayName": "Acetylene Violet Deep",
+        "canonical": "oklch(0.48 0.2663 293.24)",
+        "tonalRamp": [
+          "oklch(0.15 0.1198 293.24)",
+          "oklch(0.27 0.1997 293.24)",
+          "oklch(0.39 0.2663 293.24)",
+          "oklch(0.51 0.2663 293.24)",
+          "oklch(0.63 0.2663 293.24)",
+          "oklch(0.75 0.2663 293.24)",
+          "oklch(0.86 0.1997 293.24)",
+          "oklch(0.95 0.1198 293.24)"
+        ]
+      },
+      "acetylene-violet-lifted": {
+        "role": "primary",
+        "displayName": "Acetylene Violet Lifted",
+        "canonical": "oklch(0.7 0.17 293.24)",
+        "tonalRamp": [
+          "oklch(0.15 0.0765 293.24)",
+          "oklch(0.27 0.1275 293.24)",
+          "oklch(0.39 0.1700 293.24)",
+          "oklch(0.51 0.1700 293.24)",
+          "oklch(0.63 0.1700 293.24)",
+          "oklch(0.75 0.1700 293.24)",
+          "oklch(0.86 0.1275 293.24)",
+          "oklch(0.95 0.0765 293.24)"
+        ]
+      },
+      "violet-wash": {
+        "role": "primary",
+        "displayName": "Violet Wash",
+        "canonical": "oklch(0.96 0.025 293.24)",
+        "tonalRamp": [
+          "oklch(0.15 0.0113 293.24)",
+          "oklch(0.27 0.0188 293.24)",
+          "oklch(0.39 0.0250 293.24)",
+          "oklch(0.51 0.0250 293.24)",
+          "oklch(0.63 0.0250 293.24)",
+          "oklch(0.75 0.0250 293.24)",
+          "oklch(0.86 0.0188 293.24)",
+          "oklch(0.95 0.0113 293.24)"
+        ]
+      },
+      "violet-wash-dark": {
+        "role": "primary",
+        "displayName": "Violet Wash Dark",
+        "canonical": "oklch(0.24 0.035 293.24)",
+        "tonalRamp": [
+          "oklch(0.15 0.0158 293.24)",
+          "oklch(0.27 0.0263 293.24)",
+          "oklch(0.39 0.0350 293.24)",
+          "oklch(0.51 0.0350 293.24)",
+          "oklch(0.63 0.0350 293.24)",
+          "oklch(0.75 0.0350 293.24)",
+          "oklch(0.86 0.0263 293.24)",
+          "oklch(0.95 0.0158 293.24)"
+        ]
+      },
+      "focus-violet": {
+        "role": "primary",
+        "displayName": "Focus Violet",
+        "canonical": "oklch(0.62 0.12 293.24)",
+        "tonalRamp": [
+          "oklch(0.15 0.0540 293.24)",
+          "oklch(0.27 0.0900 293.24)",
+          "oklch(0.39 0.1200 293.24)",
+          "oklch(0.51 0.1200 293.24)",
+          "oklch(0.63 0.1200 293.24)",
+          "oklch(0.75 0.1200 293.24)",
+          "oklch(0.86 0.0900 293.24)",
+          "oklch(0.95 0.0540 293.24)"
+        ]
+      },
+      "paper": {
+        "role": "neutral",
+        "displayName": "Paper",
+        "canonical": "oklch(0.986 0.006 78)",
+        "tonalRamp": [
+          "oklch(0.15 0.0027 78)",
+          "oklch(0.27 0.0045 78)",
+          "oklch(0.39 0.0060 78)",
+          "oklch(0.51 0.0060 78)",
+          "oklch(0.63 0.0060 78)",
+          "oklch(0.75 0.0060 78)",
+          "oklch(0.86 0.0045 78)",
+          "oklch(0.95 0.0027 78)"
+        ]
+      },
+      "paper-sidebar": {
+        "role": "neutral",
+        "displayName": "Paper Sidebar",
+        "canonical": "oklch(0.97 0.008 76)",
+        "tonalRamp": [
+          "oklch(0.15 0.0036 76)",
+          "oklch(0.27 0.0060 76)",
+          "oklch(0.39 0.0080 76)",
+          "oklch(0.51 0.0080 76)",
+          "oklch(0.63 0.0080 76)",
+          "oklch(0.75 0.0080 76)",
+          "oklch(0.86 0.0060 76)",
+          "oklch(0.95 0.0036 76)"
+        ]
+      },
+      "paper-muted": {
+        "role": "neutral",
+        "displayName": "Paper Muted",
+        "canonical": "oklch(0.965 0.0075 74)",
+        "tonalRamp": [
+          "oklch(0.15 0.0034 74)",
+          "oklch(0.27 0.0056 74)",
+          "oklch(0.39 0.0075 74)",
+          "oklch(0.51 0.0075 74)",
+          "oklch(0.63 0.0075 74)",
+          "oklch(0.75 0.0075 74)",
+          "oklch(0.86 0.0056 74)",
+          "oklch(0.95 0.0034 74)"
+        ]
+      },
+      "paper-seam": {
+        "role": "neutral",
+        "displayName": "Paper Seam",
+        "canonical": "oklch(0.918 0.006 70)",
+        "tonalRamp": [
+          "oklch(0.15 0.0027 70)",
+          "oklch(0.27 0.0045 70)",
+          "oklch(0.39 0.0060 70)",
+          "oklch(0.51 0.0060 70)",
+          "oklch(0.63 0.0060 70)",
+          "oklch(0.75 0.0060 70)",
+          "oklch(0.86 0.0045 70)",
+          "oklch(0.95 0.0027 70)"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "oklch(0.246 0.012 58)",
+        "tonalRamp": [
+          "oklch(0.15 0.0054 58)",
+          "oklch(0.27 0.0090 58)",
+          "oklch(0.39 0.0120 58)",
+          "oklch(0.51 0.0120 58)",
+          "oklch(0.63 0.0120 58)",
+          "oklch(0.75 0.0120 58)",
+          "oklch(0.86 0.0090 58)",
+          "oklch(0.95 0.0054 58)"
+        ]
+      },
+      "ink-muted": {
+        "role": "neutral",
+        "displayName": "Ink Muted",
+        "canonical": "oklch(0.53 0.014 60)",
+        "tonalRamp": [
+          "oklch(0.15 0.0063 60)",
+          "oklch(0.27 0.0105 60)",
+          "oklch(0.39 0.0140 60)",
+          "oklch(0.51 0.0140 60)",
+          "oklch(0.63 0.0140 60)",
+          "oklch(0.75 0.0140 60)",
+          "oklch(0.86 0.0105 60)",
+          "oklch(0.95 0.0063 60)"
+        ]
+      },
+      "ink-faint": {
+        "role": "neutral",
+        "displayName": "Ink Faint",
+        "canonical": "oklch(0.6 0.012 62)",
+        "tonalRamp": [
+          "oklch(0.15 0.0054 62)",
+          "oklch(0.27 0.0090 62)",
+          "oklch(0.39 0.0120 62)",
+          "oklch(0.51 0.0120 62)",
+          "oklch(0.63 0.0120 62)",
+          "oklch(0.75 0.0120 62)",
+          "oklch(0.86 0.0090 62)",
+          "oklch(0.95 0.0054 62)"
+        ]
+      },
+      "charcoal": {
+        "role": "neutral",
+        "displayName": "Charcoal",
+        "canonical": "oklch(0.205 0.011 58)",
+        "tonalRamp": [
+          "oklch(0.15 0.0049 58)",
+          "oklch(0.27 0.0083 58)",
+          "oklch(0.39 0.0110 58)",
+          "oklch(0.51 0.0110 58)",
+          "oklch(0.63 0.0110 58)",
+          "oklch(0.75 0.0110 58)",
+          "oklch(0.86 0.0083 58)",
+          "oklch(0.95 0.0049 58)"
+        ]
+      },
+      "charcoal-raised": {
+        "role": "neutral",
+        "displayName": "Charcoal Raised",
+        "canonical": "oklch(0.243 0.012 60)",
+        "tonalRamp": [
+          "oklch(0.15 0.0054 60)",
+          "oklch(0.27 0.0090 60)",
+          "oklch(0.39 0.0120 60)",
+          "oklch(0.51 0.0120 60)",
+          "oklch(0.63 0.0120 60)",
+          "oklch(0.75 0.0120 60)",
+          "oklch(0.86 0.0090 60)",
+          "oklch(0.95 0.0054 60)"
+        ]
+      },
+      "charcoal-muted": {
+        "role": "neutral",
+        "displayName": "Charcoal Muted",
+        "canonical": "oklch(0.285 0.012 62)",
+        "tonalRamp": [
+          "oklch(0.15 0.0054 62)",
+          "oklch(0.27 0.0090 62)",
+          "oklch(0.39 0.0120 62)",
+          "oklch(0.51 0.0120 62)",
+          "oklch(0.63 0.0120 62)",
+          "oklch(0.75 0.0120 62)",
+          "oklch(0.86 0.0090 62)",
+          "oklch(0.95 0.0054 62)"
+        ]
+      },
+      "charcoal-seam": {
+        "role": "neutral",
+        "displayName": "Charcoal Seam",
+        "canonical": "oklch(0.325 0.012 62)",
+        "tonalRamp": [
+          "oklch(0.15 0.0054 62)",
+          "oklch(0.27 0.0090 62)",
+          "oklch(0.39 0.0120 62)",
+          "oklch(0.51 0.0120 62)",
+          "oklch(0.63 0.0120 62)",
+          "oklch(0.75 0.0120 62)",
+          "oklch(0.86 0.0090 62)",
+          "oklch(0.95 0.0054 62)"
+        ]
+      },
+      "charcoal-sidebar": {
+        "role": "neutral",
+        "displayName": "Charcoal Sidebar",
+        "canonical": "oklch(0.185 0.005 250)",
+        "tonalRamp": [
+          "oklch(0.15 0.0023 250)",
+          "oklch(0.27 0.0037 250)",
+          "oklch(0.39 0.0050 250)",
+          "oklch(0.51 0.0050 250)",
+          "oklch(0.63 0.0050 250)",
+          "oklch(0.75 0.0050 250)",
+          "oklch(0.86 0.0037 250)",
+          "oklch(0.95 0.0023 250)"
+        ]
+      },
+      "bone": {
+        "role": "neutral",
+        "displayName": "Bone",
+        "canonical": "oklch(0.923 0.009 76)",
+        "tonalRamp": [
+          "oklch(0.15 0.0040 76)",
+          "oklch(0.27 0.0067 76)",
+          "oklch(0.39 0.0090 76)",
+          "oklch(0.51 0.0090 76)",
+          "oklch(0.63 0.0090 76)",
+          "oklch(0.75 0.0090 76)",
+          "oklch(0.86 0.0067 76)",
+          "oklch(0.95 0.0040 76)"
+        ]
+      },
+      "bone-muted": {
+        "role": "neutral",
+        "displayName": "Bone Muted",
+        "canonical": "oklch(0.655 0.014 68)",
+        "tonalRamp": [
+          "oklch(0.15 0.0063 68)",
+          "oklch(0.27 0.0105 68)",
+          "oklch(0.39 0.0140 68)",
+          "oklch(0.51 0.0140 68)",
+          "oklch(0.63 0.0140 68)",
+          "oklch(0.75 0.0140 68)",
+          "oklch(0.86 0.0105 68)",
+          "oklch(0.95 0.0063 68)"
+        ]
+      },
+      "sage-selection": {
+        "role": "secondary",
+        "displayName": "Sage Selection",
+        "canonical": "oklch(0.91 0.025 160)",
+        "tonalRamp": [
+          "oklch(0.15 0.0113 160)",
+          "oklch(0.27 0.0188 160)",
+          "oklch(0.39 0.0250 160)",
+          "oklch(0.51 0.0250 160)",
+          "oklch(0.63 0.0250 160)",
+          "oklch(0.75 0.0250 160)",
+          "oklch(0.86 0.0188 160)",
+          "oklch(0.95 0.0113 160)"
+        ]
+      },
+      "sage-marker": {
+        "role": "secondary",
+        "displayName": "Sage Marker",
+        "canonical": "oklch(0.49 0.06 160)",
+        "tonalRamp": [
+          "oklch(0.15 0.0270 160)",
+          "oklch(0.27 0.0450 160)",
+          "oklch(0.39 0.0600 160)",
+          "oklch(0.51 0.0600 160)",
+          "oklch(0.63 0.0600 160)",
+          "oklch(0.75 0.0600 160)",
+          "oklch(0.86 0.0450 160)",
+          "oklch(0.95 0.0270 160)"
+        ]
+      },
+      "sage-selection-dark": {
+        "role": "secondary",
+        "displayName": "Sage Selection Dark",
+        "canonical": "oklch(0.29 0.025 160)",
+        "tonalRamp": [
+          "oklch(0.15 0.0113 160)",
+          "oklch(0.27 0.0188 160)",
+          "oklch(0.39 0.0250 160)",
+          "oklch(0.51 0.0250 160)",
+          "oklch(0.63 0.0250 160)",
+          "oklch(0.75 0.0250 160)",
+          "oklch(0.86 0.0188 160)",
+          "oklch(0.95 0.0113 160)"
+        ]
+      },
+      "sage-marker-dark": {
+        "role": "secondary",
+        "displayName": "Sage Marker Dark",
+        "canonical": "oklch(0.72 0.05 160)",
+        "tonalRamp": [
+          "oklch(0.15 0.0225 160)",
+          "oklch(0.27 0.0375 160)",
+          "oklch(0.39 0.0500 160)",
+          "oklch(0.51 0.0500 160)",
+          "oklch(0.63 0.0500 160)",
+          "oklch(0.75 0.0500 160)",
+          "oklch(0.86 0.0375 160)",
+          "oklch(0.95 0.0225 160)"
+        ]
+      },
+      "agent-terracotta": {
+        "role": "tertiary",
+        "displayName": "Agent Terracotta",
+        "canonical": "oklch(0.68 0.13 40)",
+        "tonalRamp": [
+          "oklch(0.15 0.0585 40)",
+          "oklch(0.27 0.0975 40)",
+          "oklch(0.39 0.1300 40)",
+          "oklch(0.51 0.1300 40)",
+          "oklch(0.63 0.1300 40)",
+          "oklch(0.75 0.1300 40)",
+          "oklch(0.86 0.0975 40)",
+          "oklch(0.95 0.0585 40)"
+        ]
+      },
+      "dirty-ember": {
+        "role": "tertiary",
+        "displayName": "Dirty Ember",
+        "canonical": "oklch(0.62 0.12 44)",
+        "tonalRamp": [
+          "oklch(0.15 0.0540 44)",
+          "oklch(0.27 0.0900 44)",
+          "oklch(0.39 0.1200 44)",
+          "oklch(0.51 0.1200 44)",
+          "oklch(0.63 0.1200 44)",
+          "oklch(0.75 0.1200 44)",
+          "oklch(0.86 0.0900 44)",
+          "oklch(0.95 0.0540 44)"
+        ]
+      },
+      "signal-red": {
+        "role": "neutral",
+        "displayName": "Signal Red",
+        "canonical": "oklch(0.548 0.2 27)",
+        "tonalRamp": [
+          "oklch(0.15 0.0900 27)",
+          "oklch(0.27 0.1500 27)",
+          "oklch(0.39 0.2000 27)",
+          "oklch(0.51 0.2000 27)",
+          "oklch(0.63 0.2000 27)",
+          "oklch(0.75 0.2000 27)",
+          "oklch(0.86 0.1500 27)",
+          "oklch(0.95 0.0900 27)"
+        ]
+      },
+      "signal-red-dark": {
+        "role": "neutral",
+        "displayName": "Signal Red Dark",
+        "canonical": "oklch(0.655 0.19 29)",
+        "tonalRamp": [
+          "oklch(0.15 0.0855 29)",
+          "oklch(0.27 0.1425 29)",
+          "oklch(0.39 0.1900 29)",
+          "oklch(0.51 0.1900 29)",
+          "oklch(0.63 0.1900 29)",
+          "oklch(0.75 0.1900 29)",
+          "oklch(0.86 0.1425 29)",
+          "oklch(0.95 0.0855 29)"
+        ]
+      },
+      "success-green": {
+        "role": "neutral",
+        "displayName": "Success Green",
+        "canonical": "oklch(0.62 0.14 152)",
+        "tonalRamp": [
+          "oklch(0.15 0.0630 152)",
+          "oklch(0.27 0.1050 152)",
+          "oklch(0.39 0.1400 152)",
+          "oklch(0.51 0.1400 152)",
+          "oklch(0.63 0.1400 152)",
+          "oklch(0.75 0.1400 152)",
+          "oklch(0.86 0.1050 152)",
+          "oklch(0.95 0.0630 152)"
+        ]
+      },
+      "warning-amber": {
+        "role": "neutral",
+        "displayName": "Warning Amber",
+        "canonical": "oklch(0.8 0.14 85)",
+        "tonalRamp": [
+          "oklch(0.15 0.0630 85)",
+          "oklch(0.27 0.1050 85)",
+          "oklch(0.39 0.1400 85)",
+          "oklch(0.51 0.1400 85)",
+          "oklch(0.63 0.1400 85)",
+          "oklch(0.75 0.1400 85)",
+          "oklch(0.86 0.1050 85)",
+          "oklch(0.95 0.0630 85)"
+        ]
+      },
+      "highlight-orchid": {
+        "role": "tertiary",
+        "displayName": "Highlight Orchid",
+        "canonical": "oklch(0.882 0.078 323)",
+        "tonalRamp": [
+          "oklch(0.15 0.0351 323)",
+          "oklch(0.27 0.0585 323)",
+          "oklch(0.39 0.0780 323)",
+          "oklch(0.51 0.0780 323)",
+          "oklch(0.63 0.0780 323)",
+          "oklch(0.75 0.0780 323)",
+          "oklch(0.86 0.0585 323)",
+          "oklch(0.95 0.0351 323)"
+        ]
+      },
+      "window-tone": {
+        "role": "neutral",
+        "displayName": "Window Tone",
+        "canonical": "oklch(0.945 0.008 83)",
+        "tonalRamp": [
+          "oklch(0.15 0.0036 83)",
+          "oklch(0.27 0.0060 83)",
+          "oklch(0.39 0.0080 83)",
+          "oklch(0.51 0.0080 83)",
+          "oklch(0.63 0.0080 83)",
+          "oklch(0.75 0.0080 83)",
+          "oklch(0.86 0.0060 83)",
+          "oklch(0.95 0.0036 83)"
+        ]
+      },
+      "window-tone-dark": {
+        "role": "neutral",
+        "displayName": "Window Tone Dark",
+        "canonical": "oklch(0.16 0.005 250)",
+        "tonalRamp": [
+          "oklch(0.15 0.0023 250)",
+          "oklch(0.27 0.0037 250)",
+          "oklch(0.39 0.0050 250)",
+          "oklch(0.51 0.0050 250)",
+          "oklch(0.63 0.0050 250)",
+          "oklch(0.75 0.0050 250)",
+          "oklch(0.86 0.0037 250)",
+          "oklch(0.95 0.0023 250)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "overline": {
+        "displayName": "Overline",
+        "purpose": "Section overlines in side bars and dialogs."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Status bar items, badges, omnibar section headers and scope chips."
+      },
+      "chrome": {
+        "displayName": "Chrome",
+        "purpose": "Tab titles, panel rows, chrome body text."
+      },
+      "secondary": {
+        "displayName": "Secondary",
+        "purpose": "File tree rows, descriptions, settings help text."
+      },
+      "body-ui": {
+        "displayName": "Body Ui",
+        "purpose": "Dialog body, list items, Assistant transcript."
+      },
+      "note-body": {
+        "displayName": "Note Body",
+        "purpose": "Note text in the visual editor."
+      },
+      "note-h1": {
+        "displayName": "Note H1",
+        "purpose": "Note heading level 1."
+      },
+      "note-h2": {
+        "displayName": "Note H2",
+        "purpose": "Note heading level 2."
+      },
+      "note-h3": {
+        "displayName": "Note H3",
+        "purpose": "Note heading level 3."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Code blocks, inline code, the source editor, key hints."
+      }
+    },
+    "shadows": [
+      {
+        "name": "elevation-1",
+        "value": "0 1px 2px color-mix(in oklch, var(--shadow-color) 6%, transparent)",
+        "purpose": "Rows, inputs, buttons (dark: 30%)."
+      },
+      {
+        "name": "elevation-2",
+        "value": "0 3px 8px color-mix(in oklch, var(--shadow-color) 10%, transparent), 0 1px 2px color-mix(in oklch, var(--shadow-color) 6%, transparent)",
+        "purpose": "Floating bars and popovers (dark: 40%/30%)."
+      },
+      {
+        "name": "elevation-3",
+        "value": "0 9px 24px color-mix(in oklch, var(--shadow-color) 14%, transparent), 0 3px 8px color-mix(in oklch, var(--shadow-color) 8%, transparent)",
+        "purpose": "Dialogs, menus, the omnibar (dark: 50%/35%)."
+      },
+      {
+        "name": "hairline-seam",
+        "value": "inset 0 1px 0 var(--border)",
+        "purpose": "Region dividers in the workbench; top/bottom/left/right/ring variants."
+      }
+    ],
+    "motion": [
+      {
+        "name": "duration-fast",
+        "value": "120ms",
+        "purpose": "Hover, small elements."
+      },
+      {
+        "name": "duration-normal",
+        "value": "150ms",
+        "purpose": "Most interactions."
+      },
+      {
+        "name": "duration-slow",
+        "value": "200ms",
+        "purpose": "Panels, larger elements."
+      },
+      {
+        "name": "duration-ambient",
+        "value": "1000ms",
+        "purpose": "Ambient loops: sync pulse, shimmer."
+      },
+      {
+        "name": "ease-default",
+        "value": "cubic-bezier(0.2, 0, 0, 1)",
+        "purpose": "Default easing."
+      },
+      {
+        "name": "ease-out-strong",
+        "value": "cubic-bezier(0.23, 1, 0.32, 1)",
+        "purpose": "Menus, panels, marker slides."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "density-compact",
+        "value": "--density: 0.85"
+      },
+      {
+        "name": "density-regular",
+        "value": "--density: 1"
+      },
+      {
+        "name": "density-airy",
+        "value": "--density: 1.18"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one filled action in a region: grants, saves, confirms.",
+      "html": "<button class=\"ds-btn-primary\">Allow once</button>",
+      "css": ".ds-btn-primary { font: 500 13px/1 Inter, ui-sans-serif, -apple-system, 'Segoe UI', sans-serif; display: inline-flex; align-items: center; gap: 8px; border-radius: 6px; border: 1px solid transparent; cursor: pointer; transition: background-color 150ms cubic-bezier(0.2,0,0,1), color 150ms cubic-bezier(0.2,0,0,1); height: 32px; padding: 0 12px; background: var(--primary, oklch(0.5337 0.2808 293.24)); color: var(--primary-foreground, oklch(0.995 0.004 300)); box-shadow: 0 1px 2px rgba(40,30,20,0.06); } .ds-btn-primary:hover { background: color-mix(in oklch, var(--primary, oklch(0.5337 0.2808 293.24)) 90%, transparent); } .ds-btn-primary:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring, oklch(0.62 0.12 293.24)) 50%, transparent); } .ds-btn-primary:active { background: oklch(0.48 0.2663 293.24); }"
+    },
+    {
+      "name": "Ghost Button",
+      "kind": "button",
+      "refersTo": "button-ghost",
+      "description": "Chrome actions and refusals; no fill until hover.",
+      "html": "<button class=\"ds-btn-ghost\">Deny</button>",
+      "css": ".ds-btn-ghost { font: 500 13px/1 Inter, ui-sans-serif, -apple-system, 'Segoe UI', sans-serif; display: inline-flex; align-items: center; gap: 8px; border-radius: 6px; border: 1px solid transparent; cursor: pointer; transition: background-color 150ms cubic-bezier(0.2,0,0,1), color 150ms cubic-bezier(0.2,0,0,1); height: 32px; padding: 0 12px; background: transparent; color: var(--muted-foreground, oklch(0.53 0.014 60)); } .ds-btn-ghost:hover { background: var(--accent, oklch(0.941 0.032 296)); color: var(--accent-foreground, oklch(0.38 0.1 293.24)); } .ds-btn-ghost:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring, oklch(0.62 0.12 293.24)) 50%, transparent); } .ds-btn-ghost:active { background: oklch(0.91 0.04 296); }"
+    },
+    {
+      "name": "Outline Button",
+      "kind": "button",
+      "refersTo": "button-outline",
+      "description": "Secondary actions and split-button triggers.",
+      "html": "<button class=\"ds-btn-outline\" aria-label=\"More permission options\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m6 9 6 6 6-6\"/></svg></button>",
+      "css": ".ds-btn-outline { font: 500 13px/1 Inter, ui-sans-serif, -apple-system, 'Segoe UI', sans-serif; display: inline-flex; align-items: center; gap: 8px; border-radius: 6px; border: 1px solid transparent; cursor: pointer; transition: background-color 150ms cubic-bezier(0.2,0,0,1), color 150ms cubic-bezier(0.2,0,0,1); height: 32px; width: 32px; justify-content: center; background: var(--background, oklch(0.986 0.006 78)); color: var(--foreground, oklch(0.246 0.012 58)); border-color: var(--border, oklch(0.918 0.006 70)); box-shadow: 0 1px 2px rgba(40,30,20,0.06); } .ds-btn-outline:hover { background: var(--accent, oklch(0.941 0.032 296)); color: var(--accent-foreground, oklch(0.38 0.1 293.24)); } .ds-btn-outline:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring, oklch(0.62 0.12 293.24)) 50%, transparent); } .ds-btn-outline:active { background: oklch(0.91 0.04 296); }"
+    },
+    {
+      "name": "Text Input",
+      "kind": "input",
+      "description": "Form field used in dialogs, settings and the composer.",
+      "html": "<input class=\"ds-input\" placeholder=\"Search notes\" />",
+      "css": ".ds-input { font: 400 13px/1.5 Inter, ui-sans-serif, -apple-system, 'Segoe UI', sans-serif; height: 36px; width: 240px; padding: 4px 12px; border-radius: 6px; border: 1px solid var(--input, oklch(0.918 0.006 70)); background: var(--background, oklch(0.986 0.006 78)); color: var(--foreground, oklch(0.246 0.012 58)); box-shadow: 0 1px 2px rgba(40,30,20,0.06); transition: box-shadow 150ms cubic-bezier(0.2,0,0,1); } .ds-input::placeholder { color: var(--muted-foreground, oklch(0.53 0.014 60)); } .ds-input:hover { border-color: oklch(0.857 0.008 68); } .ds-input:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring, oklch(0.62 0.12 293.24)) 50%, transparent); border-color: var(--ring, oklch(0.62 0.12 293.24)); }"
+    },
+    {
+      "name": "Editor Tab",
+      "kind": "nav",
+      "refersTo": "editor-tab",
+      "description": "Square tab cell with a 2px violet underline when active.",
+      "html": "<div class=\"ds-tabs\" role=\"tablist\"><button class=\"ds-tab ds-tab--active\" role=\"tab\" aria-selected=\"true\">Research log.md</button><button class=\"ds-tab\" role=\"tab\" aria-selected=\"false\">Sources.md</button></div>",
+      "css": ".ds-tabs { display: flex; height: 36px; background: var(--background, oklch(0.986 0.006 78)); box-shadow: inset 0 -1px 0 var(--border, oklch(0.918 0.006 70)); } .ds-tab { position: relative; font: 400 12px/1 Inter, ui-sans-serif, -apple-system, 'Segoe UI', sans-serif; min-width: 100px; padding: 0 8px 0 12px; border: 0; border-right: 1px solid var(--border, oklch(0.918 0.006 70)); background: transparent; color: var(--foreground-tertiary, oklch(0.6 0.012 62)); cursor: pointer; text-align: left; transition: background-color 120ms cubic-bezier(0.2,0,0,1); } .ds-tab:hover { background: var(--muted, oklch(0.965 0.0075 74)); color: var(--foreground, oklch(0.246 0.012 58)); } .ds-tab:focus-visible { outline: 2px solid var(--ring, oklch(0.62 0.12 293.24)); outline-offset: -2px; } .ds-tab:active { background: oklch(0.94 0.009 72); } .ds-tab--active { color: var(--foreground, oklch(0.246 0.012 58)); font-weight: 500; } .ds-tab--active::after { content: \"\"; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--interactive, oklch(0.5337 0.2808 293.24)); }"
+    },
+    {
+      "name": "Activity Bar",
+      "kind": "nav",
+      "refersTo": "activity-bar-button",
+      "description": "Leading icon rail; the active view gets a 2px sage marker.",
+      "html": "<nav class=\"ds-activity\"><button class=\"ds-activity__btn ds-activity__btn--active\" aria-label=\"Files\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M20 7h-3a2 2 0 0 1-2-2V2\"/><path d=\"M9 18a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h7l4 4v10a2 2 0 0 1-2 2Z\"/><path d=\"M3 7.6v12.8A1.6 1.6 0 0 0 4.6 22h9.8\"/></svg></button><button class=\"ds-activity__btn\" aria-label=\"Search\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" aria-hidden=\"true\"><circle cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"m21 21-4.3-4.3\"/></svg></button></nav>",
+      "css": ".ds-activity { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 44px; padding: 8px 0; background: var(--sidebar, oklch(0.97 0.008 76)); box-shadow: inset -1px 0 0 var(--sidebar-border, oklch(0.918 0.006 70)); } .ds-activity__btn { position: relative; display: grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 4px; background: transparent; color: color-mix(in oklch, var(--sidebar-foreground, oklch(0.246 0.012 58)) 70%, transparent); cursor: pointer; transition: background-color 150ms cubic-bezier(0.2,0,0,1), color 150ms cubic-bezier(0.2,0,0,1); } .ds-activity__btn:hover { background: color-mix(in oklch, var(--sidebar-accent, oklch(0.91 0.025 160)) 60%, transparent); color: var(--sidebar-foreground, oklch(0.246 0.012 58)); } .ds-activity__btn:focus-visible { outline: 2px solid var(--ring, oklch(0.62 0.12 293.24)); outline-offset: 2px; } .ds-activity__btn:active { background: var(--sidebar-accent, oklch(0.91 0.025 160)); } .ds-activity__btn--active { color: var(--sidebar-foreground, oklch(0.246 0.012 58)); } .ds-activity__btn--active::before { content: \"\"; position: absolute; left: -10px; top: 4px; bottom: 4px; width: 2px; border-radius: 1px; background: var(--sidebar-active-bar, oklch(0.49 0.06 160)); }"
+    },
+    {
+      "name": "Omnibar Scope Chip",
+      "kind": "chip",
+      "refersTo": "omnibar-scope-chip",
+      "description": "Scope filter in the omnibar; active chip takes the violet wash.",
+      "html": "<div class=\"ds-scope\"><button class=\"ds-chip ds-chip--active\">Notes</button><button class=\"ds-chip\">Commands</button><button class=\"ds-chip\">Ask</button></div>",
+      "css": ".ds-scope { display: flex; gap: 4px; padding: 6px 12px; } .ds-chip { font: 500 11px/1 Inter, ui-sans-serif, -apple-system, 'Segoe UI', sans-serif; padding: 4px 8px; border: 0; border-radius: 4px; background: transparent; color: var(--muted-foreground, oklch(0.53 0.014 60)); cursor: pointer; transition: background-color 120ms cubic-bezier(0.2,0,0,1); } .ds-chip:hover { background: var(--muted, oklch(0.965 0.0075 74)); } .ds-chip:focus-visible { outline: 2px solid var(--ring, oklch(0.62 0.12 293.24)); outline-offset: 1px; } .ds-chip:active { background: oklch(0.94 0.009 72); } .ds-chip--active { background: var(--interactive-bg, oklch(0.96 0.025 293.24)); color: var(--interactive, oklch(0.5337 0.2808 293.24)); } .ds-chip--active:hover { background: var(--interactive-bg-hover, oklch(0.93 0.03 293.24)); }"
+    },
+    {
+      "name": "Tool-Call Card",
+      "kind": "custom",
+      "description": "One-line record of an agent tool call with its trailing status.",
+      "html": "<button class=\"ds-toolcall\"><span class=\"ds-toolcall__icon\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z\"/><path d=\"M14 2v4a2 2 0 0 0 2 2h4\"/></svg></span><span class=\"ds-toolcall__name\">read_note</span><span class=\"ds-toolcall__summary\">Projects/Sources.md</span><span class=\"ds-toolcall__status\" aria-label=\"Done\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M20 6 9 17l-5-5\"/></svg></span></button>",
+      "css": ".ds-toolcall { display: flex; align-items: center; gap: 6px; width: 320px; padding: 4px 8px; border: 0; border-radius: 6px; background: transparent; font: 400 12px/1.4 Inter, ui-sans-serif, -apple-system, 'Segoe UI', sans-serif; color: var(--foreground, oklch(0.246 0.012 58)); text-align: left; cursor: pointer; } .ds-toolcall:hover { background: color-mix(in oklch, var(--accent, oklch(0.941 0.032 296)) 50%, transparent); } .ds-toolcall:focus-visible { outline: 2px solid var(--ring, oklch(0.62 0.12 293.24)); outline-offset: 1px; } .ds-toolcall:active { background: var(--accent, oklch(0.941 0.032 296)); } .ds-toolcall__icon { display: inline-flex; color: var(--muted-foreground, oklch(0.53 0.014 60)); } .ds-toolcall__name { font-weight: 500; } .ds-toolcall__summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-foreground, oklch(0.53 0.014 60)); } .ds-toolcall__status { display: inline-flex; color: var(--success, oklch(0.62 0.14 152)); }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Lamp-Lit Workbench",
+    "overview": "Carbide takes its name from the calcium-carbide lamps miners carried underground, and the interface works the way that lamp did: the surroundings stay dim and warm, and one bright flame shows where you are. The chrome (activity bar, side bars, tab strips, status bar) is warm paper in the light scheme and warm charcoal in the dark one, set in small Inter at low contrast. The note is the lit area: larger type, generous leading, a 700px column. Acetylene Violet, the single saturated accent, marks only what is active, selected, focused, or yours to act on.\n\nThe shell is a workbench with fixed regions: title bar, activity bar, primary side bar, editor groups with tab strips, secondary side bar, bottom panel, status bar. Regions are separated by hairline seams (inset 1px shadows in the border color) instead of boxes, so the workbench reads as one surface divided into areas, not a stack of cards. Shadows appear only on layers that float above the workbench: popovers, menus, dialogs, the omnibar.\n\nThe agent surfaces (Assistant, Vault Chat, tool-call approval, edit proposals) live inside this same world. They read as a transcript and a ledger, never as a chat app, and they never use glow or gradients to signal \"AI\". Agent activity has its own reserved signal, Agent Terracotta, which appears only as a brief flash or a slow breathing pulse while an agent is working.\n\nThis system rejects: SaaS dashboard gloss (gradient cards, KPI tiles, glassy hero panels in the work area); chat-app bubbles (colored rounded message bubbles and avatars); neon AI accents (glow, sparkle icons, gradient purple marking AI features); and cold blue-gray IDE chrome with no warmth.",
+    "keyCharacteristics": [
+      "Warm neutrals in both schemes: paper (hue 70–80) and charcoal (hue 56–66), never pure gray.",
+      "One saturated accent, Acetylene Violet, spent only on state: active, selected, focused, primary action.",
+      "Hairline seams divide regions; shadows belong to floating layers only.",
+      "Dense chrome (11–13px) around a reading-sized note (16px, line-height 1.75).",
+      "Agent work gets a reserved terracotta signal and no other decoration."
+    ],
+    "rules": [
+      {
+        "name": "The One Flame Rule",
+        "body": "Acetylene Violet marks state, never decoration. If a violet element is not active, selected, focused, a link, or the one primary action in its region, it should be neutral.",
+        "section": "colors"
+      },
+      {
+        "name": "The Reserved Ember Rule",
+        "body": "Agent Terracotta signals agent activity and nothing else. A button, badge, or border that is not reporting live agent work never uses it.",
+        "section": "colors"
+      },
+      {
+        "name": "The Warm Gray Rule",
+        "body": "Every neutral carries a warm hue (chroma 0.004–0.014). Raw `#888`-style grays and blue-gray chrome break the world. The shipped dark scheme has two exceptions, Charcoal Sidebar and the dark Window Tone (hue 250 at chroma 0.005), and new work must not add more.",
+        "section": "colors"
+      },
+      {
+        "name": "The Two Registers Rule",
+        "body": "Chrome speaks at 11–13px; the note speaks at 16px and up. Never set chrome text at note size, and never set note text at chrome size.",
+        "section": "typography"
+      },
+      {
+        "name": "The Seams Not Boxes Rule",
+        "body": "Regions of the workbench are divided by hairlines and tone. A region gets a shadow only when it floats above another.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** use shadcn semantic utilities (`bg-card`, `text-foreground`, `border-border`) first, and `tokens.css` tokens (`--interactive-bg`, `--focus-ring`, `--size-tree-row`) only where shadcn has no token.",
+      "**Do** mark selection and active state with Violet Wash and Acetylene Violet (`--interactive-bg`, `--interactive`), and plain hover with `--muted`.",
+      "**Do** divide workbench regions with the hairline tokens (`--hairline-*`), and keep shadows `--shadow-1` to `--shadow-3` for floating layers.",
+      "**Do** keep chrome type on the 10/11/12/13/14px steps (`--text-2xs` to `--text-base`) and note type at 16px or larger.",
+      "**Do** keep every motion inside the 120–200ms budget (`--duration-fast|normal|slow`) with `--ease-default`, and honor `prefers-reduced-motion`.",
+      "**Do** verify every change in both Carbide Light and Carbide Dark, and in WebKit."
+    ],
+    "donts": [
+      "**Don't** use gradient cards, KPI tiles, or glassy hero panels in the work area (SaaS dashboard gloss).",
+      "**Don't** render Assistant or Vault Chat turns as colored rounded bubbles with avatars; the transcript reads like a document.",
+      "**Don't** mark AI features with glow, sparkle icons, or gradient purple. Agent work uses Agent Terracotta signals only.",
+      "**Don't** introduce blue-gray chrome or untinted grays; every neutral stays warm.",
+      "**Don't** put Acetylene Violet on anything that isn't state, a link, or the one primary action in its region.",
+      "**Don't** use raw colors, arbitrary pixel spacing, or opacity hacks for selection (`var(--accent) / 20`)."
+    ]
+  }
+}
