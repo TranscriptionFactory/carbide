@@ -19,7 +19,7 @@ colors:
   charcoal-raised: "oklch(0.243 0.012 60)"
   charcoal-muted: "oklch(0.285 0.012 62)"
   charcoal-seam: "oklch(0.325 0.012 62)"
-  charcoal-sidebar: "oklch(0.185 0.005 250)"
+  charcoal-sidebar: "oklch(0.185 0.008 60)"
   bone: "oklch(0.923 0.009 76)"
   bone-muted: "oklch(0.655 0.014 68)"
   sage-selection: "oklch(0.91 0.025 160)"
@@ -34,7 +34,7 @@ colors:
   warning-amber: "oklch(0.8 0.14 85)"
   highlight-orchid: "oklch(0.882 0.078 323)"
   window-tone: "oklch(0.945 0.008 83)"
-  window-tone-dark: "oklch(0.16 0.005 250)"
+  window-tone-dark: "oklch(0.16 0.007 62)"
 typography:
   overline:
     fontFamily: "Inter, ui-sans-serif, -apple-system, Segoe UI, sans-serif"
@@ -174,7 +174,7 @@ components:
 
 Carbide takes its name from the calcium-carbide lamps miners carried underground, and the interface works the way that lamp did: the surroundings stay dim and warm, and one bright flame shows where you are. The chrome (activity bar, side bars, tab strips, status bar) is warm paper in the light scheme and warm charcoal in the dark one, set in small Inter at low contrast. The note is the lit area: larger type, generous leading, a 700px column. Acetylene Violet, the single saturated accent, marks only what is active, selected, focused, or yours to act on.
 
-The shell is a workbench with fixed regions: title bar, activity bar, primary side bar, editor groups with tab strips, secondary side bar, bottom panel, status bar. Regions are separated by hairline seams (inset 1px shadows in the border color) instead of boxes, so the workbench reads as one surface divided into areas, not a stack of cards. Shadows appear only on layers that float above the workbench: popovers, menus, dialogs, the omnibar.
+The shell is a workbench with fixed regions: title bar, activity bar, primary side bar, editor groups with tab strips, secondary side bar, bottom panel, status bar. In the default floating panel style, each region is a flat panel (1px border, 8px radius) set on the window tone with 6px gutters, and nothing in the work area sits inside a second card. The flush style joins the same regions edge to edge with hairline seams. Shadows appear only on layers that float above the workbench: popovers, menus, dialogs, the omnibar.
 
 The agent surfaces (Assistant, Vault Chat, tool-call approval, edit proposals) live inside this same world. They read as a transcript and a ledger, never as a chat app, and they never use glow or gradients to signal "AI". Agent activity has its own reserved signal, Agent Terracotta, which appears only as a brief flash or a slow breathing pulse while an agent is working.
 
@@ -184,7 +184,7 @@ This system rejects: SaaS dashboard gloss (gradient cards, KPI tiles, glassy her
 
 - Warm neutrals in both schemes: paper (hue 70–80) and charcoal (hue 56–66), never pure gray.
 - One saturated accent, Acetylene Violet, spent only on state: active, selected, focused, primary action.
-- Hairline seams divide regions; shadows belong to floating layers only.
+- Regions are flat bordered panels on the window tone (or hairline seams in the flush style); shadows belong to floating layers only.
 - Dense chrome (11–13px) around a reading-sized note (16px, line-height 1.75).
 - Agent work gets a reserved terracotta signal and no other decoration.
 
@@ -219,8 +219,8 @@ Warm paper and charcoal neutrals carry the whole interface, and one high-chroma 
 - **Paper Seam** (oklch(0.918 0.006 70)): Borders and hairline seams.
 - **Ink** (oklch(0.246 0.012 58)): Primary text, light scheme. **Ink Muted** (oklch(0.53 0.014 60)) for secondary text; **Ink Faint** (oklch(0.6 0.012 62)) for inactive tabs and overlines.
 - **Charcoal** (oklch(0.205 0.011 58)): Dark-scheme editor background. **Charcoal Raised** (oklch(0.243 0.012 60)) for cards; **Charcoal Muted** (oklch(0.285 0.012 62)) for hover; **Charcoal Seam** (oklch(0.325 0.012 62)) for borders.
-- **Charcoal Sidebar** (oklch(0.185 0.005 250)): Dark side bars and activity bar, a cooler and darker band than the editor.
-- **Window Tone** (oklch(0.945 0.008 83); dark oklch(0.16 0.005 250)): Status bar and window background (`--window-bg`).
+- **Charcoal Sidebar** (oklch(0.185 0.008 60)): Dark side bars and activity bar, a darker band than the editor.
+- **Window Tone** (oklch(0.945 0.008 83); dark oklch(0.16 0.007 62)): Status bar, window background, and the gutters between floating panels (`--window-bg`).
 - **Bone** (oklch(0.923 0.009 76)): Primary text, dark scheme. **Bone Muted** (oklch(0.655 0.014 68)) for secondary text.
 - **Signal Red** (oklch(0.548 0.2 27); dark oklch(0.655 0.19 29)): Destructive actions and errors only. **Success Green** (oklch(0.62 0.14 152)) and **Warning Amber** (oklch(0.8 0.14 85)) cover status.
 
@@ -230,7 +230,7 @@ Warm paper and charcoal neutrals carry the whole interface, and one high-chroma 
 
 **The Reserved Ember Rule.** Agent Terracotta signals agent activity and nothing else. A button, badge, or border that is not reporting live agent work never uses it.
 
-**The Warm Gray Rule.** Every neutral carries a warm hue (chroma 0.004–0.014). Raw `#888`-style grays and blue-gray chrome break the world. The shipped dark scheme has two exceptions, Charcoal Sidebar and the dark Window Tone (hue 250 at chroma 0.005), and new work must not add more.
+**The Warm Gray Rule.** Every neutral carries a warm hue (chroma 0.004–0.014). Raw `#888`-style grays and blue-gray chrome break the world.
 
 ## Typography
 
@@ -262,7 +262,7 @@ Tree rows are 30px tall with 16px indent per level. Lists and rows are full-widt
 
 ## Elevation & Depth
 
-The workbench is flat and divided by hairline seams: inset 1px shadows in the border color (`--hairline-top|bottom|left|right|ring`) that separate regions without adding layout. Depth comes from tone: the side bars sit a step off the editor background, and cards sit one step up in the dark scheme. Shadows are a three-step scale, warm-tinted in light and heavier in dark, and they belong only to layers that float.
+The workbench is flat. In the default floating panel style, regions are panels with a 1px border on the window tone; in the flush style, hairline seams (inset 1px shadows in the border color, `--hairline-top|bottom|left|right|ring`) separate them without adding layout. Depth comes from tone: the side bars sit a step off the editor background, and cards sit one step up in the dark scheme. Shadows are a three-step scale, warm-tinted in light and heavier in dark, and they belong only to layers that float.
 
 **Shadow Vocabulary**
 
@@ -272,7 +272,7 @@ The workbench is flat and divided by hairline seams: inset 1px shadows in the bo
 
 ### Named Rules
 
-**The Seams Not Boxes Rule.** Regions of the workbench are divided by hairlines and tone. A region gets a shadow only when it floats above another.
+**The Flat Panels Rule.** Workbench regions are divided by borders, gutters, and tone, never by shadow, and a region holds no second card inside it. A surface gets a shadow only when it floats above another.
 
 ## Shapes
 
@@ -304,7 +304,7 @@ Quiet by default: chrome uses ghost buttons, and a filled violet button appears 
 
 ### Status bar
 
-A neutral 30px strip in Window Tone with a hairline on top, 11px Label type in Ink Muted, and segments split by 20%-alpha dividers. It never carries accent color; trust and indexing states use small icons and text.
+A neutral 30px strip in Window Tone with a hairline on top, 11px Label type in Ink Muted, and segments split by 20%-alpha dividers. It never carries accent color: the vault switcher is plain medium-weight text, the Assistant status is a label with a dot (neutral when idle, Agent Terracotta while a run is live), and trust and indexing states use small icons and text.
 
 ### Omnibar
 
@@ -312,8 +312,9 @@ A command palette dialog at elevation 3. It has a search row with a 16px icon an
 
 ### Agent consent and review
 
-- **Tool-call card:** A one-line 12px row: tool icon, tool name in foreground weight 500, a muted summary, and a trailing status (spinner, check, red X, or a 10px "denied" label). It expands into a bordered 6px-radius block.
+- **Tool-call card:** A one-line 12px row: tool icon, tool name in foreground weight 500, the call's target (usually the note path) in muted text, and a trailing status (spinner, check, red X, or a 10px "denied" label). It expands into a bordered 6px-radius block that lists the arguments as muted keys beside foreground values; the vault id is never shown.
 - **Permission prompt:** One row. A ghost refusal sits on the left; on the right sit the primary grant (small violet button) and an outline chevron that opens escalation options, including "Allow everything for this session". Focus moves to the primary grant only when the panel already holds focus.
+- **Assistant transcript:** Your turns are full-width blocks in the muted fill (6px radius, 13px, foreground text); answers run as plain prose below them, with numbered source rows that shorten long paths with an ellipsis.
 
 ## Do's and Don'ts
 
@@ -321,7 +322,7 @@ A command palette dialog at elevation 3. It has a search row with a 16px icon an
 
 - **Do** use shadcn semantic utilities (`bg-card`, `text-foreground`, `border-border`) first, and `tokens.css` tokens (`--interactive-bg`, `--focus-ring`, `--size-tree-row`) only where shadcn has no token.
 - **Do** mark selection and active state with Violet Wash and Acetylene Violet (`--interactive-bg`, `--interactive`), and plain hover with `--muted`.
-- **Do** divide workbench regions with the hairline tokens (`--hairline-*`), and keep shadows `--shadow-1` to `--shadow-3` for floating layers.
+- **Do** divide workbench regions with borders, gutters, or the hairline tokens (`--hairline-*`), and keep shadows `--shadow-1` to `--shadow-3` for floating layers.
 - **Do** keep chrome type on the 10/11/12/13/14px steps (`--text-2xs` to `--text-base`) and note type at 16px or larger.
 - **Do** keep every motion inside the 120–200ms budget (`--duration-fast|normal|slow`) with `--ease-default`, and honor `prefers-reduced-motion`.
 - **Do** verify every change in both Carbide Light and Carbide Dark, and in WebKit.

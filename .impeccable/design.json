@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-12-14T23:43:41.891Z",
+  "generatedAt": "2026-12-15T00:25:33.973Z",
   "title": "Design System: Carbide",
   "extensions": {
     "colorMeta": {
@@ -262,16 +262,16 @@
       "charcoal-sidebar": {
         "role": "neutral",
         "displayName": "Charcoal Sidebar",
-        "canonical": "oklch(0.185 0.005 250)",
+        "canonical": "oklch(0.185 0.008 60)",
         "tonalRamp": [
-          "oklch(0.15 0.0023 250)",
-          "oklch(0.27 0.0037 250)",
-          "oklch(0.39 0.0050 250)",
-          "oklch(0.51 0.0050 250)",
-          "oklch(0.63 0.0050 250)",
-          "oklch(0.75 0.0050 250)",
-          "oklch(0.86 0.0037 250)",
-          "oklch(0.95 0.0023 250)"
+          "oklch(0.15 0.0036 60)",
+          "oklch(0.27 0.0060 60)",
+          "oklch(0.39 0.0080 60)",
+          "oklch(0.51 0.0080 60)",
+          "oklch(0.63 0.0080 60)",
+          "oklch(0.75 0.0080 60)",
+          "oklch(0.86 0.0060 60)",
+          "oklch(0.95 0.0036 60)"
         ]
       },
       "bone": {
@@ -487,16 +487,16 @@
       "window-tone-dark": {
         "role": "neutral",
         "displayName": "Window Tone Dark",
-        "canonical": "oklch(0.16 0.005 250)",
+        "canonical": "oklch(0.16 0.007 62)",
         "tonalRamp": [
-          "oklch(0.15 0.0023 250)",
-          "oklch(0.27 0.0037 250)",
-          "oklch(0.39 0.0050 250)",
-          "oklch(0.51 0.0050 250)",
-          "oklch(0.63 0.0050 250)",
-          "oklch(0.75 0.0050 250)",
-          "oklch(0.86 0.0037 250)",
-          "oklch(0.95 0.0023 250)"
+          "oklch(0.15 0.0032 62)",
+          "oklch(0.27 0.0053 62)",
+          "oklch(0.39 0.0070 62)",
+          "oklch(0.51 0.0070 62)",
+          "oklch(0.63 0.0070 62)",
+          "oklch(0.75 0.0070 62)",
+          "oklch(0.86 0.0053 62)",
+          "oklch(0.95 0.0032 62)"
         ]
       }
     },
@@ -677,11 +677,11 @@
   ],
   "narrative": {
     "northStar": "The Lamp-Lit Workbench",
-    "overview": "Carbide takes its name from the calcium-carbide lamps miners carried underground, and the interface works the way that lamp did: the surroundings stay dim and warm, and one bright flame shows where you are. The chrome (activity bar, side bars, tab strips, status bar) is warm paper in the light scheme and warm charcoal in the dark one, set in small Inter at low contrast. The note is the lit area: larger type, generous leading, a 700px column. Acetylene Violet, the single saturated accent, marks only what is active, selected, focused, or yours to act on.\n\nThe shell is a workbench with fixed regions: title bar, activity bar, primary side bar, editor groups with tab strips, secondary side bar, bottom panel, status bar. Regions are separated by hairline seams (inset 1px shadows in the border color) instead of boxes, so the workbench reads as one surface divided into areas, not a stack of cards. Shadows appear only on layers that float above the workbench: popovers, menus, dialogs, the omnibar.\n\nThe agent surfaces (Assistant, Vault Chat, tool-call approval, edit proposals) live inside this same world. They read as a transcript and a ledger, never as a chat app, and they never use glow or gradients to signal \"AI\". Agent activity has its own reserved signal, Agent Terracotta, which appears only as a brief flash or a slow breathing pulse while an agent is working.\n\nThis system rejects: SaaS dashboard gloss (gradient cards, KPI tiles, glassy hero panels in the work area); chat-app bubbles (colored rounded message bubbles and avatars); neon AI accents (glow, sparkle icons, gradient purple marking AI features); and cold blue-gray IDE chrome with no warmth.",
+    "overview": "Carbide takes its name from the calcium-carbide lamps miners carried underground, and the interface works the way that lamp did: the surroundings stay dim and warm, and one bright flame shows where you are. The chrome (activity bar, side bars, tab strips, status bar) is warm paper in the light scheme and warm charcoal in the dark one, set in small Inter at low contrast. The note is the lit area: larger type, generous leading, a 700px column. Acetylene Violet, the single saturated accent, marks only what is active, selected, focused, or yours to act on.\n\nThe shell is a workbench with fixed regions: title bar, activity bar, primary side bar, editor groups with tab strips, secondary side bar, bottom panel, status bar. In the default floating panel style, each region is a flat panel (1px border, 8px radius) set on the window tone with 6px gutters, and nothing in the work area sits inside a second card. The flush style joins the same regions edge to edge with hairline seams. Shadows appear only on layers that float above the workbench: popovers, menus, dialogs, the omnibar.\n\nThe agent surfaces (Assistant, Vault Chat, tool-call approval, edit proposals) live inside this same world. They read as a transcript and a ledger, never as a chat app, and they never use glow or gradients to signal \"AI\". Agent activity has its own reserved signal, Agent Terracotta, which appears only as a brief flash or a slow breathing pulse while an agent is working.\n\nThis system rejects: SaaS dashboard gloss (gradient cards, KPI tiles, glassy hero panels in the work area); chat-app bubbles (colored rounded message bubbles and avatars); neon AI accents (glow, sparkle icons, gradient purple marking AI features); and cold blue-gray IDE chrome with no warmth.",
     "keyCharacteristics": [
       "Warm neutrals in both schemes: paper (hue 70–80) and charcoal (hue 56–66), never pure gray.",
       "One saturated accent, Acetylene Violet, spent only on state: active, selected, focused, primary action.",
-      "Hairline seams divide regions; shadows belong to floating layers only.",
+      "Regions are flat bordered panels on the window tone (or hairline seams in the flush style); shadows belong to floating layers only.",
       "Dense chrome (11–13px) around a reading-sized note (16px, line-height 1.75).",
       "Agent work gets a reserved terracotta signal and no other decoration."
     ],
@@ -698,7 +698,7 @@
       },
       {
         "name": "The Warm Gray Rule",
-        "body": "Every neutral carries a warm hue (chroma 0.004–0.014). Raw `#888`-style grays and blue-gray chrome break the world. The shipped dark scheme has two exceptions, Charcoal Sidebar and the dark Window Tone (hue 250 at chroma 0.005), and new work must not add more.",
+        "body": "Every neutral carries a warm hue (chroma 0.004–0.014). Raw `#888`-style grays and blue-gray chrome break the world.",
         "section": "colors"
       },
       {
@@ -707,15 +707,15 @@
         "section": "typography"
       },
       {
-        "name": "The Seams Not Boxes Rule",
-        "body": "Regions of the workbench are divided by hairlines and tone. A region gets a shadow only when it floats above another.",
+        "name": "The Flat Panels Rule",
+        "body": "Workbench regions are divided by borders, gutters, and tone, never by shadow, and a region holds no second card inside it. A surface gets a shadow only when it floats above another.",
         "section": "elevation"
       }
     ],
     "dos": [
       "**Do** use shadcn semantic utilities (`bg-card`, `text-foreground`, `border-border`) first, and `tokens.css` tokens (`--interactive-bg`, `--focus-ring`, `--size-tree-row`) only where shadcn has no token.",
       "**Do** mark selection and active state with Violet Wash and Acetylene Violet (`--interactive-bg`, `--interactive`), and plain hover with `--muted`.",
-      "**Do** divide workbench regions with the hairline tokens (`--hairline-*`), and keep shadows `--shadow-1` to `--shadow-3` for floating layers.",
+      "**Do** divide workbench regions with borders, gutters, or the hairline tokens (`--hairline-*`), and keep shadows `--shadow-1` to `--shadow-3` for floating layers.",
       "**Do** keep chrome type on the 10/11/12/13/14px steps (`--text-2xs` to `--text-base`) and note type at 16px or larger.",
       "**Do** keep every motion inside the 120–200ms budget (`--duration-fast|normal|slow`) with `--ease-default`, and honor `prefers-reduced-motion`.",
       "**Do** verify every change in both Carbide Light and Carbide Dark, and in WebKit."
