@@ -232,7 +232,12 @@ export function register_chat_actions(
 
     const revision = chat_store.begin_turn();
     const messages = [...chat_store.messages];
-    const history = reuse_last_user ? messages.slice(0, -1) : messages;
+    const history = reuse_last_user
+      ? messages.slice(
+          0,
+          messages.findLastIndex((m) => m.role === "user"),
+        )
+      : messages;
     if (!reuse_last_user) chat_store.add_user_message(question);
     chat_store.start_loading();
     stores.op.start(CHAT_OP_KEY, Date.now());
@@ -332,22 +337,28 @@ export function register_chat_actions(
     }
   }
 
+  async function resolve_agent_run() {
+    const provider = await resolve_ask_provider();
+    if (!provider) return null;
+    const capability = agent_capability(provider);
+    if (!capability) {
+      toast.error(`${provider.name} does not support agent mode`);
+      return null;
+    }
+    return { provider, backend: capability.backend };
+  }
+
   async function run_agent(prompt: string, reuse_last_user = false) {
     if (stores.op.is_pending(CHAT_OP_KEY)) {
       chat_store.queue_prompt(prompt);
       return;
     }
-    const provider = await resolve_ask_provider();
-    if (!provider) {
+    const run = await resolve_agent_run();
+    if (!run) {
       if (!reuse_last_user) chat_store.restore_to_composer(prompt);
       return;
     }
-    const capability = agent_capability(provider);
-    if (!capability) {
-      toast.error(`${provider.name} does not support agent mode`);
-      if (!reuse_last_user) chat_store.restore_to_composer(prompt);
-      return;
-    }
+    const { provider, backend } = run;
 
     const revision = chat_store.begin_turn();
     if (!reuse_last_user) chat_store.add_user_message(prompt);
@@ -356,11 +367,7 @@ export function register_chat_actions(
     stores.op.start(CHAT_OP_KEY, Date.now());
 
     try {
-      const result = await agent_runner.run_turn(
-        provider,
-        prompt,
-        capability.backend,
-      );
+      const result = await agent_runner.run_turn(provider, prompt, backend);
       if (revision !== chat_store.revision) return;
       if (result.status === "done") {
         stores.op.succeed(CHAT_OP_KEY);
@@ -418,7 +425,14 @@ export function register_chat_actions(
       const question = chat_store.last_question;
       const last = chat_store.messages.at(-1);
       if (!question || !last || stores.op.is_pending(CHAT_OP_KEY)) return;
-      chat_store.truncate_after(last.id);
+      const runnable =
+        chat_store.mode === "agent"
+          ? await resolve_agent_run()
+          : await resolve_ask_provider();
+      if (!runnable) return;
+      // A failed attempt that ran tools changed things; its record stays and
+      // the new attempt follows it.
+      if (!chat_store.last_turn_ran_tools) chat_store.truncate_after(last.id);
       await run_chat_turn(question, true);
       await drain_queued_prompts();
     },

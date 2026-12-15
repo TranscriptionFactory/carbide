@@ -113,7 +113,13 @@ export class AgentRunner {
       this.mutations.ops.reset(PROPOSAL_MUTATION_OP);
     }
 
-    const history = session_messages_to_history(session.messages.slice(0, -1));
+    // The prompt is the trailing user message. A retried turn can end on the
+    // failed attempt instead, which stays in the replay so the agent knows
+    // what it already ran.
+    const prompt_is_last = session.messages.at(-1)?.role === "user";
+    const history = session_messages_to_history(
+      prompt_is_last ? session.messages.slice(0, -1) : session.messages,
+    );
     const tool_calls: AgentToolCall[] = [];
     const mtimes: PendingMtimes = new Map();
 

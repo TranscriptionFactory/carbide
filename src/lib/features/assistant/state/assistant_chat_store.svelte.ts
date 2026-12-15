@@ -89,6 +89,13 @@ export class AssistantChatStore {
     return question?.content.trim() || null;
   }
 
+  get last_turn_ran_tools(): boolean {
+    const asked_at = this.messages.findLastIndex((m) => m.role === "user");
+    return this.messages
+      .slice(asked_at + 1)
+      .some((m) => (m.tool_events?.length ?? 0) > 0);
+  }
+
   get messages(): AssistantMessage[] {
     return this.active?.messages ?? [];
   }

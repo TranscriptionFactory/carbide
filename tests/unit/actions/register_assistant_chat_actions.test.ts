@@ -18,6 +18,7 @@ import type {
   AssistantChatSourceInfo,
   AssistantChatStreamEvent,
   AssistantSession,
+  RunEvent,
 } from "$lib/features/assistant";
 import { collect_open_note_image_parts } from "$lib/features/ai";
 import { toast } from "svelte-sonner";
@@ -63,14 +64,20 @@ function stream_query(events: AssistantChatStreamEvent[]) {
   });
 }
 
-function create_harness(events: AssistantChatStreamEvent[] = ANSWERED_EVENTS) {
+function create_harness(
+  events: AssistantChatStreamEvent[] = ANSWERED_EVENTS,
+  agent_runs: RunEvent[][] = [],
+) {
   const registry = new ActionRegistry();
   const assistant_sessions = new AssistantSessionStore();
   const chat_store = new AssistantChatStore(assistant_sessions);
   const stores = {
     ui: new UIStore(),
     op: new OpStore(),
-    vault: { active_vault_id: "v1" },
+    vault: {
+      active_vault_id: "v1",
+      vault: { id: "v1", name: "demo", path: "/vault/demo" },
+    },
     editor: {
       open_note: null as { meta: { path: string; title: string } } | null,
     },
@@ -96,9 +103,9 @@ function create_harness(events: AssistantChatStreamEvent[] = ANSWERED_EVENTS) {
     execute: note_open,
   });
 
-  const run_starter = create_test_run_starter(() => [
-    { type: "done", stats: {} },
-  ]);
+  const run_starter = create_test_run_starter(
+    () => agent_runs.shift() ?? [{ type: "done", stats: {} }],
+  );
   const assistant_kernel = {
     start: run_starter.start,
     resolve_provider: vi.fn((requested_id?: string) =>
@@ -112,6 +119,9 @@ function create_harness(events: AssistantChatStreamEvent[] = ANSWERED_EVENTS) {
 
   const services = {
     clipboard: { copy_text: vi.fn().mockResolvedValue(undefined) },
+    git: {
+      create_checkpoint: vi.fn().mockResolvedValue({ status: "no_repo" }),
+    },
   };
 
   const documents = {
@@ -151,6 +161,7 @@ function create_harness(events: AssistantChatStreamEvent[] = ANSWERED_EVENTS) {
     session_service,
     note_open,
     services,
+    run_starter,
   };
 }
 
@@ -1084,5 +1095,194 @@ describe("register_chat_actions — submissions the runner refuses", () => {
     await registry.execute(ACTION_IDS.rag_regenerate, reply_id);
 
     expect(chat_store.composer_restore).toBeNull();
+  });
+});
+
+describe("register_chat_actions — retry", () => {
+  const FAILED_MID_ANSWER: AssistantChatStreamEvent[] = [
+    { type: "text", text: "partial answer" },
+    { type: "error", error: "rate limited" },
+  ];
+  const AGENT_READ_THEN_FAILED: RunEvent[] = [
+    {
+      type: "tool_start",
+      id: "t1",
+      name: "read_note",
+      kind: "read",
+      input_summary: '{"path":"a.md"}',
+      paths: [],
+      mutating: false,
+      locations: [],
+    },
+    {
+      type: "tool_end",
+      id: "t1",
+      name: "read_note",
+      ok: true,
+      paths: [],
+      mutating: false,
+    },
+    { type: "error", message: "500" },
+  ];
+  const AGENT_TEXT_THEN_FAILED: RunEvent[] = [
+    { type: "text", text: "working on it" },
+    { type: "error", message: "500" },
+  ];
+  const AGENT_ANSWERED: RunEvent[] = [
+    { type: "text", text: "done now" },
+    { type: "done", stats: {} },
+  ];
+
+  function fail_next_ask(
+    chat_service: { query: ReturnType<typeof stream_query> },
+    events: AssistantChatStreamEvent[],
+  ) {
+    chat_service.query.mockImplementationOnce(stream_query(events));
+  }
+
+  async function harness_after_agent_turn(...runs: RunEvent[][]) {
+    const harness = create_harness(ANSWERED_EVENTS, runs);
+    harness.chat_store.set_mode("agent");
+    await harness.registry.execute(ACTION_IDS.rag_ask, "organize");
+    return harness;
+  }
+
+  function transcript(chat_store: AssistantChatStore) {
+    return chat_store.messages.map((m) => [m.role, m.content]);
+  }
+
+  it.each([
+    ["failed before answering", [{ type: "error", error: "index down" }]],
+    ["failed mid-answer", FAILED_MID_ANSWER],
+  ] satisfies [string, AssistantChatStreamEvent[]][])(
+    "re-asks a question that %s without a second copy of it",
+    async (_case, failure) => {
+      const { registry, chat_store, chat_service } = create_harness();
+      fail_next_ask(chat_service, failure);
+      await registry.execute(ACTION_IDS.rag_ask, "what is it?");
+
+      await registry.execute(ACTION_IDS.rag_retry);
+
+      expect(chat_service.query).toHaveBeenLastCalledWith(
+        expect.objectContaining({ question: "what is it?", history: [] }),
+      );
+      expect(transcript(chat_store)).toEqual([
+        ["user", "what is it?"],
+        ["assistant", "42 [1]."],
+      ]);
+    },
+  );
+
+  it("keeps earlier turns as history for the retried question", async () => {
+    const { registry, chat_service } = create_harness();
+    await registry.execute(ACTION_IDS.rag_ask, "first");
+    fail_next_ask(chat_service, FAILED_MID_ANSWER);
+    await registry.execute(ACTION_IDS.rag_ask, "second");
+
+    await registry.execute(ACTION_IDS.rag_retry);
+
+    const [input] = chat_service.query.mock.lastCall as unknown as [
+      { question: string; history: { content: string }[] },
+    ];
+    expect(input.question).toBe("second");
+    expect(input.history.map((m) => m.content)).toEqual(["first", "42 [1]."]);
+  });
+
+  it.each([
+    [
+      "AI is disabled",
+      (settings: UIStore["editor_settings"]) => {
+        settings.ai_enabled = false;
+      },
+    ],
+    [
+      "no provider resolves",
+      (settings: UIStore["editor_settings"]) => {
+        settings.ai_providers = [];
+      },
+    ],
+  ])("keeps the failed reply when %s", async (_case, break_settings) => {
+    const { registry, chat_store, chat_service, stores } = create_harness();
+    fail_next_ask(chat_service, FAILED_MID_ANSWER);
+    await registry.execute(ACTION_IDS.rag_ask, "what is it?");
+    break_settings(stores.ui.editor_settings);
+
+    await registry.execute(ACTION_IDS.rag_retry);
+
+    expect(chat_service.query).toHaveBeenCalledTimes(1);
+    expect(transcript(chat_store)).toEqual([
+      ["user", "what is it?"],
+      ["assistant", "partial answer"],
+    ]);
+  });
+
+  it("does nothing while a turn is running", async () => {
+    const { registry, chat_store, chat_service, stores } = create_harness();
+    fail_next_ask(chat_service, FAILED_MID_ANSWER);
+    await registry.execute(ACTION_IDS.rag_ask, "what is it?");
+    stores.op.start("rag.ask", Date.now());
+
+    await registry.execute(ACTION_IDS.rag_retry);
+
+    expect(chat_service.query).toHaveBeenCalledTimes(1);
+    expect(chat_store.messages).toHaveLength(2);
+    expect(chat_store.queued_prompt).toBeNull();
+  });
+
+  it("agent: replaces a failed attempt that ran no tools", async () => {
+    const { registry, chat_store, run_starter } =
+      await harness_after_agent_turn(AGENT_TEXT_THEN_FAILED, AGENT_ANSWERED);
+
+    await registry.execute(ACTION_IDS.rag_retry);
+
+    expect(transcript(chat_store)).toEqual([
+      ["user", "organize"],
+      ["assistant", "done now"],
+    ]);
+    expect(run_starter.specs).toHaveLength(2);
+  });
+
+  it("agent: keeps the record of a failed attempt that ran tools and replays it", async () => {
+    const { registry, chat_store, run_starter } =
+      await harness_after_agent_turn(AGENT_READ_THEN_FAILED, AGENT_ANSWERED);
+
+    await registry.execute(ACTION_IDS.rag_retry);
+
+    expect(transcript(chat_store)).toEqual([
+      ["user", "organize"],
+      ["assistant", ""],
+      ["assistant", "done now"],
+    ]);
+    const failed = chat_store.messages[1];
+    expect(failed?.tool_events?.map((event) => event.name)).toEqual([
+      "read_note",
+    ]);
+    expect(failed?.error).toBe("500");
+    const retried = run_starter.specs[1]?.request as {
+      prompt: string;
+      history: { role: string }[];
+    };
+    expect(retried.prompt).toBe("organize");
+    expect(retried.history.map((m) => m.role)).toEqual(["user", "assistant"]);
+  });
+
+  it("agent: keeps the failed attempt when the provider has no agent mode", async () => {
+    const { registry, chat_store, run_starter, stores } =
+      await harness_after_agent_turn(AGENT_TEXT_THEN_FAILED);
+    stores.ui.editor_settings.ai_providers = [
+      {
+        id: PROVIDER_ID,
+        name: "Text only",
+        transport: { kind: "cli", command: "text-only", args: [] },
+      },
+    ];
+
+    await registry.execute(ACTION_IDS.rag_retry);
+
+    expect(run_starter.specs).toHaveLength(1);
+    expect(transcript(chat_store)).toEqual([
+      ["user", "organize"],
+      ["assistant", "working on it"],
+    ]);
   });
 });
