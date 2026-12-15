@@ -6,7 +6,7 @@
   import ListKeyHints from "$lib/components/ui/list_key_hints.svelte";
   import SettingsIcon from "@lucide/svelte/icons/settings";
   import PaletteIcon from "@lucide/svelte/icons/palette";
-  import SparklesIcon from "@lucide/svelte/icons/sparkles";
+  import BotIcon from "@lucide/svelte/icons/bot";
   import TypeIcon from "@lucide/svelte/icons/type";
   import FolderIcon from "@lucide/svelte/icons/folder";
   import GitBranchIcon from "@lucide/svelte/icons/git-branch";
@@ -192,7 +192,7 @@
     editor: TypeIcon,
     files: FolderIcon,
     links: NetworkIcon,
-    ai: SparklesIcon,
+    ai: BotIcon,
     keyboard: KeyboardIcon,
     git: GitBranchIcon,
     terminal: TerminalIcon,
