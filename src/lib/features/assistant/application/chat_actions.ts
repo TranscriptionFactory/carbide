@@ -332,25 +332,25 @@ export function register_chat_actions(
     }
   }
 
-  async function run_agent(prompt: string) {
+  async function run_agent(prompt: string, reuse_last_user = false) {
     if (stores.op.is_pending(CHAT_OP_KEY)) {
       chat_store.queue_prompt(prompt);
       return;
     }
     const provider = await resolve_ask_provider();
     if (!provider) {
-      chat_store.restore_to_composer(prompt);
+      if (!reuse_last_user) chat_store.restore_to_composer(prompt);
       return;
     }
     const capability = agent_capability(provider);
     if (!capability) {
       toast.error(`${provider.name} does not support agent mode`);
-      chat_store.restore_to_composer(prompt);
+      if (!reuse_last_user) chat_store.restore_to_composer(prompt);
       return;
     }
 
     const revision = chat_store.begin_turn();
-    chat_store.add_user_message(prompt);
+    if (!reuse_last_user) chat_store.add_user_message(prompt);
     chat_store.start_loading();
     chat_store.set_loading_stage("generating");
     stores.op.start(CHAT_OP_KEY, Date.now());
@@ -381,11 +381,11 @@ export function register_chat_actions(
     }
   }
 
-  async function run_chat_turn(question: string) {
+  async function run_chat_turn(question: string, reuse_last_user = false) {
     if (chat_store.mode === "agent") {
-      await run_agent(question);
+      await run_agent(question, reuse_last_user);
     } else {
-      await run_ask(question);
+      await run_ask(question, reuse_last_user);
     }
   }
 
@@ -415,9 +415,11 @@ export function register_chat_actions(
     id: ACTION_IDS.rag_retry,
     label: "Retry Vault Chat Question",
     execute: async () => {
-      const question = chat_store.take_trailing_user_message();
-      if (question === null) return;
-      await run_chat_turn(question);
+      const question = chat_store.last_question;
+      const last = chat_store.messages.at(-1);
+      if (!question || !last || stores.op.is_pending(CHAT_OP_KEY)) return;
+      chat_store.truncate_after(last.id);
+      await run_chat_turn(question, true);
       await drain_queued_prompts();
     },
   });

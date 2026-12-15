@@ -1820,7 +1820,6 @@ body.block-handle-dragging .prosemirror-dropcursor-inline {
   padding: var(--space-1) var(--space-2);
   margin-top: var(--space-1);
   border-top: 1px solid var(--border);
-  background: var(--popover);
   font-size: var(--text-xs);
   color: var(--muted-foreground);
   user-select: none;

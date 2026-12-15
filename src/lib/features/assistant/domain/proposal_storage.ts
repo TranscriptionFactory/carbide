@@ -130,6 +130,6 @@ function valid_lines(raw: unknown): boolean {
   return true;
 }
 
-function is_record(value: unknown): value is Record<string, unknown> {
+export function is_record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

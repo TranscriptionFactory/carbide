@@ -548,45 +548,22 @@ describe("AssistantChatStore", () => {
   });
 
   it.each([
-    {
-      name: "a failed question",
-      ids: ["u1", "a1", "u2"],
-      taken: "q2",
-      left: ["u1", "a1"],
-    },
-    {
-      name: "an answered question",
-      ids: ["u1", "a1"],
-      taken: null,
-      left: ["u1", "a1"],
-    },
-  ])("take_trailing_user_message on $name", ({ ids, taken, left }) => {
+    { name: "a failed question", count: 3, expected: "q2" },
+    { name: "an answered question", count: 2, expected: "q1" },
+    { name: "no question", count: 0, expected: null },
+  ])("last_question with $name", ({ count, expected }) => {
     const { sessions, store } = create_store();
-    const content: Record<string, string> = {
-      u1: "q1",
-      a1: "answer 1",
-      u2: "q2",
-    };
+    const messages: AssistantMessage[] = [
+      { id: "u1", role: "user", content: "q1", citations: [] },
+      { id: "a1", role: "assistant", content: "answer 1", citations: [] },
+      { id: "u2", role: "user", content: " q2 ", citations: [] },
+    ];
     sessions.hydrate([
-      saved_session({
-        id: "a",
-        messages: ids.map((id) => ({
-          id,
-          role: id.startsWith("u") ? ("user" as const) : ("assistant" as const),
-          content: content[id] ?? "",
-          citations: [],
-        })),
-      }),
+      saved_session({ id: "a", messages: messages.slice(0, count) }),
     ]);
     store.switch_session("a");
 
-    expect(store.take_trailing_user_message()).toBe(taken);
-    expect(store.messages.map((m) => m.id)).toEqual(left);
-  });
-
-  it("take_trailing_user_message without a session returns null", () => {
-    const { store } = create_store();
-    expect(store.take_trailing_user_message()).toBeNull();
+    expect(store.last_question).toBe(expected);
   });
 
   it("truncate_after on a user message keeps that message", () => {

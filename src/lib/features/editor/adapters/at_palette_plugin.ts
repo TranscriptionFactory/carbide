@@ -326,6 +326,9 @@ export function render_dropdown(
   active_prefix: AtPaletteCategory | "all" | "files",
   on_select: (index: number) => void,
 ): HTMLElement {
+  const previous_list = dropdown.querySelector(".AtPalette__list");
+  const previous_scroll_top =
+    previous_list instanceof HTMLElement ? previous_list.scrollTop : 0;
   dropdown.innerHTML = "";
   // Rows scroll in their own list so the legend is a footer, not a sticky
   // overlay: WebKit painted scrolled rows through a sticky legend.
@@ -371,6 +374,7 @@ export function render_dropdown(
 
   dropdown.appendChild(list);
   dropdown.appendChild(render_legend(active_prefix));
+  list.scrollTop = previous_scroll_top;
   return list;
 }
 

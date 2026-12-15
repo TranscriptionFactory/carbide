@@ -773,10 +773,6 @@
     white-space: nowrap;
   }
 
-  .StatusBar__vault-action:hover:not(:disabled) {
-    background-color: color-mix(in oklch, var(--statusbar-fg) 10%, transparent);
-  }
-
   .StatusBar__vault-action:focus-visible {
     opacity: 1;
     outline: 2px solid var(--focus-ring);
@@ -798,6 +794,7 @@
     transition: background-color var(--duration-fast) var(--ease-default);
   }
 
+  .StatusBar__vault-action:hover:not(:disabled),
   .StatusBar__action:hover:not(:disabled) {
     background-color: color-mix(in oklch, var(--statusbar-fg) 10%, transparent);
   }

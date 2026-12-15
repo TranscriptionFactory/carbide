@@ -59,10 +59,6 @@
     stores.editor.open_note ? String(stores.editor.open_note.meta.path) : null,
   );
 
-  const last_question = $derived(
-    rag.messages.findLast((m) => m.role === "user")?.content ?? "",
-  );
-
   // tool-call replay messages are persisted for the native agent loop, not shown
   const visible_messages = $derived(
     rag.messages.filter((m) => m.role !== "tool"),
@@ -485,7 +481,7 @@
               {#if rag.error_detail}
                 <ChatErrorDetail detail={rag.error_detail} />
               {/if}
-              {#if last_question}
+              {#if rag.last_question}
                 <Button
                   variant="outline"
                   size="sm"

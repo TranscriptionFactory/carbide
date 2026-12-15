@@ -37,7 +37,6 @@
 <script lang="ts">
   import type { AssistantToolEvent } from "$lib/features/assistant/types/session";
   import {
-    is_placeholder_summary,
     tool_event_has_body,
     tool_event_status,
     type ToolEventStatus,
@@ -126,11 +125,8 @@
   );
   // A call whose arguments never arrived has nothing to say about them; `{}` is
   // the placeholder the first wire frame carried, not the tool's input.
-  const input = $derived(
-    display_tool_input(
-      is_placeholder_summary(event.input_summary) ? "" : event.input_summary,
-    ),
-  );
+  const input_summary = $derived(event.input_summary);
+  const input = $derived(display_tool_input(input_summary));
   // A pending prompt must be visible and answerable; it overrides collapse.
   const expanded = $derived((open || pending_permission) && has_body);
 </script>
@@ -184,7 +180,9 @@
   {#if expanded}
     <div class="flex select-text flex-col gap-1.5 border-t px-2 py-1.5">
       {#if input.fields.length > 0}
-        <dl class="ToolCallCard__fields">
+        <dl
+          class="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-0.5"
+        >
           {#each input.fields as field, index (index)}
             <dt class="text-muted-foreground">{field.key}</dt>
             <dd class="min-w-0 break-words text-foreground">{field.value}</dd>
@@ -257,17 +255,6 @@
 </div>
 
 <style>
-  .ToolCallCard__fields {
-    display: grid;
-    grid-template-columns: max-content minmax(0, 1fr);
-    gap: var(--space-0-5) var(--space-3);
-    margin: 0;
-  }
-
-  .ToolCallCard__fields dd {
-    margin: 0;
-  }
-
   /* Duration comes from the inline animation-duration, which shares
      COMPLETION_CHECK_MS with the unmount timer — one source for both. */
   .completion-check {

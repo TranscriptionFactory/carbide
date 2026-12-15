@@ -61,7 +61,7 @@ export function is_successful_mutating_call(call: AgentToolCall): boolean {
 
 // Kept in lockstep with PATH_KEYS in src-tauri/src/features/ai/tool_paths.rs;
 // src-tauri/tests/mcp_mutating_parity.rs fails if the two lists diverge.
-const PATH_KEYS = [
+export const PATH_KEYS = [
   "file_path",
   "path",
   "old_path",

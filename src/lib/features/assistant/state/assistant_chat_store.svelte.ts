@@ -84,6 +84,11 @@ export class AssistantChatStore {
     return this.sessions.find((s) => s.id === this.active_id) ?? null;
   }
 
+  get last_question(): string | null {
+    const question = this.messages.findLast((m) => m.role === "user");
+    return question?.content.trim() || null;
+  }
+
   get messages(): AssistantMessage[] {
     return this.active?.messages ?? [];
   }
@@ -347,14 +352,6 @@ export class AssistantChatStore {
     this.active_id = fork.id;
     this.reset_turn_state();
     return fork.id;
-  }
-
-  take_trailing_user_message(): string | null {
-    const session = this.active;
-    const last = session?.messages.at(-1);
-    if (!session || last?.role !== "user") return null;
-    this.store.replace_messages(session.id, session.messages.slice(0, -1));
-    return last.content;
   }
 
   truncate_after(message_id: string) {

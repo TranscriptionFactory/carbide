@@ -175,9 +175,7 @@
           class:WelcomeDialog__card--gated={!has_vault}
         >
           <div class="WelcomeDialog__card-header">
-            <div
-              class="WelcomeDialog__card-icon WelcomeDialog__card-icon--amber"
-            >
+            <div class="WelcomeDialog__card-icon">
               <Command />
             </div>
             <div>
@@ -219,9 +217,7 @@
           class:WelcomeDialog__card--gated={!has_vault}
         >
           <div class="WelcomeDialog__card-header">
-            <div
-              class="WelcomeDialog__card-icon WelcomeDialog__card-icon--purple"
-            >
+            <div class="WelcomeDialog__card-icon">
               <Bot />
             </div>
             <div>

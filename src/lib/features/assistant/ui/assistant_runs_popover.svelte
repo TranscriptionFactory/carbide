@@ -100,7 +100,7 @@
 <div class="AssistantRuns" data-testid="assistant-runs-popover">
   <div class="AssistantRuns__head">
     <span>Active runs</span>
-    <span class="AssistantRuns__brand">Assistant</span>
+    <span>Assistant</span>
   </div>
 
   {#if rows.length === 0}
@@ -189,12 +189,6 @@
     align-items: center;
     justify-content: space-between;
     color: var(--muted-foreground);
-  }
-
-  .AssistantRuns__brand {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--space-1);
   }
 
   .AssistantRuns__empty {
