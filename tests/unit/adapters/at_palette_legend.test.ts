@@ -3,6 +3,7 @@ import { describe, it, expect, vi } from "vitest";
 import {
   render_dropdown,
   at_palette_insert_text,
+  selected_row_position,
 } from "$lib/features/editor/adapters/at_palette_plugin";
 import type { AtPaletteItem } from "$lib/features/editor/adapters/at_palette_types";
 
@@ -37,6 +38,30 @@ describe("at palette dropdown", () => {
 
     expect(dropdown.querySelectorAll(".AtPalette__item")).toHaveLength(1);
     expect(dropdown.querySelector(".AtPalette__legend")).not.toBeNull();
+  });
+
+  const TWO_SECTIONS: AtPaletteItem[] = [
+    { category: "tags", tag: "project", count: 3 },
+    { category: "headings", text: "Plan", note_path: "a.md", level: 2 },
+  ];
+
+  it("counts the section headers above the selected row", () => {
+    const dropdown = document.createElement("div");
+    const list = render_dropdown(dropdown, TWO_SECTIONS, 1, "all", vi.fn());
+
+    expect(selected_row_position(list)).toBe(3);
+    expect(list.children.item(3)?.textContent).toContain("Plan");
+  });
+
+  it("keeps the list's scroll position when the rows re-render", () => {
+    const dropdown = document.createElement("div");
+    const first = render_dropdown(dropdown, TWO_SECTIONS, 0, "all", vi.fn());
+    first.scrollTop = 111;
+
+    const second = render_dropdown(dropdown, TWO_SECTIONS, 1, "all", vi.fn());
+
+    expect(second).not.toBe(first);
+    expect(second.scrollTop).toBe(111);
   });
 });
 

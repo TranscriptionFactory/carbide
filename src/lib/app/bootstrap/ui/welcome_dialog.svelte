@@ -388,7 +388,7 @@
     display: grid;
     place-items: center;
     border-radius: 16px;
-    background: var(--interactive-bg);
+    background: var(--muted);
     color: var(--interactive);
   }
 

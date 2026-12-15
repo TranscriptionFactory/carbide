@@ -378,6 +378,13 @@ export function render_dropdown(
   return list;
 }
 
+// Section headers sit between rows, so a row's place among the list's
+// children is not its item index.
+export function selected_row_position(list: HTMLElement): number {
+  const selected = list.querySelector(".AtPalette__item--selected");
+  return selected ? Array.from(list.children).indexOf(selected) : -1;
+}
+
 export function at_palette_insert_text(item: AtPaletteItem): string | null {
   switch (item.category) {
     case "notes":
@@ -494,7 +501,7 @@ export function create_at_palette_prose_plugin(
       },
     );
 
-    scroll_selected_into_view(list, palette_state.selected_index);
+    scroll_selected_into_view(list, selected_row_position(list));
 
     if (!is_visible || palette_state.active) {
       show_dropdown(view);

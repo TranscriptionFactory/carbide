@@ -684,6 +684,8 @@
     padding-inline: var(--space-3);
     font-size: var(--text-xs);
     white-space: nowrap;
+    min-width: 0;
+    overflow: hidden;
     font-weight: var(--weight-medium);
     font-feature-settings: "tnum" 1;
     flex-shrink: 0;
