@@ -1,5 +1,19 @@
 # carbide
 
+## 2.51.3
+
+### Patch Changes
+
+- 7d65164: Agent tool calls now show their arguments as a readable list instead of raw JSON, and the collapsed row leads with the note path. An argument cut off at the length limit ends in … so the list never reads as the whole input. The open vault's opaque id no longer appears in a permission prompt; a call aimed at any other vault names that vault first. In the Proposals tab, **Accept all pending** is now an outline button, so each proposal's **Accept all** is the one filled button in its card. Both show a keyboard focus ring.
+- 03d299e: The Assistant transcript shows your messages as full-width neutral blocks instead of filled bubbles. **Retry** after a failed question asks it again, in Ask or Agent mode, without adding a second copy to the transcript. A failed attempt that already ran tools stays in the transcript above the new one, and nothing is removed when no provider can take the retry. In a narrow side bar, the panel header wraps its status onto a second line, source paths shorten with an ellipsis, and the send buttons move under the model picker so **Ask** and **Run** stay visible. The Assistant status shows a plain dot instead of a sparkle: neutral when idle, terracotta while a run is working.
+- ec979e7: Opening a note no longer removes the space or line break between a callout's body text and the first code, bold, link or other formatted span after it, so `Run **this**` in a callout stays as written and saves unchanged. Before, it displayed and saved as `Run**this**`.
+- 5f3d75f: Tables in the visual editor are compact again: a cell no longer adds a paragraph gap under its text. Source mode now colors Markdown and fenced code with the theme's own syntax colors, so code in the dark theme no longer uses colors meant for a light background, and headings are no longer underlined. Type names, HTML tags, booleans and definitions keep a color, and strikethrough text stays struck through.
+- bd0f6f2: Search results in the omnibar and the search graph show matched words in bold instead of printing `<b>` tags. The omnibar's key hints stay on one line each and wrap as whole hints, and **Ask** uses a question icon instead of sparkles. In the `@` palette, rows no longer show through the legend at the bottom while you scroll, and the arrow keys keep the selected row in view below a section header.
+- 43b0085: The AI section in Settings, the Assistant commands in the command palette, and **Generate Description** in the file tree use the same robot icon as the Assistant tab instead of sparkles.
+- e508735: Status bar items stay on one line when the window is narrow instead of wrapping onto two.
+- a92d6d4: The first-run welcome dialog no longer marks step 3 as done before a vault is open. The dialog drops its tinted glows and sparkle icon for the theme's flat surfaces. In the vault launcher, removing a vault from the recent list shows an X instead of a bin, since the folder on disk is not touched.
+- 149fdac: At the default window size, opening a note or an agent turn no longer pushes the workbench wider than the window, which had squeezed the activity bar and cut off the right edge of the secondary side bar. The status bar is neutral again: the vault switcher is plain text instead of a filled purple badge, and **Ln#** dims when line numbers are off instead of being struck through. In a window too narrow for every status bar item, the items clip at the edge instead of spilling out of the bar. In the dark theme, the side bars and status bar use the editor's warm hue instead of a cool blue-gray.
+
 ## 2.51.2
 
 ### Patch Changes
