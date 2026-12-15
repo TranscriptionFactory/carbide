@@ -11,7 +11,7 @@
 .design-engineer/
 opencode.json
 .mcp.json
-
+.impeccable
 # Environment and dependencies
 .env
 .venv/
