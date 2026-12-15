@@ -328,6 +328,32 @@ describe("callout markdown roundtrip", () => {
   });
 });
 
+describe("callout body text before the first inline node", () => {
+  it.each([
+    "> [!tip]- Reproducing the table\n> Run `scripts/align.py --width auto` from the project root.\n",
+    "> [!tip] Title\n> Run **x** from here\n",
+    "> [!note]\n> See [docs](https://x) now\n",
+    "> [!tip] Title\n> first\n> Run `x`\n",
+    "> [!tip] A\n> > [!note] B\n> > Run `x`\n",
+  ])("keeps the space before the inline node: %j", (input) => {
+    expect(serialize_markdown(parse_markdown(input))).toBe(input);
+  });
+
+  it.each([
+    "> [!tip] Title\n> first\n> `x` from here\n",
+    "> [!tip] Title\n> first\n> **x** from here\n",
+  ])("keeps the line break before the inline node: %j", (input) => {
+    expect(serialize_markdown(parse_markdown(input))).toBe(input);
+  });
+
+  it("shows the space in the editor document, not only on save", () => {
+    const callout = parse_markdown(
+      "> [!tip] Title\n> Run `x` from here\n",
+    ).child(0);
+    expect(callout.child(1).textContent).toBe("Run x from here");
+  });
+});
+
 describe("callout with leading divider (setext fusion)", () => {
   it("parses a directive fused with a --- divider as callout with hr body", () => {
     const input = "> [!note|red]\n> ---\n> Body text";

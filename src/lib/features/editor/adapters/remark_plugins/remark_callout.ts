@@ -48,7 +48,7 @@ function transform_blockquote_to_callout(bq: Blockquote): MdastNode {
       ? split_first_line(after_directive)
       : { line: [], rest: after_directive };
 
-  const remaining_first_line = lines.slice(1).join("\n").trim();
+  const remaining_first_line = lines.slice(1).join("\n");
   const remaining_para_children = title_line.rest;
 
   const body_children: RootContent[] = [];
