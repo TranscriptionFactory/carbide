@@ -369,7 +369,7 @@
       {on_detach_document}
     />
   {/if}
-  <div class="flex items-center justify-between gap-2">
+  <div class="flex flex-wrap items-center justify-between gap-2">
     <Select.Root
       type="single"
       value={provider_id}
@@ -377,7 +377,7 @@
         if (next) on_provider_change(next);
       }}
     >
-      <Select.Trigger class="h-8 w-36 min-w-0 shrink">
+      <Select.Trigger class="h-8 w-36 max-w-full">
         <span data-slot="select-value" class="min-w-0 truncate"
           >{provider_config?.name ?? provider_id ?? "Provider"}</span
         >
@@ -394,7 +394,7 @@
         <Square class="size-4" />
       </Button>
     {:else}
-      <div class="flex shrink-0 items-center gap-1">
+      <div class="ml-auto flex shrink-0 items-center gap-1">
         {#if can_edit && on_edit}
           <Button
             size="sm"
