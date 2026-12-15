@@ -253,6 +253,8 @@
         lint_ext,
         cm_view_mod,
         cm_state_mod,
+        { syntaxHighlighting },
+        { classHighlighter },
       ] = await Promise.all([
         import("codemirror"),
         import("@codemirror/state"),
@@ -261,6 +263,8 @@
         import("$lib/features/lint/editor/cm_lint_source"),
         import("@codemirror/view"),
         import("@codemirror/state"),
+        import("@codemirror/language"),
+        import("@lezer/highlight"),
       ]);
 
       if (canceled || !editor_root) return;
@@ -309,6 +313,7 @@
         );
       }
 
+      extensions.push(syntaxHighlighting(classHighlighter));
       extensions.push(EV.theme(build_source_editor_syntax_theme_spec()));
       extensions.push(EV.theme(build_source_editor_background_theme_spec()));
 

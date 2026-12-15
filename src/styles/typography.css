@@ -456,6 +456,10 @@
   line-height: 1.5;
 }
 
+.ProseMirror :is(th, td) > p {
+  margin-bottom: 0;
+}
+
 .ProseMirror th {
   background: var(--muted);
   font-weight: 600;
