@@ -21,6 +21,7 @@
   import ListTreeIcon from "@lucide/svelte/icons/list-tree";
   import FileDownIcon from "@lucide/svelte/icons/file-down";
   import SparklesIcon from "@lucide/svelte/icons/sparkles";
+  import BotIcon from "@lucide/svelte/icons/bot";
   import BlocksIcon from "@lucide/svelte/icons/blocks";
   import MaximizeIcon from "@lucide/svelte/icons/maximize";
   import ChevronRightIcon from "@lucide/svelte/icons/chevron-right";
@@ -88,6 +89,7 @@
     "refresh-cw": RefreshCwIcon,
     "file-down": FileDownIcon,
     sparkles: SparklesIcon,
+    bot: BotIcon,
     terminal: CommandIcon,
     blocks: BlocksIcon,
     maximize: MaximizeIcon,

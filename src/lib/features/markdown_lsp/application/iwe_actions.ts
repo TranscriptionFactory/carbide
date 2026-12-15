@@ -250,7 +250,7 @@ export async function refresh_iwe_transforms(
         label: `IWE: ${action.title}`,
         description: `Run "${action.title}" transform on the block at cursor`,
         keywords: ["iwe", "transform", action.name, action.title.toLowerCase()],
-        icon: "sparkles",
+        icon: "bot",
       });
     }
   }

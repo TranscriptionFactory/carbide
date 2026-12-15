@@ -213,14 +213,14 @@ const BASE_COMMANDS: CommandDefinition[] = [
       "ollama",
       "local",
     ],
-    icon: "sparkles",
+    icon: "bot",
   },
   {
     id: "assistant_review_proposals",
     label: "Review AI Proposals",
     description: "Open the proposal review centre",
     keywords: ["ai", "proposal", "review", "diff", "pending"],
-    icon: "sparkles",
+    icon: "bot",
     when: (ctx) => ctx.is_vault_mode,
   },
   {

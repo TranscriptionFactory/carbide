@@ -91,6 +91,7 @@ export type CommandIcon =
   | "refresh-cw"
   | "file-down"
   | "sparkles"
+  | "bot"
   | "terminal"
   | "blocks"
   | "maximize"

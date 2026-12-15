@@ -31,7 +31,7 @@
     AppWindow,
     FolderOpen,
     ExternalLink,
-    Sparkles,
+    Bot,
     Palette,
     Smile,
     FileText,
@@ -780,7 +780,7 @@
             <ContextMenu.Item
               onSelect={() => on_generate_description(node.path)}
             >
-              <Sparkles class="mr-2 h-4 w-4" />
+              <Bot class="mr-2 h-4 w-4" />
               <span>Generate Description</span>
             </ContextMenu.Item>
           {/if}

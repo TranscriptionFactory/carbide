@@ -1,6 +1,6 @@
 <script lang="ts">
   import { Input } from "$lib/components/ui/input";
-  import SparklesIcon from "@lucide/svelte/icons/sparkles";
+  import AskIcon from "@lucide/svelte/icons/message-circle-question-mark";
   import { is_mac } from "$lib/features/window";
   import OmnibarModeSegment from "$lib/features/search/ui/omnibar_mode_segment.svelte";
   import type { OmnibarAskView } from "$lib/features/search/types/omnibar_ask";
@@ -76,7 +76,7 @@
       class="OmnibarAsk__presence"
       class:OmnibarAsk__presence--streaming={status === "running"}
     >
-      <SparklesIcon />
+      <AskIcon />
     </span>
     <Input
       bind:ref={input_ref}
