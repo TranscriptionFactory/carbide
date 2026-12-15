@@ -683,6 +683,7 @@
     height: var(--size-status-bar);
     padding-inline: var(--space-3);
     font-size: var(--text-xs);
+    white-space: nowrap;
     font-weight: var(--weight-medium);
     font-feature-settings: "tnum" 1;
     flex-shrink: 0;
