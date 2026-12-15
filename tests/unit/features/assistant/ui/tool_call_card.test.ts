@@ -100,7 +100,27 @@ describe("ToolCallCard", () => {
     const { target } = render_card({
       event: { name: "bash: ls -la", input_summary: '{"command":"ls -la"}' },
     });
-    expect(target.textContent).toContain('{"command":"ls -la"}');
+    expect(target.textContent).toContain("ls -la");
+    expect(target.textContent).not.toContain('{"command"');
+  });
+
+  it("names the arguments behind a permission prompt without the vault id", () => {
+    const { target } = render_card({
+      event: {
+        name: "edit_note",
+        input_summary:
+          '{"vault_id":"23ad22bb","path":"Projects/a.md","operation":{"kind":"insert_at_heading"}}',
+        ok: true,
+        result_summary: "proposal staged",
+      },
+    });
+    header_button(target)?.click();
+    flushSync();
+    const terms = [...target.querySelectorAll("dt")].map(
+      (dt) => dt.textContent,
+    );
+    expect(terms).toEqual(["path", "operation.kind"]);
+    expect(target.textContent).not.toContain("23ad22bb");
   });
 
   it("renders a bodiless event as plain text, not a button", () => {

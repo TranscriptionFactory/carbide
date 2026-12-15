@@ -47,6 +47,7 @@
     outcome_line,
     type PermissionResponse,
   } from "$lib/features/assistant/domain/permission_outcome";
+  import { display_tool_input } from "$lib/features/assistant/domain/tool_input_display";
   import InlineDiff from "$lib/features/assistant/ui/inline_diff.svelte";
   import PermissionPrompt from "$lib/features/assistant/ui/permission_prompt.svelte";
   import TerminalBlock from "$lib/features/assistant/ui/terminal_block.svelte";
@@ -125,8 +126,10 @@
   );
   // A call whose arguments never arrived has nothing to say about them; `{}` is
   // the placeholder the first wire frame carried, not the tool's input.
-  const summary = $derived(
-    is_placeholder_summary(event.input_summary) ? "" : event.input_summary,
+  const input = $derived(
+    display_tool_input(
+      is_placeholder_summary(event.input_summary) ? "" : event.input_summary,
+    ),
   );
   // A pending prompt must be visible and answerable; it overrides collapse.
   const expanded = $derived((open || pending_permission) && has_body);
@@ -135,8 +138,8 @@
 {#snippet row()}
   <Icon class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
   <span class="shrink-0 font-medium text-foreground">{event.name}</span>
-  {#if summary}
-    <span class="truncate text-muted-foreground">{summary}</span>
+  {#if input.headline}
+    <span class="min-w-0 truncate text-muted-foreground">{input.headline}</span>
   {/if}
   <span class="ml-auto flex shrink-0 items-center gap-1.5">
     {#if denied}
@@ -159,7 +162,7 @@
 {/snippet}
 
 <div
-  class="text-xs {expanded ? 'rounded-md border' : ''}"
+  class="min-w-0 text-xs {expanded ? 'rounded-md border' : ''}"
   data-testid="assistant-tool-call"
 >
   {#if has_body}
@@ -180,8 +183,15 @@
   {/if}
   {#if expanded}
     <div class="flex select-text flex-col gap-1.5 border-t px-2 py-1.5">
-      {#if summary}
-        <div class="break-words text-muted-foreground">{summary}</div>
+      {#if input.fields.length > 0}
+        <dl class="ToolCallCard__fields">
+          {#each input.fields as field, index (index)}
+            <dt class="text-muted-foreground">{field.key}</dt>
+            <dd class="min-w-0 break-words text-foreground">{field.value}</dd>
+          {/each}
+        </dl>
+      {:else if input.headline}
+        <div class="break-words text-muted-foreground">{input.headline}</div>
       {/if}
       {#if permission && pending_permission}
         {#if live && on_permission_respond}
@@ -247,6 +257,17 @@
 </div>
 
 <style>
+  .ToolCallCard__fields {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: var(--space-0-5) var(--space-3);
+    margin: 0;
+  }
+
+  .ToolCallCard__fields dd {
+    margin: 0;
+  }
+
   /* Duration comes from the inline animation-duration, which shares
      COMPLETION_CHECK_MS with the unmount timer — one source for both. */
   .completion-check {

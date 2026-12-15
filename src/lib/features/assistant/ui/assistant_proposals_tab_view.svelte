@@ -1,5 +1,6 @@
 <script lang="ts">
   import Inbox from "@lucide/svelte/icons/inbox";
+  import { Button } from "$lib/components/ui/button";
   import EmptyMessage from "$lib/components/ui/empty_message.svelte";
   import AssistantProposalCard from "./assistant_proposal_card.svelte";
   import AssistantTurnHistory from "./assistant_turn_history.svelte";
@@ -71,9 +72,9 @@
   <div class="flex items-center justify-between">
     <h1 class="text-sm font-semibold">Proposals</h1>
     {#if proposals.some((proposal) => proposal.status === "pending")}
-      <button
-        type="button"
-        class="rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+      <Button
+        variant="outline"
+        size="xs"
         data-testid="assistant-proposals-accept-all-pending"
         onclick={() =>
           on_accept_all_pending(
@@ -81,7 +82,7 @@
           )}
       >
         Accept all pending
-      </button>
+      </Button>
     {/if}
   </div>
 

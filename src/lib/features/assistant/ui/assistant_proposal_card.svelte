@@ -1,5 +1,6 @@
 <script lang="ts">
   import { ChevronDown, ChevronRight } from "@lucide/svelte";
+  import { Button } from "$lib/components/ui/button";
   import AssistantProposalHunk from "./assistant_proposal_hunk.svelte";
   import {
     proposal_path,
@@ -95,22 +96,22 @@
   {/if}
 
   <div class="mt-3 flex items-center gap-2">
-    <button
-      type="button"
-      class="rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+    <Button
+      size="xs"
       data-testid="assistant-proposal-accept-all"
       disabled={proposal.status !== "pending"}
       onclick={() => on_accept_all(proposal.id)}
     >
       Accept all
-    </button>
-    <button
-      type="button"
-      class="rounded-md px-2.5 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-destructive"
+    </Button>
+    <Button
+      variant="ghost"
+      size="xs"
+      class="text-muted-foreground hover:text-destructive"
       data-testid="assistant-proposal-reject"
       onclick={() => on_reject(proposal.id)}
     >
       Reject
-    </button>
+    </Button>
   </div>
 </div>
