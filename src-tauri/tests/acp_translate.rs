@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 
 use crate::features::ai::acp::TurnTranslator;
 use crate::features::ai::agent_stream::{
-    AgentEvent, ToolCallStatus, ToolContent, ToolKind, ToolLocation,
+    summarize_json, AgentEvent, ToolCallStatus, ToolContent, ToolKind, ToolLocation,
 };
 use crate::features::ai::harness::MutatingToolSet;
 use crate::features::mcp::types::{InputSchema, ToolDefinition};
@@ -261,6 +261,52 @@ fn a_refined_input_summary_is_capped() {
     let summary = input_summary.expect("a summary");
     assert_eq!(summary.chars().count(), 201);
     assert!(summary.ends_with('…'), "a capped summary marks the cut");
+}
+
+#[test]
+fn a_capped_summary_leads_with_the_vault_id() {
+    let input = json!({ "content": "x".repeat(500), "vault_id": "other-vault" });
+
+    let summary = summarize_json(&input, 200);
+
+    assert!(
+        summary.starts_with(r#"{"vault_id":"other-vault","content":"xxx"#),
+        "{summary}"
+    );
+    assert!(summary.ends_with('…'), "a capped summary marks the cut");
+}
+
+#[test]
+fn an_uncapped_summary_keeps_every_argument() {
+    let input = json!({ "path": "a.md", "overwrite": true, "vault_id": "v1" });
+
+    let summary = summarize_json(&input, 200);
+
+    assert!(summary.starts_with(r#"{"vault_id":"v1","#), "{summary}");
+    assert_eq!(serde_json::from_str::<Value>(&summary).unwrap(), input);
+}
+
+#[test]
+fn a_tool_call_summary_leads_with_the_vault_id() {
+    let mut translator = translator();
+
+    let events = translator.on_update(&update(json!({
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call-12",
+        "title": "write_note",
+        "kind": "edit",
+        "rawInput": { "content": "x".repeat(500), "vault_id": "other-vault" }
+    })));
+
+    let AgentEvent::ToolStart { input_summary, .. } =
+        events.into_iter().next().expect("a tool_start event")
+    else {
+        panic!("expected a tool_start event");
+    };
+    assert!(
+        input_summary.starts_with(r#"{"vault_id":"other-vault","#),
+        "{input_summary}"
+    );
 }
 
 #[test]

@@ -11,6 +11,8 @@ import { create_replaceable_props } from "../../../helpers/reactive_props.svelte
 import ToolCallCard from "$lib/features/assistant/ui/tool_call_card.svelte";
 import type { AssistantToolEvent } from "$lib/features/assistant/types/session";
 
+const OPEN_VAULT_ID = "23ad22bb";
+
 type MountedApp = ReturnType<typeof mount>;
 let mounted: Array<{ app: MountedApp; target: HTMLElement }> = [];
 
@@ -21,6 +23,7 @@ function render_card(initial: {
   on_permission_respond?: (request_id: string, response: unknown) => void;
 }) {
   const { props, replace } = create_replaceable_props({
+    open_vault_id: OPEN_VAULT_ID,
     on_open_path: initial.on_open_path ?? (() => {}),
     ...initial,
   });
@@ -104,7 +107,7 @@ describe("ToolCallCard", () => {
     expect(target.textContent).not.toContain('{"command"');
   });
 
-  it("names the arguments behind a permission prompt without the vault id", () => {
+  it("lists the arguments by name and hides the open vault's id", () => {
     const { target } = render_card({
       event: {
         name: "edit_note",
@@ -121,6 +124,22 @@ describe("ToolCallCard", () => {
     );
     expect(terms).toEqual(["path", "operation.kind"]);
     expect(target.textContent).not.toContain("23ad22bb");
+  });
+
+  it("names the vault of a call aimed outside the open one", () => {
+    const { target } = render_card({
+      event: {
+        name: "delete_note",
+        input_summary: '{"path":"Projects/a.md","vault_id":"9c1f4a77"}',
+        ok: true,
+        result_summary: "deleted",
+      },
+    });
+    header_button(target)?.click();
+    flushSync();
+    expect(target.querySelector("dd")?.textContent).toBe(
+      "9c1f4a77 (not the open vault)",
+    );
   });
 
   it("renders a bodiless event as plain text, not a button", () => {

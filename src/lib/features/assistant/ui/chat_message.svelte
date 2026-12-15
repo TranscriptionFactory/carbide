@@ -170,6 +170,7 @@
             {#each tool_events as event, index (event.id ?? index)}
               <ToolCallCard
                 {event}
+                open_vault_id={String(stores.vault.vault?.id ?? "")}
                 on_open_path={open_tool_path}
                 live={is_streaming}
                 on_permission_respond={respond_permission}

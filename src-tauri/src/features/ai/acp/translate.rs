@@ -91,7 +91,7 @@ impl TurnTranslator {
             input_summary: call
                 .raw_input
                 .as_ref()
-                .map(|input| summarize_chars(&input.to_string(), SUMMARY_LIMIT))
+                .map(|input| summarize_json(input, SUMMARY_LIMIT))
                 .unwrap_or_default(),
             paths,
             mutating,

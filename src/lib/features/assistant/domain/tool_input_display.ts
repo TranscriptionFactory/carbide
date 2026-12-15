@@ -9,47 +9,123 @@ export type ToolInputDisplay = {
   fields: ToolInputField[];
 };
 
-// The active vault's id is an opaque hash the user cannot check against
-// anything; every agent turn already runs inside that vault.
-const HIDDEN_KEY = "vault_id";
+const VAULT_KEY = "vault_id";
+const CUT_MARK = "…";
 const HEADLINE_KEYS = [...PATH_KEYS, "query", "url", "command"];
-const VAULT_ID_PAIR = /"vault_id"\s*:\s*"[^"]*"\s*,?\s*/g;
-const STRING_PAIR = /"(\w+)"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
+const MEMBER = /^\s*"((?:[^"\\]|\\.)*)"\s*:\s*([\s\S]*)$/;
 
-function flatten(prefix: string, value: unknown): ToolInputField[] {
-  if (!is_record(value)) {
-    const text = typeof value === "string" ? value : JSON.stringify(value);
-    return [{ key: prefix, value: text }];
+function child_key(prefix: string, key: string): string {
+  return prefix ? `${prefix}.${key}` : key;
+}
+
+function flatten(key: string, value: unknown): ToolInputField[] {
+  if (is_record(value) && Object.keys(value).length > 0) {
+    return members(key, value);
   }
-  return Object.entries(value).flatMap(([key, inner]) =>
-    flatten(prefix ? `${prefix}.${key}` : key, inner),
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  return [{ key, value: text }];
+}
+
+function members(
+  prefix: string,
+  record: Record<string, unknown>,
+): ToolInputField[] {
+  return Object.entries(record).flatMap(([key, inner]) =>
+    flatten(child_key(prefix, key), inner),
   );
 }
 
-function parse_object(summary: string): Record<string, unknown> | null {
+function parse_json(text: string): unknown {
   try {
-    const parsed: unknown = JSON.parse(summary);
-    return is_record(parsed) ? parsed : null;
+    return JSON.parse(text);
   } catch {
-    return null;
+    return undefined;
   }
 }
 
-function parse_string_literal(escaped: string): string {
-  try {
-    return JSON.parse(`"${escaped}"`) as string;
-  } catch {
-    return escaped;
-  }
+function parse_object(text: string): Record<string, unknown> | null {
+  const parsed = parse_json(text);
+  return is_record(parsed) ? parsed : null;
 }
 
-// A summary cut at the length cap no longer parses; its complete string
-// pairs still read as fields, and the cut-off tail is dropped.
-function salvage_string_pairs(summary: string): ToolInputField[] {
-  return [...summary.matchAll(STRING_PAIR)].map(([, key = "", value = ""]) => ({
-    key,
-    value: parse_string_literal(value),
-  }));
+function parse_string(text: string): string | null {
+  const parsed = parse_json(text);
+  return typeof parsed === "string" ? parsed : null;
+}
+
+// The index of what precedes a cut object's last member: the opening brace, or
+// the last comma that sits directly inside it and outside any string.
+function last_member_lead(text: string): number {
+  let depth = 0;
+  let in_string = false;
+  let escaped = false;
+  let lead = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text.charAt(i);
+    if (in_string) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') in_string = false;
+    } else if (char === '"') in_string = true;
+    else if (char === "{" || char === "[") depth += 1;
+    else if (char === "}" || char === "]") depth -= 1;
+    else if (char === "," && depth === 1) lead = i;
+  }
+  return lead;
+}
+
+// The cut can land after the closing quote, inside the text, or mid-escape.
+function cut_string(raw: string): string {
+  const body = raw.replace(/…$/, "");
+  const text =
+    parse_string(body.replace(/[}\]]+$/, "")) ??
+    parse_string(`${body}"`) ??
+    body.slice(1);
+  return `${text}${CUT_MARK}`;
+}
+
+function cut_literal(raw: string): string {
+  return `${raw.replace(/\}*…?$/, "")}${CUT_MARK}`;
+}
+
+function cut_member(tail: string, prefix: string): ToolInputField[] {
+  const member = MEMBER.exec(tail);
+  if (!member) return [{ key: prefix, value: cut_literal(tail.trim()) }];
+  const [, name = "", value = ""] = member;
+  const key = child_key(prefix, name);
+  if (value.startsWith("{")) return cut_object(value, key);
+  if (value.startsWith('"')) return [{ key, value: cut_string(value) }];
+  return [{ key, value: cut_literal(value) }];
+}
+
+// A summary cut at the length cap no longer parses. Every member before the
+// cut is still whole; the one the cut landed in is shown up to the cut and
+// ends in the mark, so the list never reads as the whole input.
+function cut_object(text: string, prefix: string): ToolInputField[] {
+  const lead = last_member_lead(text);
+  const whole = parse_object(`{${text.slice(1, lead)}}`);
+  if (!whole) return [{ key: prefix, value: cut_literal(text) }];
+  return [
+    ...members(prefix, whole),
+    ...cut_member(text.slice(lead + 1), prefix),
+  ];
+}
+
+// The open vault's id is an opaque hash that says nothing, since a turn starts
+// in that vault. Any other id, or one cut short of proving it is the open
+// vault, means the call may be aimed elsewhere, and leads.
+function with_vault_scope(
+  fields: ToolInputField[],
+  open_vault_id: string,
+): ToolInputField[] {
+  const vault = fields.find((field) => field.key === VAULT_KEY);
+  if (!vault) return fields;
+  const rest = fields.filter((field) => field !== vault);
+  if (vault.value === open_vault_id) return rest;
+  return [
+    { key: "vault", value: `${vault.value} (not the open vault)` },
+    ...rest,
+  ];
 }
 
 function headline_of(fields: ToolInputField[]): string {
@@ -59,15 +135,21 @@ function headline_of(fields: ToolInputField[]): string {
   return (lead ?? fields[0])?.value ?? "";
 }
 
-// Summaries arrive as the tool's argument JSON, truncated past a length cap.
-export function display_tool_input(summary: string): ToolInputDisplay {
-  if (is_placeholder_summary(summary)) return { headline: "", fields: [] };
+function read_fields(summary: string): ToolInputField[] | null {
   const parsed = parse_object(summary);
-  const fields = (
-    parsed ? flatten("", parsed) : salvage_string_pairs(summary)
-  ).filter((field) => field.key !== HIDDEN_KEY);
-  if (parsed || fields.length > 0) {
-    return { headline: headline_of(fields), fields };
-  }
-  return { headline: summary.replace(VAULT_ID_PAIR, ""), fields };
+  if (parsed) return members("", parsed);
+  const text = summary.trim();
+  return text.startsWith("{") ? cut_object(text, "") : null;
+}
+
+// Summaries arrive as the tool's argument JSON, cut past a length cap.
+export function display_tool_input(
+  summary: string,
+  open_vault_id: string,
+): ToolInputDisplay {
+  if (is_placeholder_summary(summary)) return { headline: "", fields: [] };
+  const all = read_fields(summary);
+  if (!all) return { headline: summary, fields: [] };
+  const fields = with_vault_scope(all, open_vault_id);
+  return { headline: headline_of(fields), fields };
 }

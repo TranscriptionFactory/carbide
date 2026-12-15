@@ -16,7 +16,7 @@ use super::permissions::{
     PermissionRequestSpec, SessionPolicy,
 };
 use super::agent_stream::{
-    infer_tool_kind, summarize_chars, AgentEvent, AgentRunSpec, AgentRunState, AgentRunStats,
+    infer_tool_kind, summarize_chars, summarize_json, AgentEvent, AgentRunSpec, AgentRunState, AgentRunStats,
     PermissionOptionKind, PermissionOptionSpec, ToolSelector,
 };
 use super::tool_paths::extract_tool_paths;
@@ -191,6 +191,13 @@ fn parse_arguments(arguments: &str) -> Option<Value> {
         return None;
     }
     serde_json::from_str(trimmed).ok()
+}
+
+fn summarize_arguments(arguments: &str, parsed: Option<&Value>) -> String {
+    match parsed {
+        Some(value) => summarize_json(value, SUMMARY_MAX_CHARS),
+        None => summarize_chars(arguments, SUMMARY_MAX_CHARS),
+    }
 }
 
 fn tool_result_text(result: &ToolResult) -> String {
@@ -389,6 +396,7 @@ pub async fn run_native_turn<C, D, E, A>(
             }
 
             let args_value = parse_arguments(&arguments);
+            let input_summary = summarize_arguments(&arguments, args_value.as_ref());
             let paths = args_value
                 .as_ref()
                 .map(extract_tool_paths)
@@ -398,7 +406,7 @@ pub async fn run_native_turn<C, D, E, A>(
                 id: id.clone(),
                 name: name.clone(),
                 kind: infer_tool_kind(&name),
-                input_summary: summarize_chars(&arguments, SUMMARY_MAX_CHARS),
+                input_summary: input_summary.clone(),
                 paths: paths.clone(),
                 mutating,
                 locations: Vec::new(),
@@ -447,7 +455,7 @@ pub async fn run_native_turn<C, D, E, A>(
                 tool_call_id: Some(id.clone()),
                 name: name.clone(),
                 kind: infer_tool_kind(&name),
-                input_summary: summarize_chars(&arguments, SUMMARY_MAX_CHARS),
+                input_summary: input_summary.clone(),
                 paths: paths.clone(),
                 mutating,
                 pre_authorized: false,

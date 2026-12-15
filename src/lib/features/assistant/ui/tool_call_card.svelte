@@ -53,6 +53,7 @@
 
   type Props = {
     event: AssistantToolEvent;
+    open_vault_id: string;
     on_open_path: (path: string) => void;
     on_permission_respond?:
       | ((request_id: string, response: PermissionResponse) => void)
@@ -65,6 +66,7 @@
   };
   let {
     event,
+    open_vault_id,
     on_open_path,
     on_permission_respond = undefined,
     on_allow_everything = undefined,
@@ -123,10 +125,9 @@
   const has_body = $derived(
     tool_event_has_body(event) || permission !== undefined,
   );
-  // A call whose arguments never arrived has nothing to say about them; `{}` is
-  // the placeholder the first wire frame carried, not the tool's input.
-  const input_summary = $derived(event.input_summary);
-  const input = $derived(display_tool_input(input_summary));
+  const input = $derived(
+    display_tool_input(event.input_summary, open_vault_id),
+  );
   // A pending prompt must be visible and answerable; it overrides collapse.
   const expanded = $derived((open || pending_permission) && has_body);
 </script>

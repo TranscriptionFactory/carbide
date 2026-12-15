@@ -1111,6 +1111,25 @@ fn save_only_memory_prompt_does_not_advertise_list_memories() {
 }
 
 #[tokio::test]
+async fn native_tool_summaries_lead_with_the_vault_id() {
+    let arguments = format!(r#"{{"content":"{}","vault_id":"other-vault"}}"#, "x".repeat(500));
+    let (client, _) = scripted(vec![call_turn("c1", "search_notes", &arguments), text_turn("done")]);
+    let (_tx, rx) = oneshot::channel();
+
+    let events = drive(client, vec![tool_def("search_notes", false)], ToolSelector::Full, |_, _| ToolResult::text("ok".to_string()), rx).await;
+
+    let summary = events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::ToolStart { input_summary, .. } => Some(input_summary.clone()),
+            _ => None,
+        })
+        .expect("a tool_start event");
+    assert!(summary.starts_with(r#"{"vault_id":"other-vault","content":"xxx"#), "{summary}");
+    assert!(summary.ends_with('…'), "a capped summary marks the cut");
+}
+
+#[tokio::test]
 async fn native_edit_operations_survive_summary_truncation() {
     let (client, _) = scripted(vec![call_turn("c1", "edit_note", "{}"), text_turn("done")]);
     let (_tx, rx) = oneshot::channel();

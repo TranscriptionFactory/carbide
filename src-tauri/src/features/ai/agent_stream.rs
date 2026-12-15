@@ -314,6 +314,28 @@ pub fn summarize_chars(text: &str, limit: usize) -> String {
     }
 }
 
+const VAULT_ID_KEY: &str = "vault_id";
+
+/// Leads with `vault_id` so the cap never cuts the one argument that says
+/// which vault a call acts on, wherever the agent placed it.
+struct VaultFirst<'a>(&'a serde_json::Map<String, serde_json::Value>);
+
+impl Serialize for VaultFirst<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(self.0.len()))?;
+        if let Some(vault_id) = self.0.get(VAULT_ID_KEY) {
+            map.serialize_entry(VAULT_ID_KEY, vault_id)?;
+        }
+        for (key, value) in self.0 {
+            if key != VAULT_ID_KEY {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        map.end()
+    }
+}
+
 /// Serializes only as far as the cap: raw tool input can carry a whole file,
 /// and rendering it in full just to slice 200 chars off the front is the
 /// expensive part.
@@ -322,7 +344,11 @@ pub fn summarize_json(value: &serde_json::Value, limit: usize) -> String {
         buf: Vec::with_capacity(limit.min(1024)),
         limit,
     };
-    let truncated = serde_json::to_writer(&mut writer, value).is_err();
+    let written = match value.as_object() {
+        Some(arguments) => serde_json::to_writer(&mut writer, &VaultFirst(arguments)),
+        None => serde_json::to_writer(&mut writer, value),
+    };
+    let truncated = written.is_err();
     let text = String::from_utf8_lossy(&writer.buf).into_owned();
     if truncated {
         format!("{text}…")
