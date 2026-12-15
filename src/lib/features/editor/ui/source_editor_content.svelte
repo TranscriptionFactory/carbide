@@ -16,6 +16,7 @@
     build_source_editor_base_theme_spec,
     build_source_editor_hide_line_numbers_theme_spec,
     build_source_editor_syntax_theme_spec,
+    STRIKETHROUGH_TOKEN_CLASS,
   } from "$lib/features/editor/ui/source_editor_theme";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
@@ -254,7 +255,7 @@
         cm_view_mod,
         cm_state_mod,
         { syntaxHighlighting },
-        { classHighlighter },
+        { classHighlighter, tagHighlighter, tags },
       ] = await Promise.all([
         import("codemirror"),
         import("@codemirror/state"),
@@ -313,7 +314,14 @@
         );
       }
 
-      extensions.push(syntaxHighlighting(classHighlighter));
+      extensions.push(
+        syntaxHighlighting(classHighlighter),
+        syntaxHighlighting(
+          tagHighlighter([
+            { tag: tags.strikethrough, class: STRIKETHROUGH_TOKEN_CLASS },
+          ]),
+        ),
+      );
       extensions.push(EV.theme(build_source_editor_syntax_theme_spec()));
       extensions.push(EV.theme(build_source_editor_background_theme_spec()));
 

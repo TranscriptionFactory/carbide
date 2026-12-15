@@ -3,6 +3,8 @@ export type CodeMirrorThemeSpec = Record<string, Record<string, string>>;
 const SOURCE_EDITOR_BACKGROUND =
   "var(--editor-source-bg, var(--editor-background))";
 
+export const STRIKETHROUGH_TOKEN_CLASS = "tok-strikethrough";
+
 export function build_source_editor_base_theme_spec(): CodeMirrorThemeSpec {
   return {
     "&": {
@@ -80,7 +82,9 @@ export function build_source_editor_syntax_theme_spec(): CodeMirrorThemeSpec {
       caretColor: "var(--editor-foreground)",
     },
     ".tok-keyword": { color: "var(--source-keyword)" },
-    ".tok-string, .tok-string2": { color: "var(--source-string)" },
+    ".tok-string, .tok-string2, .tok-deleted": {
+      color: "var(--source-string)",
+    },
     ".tok-comment": { color: "var(--source-comment)", fontStyle: "italic" },
     ".tok-heading": {
       color: "var(--source-heading, var(--editor-heading))",
@@ -102,16 +106,20 @@ export function build_source_editor_syntax_theme_spec(): CodeMirrorThemeSpec {
       textDecorationColor:
         "color-mix(in oklch, var(--source-url) 40%, transparent)",
     },
-    ".tok-atom": { color: "var(--source-atom)" },
-    ".tok-number": { color: "var(--source-number)" },
-    ".tok-propertyName": { color: "var(--source-property)" },
+    [`.${STRIKETHROUGH_TOKEN_CLASS}`]: { textDecoration: "line-through" },
+    ".tok-atom, .tok-bool, .tok-labelName": { color: "var(--source-atom)" },
+    ".tok-number, .tok-literal, .tok-inserted": {
+      color: "var(--source-number)",
+    },
+    ".tok-propertyName, .tok-variableName.tok-definition, .tok-variableName2, .tok-macroName":
+      { color: "var(--source-property)" },
     ".tok-operator": {
       color: "var(--source-operator, var(--editor-foreground))",
     },
-    ".tok-punctuation, .tok-bracket": { color: "var(--source-bracket)" },
-    ".tok-tagName": { color: "var(--source-tag)" },
-    ".tok-attributeName": { color: "var(--source-property)" },
-    ".tok-attributeValue": { color: "var(--source-string)" },
+    ".tok-punctuation": { color: "var(--source-bracket)" },
+    ".tok-typeName, .tok-namespace, .tok-className": {
+      color: "var(--source-tag)",
+    },
     ".tok-invalid": {
       color: "var(--destructive, #f00)",
       textDecoration: "underline wavy",
