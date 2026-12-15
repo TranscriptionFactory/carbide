@@ -107,6 +107,10 @@
     void action_registry.execute(ACTION_IDS.rag_ask, question);
   }
 
+  function retry() {
+    void action_registry.execute(ACTION_IDS.rag_retry);
+  }
+
   const MENTION_SUGGEST_LIMIT = 8;
 
   async function suggest_notes(
@@ -311,10 +315,14 @@
   {/if}
 {/snippet}
 
-<div class="flex h-full flex-col" data-assistant-panel-root>
-  <div class="flex items-center justify-between border-b px-3 py-1">
-    <div class="flex items-center gap-1">
-      <span class="text-xs font-medium text-muted-foreground">Vault Chat</span>
+<div class="flex h-full min-w-0 flex-col" data-assistant-panel-root>
+  <div class="flex items-start justify-between gap-2 border-b px-3 py-1">
+    <div
+      class="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 gap-y-0.5 whitespace-nowrap"
+    >
+      <span class="py-1 text-xs font-medium text-muted-foreground"
+        >Vault Chat</span
+      >
       <AssistantPresence
         runs={stores.assistant_runs.all}
         on_stop={stop_run}
@@ -356,7 +364,7 @@
         </Button>
       {/if}
     </div>
-    <Button variant="ghost" size="xs" onclick={new_chat}>
+    <Button variant="ghost" size="xs" class="shrink-0" onclick={new_chat}>
       <SquarePen class="size-3.5" />
       New chat
     </Button>
@@ -482,7 +490,7 @@
                   variant="outline"
                   size="sm"
                   class="self-start"
-                  onclick={() => ask(last_question)}
+                  onclick={retry}
                 >
                   Retry
                 </Button>

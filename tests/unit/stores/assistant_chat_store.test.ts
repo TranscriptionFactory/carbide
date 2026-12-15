@@ -547,6 +547,48 @@ describe("AssistantChatStore", () => {
     expect(store.messages.map((m) => m.id)).toEqual(["u1", "a1", "u2"]);
   });
 
+  it.each([
+    {
+      name: "a failed question",
+      ids: ["u1", "a1", "u2"],
+      taken: "q2",
+      left: ["u1", "a1"],
+    },
+    {
+      name: "an answered question",
+      ids: ["u1", "a1"],
+      taken: null,
+      left: ["u1", "a1"],
+    },
+  ])("take_trailing_user_message on $name", ({ ids, taken, left }) => {
+    const { sessions, store } = create_store();
+    const content: Record<string, string> = {
+      u1: "q1",
+      a1: "answer 1",
+      u2: "q2",
+    };
+    sessions.hydrate([
+      saved_session({
+        id: "a",
+        messages: ids.map((id) => ({
+          id,
+          role: id.startsWith("u") ? ("user" as const) : ("assistant" as const),
+          content: content[id] ?? "",
+          citations: [],
+        })),
+      }),
+    ]);
+    store.switch_session("a");
+
+    expect(store.take_trailing_user_message()).toBe(taken);
+    expect(store.messages.map((m) => m.id)).toEqual(left);
+  });
+
+  it("take_trailing_user_message without a session returns null", () => {
+    const { store } = create_store();
+    expect(store.take_trailing_user_message()).toBeNull();
+  });
+
   it("truncate_after on a user message keeps that message", () => {
     const { sessions, store } = create_store();
     sessions.hydrate([

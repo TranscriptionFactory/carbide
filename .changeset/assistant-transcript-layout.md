@@ -1,0 +1,5 @@
+---
+"carbide": patch
+---
+
+The Assistant transcript shows your messages as full-width neutral blocks instead of filled bubbles. **Retry** after a failed Vault Chat question asks it again without adding a second copy to the transcript. In a narrow side bar, the panel header wraps its status onto a second line, source paths shorten with an ellipsis, and the model picker shrinks so **Ask** and **Run** stay visible. The Assistant status shows a plain dot instead of a sparkle: neutral when idle, terracotta while a run is working.

@@ -135,12 +135,11 @@
 </script>
 
 {#if message.role === "user"}
-  <div class="flex justify-end">
-    <div
-      class="max-w-[85%] select-text whitespace-pre-wrap rounded-lg bg-primary px-2.5 py-1.5 text-sm text-primary-foreground"
-    >
-      {message.content}
-    </div>
+  <div
+    class="select-text whitespace-pre-wrap break-words rounded-md bg-muted px-2.5 py-1.5 text-sm text-foreground"
+    data-testid="chat-message-user"
+  >
+    {message.content}
   </div>
 {:else}
   <div class="group/message flex flex-col gap-1.5">
@@ -276,10 +275,10 @@
           </div>
         {/if}
         {#each display_citations as citation (citation.index)}
-          <div class="group flex items-center gap-1">
+          <div class="group flex min-w-0 items-center gap-1">
             <button
               type="button"
-              class="flex flex-1 items-center gap-2 rounded px-1 py-1 text-left text-xs hover:bg-accent hover:text-accent-foreground"
+              class="flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-1 text-left text-xs hover:bg-accent hover:text-accent-foreground"
               onclick={() => open_citation(citation)}
             >
               <span class="text-muted-foreground">[{citation.index}]</span>

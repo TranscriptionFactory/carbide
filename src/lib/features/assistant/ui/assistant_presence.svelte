@@ -75,7 +75,6 @@
         title={description}
         aria-label={description}
       >
-        <span class="AssistantPresence__spark" aria-hidden="true">✦</span>
         <span class="AssistantPresence__label">{label}</span>
         <span
           class="AssistantPresence__dot"
@@ -108,6 +107,7 @@
     border-radius: var(--radius-sm);
     font-size: var(--text-xs);
     font-feature-settings: "tnum" 1;
+    white-space: nowrap;
     /* The status bar is already a recessive surface; muting again on top of it
        left the idle label unreadable. Inherit its foreground and dim only
        slightly, so "Ready" reads without competing with live runs. */
@@ -120,7 +120,7 @@
 
   .AssistantPresence:hover {
     opacity: 1;
-    color: var(--interactive);
+    color: var(--foreground);
   }
 
   .AssistantPresence:focus-visible {
@@ -143,25 +143,17 @@
     opacity: 1;
   }
 
-  .AssistantPresence__spark {
-    color: var(--primary);
-  }
-
-  .AssistantPresence--error .AssistantPresence__spark {
-    color: var(--destructive);
-  }
-
   .AssistantPresence__dot {
     width: var(--space-1-5);
     height: var(--space-1-5);
     border-radius: 50%;
     flex-shrink: 0;
-    background-color: var(--indicator-clean);
+    background-color: color-mix(in oklch, currentColor 45%, transparent);
     transition: background-color var(--duration-normal) var(--ease-default);
   }
 
   .AssistantPresence__dot--streaming {
-    background-color: var(--primary);
+    background-color: var(--accent-agent);
     animation: AssistantPresence__pulse 1.4s var(--ease-default) infinite;
   }
 

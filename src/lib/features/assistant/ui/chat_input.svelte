@@ -377,8 +377,8 @@
         if (next) on_provider_change(next);
       }}
     >
-      <Select.Trigger class="h-8 w-36">
-        <span data-slot="select-value"
+      <Select.Trigger class="h-8 w-36 min-w-0 shrink">
+        <span data-slot="select-value" class="min-w-0 truncate"
           >{provider_config?.name ?? provider_id ?? "Provider"}</span
         >
       </Select.Trigger>
@@ -394,7 +394,7 @@
         <Square class="size-4" />
       </Button>
     {:else}
-      <div class="flex items-center gap-1">
+      <div class="flex shrink-0 items-center gap-1">
         {#if can_edit && on_edit}
           <Button
             size="sm"

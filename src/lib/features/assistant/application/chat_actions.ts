@@ -412,6 +412,17 @@ export function register_chat_actions(
   });
 
   registry.register({
+    id: ACTION_IDS.rag_retry,
+    label: "Retry Vault Chat Question",
+    execute: async () => {
+      const question = chat_store.take_trailing_user_message();
+      if (question === null) return;
+      await run_chat_turn(question);
+      await drain_queued_prompts();
+    },
+  });
+
+  registry.register({
     id: ACTION_IDS.rag_set_mode,
     label: "Set Vault Chat Mode",
     execute: (...args: unknown[]) => {
