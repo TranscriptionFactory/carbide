@@ -76,9 +76,9 @@
   --muted-foreground: oklch(0.655 0.014 68);
   --border: oklch(0.325 0.012 62);
   --input: oklch(0.345 0.012 62);
-  --sidebar: oklch(0.185 0.005 250);
+  --sidebar: oklch(0.185 0.008 60);
   --sidebar-foreground: oklch(0.87 0.005 160);
-  --sidebar-border: oklch(0.29 0.007 250);
+  --sidebar-border: oklch(0.29 0.009 62);
   --sidebar-accent: oklch(0.29 0.025 160);
   --sidebar-accent-foreground: oklch(0.79 0.03 160);
   --sidebar-active-bar: oklch(0.72 0.05 160);

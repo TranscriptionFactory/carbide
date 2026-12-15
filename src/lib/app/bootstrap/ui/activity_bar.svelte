@@ -85,6 +85,7 @@
     flex-direction: column;
     align-items: center;
     justify-content: space-between;
+    flex-shrink: 0;
     width: var(--size-activity-bar);
     height: 100%;
     padding-block: var(--space-2);

@@ -533,6 +533,7 @@
     data-testid="status-line-numbers"
     onclick={on_line_numbers_toggle}
     aria-label="Toggle line numbers"
+    aria-pressed={show_line_numbers}
   >
     Ln#
   </button>
@@ -760,9 +761,9 @@
     max-width: 14rem;
     padding-inline: var(--space-2);
     border-radius: var(--radius-sm);
-    background-color: var(--interactive);
-    color: var(--primary-foreground);
-    transition: opacity var(--duration-fast) var(--ease-default);
+    color: var(--foreground);
+    font-weight: var(--weight-medium);
+    transition: background-color var(--duration-fast) var(--ease-default);
   }
 
   .StatusBar__vault-action > span {
@@ -772,7 +773,7 @@
   }
 
   .StatusBar__vault-action:hover:not(:disabled) {
-    background-color: var(--interactive-hover);
+    background-color: color-mix(in oklch, var(--statusbar-fg) 10%, transparent);
   }
 
   .StatusBar__vault-action:focus-visible {
@@ -831,8 +832,7 @@
   }
 
   .StatusBar__mode-toggle--dimmed {
-    opacity: 0.4;
-    text-decoration: line-through;
+    opacity: 0.5;
   }
 
   .StatusBar__mode-toggle--active {

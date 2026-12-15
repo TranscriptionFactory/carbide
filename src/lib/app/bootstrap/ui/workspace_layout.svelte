@@ -196,7 +196,7 @@
             void action_registry.execute(ACTION_IDS.settings_open)}
         />
       {/if}
-      <Sidebar.Provider open={show_sidebar} class="flex-1 min-h-0">
+      <Sidebar.Provider open={show_sidebar} class="flex-1 min-h-0 min-w-0">
         <div class="WorkspaceLayout__panes">
           <div class="WorkspaceLayout__pane-group" bind:this={pane_group_el}>
             <Resizable.PaneGroup direction="horizontal" class="flex-1 min-w-0">

@@ -513,7 +513,7 @@
     --tab-inactive-fg: var(--foreground-tertiary);
     --tab-border: var(--border);
 
-    --window-bg: oklch(0.16 0.005 250);
+    --window-bg: oklch(0.16 0.007 62);
     --statusbar-bg: var(--window-bg);
     --statusbar-fg: var(--foreground-secondary);
 
