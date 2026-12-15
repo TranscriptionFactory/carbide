@@ -15,13 +15,7 @@
     vault_initial,
   } from "$lib/features/vault/domain/vault_switcher";
   import { onMount } from "svelte";
-  import {
-    CircleHelp,
-    FolderOpen,
-    Pin,
-    Settings,
-    Trash2,
-  } from "@lucide/svelte";
+  import { CircleHelp, FolderOpen, Pin, Settings, X } from "@lucide/svelte";
 
   interface Props {
     recent_vaults: Vault[];
@@ -357,7 +351,7 @@
         disabled={is_loading}
         aria-label="Remove vault from list"
       >
-        <Trash2 />
+        <X />
       </button>
     </div>
   </div>

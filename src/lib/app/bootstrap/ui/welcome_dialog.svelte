@@ -2,7 +2,6 @@
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { Button } from "$lib/components/ui/button";
   import { Separator } from "$lib/components/ui/separator";
-  import Sparkles from "@lucide/svelte/icons/sparkles";
   import FolderOpen from "@lucide/svelte/icons/folder-open";
   import Command from "@lucide/svelte/icons/command";
   import Bot from "@lucide/svelte/icons/bot";
@@ -113,9 +112,6 @@
 
       <div class="WelcomeDialog__hero">
         <div class="WelcomeDialog__eyebrow">
-          <span class="WelcomeDialog__eyebrow-icon">
-            <Sparkles />
-          </span>
           Local-first, graph-native knowledge studio
         </div>
         <div class="WelcomeDialog__headline">
@@ -229,7 +225,7 @@
               <Bot />
             </div>
             <div>
-              {#if ai_configured}
+              {#if ai_configured && has_vault}
                 <p
                   class="WelcomeDialog__card-kicker WelcomeDialog__card-kicker--done"
                 >
@@ -320,20 +316,9 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-3);
-    background:
-      radial-gradient(
-        circle at 20% 20%,
-        rgba(0, 168, 150, 0.12),
-        transparent 45%
-      ),
-      radial-gradient(
-        circle at 80% 0%,
-        rgba(120, 97, 255, 0.12),
-        transparent 40%
-      ),
-      var(--card);
+    background: var(--card);
     border: 1px solid var(--border);
-    box-shadow: 0 18px 60px rgba(0, 0, 0, 0.25);
+    box-shadow: var(--shadow-3);
     padding: var(--space-5);
     border-radius: var(--radius-lg);
   }
@@ -366,9 +351,7 @@
     gap: var(--space-2);
     padding: var(--space-3) var(--space-4);
     border-radius: var(--radius-lg);
-    background:
-      linear-gradient(135deg, var(--interactive-bg), transparent 40%),
-      color-mix(in srgb, var(--muted) 80%, var(--background));
+    background: color-mix(in srgb, var(--muted) 80%, var(--background));
     border: 1px solid var(--border);
   }
 
@@ -382,14 +365,6 @@
     color: var(--muted-foreground);
     font-size: var(--text-sm);
     letter-spacing: 0.01em;
-  }
-
-  .WelcomeDialog__eyebrow-icon {
-    width: var(--size-icon);
-    height: var(--size-icon);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
   }
 
   .WelcomeDialog__headline {
@@ -417,11 +392,7 @@
     display: grid;
     place-items: center;
     border-radius: 16px;
-    background: radial-gradient(
-      circle at 25% 25%,
-      rgba(0, 168, 150, 0.25),
-      rgba(0, 168, 150, 0.05)
-    );
+    background: var(--interactive-bg);
     color: var(--interactive);
   }
 
@@ -439,8 +410,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-2);
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.12);
-    transition: opacity 200ms;
+    transition: opacity var(--duration-slow) var(--ease-default);
   }
 
   .WelcomeDialog__card--gated {
@@ -467,20 +437,6 @@
   .WelcomeDialog__card-icon--teal {
     background: color-mix(in srgb, var(--interactive-bg) 70%, transparent);
     color: var(--interactive);
-  }
-
-  .WelcomeDialog__card-icon--amber {
-    background: color-mix(
-      in srgb,
-      var(--warning-foreground, #d97706) 20%,
-      var(--muted)
-    );
-    color: var(--warning-foreground, #d97706);
-  }
-
-  .WelcomeDialog__card-icon--purple {
-    background: color-mix(in srgb, #a855f7 25%, var(--muted));
-    color: #a855f7;
   }
 
   .WelcomeDialog__card-kicker {
