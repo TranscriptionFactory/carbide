@@ -325,8 +325,12 @@ export function render_dropdown(
   selected_index: number,
   active_prefix: AtPaletteCategory | "all" | "files",
   on_select: (index: number) => void,
-) {
+): HTMLElement {
   dropdown.innerHTML = "";
+  // Rows scroll in their own list so the legend is a footer, not a sticky
+  // overlay: WebKit painted scrolled rows through a sticky legend.
+  const list = document.createElement("div");
+  list.className = "AtPalette__list";
 
   let current_category: AtPaletteCategory | null = null;
   for (let i = 0; i < flat_items.length; i++) {
@@ -337,7 +341,7 @@ export function render_dropdown(
       const header = document.createElement("div");
       header.className = "AtPalette__section-header";
       header.textContent = CATEGORY_LABELS[current_category];
-      dropdown.appendChild(header);
+      list.appendChild(header);
     }
 
     const row = document.createElement("button");
@@ -362,10 +366,12 @@ export function render_dropdown(
       e.preventDefault();
       on_select(i);
     });
-    dropdown.appendChild(row);
+    list.appendChild(row);
   }
 
+  dropdown.appendChild(list);
   dropdown.appendChild(render_legend(active_prefix));
+  return list;
 }
 
 export function at_palette_insert_text(item: AtPaletteItem): string | null {
@@ -426,7 +432,7 @@ export function create_at_palette_prose_plugin(
   function show_dropdown(view: EditorView) {
     if (!dropdown) return;
     const anchor = create_cursor_anchor(view);
-    dropdown.style.display = "block";
+    dropdown.style.display = "flex";
     is_visible = true;
     position_suggest_dropdown(dropdown, anchor);
   }
@@ -474,7 +480,7 @@ export function create_at_palette_prose_plugin(
       return;
     }
 
-    render_dropdown(
+    const list = render_dropdown(
       dropdown,
       items,
       palette_state.selected_index,
@@ -484,7 +490,7 @@ export function create_at_palette_prose_plugin(
       },
     );
 
-    scroll_selected_into_view(dropdown, palette_state.selected_index);
+    scroll_selected_into_view(list, palette_state.selected_index);
 
     if (!is_visible || palette_state.active) {
       show_dropdown(view);

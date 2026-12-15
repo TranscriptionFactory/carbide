@@ -1737,15 +1737,22 @@ body.block-handle-dragging .prosemirror-dropcursor-inline {
 .AtPalette {
   position: absolute;
   z-index: 50;
+  flex-direction: column;
   min-width: 240px;
   max-width: 360px;
   max-height: 320px;
-  overflow-y: auto;
+  overflow: hidden;
   border-radius: calc(var(--radius) * 0.5);
   border: 1px solid var(--border);
   background: var(--popover);
   box-shadow: var(--shadow-2);
-  padding: var(--space-1) 0;
+}
+
+.AtPalette__list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-top: var(--space-1);
 }
 
 .AtPalette__section-header {
@@ -1806,8 +1813,7 @@ body.block-handle-dragging .prosemirror-dropcursor-inline {
 }
 
 .AtPalette__legend {
-  position: sticky;
-  bottom: 0;
+  flex-shrink: 0;
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-1);

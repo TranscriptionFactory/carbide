@@ -1,5 +1,5 @@
 <script lang="ts">
-  import SparklesIcon from "@lucide/svelte/icons/sparkles";
+  import AskIcon from "@lucide/svelte/icons/message-circle-question-mark";
   import { format_hotkey_for_display } from "$lib/features/hotkey";
   import { OMNIBAR_MODE_KEY } from "$lib/features/search/ui/omnibar_keys";
 
@@ -36,7 +36,7 @@
     data-testid="omnibar-ask-toggle"
     onclick={() => on_mode_change(true)}
   >
-    <SparklesIcon />
+    <AskIcon />
     Ask
   </button>
   <span class="OmnibarModeSegment__hint" aria-hidden="true"

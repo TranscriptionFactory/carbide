@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { SearchSnippet } from "$lib/features/search";
   import type {
     SearchGraphNode,
     SearchGraphEdge,
@@ -330,7 +331,9 @@
               >{format_path(node.path)}</span
             >
             {#if node.snippet}
-              <p class="SearchGraphResultList__snippet">{node.snippet}</p>
+              <p class="SearchGraphResultList__snippet">
+                <SearchSnippet snippet={node.snippet} />
+              </p>
             {/if}
             {#if edge_types.size > 0}
               <div class="SearchGraphResultList__edges">

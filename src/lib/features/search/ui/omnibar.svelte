@@ -3,6 +3,7 @@
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { Input } from "$lib/components/ui/input";
   import SearchIcon from "@lucide/svelte/icons/search";
+  import SearchSnippet from "$lib/features/search/ui/search_snippet.svelte";
   import FileIcon from "@lucide/svelte/icons/file-text";
   import FileCodeIcon from "@lucide/svelte/icons/file-code-2";
   import ClockIcon from "@lucide/svelte/icons/clock";
@@ -943,7 +944,7 @@
                                 >p.{item.snippet_page}</span
                               >
                             {/if}
-                            {item.snippet}
+                            <SearchSnippet snippet={item.snippet} />
                           </span>
                         {/if}
                       </div>
@@ -1009,7 +1010,7 @@
                             >p.{item.snippet_page}</span
                           >
                         {/if}
-                        {item.snippet}
+                        <SearchSnippet snippet={item.snippet} />
                       </span>
                     {/if}
                   </div>
@@ -1529,12 +1530,17 @@
 
   .Omnibar__footer {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: var(--space-1-5);
+    gap: var(--space-1) var(--space-1-5);
     padding: var(--space-1-5) var(--space-3);
     border-top: 1px solid var(--border);
     font-size: var(--text-xs);
     color: var(--muted-foreground);
+  }
+
+  .Omnibar__hint {
+    white-space: nowrap;
   }
 
   .Omnibar__hint kbd {
