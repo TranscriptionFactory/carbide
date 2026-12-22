@@ -1,70 +1,24 @@
 import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
-import type { MarkType, Node as ProseNode, Mark } from "prosemirror-model";
+import type { MarkType, Node as ProseNode } from "prosemirror-model";
+import { inline_text } from "./inline_text";
+import { CLOSING_DELIMITER_TYPED_META } from "./paired_delimiter_plugin";
 
-const MARKDOWN_LINK_REGEX = /\[([^\]]+)\]\(([^)\n]+?\.md|[^)\s]+)\)/i;
+const MARKDOWN_LINK_REGEX =
+  /\[([^\]\ufffc]+)\]\(([^)\n\ufffc]+?\.md|[^)\s\ufffc]+)\)/i;
 const ZERO_WIDTH_SPACE = "\u200B";
 
-type Segment = {
-  text: string;
-  start_index: number;
-  start_pos: number;
-  has_link_mark: boolean;
-};
-
-function build_segments(input: {
-  text_block: ProseNode;
-  block_start: number;
-  link_type: MarkType;
-}): { segments: Segment[]; combined: string; has_non_text_inline: boolean } {
-  const segments: Segment[] = [];
-  let combined = "";
-  let current_index = 0;
-  let has_non_text_inline = false;
-
-  input.text_block.descendants((node: ProseNode, pos: number) => {
-    if (node.isText && node.text) {
-      segments.push({
-        text: node.text,
-        start_index: current_index,
-        start_pos: input.block_start + pos,
-        has_link_mark: node.marks.some((m: Mark) => m.type === input.link_type),
-      });
-      combined += node.text;
-      current_index += node.text.length;
-      return true;
-    }
-
-    if (node.isInline) {
-      has_non_text_inline = true;
-      return false;
-    }
-
-    return true;
-  });
-
-  return { segments, combined, has_non_text_inline };
-}
-
-function pos_from_index(segments: Segment[], index: number): number | null {
-  for (const seg of segments) {
-    const end = seg.start_index + seg.text.length;
-    if (index >= seg.start_index && index < end) {
-      return seg.start_pos + (index - seg.start_index);
-    }
-  }
-  return null;
-}
-
-function contains_link_mark(
-  segments: Segment[],
-  match_start_index: number,
-  match_end_index: number,
+function is_unlinked_text(
+  text_block: ProseNode,
+  from: number,
+  to: number,
+  link_type: MarkType,
 ): boolean {
-  return segments.some((seg) => {
-    if (!seg.has_link_mark) return false;
-    const seg_end = seg.start_index + seg.text.length;
-    return seg.start_index < match_end_index && seg_end > match_start_index;
+  let result = true;
+  text_block.nodesBetween(from, to, (node) => {
+    if (!node.isText || link_type.isInSet(node.marks)) result = false;
+    return false;
   });
+  return result;
 }
 
 export function create_markdown_link_input_rule_prose_plugin(input: {
@@ -73,19 +27,19 @@ export function create_markdown_link_input_rule_prose_plugin(input: {
   return new Plugin({
     key: new PluginKey("markdown-link-converter"),
     appendTransaction(transactions, _oldState, newState) {
-      if (!transactions.some((tr) => tr.docChanged)) return null;
+      if (
+        !transactions.some(
+          (tr) => tr.docChanged || tr.getMeta(CLOSING_DELIMITER_TYPED_META),
+        )
+      )
+        return null;
 
       const from = newState.selection.$from;
       const text_block = from.parent;
       if (!text_block.isTextblock) return null;
       if (text_block.type.name === "code_block") return null;
 
-      const { segments, combined, has_non_text_inline } = build_segments({
-        text_block,
-        block_start: from.start(),
-        link_type: input.link_type,
-      });
-      if (has_non_text_inline) return null;
+      const combined = inline_text(text_block);
       if (combined === "") return null;
 
       const window_before = 256;
@@ -109,11 +63,17 @@ export function create_markdown_link_input_rule_prose_plugin(input: {
 
       const match_end_index = match_start_index + full_match.length;
       if (anchor < match_end_index) return null;
-      if (contains_link_mark(segments, match_start_index, match_end_index))
+      if (
+        !is_unlinked_text(
+          text_block,
+          match_start_index,
+          match_end_index,
+          input.link_type,
+        )
+      )
         return null;
 
-      const start = pos_from_index(segments, match_start_index);
-      if (start === null) return null;
+      const start = from.start() + match_start_index;
 
       const tr = newState.tr;
       tr.replaceWith(start, start + full_match.length, [

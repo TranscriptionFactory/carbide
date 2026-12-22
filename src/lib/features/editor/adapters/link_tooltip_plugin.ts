@@ -1,5 +1,6 @@
 import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
-import type { Mark, MarkType, Node as ProseNode } from "prosemirror-model";
+import type { EditorState } from "prosemirror-state";
+import type { Mark, MarkType } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
 import { computePosition, flip, shift, offset } from "@floating-ui/dom";
 import { Check, Link, Pencil, Trash2 } from "lucide-static";
@@ -32,6 +33,7 @@ interface LinkInfo {
   from: number;
   to: number;
   display_text: string;
+  is_text_only: boolean;
 }
 
 function pos_to_dom_rect(view: EditorView, from: number, to: number): DOMRect {
@@ -44,45 +46,56 @@ function pos_to_dom_rect(view: EditorView, from: number, to: number): DOMRect {
   return new DOMRect(left, top, right - left, bottom - top);
 }
 
+function pos_at_event(view: EditorView, event: MouseEvent): number | null {
+  const anchor =
+    event.target instanceof Element ? event.target.closest("a[href]") : null;
+  // Coordinates over the right half of a link's last character resolve to the
+  // position after the link.
+  if (anchor && view.dom.contains(anchor)) return view.posAtDOM(anchor, 0);
+  return (
+    view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos ?? null
+  );
+}
+
 function find_link_at_event(
   view: EditorView,
   event: MouseEvent,
   link_type: MarkType,
 ): LinkInfo | null {
-  const coords = view.posAtCoords({
-    left: event.clientX,
-    top: event.clientY,
-  });
-  if (!coords) return null;
+  const pos = pos_at_event(view, event);
+  if (pos === null) return null;
 
-  const { pos } = coords;
-  const node = view.state.doc.nodeAt(pos);
-  if (!node) return null;
-
-  const mark = node.marks.find((m) => m.type === link_type);
+  const mark = link_type.isInSet(view.state.doc.nodeAt(pos)?.marks ?? []);
   if (!mark) return null;
 
-  const resolved = view.state.doc.resolve(pos);
-  const parent = resolved.parent;
-  const parent_offset = resolved.before();
+  const $pos = view.state.doc.resolve(pos);
+  const { parent } = $pos;
+  const has_link = (index: number) =>
+    index >= 0 &&
+    index < parent.childCount &&
+    mark.isInSet(parent.child(index).marks);
 
-  let start = -1;
-  let end = -1;
+  let first = $pos.index();
+  let last = first;
+  while (has_link(first - 1)) first -= 1;
+  while (has_link(last + 1)) last += 1;
+
   let display_text = "";
+  let is_text_only = true;
+  for (let index = first; index <= last; index += 1) {
+    const child = parent.child(index);
+    display_text += child.text ?? "";
+    is_text_only &&= child.isText;
+  }
+  if (display_text === "") return null;
 
-  parent.descendants((child: ProseNode, child_pos: number) => {
-    if (start > -1) return false;
-    if (child.isText && mark.isInSet(child.marks)) {
-      start = parent_offset + 1 + child_pos;
-      end = start + child.nodeSize;
-      display_text = child.text ?? "";
-    }
-    return undefined;
-  });
-
-  if (start === -1) return null;
-
-  return { mark, from: start, to: end, display_text };
+  return {
+    mark,
+    from: $pos.posAtIndex(first),
+    to: $pos.posAtIndex(last + 1),
+    display_text,
+    is_text_only,
+  };
 }
 
 function create_icon_button(
@@ -281,7 +294,10 @@ export function create_link_tooltip_prose_plugin(
         if (!current_link) return;
         mode = "edit";
 
+        const { is_text_only } = current_link;
         edit_dom.text_input.value = current_link.display_text;
+        // Replacing the text would delete an image or formula in the link.
+        edit_dom.text_input.disabled = !is_text_only;
         edit_dom.link_input.value = String(current_link.mark.attrs.href ?? "");
 
         const edit_from = current_link.from;
@@ -294,8 +310,11 @@ export function create_link_tooltip_prose_plugin(
         });
 
         requestAnimationFrame(() => {
-          edit_dom.text_input.focus();
-          edit_dom.text_input.select();
+          const input = is_text_only
+            ? edit_dom.text_input
+            : edit_dom.link_input;
+          input.focus();
+          input.select();
         });
       };
 
@@ -306,7 +325,9 @@ export function create_link_tooltip_prose_plugin(
         }
 
         const new_href = edit_dom.link_input.value.trim();
-        const raw_text = edit_dom.text_input.value.trim();
+        const raw_text = current_link.is_text_only
+          ? edit_dom.text_input.value.trim()
+          : current_link.display_text;
 
         if (!raw_text && !new_href) {
           reset();
@@ -451,7 +472,11 @@ export function create_link_tooltip_prose_plugin(
       editor_view.dom.addEventListener("mouseleave", on_mouseleave);
 
       return {
-        update(view: EditorView) {
+        update(view: EditorView, previous_state: EditorState) {
+          if (mode !== "idle" && previous_state.doc !== view.state.doc) {
+            reset();
+            return;
+          }
           if (mode !== "edit") return;
           if (!current_link) return;
 

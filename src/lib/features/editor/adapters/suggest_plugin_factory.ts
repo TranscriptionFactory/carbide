@@ -1,5 +1,6 @@
 import { Plugin, PluginKey } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
+import { inline_text } from "./inline_text";
 import {
   create_cursor_anchor,
   get_cursor_coords,
@@ -251,7 +252,7 @@ export function create_suggest_prose_plugin<TItem>(
             return;
           }
 
-          const text_in_block = $from.parent.textBetween(0, $from.parentOffset);
+          const text_in_block = inline_text($from.parent, $from.parentOffset);
           const result = config.extract(text_in_block);
 
           if (!result) {
