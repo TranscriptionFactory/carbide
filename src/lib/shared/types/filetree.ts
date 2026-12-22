@@ -53,9 +53,12 @@ export type MoveItem = {
   is_folder: boolean;
 };
 
+export type MoveConflictPolicy = "fail" | "replace" | "keep_both";
+
 export type MoveItemResult = {
   path: string;
   new_path: string;
   success: boolean;
   error: string | null;
+  replaced_trash_id: string | null;
 };

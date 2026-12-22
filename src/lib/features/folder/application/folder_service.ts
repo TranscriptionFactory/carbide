@@ -14,9 +14,10 @@ import type {
   FolderMoveResult,
   FolderMutationResult,
 } from "$lib/features/folder/types/folder_service_result";
-import type { MoveItem } from "$lib/shared/types/filetree";
+import type { MoveConflictPolicy, MoveItem } from "$lib/shared/types/filetree";
 import { PAGE_SIZE } from "$lib/shared/constants/pagination";
 import { error_message } from "$lib/shared/utils/error_message";
+import { is_path_same_or_descendant } from "$lib/shared/utils/path";
 import { create_logger } from "$lib/shared/utils/logger";
 import { move_destination_path } from "$lib/features/folder/domain/filetree";
 import { as_note_path, type VaultId } from "$lib/shared/types/ids";
@@ -156,6 +157,27 @@ export class FolderService {
     }
 
     return path_map;
+  }
+
+  private async remove_replaced_target(
+    vault_id: VaultId,
+    path: string,
+    is_folder: boolean,
+  ): Promise<void> {
+    const open_path = this.editor_store.open_note?.meta.path;
+    if (open_path && is_path_same_or_descendant(open_path, path)) {
+      this.editor_store.clear_open_note();
+    }
+    if (is_folder) {
+      this.notes_store.remove_folder(path);
+      this.notes_store.remove_recent_notes_by_prefix(`${path}/`);
+      await this.index_port.remove_notes_by_prefix(vault_id, `${path}/`);
+      return;
+    }
+    const note_path = as_note_path(path);
+    this.notes_store.remove_note(note_path);
+    this.notes_store.remove_recent_note(note_path);
+    await this.index_port.remove_note(vault_id, note_path);
   }
 
   private apply_move_result_sync(item: MoveItem, result: MoveItemResult): void {
@@ -391,7 +413,7 @@ export class FolderService {
   async move_items(
     items: MoveItem[],
     target_folder: string,
-    overwrite: boolean,
+    on_conflict: MoveConflictPolicy,
   ): Promise<FolderMoveResult> {
     const vault_id = this.get_active_vault_id();
     if (!vault_id || items.length === 0) {
@@ -406,12 +428,20 @@ export class FolderService {
         vault_id,
         items,
         target_folder,
-        overwrite,
+        on_conflict,
       );
 
       const items_by_path = new Map(
         items.map((item) => [item.path, item] as const),
       );
+      for (const result of results) {
+        if (!result.replaced_trash_id) continue;
+        await this.remove_replaced_target(
+          vault_id,
+          result.new_path,
+          items_by_path.get(result.path)?.is_folder ?? false,
+        );
+      }
       const path_map = this.build_move_path_map(results, items_by_path);
 
       await this.run_link_repair(vault_id, path_map);

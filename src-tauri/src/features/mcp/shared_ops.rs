@@ -573,7 +573,7 @@ pub fn move_note(
                 is_folder,
             }],
             target_folder: to.to_string(),
-            overwrite: false,
+            on_conflict: notes_service::MoveConflictPolicy::Fail,
         },
         app.clone(),
     )

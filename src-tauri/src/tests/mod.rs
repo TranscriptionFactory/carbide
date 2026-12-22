@@ -391,3 +391,6 @@ mod tag_grammar_fixture;
 
 #[path = "../../tests/section_multi_vector.rs"]
 mod section_multi_vector;
+
+#[path = "../../tests/notes_move_conflicts.rs"]
+mod notes_move_conflicts;

@@ -385,7 +385,7 @@ describe("FolderService", () => {
         { path: "work", is_folder: true },
       ],
       "archive",
-      false,
+      "fail",
     );
 
     expect(result.status).toBe("success");
@@ -470,7 +470,7 @@ describe("FolderService", () => {
         { path: "missing.md", is_folder: false },
       ],
       "archive",
-      false,
+      "fail",
     );
 
     expect(result.status).toBe("success");
@@ -537,7 +537,7 @@ describe("FolderService", () => {
     const result = await service.move_items(
       [{ path: "docs/first.md", is_folder: false }],
       "archive",
-      false,
+      "fail",
     );
 
     expect(result.status).toBe("success");
@@ -706,7 +706,7 @@ describe("FolderService", () => {
         { path: "missing.md", is_folder: false },
       ],
       "archive",
-      false,
+      "fail",
     );
 
     expect(repair_links).toHaveBeenCalledWith(

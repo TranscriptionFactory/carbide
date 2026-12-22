@@ -304,8 +304,10 @@
   open={stores.ui.filetree_move_conflict_dialog.open}
   target_folder={stores.ui.filetree_move_conflict_dialog.target_folder}
   conflicts={stores.ui.filetree_move_conflict_dialog.conflicts}
-  on_overwrite={() =>
+  on_replace={() =>
     void action_registry.execute(ACTION_IDS.filetree_confirm_move_overwrite)}
+  on_keep_both={() =>
+    void action_registry.execute(ACTION_IDS.filetree_keep_both_move_conflicts)}
   on_skip={() =>
     void action_registry.execute(ACTION_IDS.filetree_skip_move_conflicts)}
   on_cancel={() =>

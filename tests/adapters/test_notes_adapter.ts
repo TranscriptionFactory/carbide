@@ -15,6 +15,7 @@ import {
 import type { NoteDoc, NoteMeta } from "$lib/shared/types/note";
 import type {
   FolderContents,
+  MoveConflictPolicy,
   MoveItem,
   MoveItemResult,
 } from "$lib/shared/types/filetree";
@@ -350,7 +351,7 @@ export function create_test_notes_adapter(): NotesPort {
       _vault_id: VaultId,
       items: MoveItem[],
       target_folder: string,
-      _overwrite: boolean,
+      _on_conflict: MoveConflictPolicy,
     ): Promise<MoveItemResult[]> {
       const target_prefix = target_folder ? `${target_folder}/` : "";
       const results: MoveItemResult[] = [];
@@ -387,6 +388,7 @@ export function create_test_notes_adapter(): NotesPort {
             new_path,
             success: true,
             error: null,
+            replaced_trash_id: null,
           });
           continue;
         }
@@ -400,12 +402,19 @@ export function create_test_notes_adapter(): NotesPort {
             new_path,
             success: false,
             error: "source not found",
+            replaced_trash_id: null,
           });
           continue;
         }
         user_notes.delete(source);
         user_notes.set(next, data);
-        results.push({ path: item.path, new_path, success: true, error: null });
+        results.push({
+          path: item.path,
+          new_path,
+          success: true,
+          error: null,
+          replaced_trash_id: null,
+        });
       }
 
       return Promise.resolve(results);
