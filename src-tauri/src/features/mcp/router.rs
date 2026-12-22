@@ -13,6 +13,7 @@ use crate::features::mcp::types::{
 pub struct McpRouter {
     initialized: bool,
     app: Option<AppHandle>,
+    session_vault: Option<String>,
 }
 
 impl McpRouter {
@@ -20,6 +21,7 @@ impl McpRouter {
         Self {
             initialized: false,
             app: None,
+            session_vault: None,
         }
     }
 
@@ -27,7 +29,14 @@ impl McpRouter {
         Self {
             initialized: false,
             app: Some(app),
+            session_vault: None,
         }
+    }
+
+    /// The vault for a call that names none. Without it, the vault that is open
+    /// in the window is used, which changes when the user opens another vault.
+    pub fn set_session_vault(&mut self, vault_id: Option<String>) {
+        self.session_vault = vault_id;
     }
 
     pub fn handle_request(&mut self, request: &JsonRpcRequest) -> Option<JsonRpcResponse> {
@@ -202,7 +211,9 @@ impl McpRouter {
             None => return ToolResult::error("No app context available".into()),
         };
 
-        let arguments = self.inject_vault_id(app, arguments);
+        let arguments = self.arguments_with_vault(arguments, || {
+            shared_ops::get_active_vault_id(app).ok().flatten()
+        });
         let arguments_ref = arguments.as_ref();
 
         if let Some(result) = tools::notes::dispatch(app, name, arguments_ref) {
@@ -236,28 +247,30 @@ impl McpRouter {
         ToolResult::error(format!("Unknown tool: {}", name))
     }
 
-    fn inject_vault_id(&self, app: &AppHandle, arguments: Option<&Value>) -> Option<Value> {
-        let Some(args) = arguments else {
-            if let Ok(Some(vault_id)) = shared_ops::get_active_vault_id(app) {
-                let mut obj = serde_json::Map::new();
-                obj.insert("vault_id".into(), Value::String(vault_id));
-                return Some(Value::Object(obj));
-            }
-            return None;
+    /// A blank `vault_id` counts as absent, as it does for the tool handlers.
+    pub(crate) fn arguments_with_vault(
+        &self,
+        arguments: Option<&Value>,
+        open_vault: impl FnOnce() -> Option<String>,
+    ) -> Option<Value> {
+        let mut fields = match arguments {
+            None => serde_json::Map::new(),
+            Some(Value::Object(fields)) => fields.clone(),
+            Some(other) => return Some(other.clone()),
         };
-        let Some(obj) = args.as_object() else {
-            return Some(args.clone());
+        let names_no_vault = match fields.get("vault_id") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(id)) => id.trim().is_empty(),
+            Some(_) => false,
         };
-        if obj.contains_key("vault_id") {
-            return Some(args.clone());
+        if !names_no_vault {
+            return arguments.cloned();
         }
-        if let Ok(Some(vault_id)) = shared_ops::get_active_vault_id(app) {
-            let mut obj = obj.clone();
-            obj.insert("vault_id".into(), Value::String(vault_id));
-            Some(Value::Object(obj))
-        } else {
-            Some(args.clone())
-        }
+        let Some(vault_id) = self.session_vault.clone().or_else(open_vault) else {
+            return arguments.cloned();
+        };
+        fields.insert("vault_id".into(), Value::String(vault_id));
+        Some(Value::Object(fields))
     }
 
     pub fn tool_definitions_public(&self) -> Vec<ToolDefinition> {

@@ -617,13 +617,14 @@ pub fn spawn_native_turn(
     policy: Arc<SessionPolicy>,
     abort_rx: oneshot::Receiver<()>,
 ) {
-    let router = McpRouter::with_app(app.clone());
+    let vault = VaultRoot::new(&spec.vault_path);
+    let mut router = McpRouter::with_app(app.clone());
+    router.set_session_vault(Some(vault.id().to_string()));
     let catalog = router.tool_definitions_public();
     let dispatch = move |name: &str, args: Option<&Value>| router.dispatch_tool_public(name, args);
 
     let mut history = evict_history(spec.history);
     history.push(user_message(spec.prompt.clone()));
-    let vault = VaultRoot::new(&spec.vault_path);
     let system_prompt = build_system_prompt(&spec.vault_path, &spec.toolset);
     let max_iterations = resolve_max_iterations(spec.max_iterations, spec.unattended);
     let spec_unattended = spec.unattended;

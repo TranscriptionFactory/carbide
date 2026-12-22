@@ -3,6 +3,7 @@ use crate::features::mcp::http::HttpServerState;
 use crate::features::mcp::router::McpRouter;
 use crate::features::mcp::setup;
 use crate::features::pipeline::service as pipeline;
+use crate::shared::storage::vault_id_for_path;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
@@ -291,10 +292,15 @@ pub(crate) async fn prepare_mcp_endpoint(
     app: &AppHandle,
     toolset: &ToolSelector,
     policy: Arc<SessionPolicy>,
+    vault_path: &str,
 ) -> Result<McpEndpoint, String> {
     let server = app.state::<HttpServerState>();
     let info = server.start(app.clone()).await?;
-    let token = server.mint_scoped_token(toolset.clone(), policy);
+    let token = server.mint_scoped_token(
+        toolset.clone(),
+        policy,
+        Some(vault_id_for_path(vault_path)),
+    );
     Ok(McpEndpoint {
         port: info.port,
         token,
@@ -447,7 +453,7 @@ async fn acquire_acp_session(
         .map_err(|e| e.to_string())??
     };
 
-    let endpoint = prepare_mcp_endpoint(app, &spec.toolset, policy.clone())
+    let endpoint = prepare_mcp_endpoint(app, &spec.toolset, policy.clone(), &spec.vault_path)
         .await
         .map_err(|e| format!("Carbide MCP server unavailable: {e}"))?;
 
