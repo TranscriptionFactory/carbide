@@ -1016,6 +1016,36 @@ describe("register_ai_actions", () => {
         ).toBe(true);
       });
 
+      it("saves a run that ends after a vault switch in the vault it started in", async () => {
+        const harness = setup_inline();
+        const first_vault = create_test_vault();
+        harness.stores.vault.set_vault(first_vault);
+        let release!: () => void;
+        const gate = new Promise<void>((resolve) => (release = resolve));
+        harness.ai_service.stream_inline = vi.fn(async function* () {
+          yield { type: "text", text: "partial" };
+          await gate;
+        });
+
+        await harness.registry.execute(ACTION_IDS.ai_open_inline_menu);
+        const exec = harness.registry.execute(ACTION_IDS.ai_execute_inline, {
+          prompt: "go",
+        });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        await harness.registry.execute(ACTION_IDS.ai_close_inline_menu);
+        harness.stores.vault.set_vault(
+          create_test_vault({ id: as_vault_id("vault-b") }),
+        );
+        release();
+        await exec;
+
+        expect(harness.rag_service.save_session).toHaveBeenCalledTimes(1);
+        expect(harness.rag_service.save_session).toHaveBeenCalledWith(
+          first_vault.id,
+          expect.objectContaining({ kind: "inline" }),
+        );
+      });
+
       it("holds the request with an empty reply while the run is still live", async () => {
         const harness = await stream_without_accepting();
 
