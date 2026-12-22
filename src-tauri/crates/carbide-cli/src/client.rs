@@ -1,4 +1,6 @@
-use reqwest::Client;
+use std::sync::{Arc, PoisonError, RwLock};
+
+use reqwest::{Client, Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
@@ -7,22 +9,49 @@ use crate::auth;
 const BASE_URL: &str = "http://127.0.0.1:3457";
 const MCP_ENDPOINT: &str = "/mcp";
 
+type TokenSource = Arc<dyn Fn() -> Result<String, String> + Send + Sync>;
+
+fn error_field(body: &str) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_str(body).ok()?;
+    Some(body.get("error")?.as_str()?.to_string())
+}
+
+#[derive(Clone)]
 pub struct CarbideClient {
     http: Client,
-    token: String,
+    base_url: String,
+    token: Arc<RwLock<String>>,
+    token_source: TokenSource,
 }
 
 impl CarbideClient {
     pub fn new() -> Result<Self, String> {
-        let token = auth::read_token()?;
-        let http = Client::new();
-        Ok(Self { http, token })
+        Self::with_token_source(BASE_URL.to_string(), Arc::new(auth::read_token))
+    }
+
+    pub(crate) fn with_token_source(
+        base_url: String,
+        token_source: TokenSource,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            http: Client::new(),
+            base_url,
+            token: Arc::new(RwLock::new(token_source()?)),
+            token_source,
+        })
+    }
+
+    fn token(&self) -> String {
+        self.token
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     pub async fn health(&self) -> Result<(), String> {
         let resp = self
             .http
-            .get(format!("{}/health", BASE_URL))
+            .get(format!("{}/health", self.base_url))
             .send()
             .await
             .map_err(|e| format!("cannot reach Carbide app: {e}"))?;
@@ -40,8 +69,8 @@ impl CarbideClient {
     ) -> Result<R, String> {
         let resp = self
             .http
-            .post(format!("{}{}", BASE_URL, path))
-            .bearer_auth(&self.token)
+            .post(format!("{}{}", self.base_url, path))
+            .bearer_auth(self.token())
             .json(params)
             .send()
             .await
@@ -66,41 +95,56 @@ impl CarbideClient {
         }
     }
 
+    /// The app replaces its token at Regenerate while a proxy runs, so a refused
+    /// request reads the token file and tries one time more.
     pub async fn post_mcp_raw(&self, body: &str) -> Result<Option<String>, String> {
-        let resp = self
-            .http
-            .post(format!("{}{}", BASE_URL, MCP_ENDPOINT))
-            .bearer_auth(&self.token)
+        let mut resp = self.send_mcp(body).await?;
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            self.reload_token()?;
+            resp = self.send_mcp(body).await?;
+        }
+
+        let status = resp.status();
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| format!("Carbide closed the connection before it answered: {e}"))?;
+
+        if !status.is_success() {
+            return Err(error_field(&body).unwrap_or(format!("MCP HTTP {status}: {body}")));
+        }
+        Ok(Some(body).filter(|body| !body.is_empty()))
+    }
+
+    async fn send_mcp(&self, body: &str) -> Result<Response, String> {
+        self.http
+            .post(format!("{}{}", self.base_url, MCP_ENDPOINT))
+            .bearer_auth(self.token())
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
             .body(body.to_string())
             .send()
             .await
-            .map_err(|e| format!("MCP request failed: {e}"))?;
+            .map_err(|e| {
+                if e.is_connect() {
+                    "Carbide is not running. Start Carbide and try again.".to_string()
+                } else {
+                    format!("Carbide closed the connection before it answered: {e}")
+                }
+            })
+    }
 
-        let status = resp.status();
-
-        if status == reqwest::StatusCode::NO_CONTENT {
-            return Ok(None);
-        }
-
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| format!("failed to read MCP response: {e}"))?;
-
-        if status.is_success() {
-            Ok(Some(body))
-        } else {
-            Err(format!("MCP HTTP {}: {}", status, body))
-        }
+    fn reload_token(&self) -> Result<(), String> {
+        let token = (self.token_source)()?;
+        *self.token.write().unwrap_or_else(PoisonError::into_inner) = token;
+        Ok(())
     }
 
     pub async fn post_raw<P: Serialize>(&self, path: &str, params: &P) -> Result<String, String> {
         let resp = self
             .http
-            .post(format!("{}{}", BASE_URL, path))
-            .bearer_auth(&self.token)
+            .post(format!("{}{}", self.base_url, path))
+            .bearer_auth(self.token())
             .json(params)
             .send()
             .await

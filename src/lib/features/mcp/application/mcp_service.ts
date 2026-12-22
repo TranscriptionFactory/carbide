@@ -1,5 +1,6 @@
 import type { McpPort, McpSetupResult } from "../ports";
 import type { McpStore } from "../state/mcp_store.svelte";
+import { error_message } from "$lib/shared/utils/error_message";
 
 export class McpService {
   constructor(
@@ -11,8 +12,12 @@ export class McpService {
     try {
       const info = await this.port.start();
       this.store.set_status(info);
-    } catch {
-      this.store.reset();
+    } catch (error) {
+      this.store.set_status({
+        status: "failed",
+        transport: null,
+        error: error_message(error),
+      });
     }
   }
 

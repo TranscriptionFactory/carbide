@@ -1,8 +1,9 @@
-export type McpServerStatus = "stopped" | "running";
+export type McpServerStatus = "stopped" | "running" | "failed";
 
 export type McpStatusInfo = {
   status: McpServerStatus;
   transport: string | null;
+  error?: string | null;
 };
 
 export type McpSetupStatus = {

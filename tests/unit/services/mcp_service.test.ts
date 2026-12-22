@@ -75,17 +75,27 @@ describe("McpService", () => {
     expect(port.stop).toHaveBeenCalledOnce();
   });
 
-  it("start handles port failure gracefully", async () => {
+  it("start keeps the cause of a port failure until a start succeeds", async () => {
     const store = new McpStore();
     const port = create_mock_port({
-      start: vi.fn().mockRejectedValue(new Error("failed")),
+      start: vi
+        .fn()
+        .mockRejectedValueOnce("could not use port 3457")
+        .mockResolvedValue({ status: "running", transport: "http:3457" }),
     });
     const service = new McpService(port, store);
 
     await service.start();
 
-    expect(store.status).toBe("stopped");
+    expect(store.status).toBe("failed");
+    expect(store.is_running).toBe(false);
     expect(store.transport).toBeNull();
+    expect(store.error).toContain("could not use port 3457");
+
+    await service.start();
+
+    expect(store.status).toBe("running");
+    expect(store.error).toBeNull();
   });
 
   it("stop resets store even when port throws", async () => {
