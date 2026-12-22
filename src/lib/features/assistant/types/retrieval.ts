@@ -43,11 +43,24 @@ export type RetrievedNote = {
   sections: { start_line: number; end_line: number }[];
 };
 
+// The time of writing that the question asks for. `applied` is false when no
+// note matched inside it and the search ran over all dates.
+export type RetrievalDateWindow = {
+  start_ms: number;
+  end_ms: number;
+  applied: boolean;
+};
+
 // Discriminated rather than thrown: RagScopeError is a rag class, and an
 // exception crossing the port would make `assistant` name it. Retrieval reports
 // facts; the assistant owns every user-facing string.
 export type RetrievalOutcome =
-  | { status: "hits"; pinned: RetrievedNote[]; retrieved: RetrievedNote[] }
+  | {
+      status: "hits";
+      pinned: RetrievedNote[];
+      retrieved: RetrievedNote[];
+      date_window?: RetrievalDateWindow;
+    }
   | { status: "empty" }
   | { status: "scope_filtered" }
   | { status: "no_vault" }

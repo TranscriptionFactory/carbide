@@ -34,8 +34,21 @@ export type RetrievedNote = {
   sections: { start_line: number; end_line: number }[];
 };
 
+// The time of writing that the question asks for. `applied` is false when no
+// note matched inside it and the search ran over all dates.
+export type RetrievalDateWindow = {
+  start_ms: number;
+  end_ms: number;
+  applied: boolean;
+};
+
 export type RetrievalOutcome =
-  | { status: "hits"; pinned: RetrievedNote[]; retrieved: RetrievedNote[] }
+  | {
+      status: "hits";
+      pinned: RetrievedNote[];
+      retrieved: RetrievedNote[];
+      date_window?: RetrievalDateWindow;
+    }
   | { status: "empty" }
   | { status: "scope_filtered" }
   | { status: "no_vault" }

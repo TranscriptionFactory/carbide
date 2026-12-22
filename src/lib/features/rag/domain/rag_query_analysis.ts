@@ -188,27 +188,69 @@ function strip_edge_stopwords(text: string): string {
   return tokens.slice(start, end).join(" ");
 }
 
+const WRITTEN = "wrote|written|edited|jotted|drafted|noted";
+const CHANGED = "updated|modified|changed|created|added|saved|took|taken";
+const WRITE = "write|edit|jot|draft|note";
+const CHANGE = "update|modify|change|create|add|save|take";
+
+function authored(past: string, infinitive: string): RegExp {
+  return new RegExp(
+    `\\b(?:(?:did|have|had) (?:i|we) (?:${past}|${infinitive})|(?:i|we)(?:['’]ve)?(?: have| had| just| recently)* (?:${past}))\\b`,
+    "i",
+  );
+}
+
+const WRITING_BY_AUTHOR = authored(WRITTEN, WRITE);
+const CHANGE_BY_AUTHOR = authored(CHANGED, CHANGE);
+const CHANGED_NOTES = new RegExp(
+  `\\bnotes? (?:\\w+ ){0,2}(?:${WRITTEN}|${CHANGED})\\b`,
+  "i",
+);
+const MENTIONS_NOTES = /\bnotes?\b/i;
+const NOTES_FROM_AT_END = /\bnotes?\b.*\bfrom\s*$/i;
+const PLANNED_FOR_AT_END = /\bfor\s*$/i;
+const POSSESSIVE_AT_START = /^['’]s\b/i;
+const POSSESSIVE_NOTES_AT_START = /^['’]s\s+notes?\b/i;
+
+// The range filters on the time a note was last modified, so a date phrase may
+// become one only when the question asks when notes were written.
+function is_time_of_writing(before: string, after: string): boolean {
+  if (POSSESSIVE_NOTES_AT_START.test(after)) return true;
+  if (POSSESSIVE_AT_START.test(after) || PLANNED_FOR_AT_END.test(before)) {
+    return false;
+  }
+  if (NOTES_FROM_AT_END.test(before)) return true;
+  const rest = `${before} ${after}`;
+  return (
+    WRITING_BY_AUTHOR.test(rest) ||
+    CHANGED_NOTES.test(rest) ||
+    (MENTIONS_NOTES.test(rest) && CHANGE_BY_AUTHOR.test(rest))
+  );
+}
+
 function extract_date_range(
   question: string,
   now: number,
 ): { date_range: DateRange | null; without_date: string } {
   for (const rule of DATE_RULES) {
     const match = question.match(rule.re);
-    if (match) {
-      const without_date = question.replace(rule.re, " ");
-      return { date_range: rule.range(now, match), without_date };
-    }
+    if (!match) continue;
+    const start = match.index ?? 0;
+    const before = question.slice(0, start);
+    const after = question.slice(start + match[0].length);
+    if (!is_time_of_writing(before, after)) break;
+    return {
+      date_range: rule.range(now, match),
+      without_date: `${before} ${after.replace(POSSESSIVE_AT_START, "")}`,
+    };
   }
   return { date_range: null, without_date: question };
 }
 
+const HAS_WORD = /[\p{L}\p{N}]/u;
+
 export function analyze_query(question: string, now: number): QueryAnalysis {
-  const trimmed = question.trim();
-  if (trimmed === "") return { topic: "", date_range: null };
-
-  const { date_range, without_date } = extract_date_range(trimmed, now);
-
+  const { date_range, without_date } = extract_date_range(question.trim(), now);
   const topic = strip_edge_stopwords(strip_leading_phrases(without_date));
-
-  return { topic, date_range };
+  return { topic: HAS_WORD.test(topic) ? topic : "", date_range };
 }

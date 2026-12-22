@@ -1,6 +1,7 @@
 import type { AssistantMessage } from "$lib/features/assistant/types/session";
 import type { ResolvedAttachment } from "$lib/features/assistant/types/attachment";
 import type { AssistantRetrievedContext } from "$lib/features/assistant/types/chat_stream";
+import type { RetrievalDateWindow } from "$lib/features/assistant/types/retrieval";
 import type { AiMessage } from "$lib/features/ai";
 import {
   DEFAULT_CHARS_PER_TOKEN,
@@ -31,6 +32,21 @@ const SYSTEM_PROMPT = [
 // no citation number and must not be cited with brackets.
 const ATTACHMENT_SYSTEM_LINE =
   "The user has attached a document, provided in <attached_document>. Treat it as first-party evidence alongside any retrieved notes. It has no source number — do not cite it with brackets.";
+
+function format_day(ms: number): string {
+  const day = new Date(ms);
+  return [day.getFullYear(), day.getMonth() + 1, day.getDate()]
+    .map((part) => String(part).padStart(2, "0"))
+    .join("-");
+}
+
+// `end_ms` is exclusive: "yesterday" ends at the midnight that starts today.
+function date_window_line(window: RetrievalDateWindow): string {
+  const days = `from ${format_day(window.start_ms)} to ${format_day(window.end_ms - 1)}`;
+  return window.applied
+    ? `The vault search was limited to notes last modified ${days}. Mentioned notes and memories can be from other dates.`
+    : `The vault search found no matching note last modified ${days}. That date limit was removed, so the retrieved notes are from other dates. Say this in your answer.`;
+}
 
 function format_source(context: AssistantRetrievedContext): string {
   const attrs = `index="${context.index}" path="${context.note_path}" title="${context.title}"`;
@@ -78,6 +94,7 @@ export function build_chat_prompt(input: {
   history?: AssistantMessage[];
   history_token_budget?: number;
   attachment?: ResolvedAttachment;
+  date_window?: RetrievalDateWindow;
 }): { system_prompt: string; history: AiMessage[]; user_prompt: string } {
   const parts: string[] = [];
   if (input.attachment) {
@@ -96,9 +113,11 @@ export function build_chat_prompt(input: {
   parts.push(section("question", input.question.trim()));
 
   return {
-    system_prompt: input.attachment
-      ? `${SYSTEM_PROMPT}\n${ATTACHMENT_SYSTEM_LINE}`
-      : SYSTEM_PROMPT,
+    system_prompt: [
+      SYSTEM_PROMPT,
+      ...(input.attachment ? [ATTACHMENT_SYSTEM_LINE] : []),
+      ...(input.date_window ? [date_window_line(input.date_window)] : []),
+    ].join("\n"),
     history: build_history(
       input.history ?? [],
       input.history_token_budget ?? DEFAULT_HISTORY_TOKEN_BUDGET,

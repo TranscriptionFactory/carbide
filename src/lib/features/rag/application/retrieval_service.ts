@@ -229,17 +229,23 @@ export class RetrievalService {
     }
 
     const retrieve_limit = request.limit ?? DEFAULT_RETRIEVE_LIMIT;
+    const { date_range } = analysis;
+    const search_dates = (range: DateRange | null) =>
+      this.search(
+        vault.id,
+        retrieval_query,
+        range,
+        retrieve_limit,
+        scope_filter,
+      );
     let hits: RetrievalHit[];
+    let window_applied = date_range !== null;
     try {
-      hits = empty_scope
-        ? []
-        : await this.search(
-            vault.id,
-            retrieval_query,
-            analysis.date_range,
-            retrieve_limit,
-            scope_filter,
-          );
+      hits = empty_scope ? [] : await search_dates(date_range);
+      if (hits.length === 0 && date_range !== null && !empty_scope) {
+        window_applied = false;
+        hits = await search_dates(null);
+      }
     } catch (err) {
       log.warn("RAG retrieval failed", { error: error_message(err) });
       return { status: "search_failed" };
@@ -270,6 +276,9 @@ export class RetrievalService {
       status: "hits",
       pinned: pinned_notes,
       retrieved: retrieved_notes,
+      ...(date_range && !empty_scope
+        ? { date_window: { ...date_range, applied: window_applied } }
+        : {}),
     };
   }
 

@@ -288,6 +288,9 @@ export class AssistantChatService {
     const { system_prompt, history, user_prompt } = build_chat_prompt({
       question: cleaned_question,
       contexts,
+      ...(outcome.status === "hits" && outcome.date_window
+        ? { date_window: outcome.date_window }
+        : {}),
       history: input.history ?? [],
       ...(input.history_token_budget === undefined
         ? {}
