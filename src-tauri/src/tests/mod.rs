@@ -456,3 +456,9 @@ mod git_pull_conflict;
 
 #[path = "../../tests/vault_folder_mode.rs"]
 mod vault_folder_mode;
+
+#[path = "../../tests/mcp_note_concurrent_changes.rs"]
+mod mcp_note_concurrent_changes;
+
+#[path = "../../tests/mcp_frontmatter_local_day.rs"]
+mod mcp_frontmatter_local_day;

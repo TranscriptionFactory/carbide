@@ -791,6 +791,7 @@ pub(crate) fn set_task_status(
     status: TaskStatus,
 ) -> Result<std::path::PathBuf, OpError> {
     let abs_path = shared_ops::resolve_note_abs(root, path)?;
+    let _lock = shared_ops::lock_note(&abs_path);
     tasks_service::update_task_state_in_file(&abs_path, line_number, status)
         .map_err(OpError::Internal)?;
     Ok(abs_path)

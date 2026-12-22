@@ -877,10 +877,11 @@ fn handle_save_memory(app: &AppHandle, arguments: Option<&Value>) -> ToolResult 
     let existing = find_memory_by_title(&results.rows, title).map(|row| row.note.path.clone());
     let path = existing.clone().unwrap_or_else(|| memory_note_path(&memory_folder(app, &vault_id), title));
 
-    let written = match shared_ops::read_note(app, &vault_id, &path) {
-        Ok((_, current)) => verify_memory_target(&path, &current, title)
-            .and_then(|()| shared_ops::write_note(app, &vault_id, &path, &content))
-            .map(|path| (path, true)),
+    let replaced = shared_ops::replace_note(app, &vault_id, &path, &content, |current| {
+        verify_memory_target(&path, current, title)
+    });
+    let written = match replaced {
+        Ok(path) => Ok((path, true)),
         Err(OpError::NotFound(_)) if existing.is_none() => shared_ops::create_note(
             app,
             &shared_ops::CreateNoteArgs {
