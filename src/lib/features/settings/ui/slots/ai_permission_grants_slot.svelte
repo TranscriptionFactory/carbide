@@ -58,12 +58,11 @@
           <div
             class="flex items-center justify-between gap-2 rounded-md border px-2 py-1 text-xs"
           >
-            <span class="truncate">
-              <span class="font-medium">{grant.agent_id}</span>
-              · {grant.tool_name} ({grant.kind}){grant.path_prefix
-                ? ` under ${grant.path_prefix}`
-                : ""}
-            </span>
+            <span
+              class="max-h-48 min-w-0 overflow-y-auto whitespace-pre-wrap break-words"
+              title={grant.vault_path}
+              ><span class="font-medium">{grant.agent_id}</span> · Always allow {grant.description}</span
+            >
             <Button
               variant="ghost"
               size="sm"

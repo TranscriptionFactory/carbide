@@ -112,17 +112,19 @@
             </Button>
           {/snippet}
         </Popover.Trigger>
-        <Popover.Content align="end" sideOffset={4} class="w-auto p-1">
+        <Popover.Content align="end" sideOffset={4} class="w-auto max-w-sm p-1">
           {#if escalation}
+            <!-- The label is the whole scope of the grant, and a command can
+                 run to many lines, so it wraps and scrolls, never truncates. -->
             <Button
               variant="ghost"
               size="sm"
-              class="w-full justify-start"
+              class="h-auto max-h-48 w-full items-start justify-start overflow-y-auto whitespace-pre-wrap break-words text-left"
               disabled={responded}
               data-testid="permission-escalate-option"
               onclick={() => respond_with(escalation)}
             >
-              {escalation.label}
+              <span class="min-w-0 break-words">{escalation.label}</span>
             </Button>
           {/if}
           {#if on_allow_everything}

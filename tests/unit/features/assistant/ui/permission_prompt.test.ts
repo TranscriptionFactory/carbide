@@ -216,6 +216,20 @@ describe("permission_prompt.svelte", () => {
     view.cleanup();
   });
 
+  it("prints the scope of allow_always in full, line breaks included", () => {
+    const label = `Always allow this exact command (vault "Notes"): cat <<'EOF'\n${"x".repeat(400)}\nEOF`;
+    const view = render_prompt({
+      options: [ALLOW_ONCE, { ...ALLOW_ALWAYS, label }, REJECT_ONCE],
+    });
+
+    const escalate = by_testid(view.target, "permission-escalate-option");
+    expect(escalate.textContent?.trim()).toBe(label);
+    expect(escalate.className).toContain("whitespace-pre-wrap");
+    expect(escalate.className).not.toContain("whitespace-nowrap");
+
+    view.cleanup();
+  });
+
   // "Allow everything" is the session-wide escape hatch and lives in the same
   // cluster, so the cluster survives an agent that offers no allow_always.
   it("keeps the escalation cluster when no allow_always is offered", () => {

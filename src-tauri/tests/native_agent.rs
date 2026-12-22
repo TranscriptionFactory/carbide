@@ -7,6 +7,7 @@ use tokio::sync::oneshot;
 
 use crate::features::ai::agent_stream::{AgentEvent, ToolKind, ToolSelector};
 use crate::features::ai::permissions::{ParkOutcome, PermissionRequestSpec};
+use crate::features::ai::tool_paths::VaultRoot;
 use crate::features::ai::agent_stream::PermissionOptionKind;
 use crate::features::ai::native_agent::{
     allowed_tools, build_system_prompt, evict_history, proposal_only_refusal,
@@ -126,6 +127,7 @@ where
     let emit = move |event: AgentEvent| sink.lock().unwrap().push(event);
     run_native_turn(
         client,
+        VaultRoot::new("/vault"),
         dispatch,
         "sess".into(),
         "sys".into(),
@@ -994,6 +996,7 @@ async fn replay_history_reaches_model_system_first() {
 
     run_native_turn(
         client,
+        VaultRoot::new("/vault"),
         ok_dispatch(),
         "sess".into(),
         "sys".into(),

@@ -166,6 +166,7 @@ async fn run_session(
     // that answer them in bulk — aborting the turn, and switching auto-approve
     // on — reach exactly its own prompts and no other session's.
     let handler_policy = policy.clone();
+    let handler_vault = crate::features::ai::tool_paths::VaultRoot::new(&cwd);
 
     let result = Client
         .builder()
@@ -185,7 +186,7 @@ async fn run_session(
         )
         .on_receive_request(
             async move |request: RequestPermissionRequest, responder, _cx| {
-                let spec = build_request_spec(&handler_agent_id, &request, &mutating);
+                let spec = build_request_spec(&handler_agent_id, &handler_vault, &request, &mutating);
                 let request_id = mint_request_id();
 
                 let answer = match handler_engine.evaluate(&handler_policy, &spec) {
