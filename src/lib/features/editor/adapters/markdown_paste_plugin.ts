@@ -2,6 +2,7 @@ import { Plugin, TextSelection } from "prosemirror-state";
 import { Slice } from "prosemirror-model";
 import type { Node } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
+import { INLINE_NODE_PLACEHOLDER } from "./inline_text";
 import { is_bare_url, pick_paste_mode } from "./markdown_paste_utils";
 import { detect_clipboard_source } from "$lib/features/editor/domain/detect_clipboard_source";
 import { html_to_markdown } from "$lib/shared/html";
@@ -105,9 +106,22 @@ function link_selected_text(view: EditorView, clipboard_text: string): boolean {
   if (!$from.sameParent($to) || !$from.parent.type.allowsMarkType(link_type))
     return false;
 
-  tr.removeMark(from, to, link_type)
-    .addMark(from, to, link_type.create({ href: url }))
-    .setSelection(TextSelection.create(tr.doc, to));
+  const link = link_type.create({ href: url });
+  if (
+    is_bare_url(
+      $from.parent.textBetween(
+        $from.parentOffset,
+        $to.parentOffset,
+        null,
+        INLINE_NODE_PLACEHOLDER,
+      ),
+    )
+  ) {
+    tr.replaceWith(from, to, schema.text(url, [link]));
+  } else {
+    tr.removeMark(from, to, link_type).addMark(from, to, link);
+  }
+  tr.setSelection(TextSelection.create(tr.doc, tr.mapping.map(to)));
   view.dispatch(tr.scrollIntoView());
   return true;
 }
