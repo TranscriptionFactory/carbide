@@ -84,6 +84,7 @@ fn roll_back(path: &Path, backup: &Path, rejected: &Path, mutation: &ProposalMut
             if path.exists() { std::fs::copy(path, rejected).map_err(|error| error.to_string())?; }
             io_utils::atomic_write(path, before)
         }
+        (Some(_), None) if std::fs::symlink_metadata(path).is_ok() => Err(format!("conflict: {} exists again, its removed text stays in the archive", mutation.path)),
         (Some(_), None) => std::fs::rename(backup, path).map_err(|error| error.to_string()),
         (None, _) if path.exists() => std::fs::rename(path, rejected).map_err(|error| error.to_string()),
         (None, _) => Ok(()),

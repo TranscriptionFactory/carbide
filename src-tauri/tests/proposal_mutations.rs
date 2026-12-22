@@ -105,6 +105,48 @@ fn rollback_restores_a_replaced_note_in_place_and_keeps_both_versions_archived()
     assert_eq!(read_backup(dir.path(), "0_failed").as_deref(), Some("A"));
 }
 
+fn fail_after_removed_note_returns(dir: &std::path::Path, returned: &str) -> String {
+    std::fs::write(dir.join("a.md"), "old").unwrap();
+    std::fs::write(dir.join("b.md"), "b").unwrap();
+    std::fs::write(dir.join("c.md"), "c").unwrap();
+    let mutations = vec![
+        ProposalMutation { path: "b.md".into(), before: Some("b".into()), after: Some("B".into()) },
+        ProposalMutation { path: "a.md".into(), before: Some("old".into()), after: None },
+        ProposalMutation { path: "c.md".into(), before: Some("c".into()), after: Some("C".into()) },
+    ];
+    apply_mutations_with(dir, &mutations, |path, content| {
+        if !path.ends_with("c.md") { return std::fs::write(path, content).map_err(|error| error.to_string()); }
+        std::fs::write(dir.join("a.md"), returned).unwrap();
+        Err("injected write failure".into())
+    }).unwrap_err()
+}
+
+#[test]
+fn rollback_of_a_removed_note_keeps_a_file_that_came_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let error = fail_after_removed_note_returns(dir.path(), "from sync");
+    assert_eq!(std::fs::read_to_string(dir.path().join("a.md")).unwrap(), "from sync");
+    assert_eq!(read_backup(dir.path(), "1").as_deref(), Some("old"));
+    assert!(error.contains("injected write failure"), "{error}");
+    assert!(error.contains("conflict: a.md"), "{error}");
+    assert!(error.contains("recovery archive"), "{error}");
+    assert_eq!(std::fs::read_to_string(dir.path().join("b.md")).unwrap(), "b");
+}
+
+#[test]
+fn rollback_of_a_removed_note_restores_it_when_its_path_is_free() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.md"), "old").unwrap();
+    std::fs::write(dir.path().join("b.md"), "b").unwrap();
+    let mutations = vec![
+        ProposalMutation { path: "a.md".into(), before: Some("old".into()), after: None },
+        ProposalMutation { path: "b.md".into(), before: Some("b".into()), after: Some("B".into()) },
+    ];
+    let result = apply_mutations_with(dir.path(), &mutations, |_, _| Err("injected write failure".into()));
+    assert_eq!(result, Err("injected write failure".into()));
+    assert_eq!(std::fs::read_to_string(dir.path().join("a.md")).unwrap(), "old");
+}
+
 #[test]
 fn anchor_restore_archives_absent_destination_and_preserves_other_notes() {
     let dir = tempfile::tempdir().unwrap();
