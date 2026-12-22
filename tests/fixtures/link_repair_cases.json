@@ -114,6 +114,16 @@
       "input_markdown": "See [[notes/b]] here.",
       "expected_markdown": "See [[notes/b]] here.",
       "expected_changed": false
+    },
+    {
+      "name": "crlf_multibyte_backlink",
+      "description": "CRLF line ends and multi-byte text around the link stay byte-identical",
+      "old_source_path": "notes/a.md",
+      "new_source_path": "notes/a.md",
+      "target_map": { "notes/b.md": "archive/b.md" },
+      "input_markdown": "# Tïtle\r\n\r\n日本語\r\nVoilà [[notes/b]] été.\r\n",
+      "expected_markdown": "# Tïtle\r\n\r\n日本語\r\nVoilà [[archive/b]] été.\r\n",
+      "expected_changed": true
     }
   ]
 }

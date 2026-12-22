@@ -406,3 +406,6 @@ mod mcp_note_frontmatter;
 
 #[path = "../../tests/notes_move_conflicts.rs"]
 mod notes_move_conflicts;
+
+#[path = "../../tests/link_rewrite_line_endings.rs"]
+mod link_rewrite_line_endings;

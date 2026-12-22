@@ -5032,17 +5032,11 @@ pub fn rewrite_note_links(
     let mut in_frontmatter = false;
     let mut in_code_block = false;
 
-    let lines: Vec<&str> = markdown.lines().collect();
-    let mut line_starts: Vec<usize> = Vec::with_capacity(lines.len());
-    {
-        let mut offset = 0;
-        for line in &lines {
-            line_starts.push(offset);
-            offset += line.len() + 1;
-        }
-    }
+    let mut next_line_start = 0;
 
-    for (line_idx, line) in lines.iter().enumerate() {
+    for (line_idx, line) in markdown.split_inclusive('\n').enumerate() {
+        let line_start = next_line_start;
+        next_line_start += line.len();
         let trimmed = line.trim();
 
         if line_idx == 0 && trimmed == "---" {
@@ -5064,7 +5058,6 @@ pub fn rewrite_note_links(
             continue;
         }
 
-        let line_start = line_starts[line_idx];
         for caps in WIKI_LINK_RE.captures_iter(line) {
             let full_match = caps.get(0).unwrap();
             let prefix = &caps[1];
