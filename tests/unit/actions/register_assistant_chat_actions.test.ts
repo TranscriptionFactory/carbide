@@ -109,6 +109,9 @@ function create_harness(
   );
   const assistant_kernel = {
     start: run_starter.start,
+    check_provider: vi.fn(() =>
+      Promise.resolve({ status: "missing", reason: "Nothing is installed." }),
+    ),
     resolve_provider: vi.fn((requested_id?: string) =>
       Promise.resolve(
         stores.ui.editor_settings.ai_providers.find(

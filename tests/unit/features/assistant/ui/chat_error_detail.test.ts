@@ -17,6 +17,12 @@ import { render_with_app_context } from "../../../helpers/render_with_app_contex
 
 const RAW = "There's an issue with the selected model (does-not-exist).";
 
+class IdleResizeObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
 let cleanups: Array<() => void> = [];
 let execute: ReturnType<typeof vi.fn>;
 
@@ -74,6 +80,8 @@ function render_panel(error_detail: string | null): HTMLElement {
           pending_sources: null,
           attached_document: null,
           composer_restore: null,
+          draft: "",
+          set_draft: vi.fn(),
           set_provider: vi.fn(),
           set_scope: vi.fn(),
           clear_composer_restore: vi.fn(),
@@ -119,6 +127,7 @@ function detail_of(target: HTMLElement): HTMLDetailsElement | null {
 }
 
 beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", IdleResizeObserver);
   execute = vi.fn().mockResolvedValue(undefined);
   window.matchMedia = ((query: string) => ({
     matches: false,

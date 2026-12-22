@@ -5,9 +5,11 @@
     Copy,
     FileText,
     GitBranch,
+    PenLine,
     Plus,
     RefreshCw,
   } from "@lucide/svelte";
+  import { SvelteMap } from "svelte/reactivity";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import { ACTION_IDS } from "$lib/app";
   import CollapsibleSection from "$lib/components/ui/collapsible_section.svelte";
@@ -17,17 +19,28 @@
   import type {
     AssistantCitation,
     AssistantMessage,
+    AssistantToolEvent,
   } from "$lib/features/assistant/types/session";
   import type { PermissionResponse } from "$lib/features/assistant/domain/permission_outcome";
   import { citations_from_tools } from "$lib/features/assistant/domain/agent_citations";
+  import {
+    has_open_permission,
+    is_open_permission,
+  } from "$lib/features/assistant/domain/open_permission";
   import { to_vault_relative_path } from "$lib/features/assistant/domain/agent_file_ops";
 
   type Props = {
     message: AssistantMessage;
     is_streaming?: boolean;
     changed_files?: string[] | undefined;
+    on_edit?: ((message_id: string) => void) | undefined;
   };
-  let { message, is_streaming = false, changed_files }: Props = $props();
+  let {
+    message,
+    is_streaming = false,
+    changed_files,
+    on_edit = undefined,
+  }: Props = $props();
 
   const { stores, action_registry } = use_app_context();
 
@@ -109,7 +122,18 @@
 
   const tool_events = $derived(message.tool_events ?? []);
   let tools_user_open = $state<boolean | null>(null);
-  const tools_open = $derived(tools_user_open ?? is_streaming);
+  // A folded group hides its content, so a prompt that waits keeps it open.
+  const tools_open = $derived.by(() => {
+    if (is_streaming && has_open_permission(tool_events)) return true;
+    return tools_user_open ?? is_streaming;
+  });
+  // A prompt accepts one answer. An answer that never reached the agent mounts
+  // the prompt again, so the user can give another.
+  const failed_answers = new SvelteMap<string, number>();
+
+  function reopen_prompt(request_id: string) {
+    failed_answers.set(request_id, (failed_answers.get(request_id) ?? 0) + 1);
+  }
 
   function open_note(note_path: string) {
     void action_registry.execute(ACTION_IDS.rag_open_citation, note_path);
@@ -127,23 +151,64 @@
       ACTION_IDS.assistant_permission_respond,
       request_id,
       response,
+      () => reopen_prompt(request_id),
     );
   }
 
   // The same action the composer switch dispatches, so both entry points are
   // one state. It also answers this prompt: the backend decides everything
   // the session has parked when consent is switched on.
-  function allow_everything() {
-    void action_registry.execute(ACTION_IDS.assistant_set_auto_approve, true);
+  function allow_everything(event: AssistantToolEvent) {
+    const { permission } = event;
+    void action_registry.execute(
+      ACTION_IDS.assistant_set_auto_approve,
+      true,
+      () => {
+        if (is_open_permission(permission))
+          reopen_prompt(permission.request_id);
+      },
+    );
   }
 </script>
 
-{#if message.role === "user"}
-  <div
-    class="select-text whitespace-pre-wrap break-words rounded-md bg-muted px-2.5 py-1.5 text-sm text-foreground"
-    data-testid="chat-message-user"
+{#snippet copy_button(label: string)}
+  <button
+    type="button"
+    class="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+    onclick={copy_message}
+    title={copied ? "Copied" : "Copy"}
+    aria-label={label}
   >
-    {message.content}
+    {#if copied}
+      <Check class="size-3.5" />
+    {:else}
+      <Copy class="size-3.5" />
+    {/if}
+  </button>
+{/snippet}
+
+{#if message.role === "user"}
+  <div class="group/message flex flex-col gap-0.5">
+    <div
+      class="select-text whitespace-pre-wrap break-words rounded-md bg-muted px-2.5 py-1.5 text-sm text-foreground"
+      data-testid="chat-message-user"
+    >
+      {message.content}
+    </div>
+    <div
+      class="flex items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover/message:opacity-100"
+    >
+      {@render copy_button("Copy question")}
+      <button
+        type="button"
+        class="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+        onclick={() => on_edit?.(message.id)}
+        title="Edit and send again"
+        aria-label="Edit question"
+      >
+        <PenLine class="size-3.5" />
+      </button>
+    </div>
   </div>
 {:else}
   <div class="group/message flex flex-col gap-1.5">
@@ -172,14 +237,16 @@
         >
           <div class="flex select-text flex-col gap-1 px-3 pb-2">
             {#each tool_events as event, index (event.id ?? index)}
-              <ToolCallCard
-                {event}
-                open_vault_id={String(stores.vault.vault?.id ?? "")}
-                on_open_path={open_tool_path}
-                live={is_streaming}
-                on_permission_respond={respond_permission}
-                on_allow_everything={allow_everything}
-              />
+              {#key failed_answers.get(event.permission?.request_id ?? "")}
+                <ToolCallCard
+                  {event}
+                  open_vault_id={String(stores.vault.vault?.id ?? "")}
+                  on_open_path={open_tool_path}
+                  live={is_streaming}
+                  on_permission_respond={respond_permission}
+                  on_allow_everything={() => allow_everything(event)}
+                />
+              {/key}
             {/each}
           </div>
         </CollapsibleSection>
@@ -196,6 +263,13 @@
         open_note(to_vault_relative_path(vault_path, path))}
     />
 
+    {#if message.stopped}
+      <span
+        class="text-xs text-muted-foreground"
+        data-testid="chat-message-stopped">Stopped before the end</span
+      >
+    {/if}
+
     {#if message.error}
       <div class="flex select-text items-start gap-2 text-xs text-destructive">
         <AlertCircle class="mt-px size-3.5 shrink-0" aria-hidden="true" />
@@ -210,19 +284,7 @@
       <div
         class="flex items-center gap-1 opacity-0 transition-opacity group-hover/message:opacity-100"
       >
-        <button
-          type="button"
-          class="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-accent-foreground"
-          onclick={copy_message}
-          title={copied ? "Copied" : "Copy"}
-          aria-label="Copy message"
-        >
-          {#if copied}
-            <Check class="size-3.5" />
-          {:else}
-            <Copy class="size-3.5" />
-          {/if}
-        </button>
+        {@render copy_button("Copy message")}
         {#if is_last_reply}
           <button
             type="button"

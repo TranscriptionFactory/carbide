@@ -2,7 +2,11 @@
   import AssistantStopButton from "./assistant_stop_button.svelte";
   import { note_name_from_path } from "$lib/shared/utils/path";
   import { KIND_GLYPHS } from "$lib/features/assistant/domain/kind_glyphs";
-  import type { RunId, RunRecord } from "$lib/features/assistant/types/run";
+  import {
+    is_live_run,
+    type RunId,
+    type RunRecord,
+  } from "$lib/features/assistant/types/run";
 
   interface Props {
     runs: RunRecord[];
@@ -45,11 +49,7 @@
   });
 
   function is_live(run: RunRecord): boolean {
-    return (
-      run.status === "starting" ||
-      run.status === "streaming" ||
-      run.status === "stopping"
-    );
+    return is_live_run(run.status);
   }
 
   function format_elapsed(started_at: number, at: number): string {
@@ -67,7 +67,11 @@
 
   function sub_line(run: RunRecord): string {
     if (run.status === "error") return run.error?.message ?? "Run failed";
-    return `${run.status} · ${run.kind}`;
+    const status =
+      run.status === "awaiting_permission"
+        ? "waiting for approval"
+        : run.status;
+    return `${status} · ${run.kind}`;
   }
 
   // A run is openable once it has a transcript to open — every kind gets the

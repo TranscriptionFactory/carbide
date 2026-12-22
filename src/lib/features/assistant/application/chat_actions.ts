@@ -27,6 +27,7 @@ import type {
   RunHandle,
 } from "$lib/features/assistant";
 import { AgentRunner } from "$lib/features/assistant/application/agent_runner";
+import type { ProviderAvailability } from "$lib/features/assistant/types/run";
 import type {
   AssistantPermissionPort,
   PermissionResponse,
@@ -167,6 +168,12 @@ function payload_field(payload: unknown, field: string): string {
   return String((payload as Record<string, unknown>)?.[field] ?? "");
 }
 
+// A permission prompt passes a callback, because its buttons must work again when
+// the answer did not reach the agent.
+function call_if_function(callback: unknown) {
+  if (typeof callback === "function") (callback as () => void)();
+}
+
 export function register_chat_actions(
   input: ActionRegistrationInput & {
     chat_store: AssistantChatStore;
@@ -271,10 +278,7 @@ export function register_chat_actions(
   // providers[0] with no availability probe, so it happily picked a provider
   // whose CLI was not installed.
   async function resolve_provider(): Promise<AiProviderConfig | null> {
-    const settings = stores.ui.editor_settings;
-    return await assistant_kernel.resolve_provider(
-      chat_store.provider_id || settings.ai_default_provider_id,
-    );
+    return await assistant_kernel.resolve_provider(requested_provider_id());
   }
 
   registry.register({
@@ -359,11 +363,39 @@ export function register_chat_actions(
     return false;
   }
 
+  function requested_provider_id(): string {
+    return (
+      chat_store.provider_id || stores.ui.editor_settings.ai_default_provider_id
+    );
+  }
+
+  let last_provider_check = 0;
+
+  async function check_provider(): Promise<ProviderAvailability> {
+    last_provider_check += 1;
+    const check_id = last_provider_check;
+    chat_store.set_provider_check({ status: "checking" });
+    const result = await assistant_kernel.check_provider(
+      requested_provider_id(),
+    );
+    if (check_id === last_provider_check) chat_store.set_provider_check(result);
+    return result;
+  }
+
+  registry.register({
+    id: ACTION_IDS.rag_check_provider,
+    label: "Check Vault Chat Provider",
+    execute: async () => {
+      await check_provider();
+    },
+  });
+
   async function resolve_ask_provider(): Promise<AiProviderConfig | null> {
     if (!ensure_ai_enabled()) return null;
     const provider = await resolve_provider();
     if (!provider) {
-      toast.error("No AI provider configured");
+      const check = await check_provider();
+      if (check.status === "missing") toast.error(check.reason);
       return null;
     }
     return provider;
@@ -646,13 +678,14 @@ export function register_chat_actions(
     id: ACTION_IDS.assistant_permission_respond,
     label: "Respond to Agent Permission Request",
     execute: async (...args: unknown[]) => {
-      const [request_id, response] = args as [unknown, unknown];
+      const [request_id, response, on_failed] = args;
       if (typeof request_id !== "string" || request_id === "") return;
       if (typeof response !== "object" || response === null) return;
       try {
         await permissions.respond(request_id, response as PermissionResponse);
       } catch (e) {
         toast_error("Couldn't send the permission answer to the agent", e);
+        call_if_function(on_failed);
       }
     },
   });
@@ -667,7 +700,7 @@ export function register_chat_actions(
     id: ACTION_IDS.assistant_set_auto_approve,
     label: "Set Agent Auto-approve",
     execute: async (...args: unknown[]) => {
-      const enabled = args[0];
+      const [enabled, on_failed] = args;
       if (typeof enabled !== "boolean") return;
 
       // The store first, unconditionally: it is what the next run reads, and
@@ -676,7 +709,10 @@ export function register_chat_actions(
       persist_open_session();
 
       const session_id = chat_store.active?.agent_session_id;
-      if (!session_id) return;
+      if (!session_id) {
+        call_if_function(on_failed);
+        return;
+      }
       try {
         // Turning it on here is also the answer to any prompt this session
         // has parked — the backend decides those rather than leaving the run
@@ -686,9 +722,11 @@ export function register_chat_actions(
         const reached = await permissions.set_auto_approve(session_id, enabled);
         if (!reached && enabled) {
           toast.error("This agent run has ended — answer it from a new turn");
+          call_if_function(on_failed);
         }
       } catch (e) {
         toast_error("Couldn't change auto-approve for this agent run", e);
+        call_if_function(on_failed);
       }
     },
   });
@@ -705,6 +743,16 @@ export function register_chat_actions(
       } catch {
         toast.error("Failed to copy message");
       }
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.rag_edit_message,
+    label: "Edit Vault Chat Question",
+    execute: (...args: unknown[]) => {
+      const message = chat_store.messages.find((m) => m.id === args[0]);
+      if (message?.role !== "user") return;
+      chat_store.restore_to_composer(message.content);
     },
   });
 

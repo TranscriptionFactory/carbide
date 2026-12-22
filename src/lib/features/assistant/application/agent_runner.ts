@@ -208,7 +208,7 @@ export class AgentRunner {
         if (outcome.status === "error") {
           this.chat_store.fail_streaming(
             outcome.error.message,
-            undefined,
+            outcome.error.detail,
             session_id,
           );
           return;

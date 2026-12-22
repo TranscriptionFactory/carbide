@@ -16,6 +16,12 @@ import type { AppContext } from "$lib/app/di/create_app_context";
 import { flushSync } from "../../../helpers/svelte_client_runtime";
 import { render_with_app_context } from "../../../helpers/render_with_app_context";
 
+class IdleResizeObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
 let cleanups: Array<() => void> = [];
 
 function message(id: string, role: "user" | "assistant"): AssistantMessage {
@@ -44,6 +50,8 @@ function render_panel(messages: AssistantMessage[]): HTMLElement {
           pending_sources: null,
           attached_document: null,
           composer_restore: null,
+          draft: "",
+          set_draft: vi.fn(),
           set_provider: vi.fn(),
           set_scope: vi.fn(),
           clear_composer_restore: vi.fn(),
@@ -126,6 +134,7 @@ async function settle() {
 }
 
 beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", IdleResizeObserver);
   window.matchMedia = ((query: string) => ({
     matches: false,
     media: query,

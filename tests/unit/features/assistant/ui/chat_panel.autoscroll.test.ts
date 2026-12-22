@@ -27,6 +27,12 @@ let scroll_writes: ScrollWrite[] = [];
 let scroll_tops: WeakMap<Element, number>;
 let original_scroll_top: PropertyDescriptor;
 let original_scroll_height: PropertyDescriptor;
+class IdleResizeObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
 let cleanups: Array<() => void> = [];
 
 function chat_state(overrides: ChatState = {}): ChatState {
@@ -48,6 +54,8 @@ function chat_state(overrides: ChatState = {}): ChatState {
     pending_sources: null,
     attached_document: null,
     composer_restore: null,
+    draft: "",
+    set_draft: vi.fn(),
     set_provider: vi.fn(),
     set_scope: vi.fn(),
     clear_composer_restore: vi.fn(),
@@ -128,6 +136,7 @@ function last_scroll_write(): ScrollWrite {
 }
 
 beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", IdleResizeObserver);
   window.matchMedia = ((query: string) => ({
     matches: false,
     media: query,

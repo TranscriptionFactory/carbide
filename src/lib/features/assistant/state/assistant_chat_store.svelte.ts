@@ -19,11 +19,12 @@ import type {
 } from "$lib/features/assistant/state/assistant_session_store.svelte";
 import type { AssistantChatSourceInfo } from "$lib/features/assistant/types/chat_stream";
 import type { RetrievalReadiness } from "$lib/features/assistant/types/retrieval";
-import type { RunId } from "$lib/features/assistant/types/run";
+import type { ProviderCheck, RunId } from "$lib/features/assistant/types/run";
 import type { DocumentAttachment } from "$lib/features/assistant/types/attachment";
 import { dismiss_open_permissions } from "$lib/features/assistant/types/tool_event_fold";
 
 const CHAT_KIND = "chat";
+const NO_VAULT_DRAFT_KEY = "new:";
 
 type TurnView = {
   // Set from the start of a turn until its caller ends it, which is later than
@@ -93,6 +94,8 @@ export class AssistantChatStore {
   readiness = $state<RetrievalReadiness>({ state: "checking" });
   // Composer state (pin 5): never enters the persisted session format.
   attached_document = $state<DocumentAttachment | null>(null);
+  provider_check = $state<ProviderCheck | null>(null);
+  private drafts = new SvelteMap<string, string>();
   // The null key is the chat that has no session yet.
   private turns = new SvelteMap<string | null, TurnView>();
   private last_turn_id = 0;
@@ -145,6 +148,11 @@ export class AssistantChatStore {
     return this.turn_view().composer_restore;
   }
 
+  // What the user has typed into the open chat and not sent.
+  get draft(): string {
+    return this.drafts.get(this.draft_key()) ?? "";
+  }
+
   get last_user_message(): AssistantMessage | null {
     return this.messages.findLast((m) => m.role === "user") ?? null;
   }
@@ -188,6 +196,15 @@ export class AssistantChatStore {
 
   set_readiness(readiness: RetrievalReadiness) {
     this.readiness = readiness;
+  }
+
+  set_provider_check(check: ProviderCheck) {
+    this.provider_check = check;
+  }
+
+  set_draft(text: string) {
+    if (text === "") this.drafts.delete(this.draft_key());
+    else this.drafts.set(this.draft_key(), text);
   }
 
   attach_document(attachment: DocumentAttachment) {
@@ -469,6 +486,7 @@ export class AssistantChatStore {
   delete_session(id: string) {
     this.store.delete_session(id);
     this.turns.delete(id);
+    this.drafts.delete(id);
     if (this.active_id !== id) return;
     this.active_id = null;
     this.revision += 1;
@@ -481,7 +499,17 @@ export class AssistantChatStore {
     this.active_id = null;
     this.attached_document = null;
     this.turns.clear();
+    this.adopt_early_draft();
     this.revision += 1;
+  }
+
+  // The composer accepts text before the vault's chats load, when the store
+  // does not know the vault yet.
+  private adopt_early_draft() {
+    const early = this.drafts.get(NO_VAULT_DRAFT_KEY);
+    if (early === undefined || this.store.vault_id === null) return;
+    this.drafts.delete(NO_VAULT_DRAFT_KEY);
+    this.set_draft(join_prompts(this.draft || null, early));
   }
 
   begin_turn(session_id: string | null = this.active_id): number {
@@ -560,6 +588,13 @@ export class AssistantChatStore {
     this.patch_turn(this.active_id, { composer_restore: null });
   }
 
+  // A chat with no session has no id, and each vault has its own.
+  private draft_key(): string {
+    return (
+      this.active_id ?? `${NO_VAULT_DRAFT_KEY}${this.store.vault_id ?? ""}`
+    );
+  }
+
   private turn_view(session_id: string | null = this.active_id): TurnView {
     return this.turns.get(session_id) ?? IDLE_TURN;
   }
@@ -593,7 +628,10 @@ export class AssistantChatStore {
     });
     this.turns.set(session.id, this.turn_view(null));
     this.turns.delete(null);
+    const { draft } = this;
+    this.set_draft("");
     this.active_id = session.id;
+    this.set_draft(draft);
     return session.id;
   }
 

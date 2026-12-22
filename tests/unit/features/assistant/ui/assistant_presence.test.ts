@@ -130,6 +130,25 @@ describe("assistant_presence.svelte", () => {
     view.cleanup();
   });
 
+  it("puts a run that waits for approval ahead of an old error", () => {
+    const view = render_presence([
+      make_run_record({
+        id: "failed",
+        status: "error",
+        error: { message: "boom", detail: "boom" },
+      }),
+      make_run_record({ id: "waits", status: "awaiting_permission" }),
+      make_run_record({ id: "newer", status: "streaming", started_at: 9 }),
+    ]);
+
+    const cell = get_cell();
+    expect(cell.textContent).toContain("Waiting for approval");
+    expect(cell.classList.contains("AssistantPresence--error")).toBe(false);
+    expect(cell.getAttribute("aria-label")).not.toContain("boom");
+
+    view.cleanup();
+  });
+
   it("surfaces an errored run with error styling and a reachable message", () => {
     const view = render_presence([
       make_run_record({

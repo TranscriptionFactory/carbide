@@ -56,6 +56,7 @@ export function make_run_record(overrides: Partial<RunRecord> = {}): RunRecord {
     origin: {},
     error: null,
     stats: null,
+    open_permissions: [],
     ...overrides,
   };
 }

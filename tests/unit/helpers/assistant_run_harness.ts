@@ -44,6 +44,7 @@ export function create_assistant_run_harness(
     transport?: AssistantTransportPort;
     // Holds every provider probe, which only the "auto" provider runs.
     probe_gate?: Promise<void>;
+    probe_status?: "present" | "missing";
     services?: Record<string, unknown>;
   } = {},
 ) {
@@ -89,7 +90,7 @@ export function create_assistant_run_harness(
     probe: {
       detect_status: async () => {
         await options.probe_gate;
-        return "present";
+        return options.probe_status ?? "present";
       },
     },
     run_store: runs,

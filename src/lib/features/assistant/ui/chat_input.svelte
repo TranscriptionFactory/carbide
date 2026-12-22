@@ -39,6 +39,8 @@
     active_note_path: string | null;
     is_loading: boolean;
     is_streaming: boolean;
+    is_stopping?: boolean;
+    draft?: string;
     readiness_state: RetrievalReadiness["state"];
     /** Counts for `partial`, whose copy names them. */
     readiness_detail?: string | null;
@@ -74,6 +76,8 @@
     active_note_path,
     is_loading,
     is_streaming,
+    is_stopping = false,
+    draft: value = $bindable(""),
     readiness_state,
     readiness_detail = null,
     mode,
@@ -93,8 +97,11 @@
     on_restore_consumed = undefined,
   }: Props = $props();
 
-  let value = $state("");
   let textarea_el = $state<HTMLTextAreaElement | null>(null);
+
+  export function focus() {
+    textarea_el?.focus();
+  }
 
   const MENTION_TRIGGER_RE = /(^|\s)@([^\s@]*)$/;
 
@@ -390,8 +397,18 @@
     </Select.Root>
 
     {#if is_loading || is_streaming}
-      <Button size="sm" variant="secondary" onclick={on_stop} title="Stop">
+      <Button
+        size="sm"
+        variant="secondary"
+        disabled={is_stopping}
+        data-testid="chat-input-stop"
+        onclick={on_stop}
+        title={is_stopping ? "Waiting for the run to end" : "Stop"}
+      >
         <Square class="size-4" />
+        {#if is_stopping}
+          Stopping…
+        {/if}
       </Button>
     {:else}
       <div class="ml-auto flex shrink-0 items-center gap-1">

@@ -32,6 +32,7 @@ describe("AssistantRunStore", () => {
       origin: { note_path: "docs/demo.md", session_id: "chat-7" },
       error: null,
       stats: null,
+      open_permissions: [],
     });
     expect(store.text_of("run-1")).toBe("");
   });
@@ -97,6 +98,69 @@ describe("AssistantRunStore", () => {
       auto: false,
     });
     expect(store.get("run-1")?.status).toBe("streaming");
+  });
+
+  it("waits until each open prompt is answered", () => {
+    const store = new AssistantRunStore();
+    start_run(store, "run-1");
+    const ask = (request_id: string) => {
+      store.apply_event("run-1", {
+        type: "permission_request",
+        request_id,
+        name: "bash",
+        kind: "execute",
+        input_summary: "ls",
+        paths: [],
+        mutating: true,
+        options: [],
+      });
+    };
+    const answer = (request_id: string) => {
+      store.apply_event("run-1", {
+        type: "permission_resolved",
+        request_id,
+        outcome: "selected:allow_once",
+        auto: false,
+      });
+    };
+    ask("perm-1");
+    ask("perm-2");
+
+    answer("perm-1");
+    expect(store.get("run-1")?.status).toBe("awaiting_permission");
+
+    answer("perm-2");
+    expect(store.get("run-1")?.status).toBe("streaming");
+  });
+
+  it("keeps waiting while a parallel call streams text", () => {
+    const store = new AssistantRunStore();
+    start_run(store, "run-1");
+    store.apply_event("run-1", {
+      type: "permission_request",
+      request_id: "perm-1",
+      name: "bash",
+      kind: "execute",
+      input_summary: "ls",
+      paths: [],
+      mutating: true,
+      options: [],
+    });
+
+    store.apply_event("run-1", { type: "text", text: "meanwhile" });
+    store.apply_event("run-1", { type: "reasoning", text: "hm" });
+
+    expect(store.get("run-1")?.status).toBe("awaiting_permission");
+    expect(store.text_of("run-1")).toBe("meanwhile");
+  });
+
+  it("counts a run that waits for approval as active", () => {
+    const store = new AssistantRunStore();
+    start_run(store, "run-1");
+
+    store.set_status("run-1", "awaiting_permission");
+
+    expect(store.active_count).toBe(1);
   });
 
   it("leaves status and text untouched for tool events", () => {

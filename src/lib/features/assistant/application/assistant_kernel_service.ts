@@ -15,9 +15,10 @@ import type {
   AssistantProviderProbePort,
   AssistantTransportPort,
 } from "$lib/features/assistant/ports";
-import { ABORTED_ERROR } from "$lib/features/assistant/types/run";
+import { ABORTED_ERROR, is_live_run } from "$lib/features/assistant/types/run";
 import type {
   AssistantUserError,
+  ProviderAvailability,
   RunEvent,
   RunHandle,
   RunId,
@@ -148,7 +149,7 @@ export class AssistantKernelService {
 
   is_running(id: RunId): boolean {
     const status = this.deps.run_store.get(id)?.status;
-    return status === "starting" || status === "streaming";
+    return status !== undefined && is_live_run(status);
   }
 
   // I2: unsubscribing detaches a listener. It never cancels a run — surfaces
@@ -169,6 +170,41 @@ export class AssistantKernelService {
       detect_status: (config) => this.deps.probe.detect_status(config),
     });
     return resolution.status === "resolved" ? resolution.provider : null;
+  }
+
+  // Says whether a question can be answered now. A provider the user chose by
+  // name resolves with no probe, so this is where a missing CLI shows up before
+  // the first question fails on it.
+  async check_provider(requested_id: string): Promise<ProviderAvailability> {
+    const resolution = await resolve_assistant_provider({
+      providers: this.deps.providers(),
+      requested_id,
+      detect_status: (config) => this.deps.probe.detect_status(config),
+    });
+    if (resolution.status === "unavailable") {
+      return { status: "missing", reason: resolution.reason };
+    }
+    const { provider, was_auto } = resolution;
+    if (!was_auto && (await this.is_missing(provider))) {
+      return {
+        status: "missing",
+        reason: `${provider.name} is not installed. Install it, or choose another provider.`,
+      };
+    }
+    return { status: "ready", provider_name: provider.name };
+  }
+
+  // A probe that fails says nothing about the provider, so the run may try it.
+  private async is_missing(provider: AiProviderConfig): Promise<boolean> {
+    try {
+      return (await this.deps.probe.detect_status(provider)) === "missing";
+    } catch (thrown) {
+      log.warn("provider probe failed", {
+        provider_id: provider.id,
+        error: thrown,
+      });
+      return false;
+    }
   }
 
   // The single owner of the default run limit: a text run that names no
