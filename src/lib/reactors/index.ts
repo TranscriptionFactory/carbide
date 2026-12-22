@@ -30,6 +30,7 @@ import { create_graph_refresh_reactor } from "$lib/reactors/graph_refresh.reacto
 import { create_search_graph_lifecycle_reactor } from "$lib/reactors/search_graph_lifecycle.reactor.svelte";
 import { create_bases_refresh_reactor } from "$lib/reactors/bases_refresh.reactor.svelte";
 import { create_bases_counts_reactor } from "$lib/reactors/bases_counts.reactor.svelte";
+import { create_daily_notes_dates_reactor } from "$lib/reactors/daily_notes_dates.reactor.svelte";
 import { create_types_refresh_reactor } from "$lib/reactors/types_refresh.reactor.svelte";
 import { create_task_sync_reactor } from "$lib/reactors/task_sync.reactor.svelte";
 import { create_menu_action_reactor } from "$lib/reactors/menu_action.reactor.svelte";
@@ -98,6 +99,7 @@ import type {
   BasesStore,
   BaseCountsStore,
 } from "$lib/features/bases";
+import type { DailyNotesService } from "$lib/features/daily_notes";
 import type { TypesService } from "$lib/features/types";
 import type { TaskService } from "$lib/features/task";
 import type { LintStore, LintService } from "$lib/features/lint";
@@ -159,6 +161,7 @@ export type ReactorContext = {
   links_service: LinksService;
   terminal_service: TerminalService;
   graph_service: GraphService;
+  daily_notes_service: DailyNotesService;
   bases_service: BasesService;
   types_service: TypesService;
   watcher_service: WatcherService;
@@ -420,6 +423,13 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
       context.search_store,
       context.bases_service,
       context.bases_counts_store,
+    ),
+    create_daily_notes_dates_reactor(
+      context.vault_store,
+      context.ui_store,
+      context.search_store,
+      context.notes_store,
+      context.daily_notes_service,
     ),
     create_types_refresh_reactor(context.vault_store, context.types_service),
     create_reference_library_load_reactor(

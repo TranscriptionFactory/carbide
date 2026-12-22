@@ -10,23 +10,28 @@
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import { ACTION_IDS } from "$lib/app";
   import { parse_daily_note_date } from "$lib/features/daily_notes/domain/daily_note_path";
+  import { local_date_key } from "$lib/shared/utils/local_date";
   import EmptyMessage from "$lib/components/ui/empty_message.svelte";
 
   const { stores, action_registry } = use_app_context();
+
+  const indexed_paths = $derived(
+    stores.daily_notes.indexed_paths(
+      stores.vault.active_vault_id,
+      stores.ui.editor_settings.daily_notes_folder,
+    ),
+  );
 
   const daily_dates = $derived.by(() => {
     const settings = stores.ui.editor_settings;
     const folder = settings.daily_notes_folder;
     const format = settings.daily_note_name_format;
     const subfolder = settings.daily_note_subfolder_format;
+    const loaded_paths = stores.notes.notes.map((note) => note.path);
     const dates = new Set<string>();
-    for (const note of stores.notes.notes) {
-      const d = parse_daily_note_date(folder, format, note.path, subfolder);
-      if (d) {
-        dates.add(
-          `${String(d.getFullYear())}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`,
-        );
-      }
+    for (const path of [...(indexed_paths ?? []), ...loaded_paths]) {
+      const date = parse_daily_note_date(folder, format, path, subfolder);
+      if (date) dates.add(local_date_key(date));
     }
     return dates;
   });
@@ -34,8 +39,7 @@
   const today_date = today(getLocalTimeZone());
 
   function has_note(date: DateValue): boolean {
-    const key = `${String(date.year)}-${String(date.month).padStart(2, "0")}-${String(date.day).padStart(2, "0")}`;
-    return daily_dates.has(key);
+    return daily_dates.has(date.toString());
   }
 
   function is_today(date: DateValue): boolean {
@@ -122,7 +126,7 @@
       {/snippet}
     </Calendar.Root>
   </div>
-  {#if daily_dates.size === 0}
+  {#if indexed_paths && daily_dates.size === 0}
     <EmptyMessage text="No daily notes yet" hint="Pick a date to create one" />
   {/if}
 </div>

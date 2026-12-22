@@ -1,27 +1,50 @@
 import type { NotesPort } from "$lib/features/note";
+import type { WorkspaceIndexPort } from "$lib/features/search";
+import type { DailyNotesStore } from "$lib/features/daily_notes/state/daily_notes_store.svelte";
 import type { VaultStore } from "$lib/features/vault";
 import type { NotesStore } from "$lib/features/note";
 import { daily_note_path } from "$lib/features/daily_notes/domain/daily_note_path";
 import { as_markdown_text, as_note_path } from "$lib/shared/types/ids";
+import { create_logger } from "$lib/shared/utils/logger";
+import { local_date_key } from "$lib/shared/utils/local_date";
 import type { DailyNoteSubfolderFormat } from "$lib/shared/types/editor_settings";
 
-function format_date_iso(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 10);
-}
-
 function build_daily_frontmatter(title: string, now_ms: number): string {
-  const date = format_date_iso(now_ms);
+  const date = local_date_key(new Date(now_ms));
   return `---\ntitle: "${title}"\ndate_created: ${date}\n---\n\n`;
 }
 
+const log = create_logger("daily_notes_service");
+
 export class DailyNotesService {
+  private refresh_revision = 0;
+
   constructor(
     private notes_port: NotesPort,
     private vault_store: VaultStore,
     private notes_store: NotesStore,
     private now_ms: () => number,
     private on_file_written: (path: string) => void,
+    private index_port: Pick<WorkspaceIndexPort, "list_note_paths_by_prefix">,
+    private daily_notes_store: DailyNotesStore,
   ) {}
+
+  async refresh_indexed_notes(folder: string): Promise<void> {
+    const vault_id = this.vault_store.active_vault_id;
+    if (!vault_id) return;
+
+    const revision = ++this.refresh_revision;
+    try {
+      const paths = await this.index_port.list_note_paths_by_prefix(
+        vault_id,
+        folder ? `${folder}/` : "",
+      );
+      if (revision !== this.refresh_revision) return;
+      this.daily_notes_store.set_indexed({ vault_id, folder, paths });
+    } catch (error) {
+      log.from_error("Failed to list daily notes", error);
+    }
+  }
 
   async ensure_daily_note(
     folder: string,
