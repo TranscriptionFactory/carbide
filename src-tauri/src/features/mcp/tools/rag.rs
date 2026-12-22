@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -12,15 +13,20 @@ use crate::features::mcp::types::{InputSchema, ToolDefinition, ToolResult};
 use crate::features::search::service as search_service;
 
 const RAG_QUERY_EVENT: &str = "rag://mcp-query";
-const RAG_QUERY_TIMEOUT: Duration = Duration::from_secs(180);
+pub const DEFAULT_ANSWER_LIMIT: Duration = Duration::from_secs(180);
 
 pub fn tool_definitions() -> Vec<ToolDefinition> {
     vec![rag_query_def(), rag_status_def()]
 }
 
-pub fn dispatch(app: &AppHandle, name: &str, arguments: Option<&Value>) -> Option<ToolResult> {
+pub fn dispatch(
+    app: &AppHandle,
+    name: &str,
+    arguments: Option<&Value>,
+    answer_limit: Duration,
+) -> Option<ToolResult> {
     match name {
-        "rag_query" => Some(handle_rag_query(app, arguments)),
+        "rag_query" => Some(handle_rag_query(app, arguments, answer_limit)),
         "rag_status" => Some(handle_rag_status(app, arguments)),
         _ => None,
     }
@@ -110,7 +116,11 @@ fn format_rag_response(response: &RagQueryResponse) -> String {
     text
 }
 
-fn handle_rag_query(app: &AppHandle, arguments: Option<&Value>) -> ToolResult {
+fn handle_rag_query(
+    app: &AppHandle,
+    arguments: Option<&Value>,
+    answer_limit: Duration,
+) -> ToolResult {
     let args: RagQueryArgs = match parse_args(arguments) {
         Ok(a) => a,
         Err(e) => return e,
@@ -149,14 +159,26 @@ fn handle_rag_query(app: &AppHandle, arguments: Option<&Value>) -> ToolResult {
         return ToolResult::error("Failed to dispatch the RAG query to the app.".into());
     }
 
-    match rx.recv_timeout(RAG_QUERY_TIMEOUT) {
+    await_answer(&bridge, id, &rx, answer_limit)
+}
+
+fn await_answer(
+    bridge: &RagBridgeState,
+    id: u64,
+    rx: &Receiver<RagQueryResponse>,
+    answer_limit: Duration,
+) -> ToolResult {
+    match rx.recv_timeout(answer_limit) {
         Ok(response) => match response.error {
             Some(err) => ToolResult::error(format!("RAG query failed: {err}")),
             None => ToolResult::text(format_rag_response(&response)),
         },
         Err(_) => {
             bridge.cancel(id);
-            ToolResult::error("RAG query timed out waiting for the app to respond.".into())
+            ToolResult::error(format!(
+                "The RAG query gave no answer within {} s. Ask a narrower question, or set folder or tag.",
+                answer_limit.as_secs()
+            ))
         }
     }
 }
@@ -193,6 +215,18 @@ mod tests {
         let text = format_rag_response(&response);
         assert_eq!(text, "No vault evidence.");
         assert!(!text.contains("Sources:"));
+    }
+
+    #[test]
+    fn a_question_with_no_answer_ends_at_the_limit_with_an_error() {
+        let bridge = RagBridgeState::default();
+        let (id, rx) = bridge.register();
+
+        let result = await_answer(&bridge, id, &rx, Duration::from_millis(10));
+
+        assert!(result.is_error);
+        bridge.resolve(id, RagQueryResponse::default());
+        assert!(rx.try_recv().is_err(), "a late answer must find no waiting call");
     }
 }
 

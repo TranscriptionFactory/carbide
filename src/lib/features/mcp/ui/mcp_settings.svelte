@@ -19,7 +19,7 @@
 
   const { stores, services } = use_app_context();
 
-  const mcp_status = $derived(stores.mcp.status);
+  const mcp_status = $derived(mcp_enabled ? stores.mcp.status : "off");
   const setup_status = $derived(stores.mcp.setup_status);
 
   let setup_loading = $state<string | null>(null);
@@ -151,6 +151,10 @@
       <span class="McpSettings__description">
         {#if mcp_status === "running"}
           MCP server is running on port {setup_status?.httpPort ?? "3457"}
+        {:else if mcp_status === "failed"}
+          {stores.mcp.error}
+        {:else if mcp_status === "off"}
+          MCP server is off. External AI clients are refused.
         {:else}
           MCP server is not running
         {/if}
@@ -159,6 +163,7 @@
     <span
       class="McpSettings__status-badge"
       class:McpSettings__status-badge--running={mcp_status === "running"}
+      class:McpSettings__status-badge--failed={mcp_status === "failed"}
     >
       {mcp_status}
     </span>
@@ -398,6 +403,11 @@
     background-color: var(--muted);
     color: var(--muted-foreground);
     text-transform: capitalize;
+  }
+
+  .McpSettings__status-badge--failed {
+    background-color: var(--destructive);
+    color: var(--destructive-foreground);
   }
 
   .McpSettings__status-badge--running {

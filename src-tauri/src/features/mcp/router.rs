@@ -1,4 +1,5 @@
 use serde_json::Value;
+use std::time::Duration;
 use tauri::AppHandle;
 
 use crate::features::mcp::resources::{self, ResourceError};
@@ -14,6 +15,7 @@ pub struct McpRouter {
     initialized: bool,
     app: Option<AppHandle>,
     session_vault: Option<String>,
+    rag_answer_limit: Duration,
 }
 
 impl McpRouter {
@@ -22,6 +24,7 @@ impl McpRouter {
             initialized: false,
             app: None,
             session_vault: None,
+            rag_answer_limit: tools::rag::DEFAULT_ANSWER_LIMIT,
         }
     }
 
@@ -30,6 +33,7 @@ impl McpRouter {
             initialized: false,
             app: Some(app),
             session_vault: None,
+            rag_answer_limit: tools::rag::DEFAULT_ANSWER_LIMIT,
         }
     }
 
@@ -37,6 +41,10 @@ impl McpRouter {
     /// in the window is used, which changes when the user opens another vault.
     pub fn set_session_vault(&mut self, vault_id: Option<String>) {
         self.session_vault = vault_id;
+    }
+
+    pub fn set_rag_answer_limit(&mut self, limit: Duration) {
+        self.rag_answer_limit = limit;
     }
 
     pub fn handle_request(&mut self, request: &JsonRpcRequest) -> Option<JsonRpcResponse> {
@@ -240,7 +248,7 @@ impl McpRouter {
         if let Some(result) = tools::tasks::dispatch(app, name, arguments_ref) {
             return result;
         }
-        if let Some(result) = tools::rag::dispatch(app, name, arguments_ref) {
+        if let Some(result) = tools::rag::dispatch(app, name, arguments_ref, self.rag_answer_limit) {
             return result;
         }
 

@@ -311,6 +311,7 @@ pub(crate) async fn prepare_mcp_endpoint(
 // global token, which resolves to Full.
 pub(crate) async fn prepare_mcp_config(app: &AppHandle) -> Result<String, String> {
     let server = app.state::<HttpServerState>();
+    server.require_mcp_setting(app).await?;
     let info = server.start(app.clone()).await?;
     let token = auth::read_or_create_token()?;
     let config_path = setup::write_agent_mcp_config(info.port, &token)?;

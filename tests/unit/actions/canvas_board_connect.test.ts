@@ -110,3 +110,22 @@ it.each([
     expect(toast.error).toHaveBeenCalledTimes(errors);
   },
 );
+
+it("shows why the server could not start", async () => {
+  const s = setup();
+  await s.registry.execute(ACTION_IDS.canvas_issue_board, "tab");
+  s.mcp_service.start.mockImplementation(() => {
+    s.mcp_store.set_status({
+      status: "failed",
+      transport: null,
+      error: "could not use port 3457",
+    });
+    return Promise.resolve();
+  });
+
+  await s.registry.execute(ACTION_IDS.canvas_start_board_server);
+
+  const [title, options] = vi.mocked(toast.error).mock.calls[0] ?? [];
+  expect(title).toBe("Couldn't start the MCP server");
+  expect(options?.description).toContain("could not use port 3457");
+});

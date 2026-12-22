@@ -12,6 +12,7 @@ use specta::Type;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -23,17 +24,28 @@ use crate::features::mcp::auth::{self, GlobalToken, ScopedTokenTable, TokenScope
 use crate::features::canvas::watched_board::WatchedBoard;
 use crate::features::mcp::{cli_routes, tools::canvas};
 use crate::features::mcp::router::McpRouter;
+use crate::features::settings::service::{load_settings, SettingsStore};
 use crate::features::mcp::types::{
     method, JsonRpcError, JsonRpcRequest, JsonRpcResponse, ToolResult, PARSE_ERROR,
 };
+use crate::shared::blocking::blocking;
 
 pub const DEFAULT_PORT: u16 = 3457;
+
+const MCP_ENABLED_KEY: &str = "mcp_enabled";
+const MCP_OFF_MESSAGE: &str =
+    "The Carbide MCP server is off. Turn on \"Enable MCP Server\" in Carbide Settings.";
+
+/// MCP clients give up on a call with no first byte after 60 s, so the answer to
+/// a slower question would be lost.
+const RAG_ANSWER_LIMIT: Duration = Duration::from_secs(50);
 
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpServerInfo {
     pub port: u16,
     pub running: bool,
+    pub error: Option<String>,
 }
 
 #[derive(Clone)]
@@ -148,6 +160,65 @@ async fn auth_middleware(
     }
 }
 
+/// Answers "is the MCP setting on" at the time of the request. The settings file
+/// is the one source, so no start order of the app can leave access open.
+type McpSetting = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// The setting is on by default. A file that cannot be read means off.
+fn mcp_enabled_in(settings: Result<SettingsStore, String>) -> bool {
+    match settings {
+        Ok(store) => store
+            .settings
+            .get(MCP_ENABLED_KEY)
+            .is_none_or(|value| value == true),
+        Err(error) => {
+            log::error!("MCP access refused, settings are not readable: {}", error);
+            false
+        }
+    }
+}
+
+async fn mcp_setting_is_on(setting: McpSetting) -> bool {
+    blocking("mcp_setting", move || Ok(setting()))
+        .await
+        .unwrap_or(false)
+}
+
+/// Refuses the global token while the setting is off. Session and board tokens
+/// are grants that the user made in the app, so they pass.
+async fn mcp_setting_middleware(
+    State((global, setting)): State<(Arc<GlobalToken>, McpSetting)>,
+    request: Request,
+    next: Next,
+) -> axum::response::Response {
+    let is_global = check_auth(request.headers(), &global.current()).is_ok();
+    if is_global && !mcp_setting_is_on(setting).await {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": MCP_OFF_MESSAGE })),
+        )
+            .into_response();
+    }
+    next.run(request).await
+}
+
+/// Runs the handlers on a blocking thread: they read files, databases and git
+/// synchronously, and the async runtime also serves the commands of the webview.
+async fn blocking_thread_middleware(request: Request, next: Next) -> axum::response::Response {
+    let runtime = tokio::runtime::Handle::current();
+    blocking("mcp_http_request", move || {
+        Ok(runtime.block_on(next.run(request)))
+    })
+    .await
+    .unwrap_or_else(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": error })),
+        )
+            .into_response()
+    })
+}
+
 fn new_session_id() -> String {
     let mut bytes = [0u8; 16];
     rand::rngs::OsRng.fill_bytes(&mut bytes);
@@ -158,10 +229,14 @@ fn protected_routes(
     global_token: Arc<GlobalToken>,
     scoped_tokens: Arc<ScopedTokenTable>,
     board: WatchedBoard,
+    mcp_setting: McpSetting,
     mcp: Router,
     cli: Router,
 ) -> Router {
-    let cli = cli.layer(middleware::from_fn_with_state(
+    let blocking_thread = middleware::from_fn(blocking_thread_middleware);
+    let refuse_when_off =
+        middleware::from_fn_with_state((global_token.clone(), mcp_setting), mcp_setting_middleware);
+    let cli = cli.layer(blocking_thread.clone()).layer(middleware::from_fn_with_state(
         global_token.clone(),
         |State(token): State<Arc<GlobalToken>>, request: Request, next: Next| async move {
             match check_auth(request.headers(), &token.current()) {
@@ -170,19 +245,23 @@ fn protected_routes(
             }
         },
     ));
-    mcp.layer(middleware::from_fn_with_state(
-        (global_token, scoped_tokens, board),
-        auth_middleware,
-    ))
+    mcp.layer(blocking_thread)
+        .layer(middleware::from_fn_with_state(
+            (global_token, scoped_tokens, board),
+            auth_middleware,
+        ))
+        .layer(refuse_when_off)
     .nest("/cli", cli)
 }
 
 pub fn build_router(state: HttpAppState) -> Router {
     let state = Arc::new(state);
+    let app = state.app().clone();
     let routes = protected_routes(
         state.global_token.clone(),
         state.scoped_tokens.clone(),
         state.app().state::<WatchedBoard>().inner().clone(),
+        Arc::new(move || mcp_enabled_in(load_settings(&app))),
         mcp_routes(Some(state.app().clone())),
         cli_routes::cli_router().with_state(state),
     );
@@ -357,6 +436,7 @@ async fn mcp_post_handler(
         McpAccess::Session(scope) => scope,
     };
     let mut router = app.map(McpRouter::with_app).unwrap_or_else(McpRouter::new);
+    router.set_rag_answer_limit(RAG_ANSWER_LIMIT);
     match handle_scoped_request(&mut router, &request, &scope) {
         None => StatusCode::NO_CONTENT.into_response(),
         Some(resp) if wants_sse(&headers) => {
@@ -405,30 +485,17 @@ pub fn check_auth(headers: &HeaderMap, expected_token: &str) -> Result<(), Statu
     }
 }
 
-pub async fn start_server(
-    state: HttpAppState,
-    port: u16,
-    mut shutdown_rx: watch::Receiver<bool>,
-) -> Result<(), String> {
-    let router = build_router(state);
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-
-    let listener = TcpListener::bind(addr)
-        .await
-        .map_err(|e| format!("Failed to bind HTTP server to {}: {}", addr, e))?;
-
-    log::info!("HTTP server listening on {}", addr);
-
-    axum::serve(listener, router)
+async fn serve(listener: TcpListener, router: Router, mut shutdown_rx: watch::Receiver<bool>) {
+    let result = axum::serve(listener, router)
         .with_graceful_shutdown(async move {
             let _ = shutdown_rx.wait_for(|v| *v).await;
             log::info!("HTTP server shutting down");
         })
-        .await
-        .map_err(|e| format!("HTTP server error: {}", e))?;
-
-    log::info!("HTTP server stopped");
-    Ok(())
+        .await;
+    match result {
+        Ok(()) => log::info!("HTTP server stopped"),
+        Err(e) => log::error!("HTTP server error: {}", e),
+    }
 }
 
 const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
@@ -444,10 +511,17 @@ async fn shutdown_task(mut handle: tokio::task::JoinHandle<()>) {
     }
 }
 
+#[derive(Default)]
 struct ServerInner {
     shutdown_tx: Option<watch::Sender<bool>>,
     task_handle: Option<tokio::task::JoinHandle<()>>,
-    running: bool,
+    error: Option<String>,
+}
+
+impl ServerInner {
+    fn is_running(&self) -> bool {
+        self.task_handle.as_ref().is_some_and(|t| !t.is_finished())
+    }
 }
 
 #[derive(Clone)]
@@ -461,11 +535,7 @@ pub struct HttpServerState {
 impl Default for HttpServerState {
     fn default() -> Self {
         Self {
-            inner: Arc::new(tokio::sync::Mutex::new(ServerInner {
-                shutdown_tx: None,
-                task_handle: None,
-                running: false,
-            })),
+            inner: Arc::default(),
             port: DEFAULT_PORT,
             global_token: Arc::new(GlobalToken::new(auth::dirs_config_path())),
             scoped_tokens: Arc::new(ScopedTokenTable::default()),
@@ -496,63 +566,100 @@ impl HttpServerState {
     }
 
     pub async fn start(&self, app: AppHandle) -> Result<HttpServerInfo, String> {
+        self.launch(|| {
+            super::setup::ensure_cli_current(&app);
+            self.global_token.load()?;
+            Ok(build_router(HttpAppState::new(
+                app,
+                self.global_token.clone(),
+                self.scoped_tokens.clone(),
+            )))
+        })
+        .await
+    }
+
+    /// The error stays in the state until a start succeeds, so a later status
+    /// request can show it.
+    async fn launch(
+        &self,
+        make_router: impl FnOnce() -> Result<Router, String>,
+    ) -> Result<HttpServerInfo, String> {
         let mut inner = self.inner.lock().await;
-        if inner.running {
-            return Ok(HttpServerInfo {
-                port: self.port,
-                running: true,
-            });
+        if inner.is_running() {
+            return Ok(self.info(&inner));
         }
 
-        super::setup::ensure_cli_current(&app);
-
-        self.global_token.load()?;
-        let state = HttpAppState::new(app, self.global_token.clone(), self.scoped_tokens.clone());
-        let port = self.port;
-
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
-
-        let handle = tokio::spawn(async move {
-            if let Err(e) = start_server(state, port, shutdown_rx).await {
-                log::error!("HTTP server error: {}", e);
+        match self.bind_and_serve(make_router).await {
+            Ok((shutdown_tx, task_handle)) => {
+                *inner = ServerInner {
+                    shutdown_tx: Some(shutdown_tx),
+                    task_handle: Some(task_handle),
+                    error: None,
+                };
+                log::info!("HTTP server started on port {}", self.port);
+                Ok(self.info(&inner))
             }
-        });
+            Err(error) => {
+                inner.error = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
 
-        inner.shutdown_tx = Some(shutdown_tx);
-        inner.task_handle = Some(handle);
-        inner.running = true;
-
-        log::info!("HTTP server started on port {}", port);
-
-        Ok(HttpServerInfo {
-            port: self.port,
-            running: true,
-        })
+    async fn bind_and_serve(
+        &self,
+        make_router: impl FnOnce() -> Result<Router, String>,
+    ) -> Result<(watch::Sender<bool>, tokio::task::JoinHandle<()>), String> {
+        let addr = SocketAddr::from(([127, 0, 0, 1], self.port));
+        let listener = TcpListener::bind(addr).await.map_err(|e| {
+            format!(
+                "The MCP server could not use port {}: {}. Close the program that uses this port, then turn \"Enable MCP Server\" off and on.",
+                self.port, e
+            )
+        })?;
+        let router = make_router()?;
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        Ok((shutdown_tx, tokio::spawn(serve(listener, router, shutdown_rx))))
     }
 
     pub async fn stop(&self) -> Result<(), String> {
         let mut inner = self.inner.lock().await;
-        if !inner.running {
-            return Ok(());
-        }
+        let ServerInner {
+            shutdown_tx,
+            task_handle,
+            ..
+        } = std::mem::take(&mut *inner);
 
-        if let Some(tx) = inner.shutdown_tx.take() {
+        if let Some(tx) = shutdown_tx {
             let _ = tx.send(true);
         }
-
-        if let Some(handle) = inner.task_handle.take() {
+        if let Some(handle) = task_handle {
             shutdown_task(handle).await;
+            log::info!("HTTP server stopped");
         }
-
-        inner.running = false;
-        log::info!("HTTP server stopped");
         Ok(())
     }
 
     pub async fn get_info(&self) -> HttpServerInfo {
+        self.info(&*self.inner.lock().await)
+    }
+
+    fn info(&self, inner: &ServerInner) -> HttpServerInfo {
         HttpServerInfo {
             port: self.port,
-            running: self.inner.lock().await.running,
+            running: inner.is_running(),
+            error: inner.error.clone(),
+        }
+    }
+
+    /// For a client that connects with the global token.
+    pub async fn require_mcp_setting(&self, app: &AppHandle) -> Result<(), String> {
+        let app = app.clone();
+        let setting: McpSetting = Arc::new(move || mcp_enabled_in(load_settings(&app)));
+        if mcp_setting_is_on(setting).await {
+            Ok(())
+        } else {
+            Err(MCP_OFF_MESSAGE.into())
         }
     }
 
@@ -621,6 +728,10 @@ mod tests {
         Arc::new(token)
     }
 
+    fn setting(is_on: bool) -> McpSetting {
+        Arc::new(move || is_on)
+    }
+
     async fn status_with_token(routes: &Router, path: &str, token: &str) -> StatusCode {
         let request = Request::builder()
             .uri(path)
@@ -660,7 +771,7 @@ mod tests {
                 }),
             );
         let cli = Router::new().route("/write", get(|| async { "ran" }));
-        let routes = protected_routes(global.clone(), tokens, test_board(), mcp, cli);
+        let routes = protected_routes(global.clone(), tokens, test_board(), setting(true), mcp, cli);
         RotationFixture {
             global,
             scoped,
@@ -775,6 +886,7 @@ mod tests {
             test_token("global"),
             Arc::default(),
             board.clone(),
+            setting(true),
             mcp_routes(None),
             Router::new().route("/write", axum::routing::post(|| async { StatusCode::OK })),
         );
@@ -904,6 +1016,7 @@ mod tests {
             test_token(token),
             Arc::default(),
             test_board(),
+            setting(true),
             mcp_routes(None),
             Router::new(),
         )
@@ -917,6 +1030,7 @@ mod tests {
             test_token("global"),
             tokens,
             test_board(),
+            setting(true),
             Router::new().route("/mcp", get(|| async { "mcp" })),
             Router::new().route("/write", get(|| async { "ran" })),
         );
@@ -1318,5 +1432,187 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    async fn post(routes: &Router, path: &str, token: &str) -> (StatusCode, String) {
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("Authorization", format!("Bearer {token}"))
+            .body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#))
+            .unwrap();
+        let response = routes.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn the_setting_controls_the_global_token_on_mcp_and_no_other_grant() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("b.canvas"), r#"{"nodes":[],"edges":[]}"#).unwrap();
+        let board = WatchedBoard::load(dir.path().join("binding.json"));
+        let board_token = board
+            .issue(dir.path(), "vault".into(), "b.canvas".into())
+            .unwrap();
+        let scoped = Arc::new(ScopedTokenTable::default());
+        let session = scoped.mint_scoped_token(ToolSelector::Full, GLOBAL_TOKEN_POLICY.clone(), None);
+        let is_on = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let live = is_on.clone();
+        let routes = protected_routes(
+            test_token("global"),
+            scoped,
+            board,
+            Arc::new(move || live.load(std::sync::atomic::Ordering::SeqCst)),
+            mcp_routes(None),
+            Router::new().route("/read", axum::routing::post(|| async { "note" })),
+        );
+
+        let (status, body) = post(&routes, "/mcp", "global").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(body.contains("Enable MCP Server"), "{body}");
+        assert_eq!(status_with_token(&routes, "/mcp", "global").await, StatusCode::UNAUTHORIZED);
+        for (path, token) in [
+            ("/mcp", session.as_str()),
+            ("/mcp", board_token.as_str()),
+            ("/cli/read", "global"),
+        ] {
+            assert_eq!(post(&routes, path, token).await.0, StatusCode::OK, "{path}");
+        }
+        let (status, body) = post(&routes, "/mcp", "wrong").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(!body.contains("Enable MCP Server"));
+
+        is_on.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(post(&routes, "/mcp", "global").await.0, StatusCode::OK);
+    }
+
+    #[test]
+    fn the_setting_is_on_by_default_and_off_when_it_cannot_be_read() {
+        let stored = |value| {
+            Ok(SettingsStore {
+                settings: HashMap::from([(MCP_ENABLED_KEY.to_string(), value)]),
+            })
+        };
+        assert!(mcp_enabled_in(Ok(SettingsStore::default())));
+        assert!(mcp_enabled_in(stored(serde_json::json!(true))));
+        assert!(!mcp_enabled_in(stored(serde_json::json!(false))));
+        assert!(!mcp_enabled_in(stored(serde_json::json!("yes"))));
+        assert!(!mcp_enabled_in(Err("broken".into())));
+    }
+
+    fn server_on(port: u16) -> HttpServerState {
+        HttpServerState {
+            port,
+            ..HttpServerState::default()
+        }
+    }
+
+    fn health_router() -> Result<Router, String> {
+        Ok(Router::new().route("/health", get(health_handler)))
+    }
+
+    #[tokio::test]
+    async fn a_taken_port_is_reported_until_a_start_succeeds() {
+        let other = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = other.local_addr().unwrap().port();
+        let server = server_on(port);
+
+        let error = server.launch(health_router).await.unwrap_err();
+        assert!(error.contains(&port.to_string()), "{error}");
+        let info = server.get_info().await;
+        assert!(!info.running);
+        assert_eq!(info.error, Some(error));
+
+        drop(other);
+        assert!(server.launch(health_router).await.unwrap().running);
+        let info = server.get_info().await;
+        assert!(info.running);
+        assert_eq!(info.error, None);
+        let health = reqwest::get(format!("http://127.0.0.1:{port}/health")).await.unwrap();
+        assert_eq!(health.status().as_u16(), 200);
+
+        server.stop().await.unwrap();
+        assert!(!server.get_info().await.running);
+    }
+
+    #[tokio::test]
+    async fn a_second_start_keeps_the_running_server() {
+        let port = TcpListener::bind(("127.0.0.1", 0)).await.unwrap().local_addr().unwrap().port();
+        let server = server_on(port);
+        server.launch(health_router).await.unwrap();
+
+        let info = server.launch(|| panic!("no second router")).await.unwrap();
+
+        assert!(info.running);
+        server.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_server_task_that_ended_is_not_running_and_can_start_again() {
+        let port = TcpListener::bind(("127.0.0.1", 0)).await.unwrap().local_addr().unwrap().port();
+        let server = server_on(port);
+        server.launch(health_router).await.unwrap();
+        {
+            let mut inner = server.inner.lock().await;
+            let task = inner.task_handle.as_mut().unwrap();
+            task.abort();
+            let _ = task.await;
+        }
+
+        assert!(!server.get_info().await.running);
+        assert!(server.launch(health_router).await.unwrap().running);
+        server.stop().await.unwrap();
+    }
+
+    /// The test runtime has one thread, so a handler that blocks it also stops
+    /// the timer.
+    #[tokio::test]
+    async fn a_slow_handler_leaves_the_async_runtime_free() {
+        let slow = || {
+            axum::routing::post(|| async {
+                std::thread::sleep(Duration::from_secs(1));
+                "done"
+            })
+        };
+        let routes = protected_routes(
+            test_token("global"),
+            Arc::default(),
+            test_board(),
+            setting(true),
+            Router::new().route("/mcp", slow()),
+            Router::new().route("/write", slow()),
+        );
+
+        for path in ["/mcp", "/cli/write"] {
+            tokio::select! {
+                biased;
+                _ = post(&routes, path, "global") => panic!("{path} held the runtime"),
+                _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_handler_that_panics_gives_a_server_error() {
+        let routes = protected_routes(
+            test_token("global"),
+            Arc::default(),
+            test_board(),
+            setting(true),
+            Router::new(),
+            Router::new().route(
+                "/write",
+                axum::routing::post(|| async {
+                    if true {
+                        panic!("broken tool");
+                    }
+                }),
+            ),
+        );
+
+        let (status, _) = post(&routes, "/cli/write", "global").await;
+
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     }
 }

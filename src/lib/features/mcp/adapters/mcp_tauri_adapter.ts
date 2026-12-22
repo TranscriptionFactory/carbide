@@ -8,12 +8,16 @@ import type {
   McpToolResult,
 } from "../ports";
 
-type HttpServerInfo = { port: number; running: boolean };
+type HttpServerInfo = { port: number; running: boolean; error: string | null };
 
 function to_mcp_status(info: HttpServerInfo): McpStatusInfo {
+  if (info.running) {
+    return { status: "running", transport: `http:${info.port}` };
+  }
   return {
-    status: info.running ? "running" : "stopped",
-    transport: info.running ? `http:${info.port}` : null,
+    status: info.error ? "failed" : "stopped",
+    transport: null,
+    error: info.error,
   };
 }
 

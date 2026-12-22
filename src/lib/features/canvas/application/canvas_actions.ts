@@ -116,7 +116,8 @@ export function register_canvas_actions(
     execute: async () => {
       await mcp_service.start();
       await mcp_service.refresh_setup_status();
-      if (!mcp_store.is_running) toast.error("Couldn't start the MCP server");
+      if (!mcp_store.is_running)
+        toast_error("Couldn't start the MCP server", mcp_store.error);
     },
   });
 
