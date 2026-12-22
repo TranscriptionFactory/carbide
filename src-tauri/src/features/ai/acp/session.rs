@@ -39,6 +39,7 @@ const SESSION_STOPPED: &str = "the ACP agent session has stopped";
 const CANCEL_IGNORED: &str =
     "The agent did not stop, so Carbide closed its session. Send the message again.";
 
+const RESUME_FAILED: &str = "Send the message again to continue in a new agent session.";
 const RESTARTED_WITH_HISTORY: &str = "_The agent could not continue its earlier session. Carbide started a new session and gave it the text of the recent messages, but not the earlier tool results._\n\n";
 const RESTARTED_WITHOUT_HISTORY: &str = "_The agent could not continue its earlier session. Carbide started a new session, and it does not have the earlier messages._\n\n";
 
@@ -142,9 +143,16 @@ impl TurnClock {
 pub struct SessionHandle {
     cmd_tx: mpsc::UnboundedSender<SessionCommand>,
     clock: TurnClock,
+    /// The agent has a request to continue a session and has not answered it.
+    resuming: Arc<AtomicBool>,
 }
 
 impl SessionHandle {
+    /// Another resume would most likely fail in the same way.
+    pub fn died_in_resume(&self) -> bool {
+        !self.is_alive() && self.resuming.load(Ordering::Relaxed)
+    }
+
     pub fn prompt(&self, turn_id: String, text: String, sink: EventSink) -> Result<(), String> {
         self.clock.start_turn();
         let ended = Arc::new(AtomicBool::new(false));
@@ -395,12 +403,14 @@ pub(crate) fn spawn_acp_session_on(
         rx,
         waiting: VecDeque::new(),
     };
+    let resuming = Arc::new(AtomicBool::new(false));
+    let session_resuming = resuming.clone();
 
     std::thread::Builder::new()
         .name("acp-session".to_string())
         .spawn(move || {
             match build_runtime() {
-                Ok(runtime) => runtime.block_on(run_session(config, queue)),
+                Ok(runtime) => runtime.block_on(run_session(config, queue, session_resuming)),
                 Err(e) => {
                     log::error!("ACP session runtime failed to start: {e}");
                     queue.close(&format!("Carbide could not start the ACP agent session: {e}"));
@@ -412,10 +422,15 @@ pub(crate) fn spawn_acp_session_on(
     Ok(SessionHandle {
         cmd_tx,
         clock: TurnClock::new(),
+        resuming,
     })
 }
 
-async fn run_session(config: AcpSessionConfig, mut queue: CommandQueue) {
+async fn run_session(
+    config: AcpSessionConfig,
+    mut queue: CommandQueue,
+    resuming: Arc<AtomicBool>,
+) {
     let stderr = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(
         STDERR_RING_LINES,
     )));
@@ -513,6 +528,7 @@ async fn run_session(config: AcpSessionConfig, mut queue: CommandQueue) {
                 mcp_port,
                 mcp_token: &mcp_token,
                 provider_session_id: earlier.provider_session_id.clone(),
+                resuming: &resuming,
             };
             run_commands(cx, request, &chat_key, earlier, &mut queue, &state, limits).await
         })
@@ -520,11 +536,14 @@ async fn run_session(config: AcpSessionConfig, mut queue: CommandQueue) {
 
     // The connection is gone and the agent process with it, so a turn that ends
     // here cannot write any more.
-    let message = match &result {
+    let mut message = match &result {
         Ok(SessionEnd::Stopped) => SESSION_STOPPED.to_string(),
         Ok(SessionEnd::CancelIgnored) => CANCEL_IGNORED.to_string(),
         Err(error) => with_stderr_tail(&describe(error, &state.agent_id), &stderr),
     };
+    if result.is_err() && resuming.load(Ordering::Relaxed) {
+        message = format!("{message}\n{RESUME_FAILED}");
+    }
     let current = match state.phase() {
         TurnPhase::Cancelling => ABORTED.to_string(),
         TurnPhase::Idle | TurnPhase::Running => message.clone(),
@@ -555,12 +574,16 @@ async fn run_commands(
                     Err(_) => return Err(handshake_timeout(limits.handshake)),
                 },
                 interrupt = queue.interrupt() => match interrupt {
-                    Interrupt::Shutdown => return Ok(SessionEnd::Stopped),
+                    Interrupt::Shutdown => {
+                        request.resuming.store(false, Ordering::Relaxed);
+                        return Ok(SessionEnd::Stopped);
+                    }
                     Interrupt::Cancel(turn_id) => {
                         queue.cancel_waiting(&turn_id);
                         // Nobody waits for this agent, and the chat has no
                         // session id yet to find it again.
                         if queue.waiting.is_empty() {
+                            request.resuming.store(false, Ordering::Relaxed);
                             return Ok(SessionEnd::Stopped);
                         }
                     }
@@ -624,6 +647,7 @@ struct SessionRequest<'a> {
     mcp_port: u16,
     mcp_token: &'a str,
     provider_session_id: Option<String>,
+    resuming: &'a AtomicBool,
 }
 
 impl SessionRequest<'_> {
@@ -691,6 +715,7 @@ async fn continue_session(
     capabilities: &AgentCapabilities,
     id: &SessionId,
 ) -> Result<bool, agent_client_protocol::Error> {
+    request.resuming.store(true, Ordering::Relaxed);
     // Resume first: it does not replay the transcript.
     let answer = if capabilities.session_capabilities.resume.is_some() {
         let resume =
@@ -701,15 +726,14 @@ async fn continue_session(
             LoadSessionRequest::new(id.clone(), request.cwd).mcp_servers(request.mcp_servers());
         cx.send_request(load).block_task().await.map(|_| ())
     } else {
+        request.resuming.store(false, Ordering::Relaxed);
         return Ok(false);
     };
+    let died = matches!(&answer, Err(error) if is_incoming_transport_closed(error));
+    request.resuming.store(died, Ordering::Relaxed);
     match answer {
         Ok(()) => Ok(true),
-        Err(error)
-            if is_incoming_transport_closed(&error) || error.code == ErrorCode::AuthRequired =>
-        {
-            Err(error)
-        }
+        Err(error) if died || error.code == ErrorCode::AuthRequired => Err(error),
         Err(error) => {
             log::warn!("The ACP agent did not continue session {id}: {error}");
             Ok(false)

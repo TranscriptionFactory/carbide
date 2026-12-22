@@ -156,7 +156,7 @@ impl AcpSessionManager {
         &self,
         chat_session_id: &str,
         agent_fingerprint: &str,
-        config: AcpSessionConfig,
+        mut config: AcpSessionConfig,
         on_retire: RetireHook,
     ) -> Result<(SessionHandle, Arc<SessionPolicy>), String> {
         let mut sessions = self.sessions.lock().unwrap();
@@ -167,6 +167,9 @@ impl AcpSessionManager {
                 return Ok(found);
             }
             if let Some(stale) = sessions.remove(chat_session_id) {
+                if stale.handle.died_in_resume() {
+                    config.earlier.provider_session_id = None;
+                }
                 retire(stale);
             }
         }

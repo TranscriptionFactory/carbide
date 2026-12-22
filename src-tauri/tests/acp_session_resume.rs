@@ -28,6 +28,7 @@ struct Chat {
     mode: &'static str,
     agent_id: &'static str,
     manager: AcpSessionManager,
+    limits: SessionLimits,
 }
 
 struct TurnResult {
@@ -57,6 +58,7 @@ impl Chat {
             mode,
             agent_id: "claude",
             manager: AcpSessionManager::default(),
+            limits: LIMITS,
         }
     }
 
@@ -87,7 +89,7 @@ impl Chat {
             mutating: MutatingToolSet::from_catalog(&[]),
             agent_id: self.agent_id.to_string(),
             permissions: Arc::new(PermissionEngine::new(self.dir.path())),
-            limits: LIMITS,
+            limits: self.limits,
         };
         self.manager
             .get_or_spawn(&key, self.agent_id, config, Box::new(|| {}))
@@ -273,6 +275,47 @@ fn an_agent_that_exits_in_the_resume_ends_the_turn_with_its_cause() {
     let turn = chat.turn(Some(&stored), earlier_messages(), "next");
 
     assert!(turn.error().contains("adapter exploded"), "{}", turn.error());
+}
+
+#[test]
+fn the_message_after_a_resume_that_killed_the_agent_starts_a_new_session() {
+    let chat = Chat::new("resume_exit");
+    let stored = chat.first_turn();
+    chat.reach_idle_limit();
+    let failed = chat.turn(Some(&stored), earlier_messages(), "next");
+    assert!(failed.error().contains("Send the message again"), "{}", failed.error());
+
+    let turn = chat.turn(Some(&stored), earlier_messages(), "next");
+
+    assert_eq!(chat.requests("session/resume").len(), 1);
+    assert_started_again(&chat, &turn, 1);
+}
+
+#[test]
+fn the_message_after_a_resume_without_an_answer_starts_a_new_session() {
+    let mut chat = Chat::new("resume_mute");
+    let stored = chat.first_turn();
+    chat.reach_idle_limit();
+    chat.limits.handshake = Duration::from_secs(2);
+    let failed = chat.turn(Some(&stored), earlier_messages(), "next");
+    assert!(failed.error().contains("Send the message again"), "{}", failed.error());
+
+    let turn = chat.turn(Some(&stored), earlier_messages(), "next");
+
+    assert_eq!(chat.requests("session/resume").len(), 1);
+    assert_started_again(&chat, &turn, 1);
+}
+
+#[test]
+fn an_auth_error_in_the_resume_keeps_the_session_for_the_next_message() {
+    let chat = Chat::new("resume_auth_required");
+    let stored = chat.first_turn();
+    chat.reach_idle_limit();
+    chat.turn(Some(&stored), earlier_messages(), "next");
+
+    chat.turn(Some(&stored), earlier_messages(), "next");
+
+    assert_eq!(chat.requests("session/resume").len(), 2);
 }
 
 // --- the agent cannot continue its session -------------------------------

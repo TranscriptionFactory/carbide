@@ -41,6 +41,7 @@ on_continue_session() {
   case $mode in
   resume_refused) failure "$1" -32002 "Resource not found" ;;
   resume_auth_required) failure "$1" -32000 "Authentication required" ;;
+  resume_mute) ;;
   resume_exit)
     echo "adapter exploded" >&2
     exit 3
