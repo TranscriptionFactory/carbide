@@ -29,6 +29,9 @@ type Step = {
   ok?: boolean;
   run?: (disk: Disk) => void;
   before_end?: (chat: AssistantChatStore) => void;
+  // How the backend let the call run. Default: a prompt the user answered when
+  // auto-approve is off, and nothing when it is on.
+  consent?: "answered" | "flipped" | "unasked";
 };
 
 function diff_against(anchor: Disk, disk: Disk): GitDiff {
@@ -61,6 +64,7 @@ async function run_turn(
   files: Record<string, string>,
   steps: Step[],
   auto_approve = false,
+  backend: "acp" | "native" = "acp",
 ) {
   const disk: Disk = new Map(Object.entries(files));
   const anchor: Disk = new Map(disk);
@@ -86,7 +90,29 @@ async function run_turn(
         locations: [],
       };
       await Promise.resolve();
+      const consent = step.consent ?? (auto_approve ? "unasked" : "answered");
+      if (consent !== "unasked") {
+        yield {
+          type: "permission_request",
+          request_id: `ask-${id}`,
+          tool_call_id: id,
+          name: step.tool,
+          kind: "other",
+          input_summary: "",
+          paths: step.paths,
+          mutating: true,
+          options: [],
+        };
+      }
       step.before_end?.(chat);
+      if (consent !== "unasked") {
+        yield {
+          type: "permission_resolved",
+          request_id: `ask-${id}`,
+          outcome: "selected:allow_once",
+          auto: consent === "flipped",
+        };
+      }
       if (step.ok !== false) step.run?.(disk);
       yield {
         type: "tool_end",
@@ -128,8 +154,9 @@ async function run_turn(
     producer,
     () => Promise.resolve(null),
     { proposals, ops: new OpStore() },
+    () => Promise.resolve(),
   );
-  const result = await runner.run_turn(provider, "organize my notes", "acp");
+  const result = await runner.run_turn(provider, "organize my notes", backend);
   expect(result.status).toBe("done");
   const notice = (chat.active?.messages ?? [])
     .map((message) => message.content)
@@ -206,18 +233,31 @@ describe("notes an agent renamed or deleted during a turn", () => {
     expect(turn.notice).toContain("restored from the checkpoint: a.md");
   });
 
-  it("restores a delete whose prompt was answered by turning auto-approve on", async () => {
-    const turn = await run_turn({ "a.md": "body\n", "b.md": "body\n" }, [
-      remove("a.md"),
-      remove("b.md", {
-        before_end: (chat) => {
-          chat.set_auto_approve(true);
-        },
-      }),
-    ]);
+  it.each([
+    ["acp", "mcp__carbide__delete_note"],
+    ["native", "delete_note"],
+  ] as const)(
+    "restores a delete whose prompt was answered by turning auto-approve on (%s)",
+    async (backend, tool) => {
+      const turn = await run_turn(
+        { "a.md": "body\n", "b.md": "body\n" },
+        [
+          remove("a.md"),
+          remove("b.md", {
+            tool,
+            consent: "flipped",
+            before_end: (chat) => {
+              chat.set_auto_approve(true);
+            },
+          }),
+        ],
+        false,
+        backend,
+      );
 
-    expect(turn.files).toEqual({ "b.md": "body\n" });
-  });
+      expect(turn.files).toEqual({ "b.md": "body\n" });
+    },
+  );
 
   it("keeps only the delete made after auto-approve was turned off", async () => {
     const turn = await run_turn(
@@ -226,7 +266,7 @@ describe("notes an agent renamed or deleted during a turn", () => {
         remove("a.md"),
         update("c.md", "new\n"),
         {
-          ...remove("b.md"),
+          ...remove("b.md", { consent: "answered" }),
           before_end: (chat) => {
             chat.set_auto_approve(false);
           },
@@ -236,6 +276,104 @@ describe("notes an agent renamed or deleted during a turn", () => {
     );
 
     expect(turn.files).toEqual({ "a.md": "body\n", "c.md": "new\n" });
+  });
+
+  it("restores a delete that no prompt allowed after the switch shows off", async () => {
+    const turn = await run_turn(
+      { "a.md": "body\n" },
+      [
+        remove("a.md", {
+          before_end: (chat) => {
+            chat.set_auto_approve(false);
+          },
+        }),
+      ],
+      true,
+    );
+
+    expect(turn.files).toEqual({ "a.md": "body\n" });
+    expect(turn.notice).not.toContain("with your approval");
+    expect(turn.notice).toContain("restored from the checkpoint: a.md");
+  });
+
+  it("keeps a delete the user answered before turning auto-approve on", async () => {
+    const turn = await run_turn({ "a.md": "body\n" }, [
+      remove("a.md"),
+      update("b.md", "new\n"),
+      {
+        ...update("c.md", "new\n"),
+        before_end: (chat) => {
+          chat.set_auto_approve(true);
+        },
+      },
+    ]);
+
+    expect(turn.files["a.md"]).toBeUndefined();
+    expect(turn.notice).toContain("Deleted with your approval");
+  });
+
+  it("restores both notes when a rename lands on an unapproved delete", async () => {
+    const turn = await run_turn(
+      { "a.md": "old text\n", "b.md": "body\n" },
+      [remove("a.md"), rename("b.md", "a.md")],
+      true,
+    );
+
+    expect(turn.files).toEqual({ "a.md": "old text\n", "b.md": "body\n" });
+    expect(turn.notice).not.toContain("→");
+    expect(turn.proposals.pending.map((p) => p.target)).toEqual([
+      { kind: "note", note_path: "a.md" },
+    ]);
+  });
+
+  it("restores the replaced note when the rename chain starts elsewhere", async () => {
+    const turn = await run_turn(
+      { "a.md": "old text\n", "b.md": "body\n" },
+      [remove("a.md"), rename("b.md", "t.md"), rename("t.md", "a.md")],
+      true,
+    );
+
+    expect(turn.files).toMatchObject({
+      "a.md": "old text\n",
+      "b.md": "body\n",
+    });
+  });
+
+  it("keeps a rename that only passed through the deleted path", async () => {
+    const turn = await run_turn(
+      { "a.md": "old text\n", "b.md": "body\n" },
+      [remove("a.md"), rename("b.md", "a.md"), rename("a.md", "c.md")],
+      true,
+    );
+
+    expect(turn.files).toEqual({ "a.md": "old text\n", "c.md": "body\n" });
+    expect(turn.notice).toContain("b.md → c.md");
+  });
+
+  it.each([
+    ["before", "unasked", "answered"],
+    ["after", "answered", "unasked"],
+  ] as const)(
+    "restores a note deleted without approval %s an approved delete of its path",
+    async (_case, first, second) => {
+      const turn = await run_turn({ "a.md": "old text\n" }, [
+        remove("a.md", { consent: first }),
+        update("a.md", "replacement\n"),
+        remove("a.md", { consent: second }),
+      ]);
+
+      expect(turn.files).toEqual({ "a.md": "old text\n" });
+    },
+  );
+
+  it("keeps a rename onto a note the user agreed to delete", async () => {
+    const turn = await run_turn({ "a.md": "old text\n", "b.md": "body\n" }, [
+      remove("a.md"),
+      rename("b.md", "a.md"),
+    ]);
+
+    expect(turn.files).toEqual({ "a.md": "body\n" });
+    expect(turn.notice).toContain("b.md → a.md");
   });
 
   it("reports a chain of renames as one rename", async () => {

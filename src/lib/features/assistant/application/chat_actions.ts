@@ -26,7 +26,10 @@ import type {
   AssistantSessionService,
   RunHandle,
 } from "$lib/features/assistant";
-import { AgentRunner } from "$lib/features/assistant/application/agent_runner";
+import {
+  AgentRunner,
+  type AgentCheckpointOutcome,
+} from "$lib/features/assistant/application/agent_runner";
 import type { ProviderAvailability } from "$lib/features/assistant/types/run";
 import type {
   AssistantPermissionPort,
@@ -230,16 +233,41 @@ export function register_chat_actions(
     return doc.meta.mtime_ms;
   }
 
+  // A failed commit refreshes the git status first, so the store tells whether
+  // an unfinished pull is the cause.
+  async function create_agent_checkpoint(
+    description: string,
+  ): Promise<AgentCheckpointOutcome> {
+    const outcome = await services.git.create_checkpoint(description);
+    return outcome.status === "failed" && stores.git.pull_in_progress !== null
+      ? { status: "pull_unfinished" }
+      : outcome;
+  }
+
+  // False when no live run has that agent session, null when the call failed.
+  async function push_auto_approve(
+    agent_session_id: string,
+    enabled: boolean,
+  ): Promise<boolean | null> {
+    try {
+      return await permissions.set_auto_approve(agent_session_id, enabled);
+    } catch (e) {
+      toast_error("Couldn't change auto-approve for this agent run", e);
+      return null;
+    }
+  }
+
   const agent_runner = new AgentRunner(
     assistant_kernel,
     chat_store,
     stores.vault,
-    services.git,
+    { create_checkpoint: create_agent_checkpoint },
     () => registry.execute(ACTION_IDS.folder_refresh_tree),
     sync_changed_notes,
     agent_proposals,
     read_note_mtime,
     { proposals: assistant_proposals, ops: stores.op },
+    push_auto_approve,
   );
 
   function get_providers(): AiProviderConfig[] {
@@ -342,9 +370,10 @@ export function register_chat_actions(
     const revision = chat_store.revision;
     const session = assistant_sessions.get(session_id);
     if (!session || !should_autotitle(session)) return;
-    if (session.messages.filter((m) => m.role === "assistant").length !== 1) {
-      return;
-    }
+    const replies = session.messages.filter(
+      (m) => m.role === "assistant" && !m.notice,
+    );
+    if (replies.length !== 1) return;
     const title = await session_service.generate_title(
       provider,
       session.messages,
@@ -414,6 +443,7 @@ export function register_chat_actions(
       return null;
     }
 
+    if (reuse_last_user) chat_store.drop_last_reply();
     const messages = [...chat_store.messages];
     const history = reuse_last_user
       ? messages.slice(
@@ -555,6 +585,8 @@ export function register_chat_actions(
     }
     const { provider, backend } = run;
 
+    const messages_before = chat_store.messages;
+    if (reuse_last_user) chat_store.drop_last_reply();
     const turn = claim.begin(reuse_last_user ? null : prompt, {
       kind: "agent",
     });
@@ -578,6 +610,12 @@ export function register_chat_actions(
       stores.op.succeed(op_key);
       announce("Vault chat reply ready");
       void maybe_autotitle(provider, session_id, vault_id);
+    } else if (result.status === "refused") {
+      stores.op.reset(op_key);
+      toast.error(result.message);
+      assistant_sessions.replace_messages(session_id, messages_before);
+      if (!reuse_last_user) chat_store.restore_to_composer(prompt, session_id);
+      chat_store.restore_queued_prompt(session_id);
     } else {
       stores.op.fail(op_key, result.message);
       chat_store.restore_queued_prompt(session_id);
@@ -626,7 +664,7 @@ export function register_chat_actions(
   });
 
   // Runs the last question again the way it ran before, whatever mode the
-  // composer shows now. The old reply goes only once the new run can start.
+  // composer shows now. The runner drops the old reply once its run can start.
   async function rerun_last_turn(): Promise<void> {
     const question = chat_store.last_question;
     if (!question) return;
@@ -650,7 +688,6 @@ export function register_chat_actions(
       claim.release();
       return;
     }
-    chat_store.drop_last_reply();
     await drain_queued_prompts(
       await run_chat_turn(claim, question, run.kind, true),
     );
@@ -713,19 +750,16 @@ export function register_chat_actions(
         call_if_function(on_failed);
         return;
       }
-      try {
-        // Turning it on here is also the answer to any prompt this session
-        // has parked — the backend decides those rather than leaving the run
-        // blocked on a question the user just answered globally. A false
-        // reply means there was no live run to tell, which matters when the
-        // flip was made from inside a prompt that is now waiting on it.
-        const reached = await permissions.set_auto_approve(session_id, enabled);
-        if (!reached && enabled) {
-          toast.error("This agent run has ended — answer it from a new turn");
-          call_if_function(on_failed);
-        }
-      } catch (e) {
-        toast_error("Couldn't change auto-approve for this agent run", e);
+      // Turning it on here is also the answer to any prompt this session
+      // has parked — the backend decides those rather than leaving the run
+      // blocked on a question the user just answered globally. A false
+      // reply means there was no live run to tell, which matters when the
+      // flip was made from inside a prompt that is now waiting on it.
+      const reached = await push_auto_approve(session_id, enabled);
+      if (reached === false && enabled) {
+        toast.error("This agent run has ended — answer it from a new turn");
+      }
+      if (reached === null || (!reached && enabled)) {
         call_if_function(on_failed);
       }
     },

@@ -27,6 +27,7 @@ import {
 import { merge_paths as merge_tool_paths } from "$lib/features/assistant/types/tool_event_fold";
 import { session_messages_to_history } from "$lib/features/assistant";
 import type { AgentTurnProposalProducer } from "$lib/features/assistant/application/agent_proposal_service";
+import { classify_outcome } from "$lib/features/assistant/domain/permission_outcome";
 import { note_moves_from_tools } from "$lib/features/assistant/domain/agent_turn_proposals";
 import { create_session_run_sink } from "$lib/features/assistant/application/session_run_sink";
 import { build_turn_report_notice } from "$lib/features/assistant/application/agent_turn_report_notice";
@@ -41,6 +42,7 @@ export type AgentCheckpointOutcome =
   | { status: "created"; sha: string }
   | { status: "skipped"; sha: string | null }
   | { status: "no_repo" }
+  | { status: "pull_unfinished" }
   | { status: "failed" };
 
 export type AgentCheckpointGit = {
@@ -49,7 +51,13 @@ export type AgentCheckpointGit = {
 
 export type AgentTurnResult =
   | { status: "done" }
+  // No run started, and nothing was written.
+  | { status: "refused"; message: string }
   | { status: "error"; message: string };
+
+const PULL_UNFINISHED =
+  "The agent did not start because the last git pull is not finished. " +
+  "Finish or cancel the pull first in Source Control.";
 
 // Reads the note's mtime from disk, null when it cannot be read. Disk, never
 // the editor store: skip_mtime_guard parks a note's stored mtime at 0, which
@@ -59,8 +67,15 @@ export type AgentNoteMtimeReader = (
   note_path: string,
 ) => Promise<number | null>;
 
+export type AutoApprovePush = (
+  agent_session_id: string,
+  enabled: boolean,
+) => Promise<unknown>;
+
 // Captured per turn, keyed by vault-relative path.
 type PendingMtimes = Map<string, Promise<number | null>>;
+
+type TurnCheckpoint = { anchor: string | null } | "pull_unfinished";
 
 type AgentTurn = {
   session_id: string;
@@ -69,6 +84,10 @@ type AgentTurn = {
   anchor_applied_ids: string[];
   tool_calls: AgentToolCall[];
   mtimes: PendingMtimes;
+  auto_approve: { sent: boolean; is_synced: boolean };
+  // The call that each open prompt asks about, by request id.
+  prompted_calls: Map<string, string>;
+  approved_calls: Set<string>;
 };
 
 export class AgentRunner {
@@ -87,6 +106,7 @@ export class AgentRunner {
       proposals: AssistantProposalStore;
       ops: OpStore;
     },
+    private readonly push_auto_approve: AutoApprovePush,
   ) {}
 
   async run_turn(
@@ -107,7 +127,7 @@ export class AgentRunner {
       );
     }
     this.mutations.ops.start(PROPOSAL_MUTATION_OP, Date.now());
-    let anchor: string | null;
+    let checkpoint: TurnCheckpoint;
     const anchor_applied_ids = this.mutations.proposals.proposals
       .filter(
         (proposal) =>
@@ -115,7 +135,7 @@ export class AgentRunner {
       )
       .map((proposal) => proposal.id);
     try {
-      anchor = await this.checkpoint();
+      checkpoint = await this.checkpoint();
     } finally {
       this.mutations.ops.reset(PROPOSAL_MUTATION_OP);
     }
@@ -129,6 +149,10 @@ export class AgentRunner {
       this.chat_store.finish_streaming(session.id);
       return { status: "done" };
     }
+    if (checkpoint === "pull_unfinished") {
+      this.chat_store.finish_streaming(session.id);
+      return { status: "refused", message: PULL_UNFINISHED };
+    }
 
     // The prompt is the trailing user message. A retried turn can end on the
     // failed attempt instead, which stays in the replay so the agent knows
@@ -140,10 +164,14 @@ export class AgentRunner {
     const turn: AgentTurn = {
       session_id: session.id,
       vault_id,
-      anchor,
+      anchor: checkpoint.anchor,
       anchor_applied_ids,
       tool_calls: [],
       mtimes: new Map(),
+      // The user can withdraw consent while the checkpoint is made.
+      auto_approve: { sent: current.auto_approve, is_synced: false },
+      prompted_calls: new Map(),
+      approved_calls: new Set(),
     };
 
     let handle: RunHandle | null = null;
@@ -159,8 +187,7 @@ export class AgentRunner {
             mode: "agent",
             prompt,
             toolset: chat_policy().toolset,
-            // The user can withdraw consent while the checkpoint is made.
-            auto_approve: current.auto_approve,
+            auto_approve: turn.auto_approve.sent,
             history,
             ...(session.agent_session_id
               ? { resume_session_id: session.agent_session_id }
@@ -199,6 +226,8 @@ export class AgentRunner {
     return {
       on_event: (run_id, event) => {
         transcript.on_event(run_id, event);
+        this.sync_auto_approve(turn);
+        this.collect_consent(event, turn);
         this.collect_tool_call(event, turn);
       },
       // A stopped turn dispatches no terminal event, so the turn's view is
@@ -218,9 +247,35 @@ export class AgentRunner {
     };
   }
 
+  // The switch reaches a run through its agent session, which the run names only
+  // in its first event. This sends a change that the user made before that.
+  private sync_auto_approve({ session_id, auto_approve }: AgentTurn): void {
+    if (auto_approve.is_synced) return;
+    const session = this.chat_store.store.get(session_id);
+    if (!session?.agent_session_id) return;
+    auto_approve.is_synced = true;
+    if (session.auto_approve === auto_approve.sent) return;
+    void this.push_auto_approve(session.agent_session_id, session.auto_approve);
+  }
+
+  private collect_consent(
+    event: RunEvent,
+    { prompted_calls, approved_calls }: AgentTurn,
+  ): void {
+    if (event.type === "permission_request" && event.tool_call_id) {
+      prompted_calls.set(event.request_id, event.tool_call_id);
+      return;
+    }
+    if (event.type !== "permission_resolved" || event.auto) return;
+    const call_id = prompted_calls.get(event.request_id);
+    if (call_id && classify_outcome(event.outcome) === "approved") {
+      approved_calls.add(call_id);
+    }
+  }
+
   private collect_tool_call(
     event: RunEvent,
-    { session_id, tool_calls, mtimes }: AgentTurn,
+    { tool_calls, mtimes, approved_calls }: AgentTurn,
   ): void {
     if (event.type === "tool_start") {
       tool_calls.push({
@@ -242,8 +297,8 @@ export class AgentRunner {
     call.paths = merge_tool_paths(call.paths, event.paths);
     call.mutating = (call.mutating ?? false) || event.mutating;
     call.ok = event.ok;
-    call.approved =
-      event.ok && this.chat_store.store.get(session_id)?.auto_approve === false;
+    // Taken, not read: a provider can give a later call the same id.
+    call.approved = approved_calls.delete(event.id) && event.ok;
     call.edit_operations = event.edit_operations ?? [];
     call.proposals = event.proposals ?? [];
     if (call.proposals.length > 0 && call.edit_operations.length === 0)
@@ -275,11 +330,16 @@ export class AgentRunner {
     if (!this.is_run_vault_active(turn.vault_id)) return;
     const { num_turns } = outcome.stats;
     const steps = num_turns ? `${String(num_turns)} steps` : "the step limit";
-    this.chat_store.add_assistant_message(
+    this.add_notice(
       `Stopped after ${steps}. The task may not be complete. Send "continue" to go on.`,
-      [],
       turn.session_id,
     );
+  }
+
+  private add_notice(content: string, session_id: string): void {
+    this.chat_store.add_assistant_message(content, [], session_id, {
+      notice: true,
+    });
   }
 
   private is_run_vault_active(vault_id: string): boolean {
@@ -367,9 +427,7 @@ export class AgentRunner {
       // An abandoned turn's notice would describe the vault the user just left.
       if (report.status === "vault_changed") return;
       const notice = build_turn_report_notice(report);
-      if (notice) {
-        this.chat_store.add_assistant_message(notice, [], session_id);
-      }
+      if (notice) this.add_notice(notice, session_id);
     } catch (err) {
       log.warn("Agent turn proposal production failed", {
         error: error_message(err),
@@ -412,21 +470,22 @@ export class AgentRunner {
   // already matched HEAD, so HEAD is the pre-turn state. Null means no anchor
   // exists (no repo, unborn branch, or a failed checkpoint) and the turn
   // produces no proposals; see the carve-out named in AgentProposalService.
-  private async checkpoint(): Promise<string | null> {
+  private async checkpoint(): Promise<TurnCheckpoint> {
     try {
       const result = await this.git.create_checkpoint("before agent turn");
       switch (result.status) {
         case "created":
-          return result.sha;
         case "skipped":
-          return result.sha;
+          return { anchor: result.sha };
+        case "pull_unfinished":
+          return "pull_unfinished";
         case "no_repo":
         case "failed":
-          return null;
+          return { anchor: null };
       }
     } catch (err) {
       log.warn("Agent checkpoint failed", { error: error_message(err) });
-      return null;
+      return { anchor: null };
     }
   }
 }

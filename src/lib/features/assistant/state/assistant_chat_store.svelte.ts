@@ -163,7 +163,7 @@ export class AssistantChatStore {
 
   // The reply that can be regenerated. Null while the last question has none.
   get last_reply_id(): string | null {
-    const last = this.messages.findLast((m) => m.role !== "tool");
+    const last = this.messages.findLast((m) => m.role !== "tool" && !m.notice);
     return last?.role === "assistant" ? last.id : null;
   }
 
@@ -253,8 +253,12 @@ export class AssistantChatStore {
     content: string,
     citations: AssistantCitation[],
     session_id: string | null = this.active_id,
+    extra: Pick<AssistantMessage, "notice"> = {},
   ): AssistantMessage {
-    const message = new_message("assistant", content, citations);
+    const message = {
+      ...new_message("assistant", content, citations),
+      ...extra,
+    };
     if (session_id) this.store.append_message(session_id, message);
     return message;
   }

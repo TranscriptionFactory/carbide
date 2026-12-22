@@ -38,6 +38,7 @@ function make_harness(script: () => RunEvent[]) {
     create_test_proposal_producer(),
     () => Promise.resolve(1_000),
     { proposals: new AssistantProposalStore(), ops: new OpStore() },
+    () => Promise.resolve(),
   );
   const send = async (prompt: string) => {
     chat.add_user_message(prompt);

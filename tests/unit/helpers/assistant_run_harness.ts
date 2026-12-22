@@ -18,6 +18,7 @@ import type {
   RunEvent,
   TransportRequest,
 } from "$lib/features/assistant";
+import type { AgentCheckpointOutcome } from "$lib/features/assistant/application/agent_runner";
 import { UIStore } from "$lib/app/orchestration/ui_store.svelte";
 import { OpStore } from "$lib/app/orchestration/op_store.svelte";
 import { AsyncQueue } from "$lib/shared/utils/async_queue";
@@ -67,6 +68,7 @@ export function create_assistant_run_harness(
     vault,
     editor: { open_note: null as unknown },
     tab: null as unknown,
+    git: { pull_in_progress: null as "merge" | "rebase" | null },
   };
 
   const channels: RunChannel[] = [];
@@ -138,8 +140,11 @@ export function create_assistant_run_harness(
   };
 
   const create_checkpoint = vi.fn(
-    (): Promise<{ status: "no_repo" }> =>
+    (): Promise<AgentCheckpointOutcome> =>
       Promise.resolve({ status: "no_repo" }),
+  );
+  const set_auto_approve = vi.fn((_session_id: string, _enabled: boolean) =>
+    Promise.resolve(true),
   );
   const common = {
     registry,
@@ -159,9 +164,7 @@ export function create_assistant_run_harness(
     assistant_sessions: sessions,
     chat_service,
     session_service: session_service as never,
-    permissions: {
-      set_auto_approve: vi.fn(() => Promise.resolve(true)),
-    } as never,
+    permissions: { set_auto_approve } as never,
   });
   register_assistant_edit_actions({
     ...common,
@@ -207,6 +210,7 @@ export function create_assistant_run_harness(
     session_service,
     save_session,
     create_checkpoint,
+    set_auto_approve,
     other_chat,
     open_note(path: string, markdown: string) {
       stores.editor.open_note = {

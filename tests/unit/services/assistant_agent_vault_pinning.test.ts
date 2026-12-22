@@ -137,6 +137,7 @@ describe("run-pinned vault identity across awaits", () => {
       producer,
       read_note_mtime,
       { proposals: queue, ops: new OpStore() },
+      () => Promise.resolve(),
     );
 
     const turn = runner.run_turn(provider, "organize my notes", "native");

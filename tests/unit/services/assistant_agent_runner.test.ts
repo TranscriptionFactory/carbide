@@ -83,6 +83,7 @@ function make_harness(events: RunEvent[]) {
     proposals,
     read_note_mtime,
     mutations,
+    () => Promise.resolve(),
   );
   return {
     mutations,
@@ -319,6 +320,7 @@ describe("AgentRunner.run_turn", () => {
       create_test_proposal_producer(),
       () => Promise.resolve(1_000),
       { proposals: new AssistantProposalStore(), ops: new OpStore() },
+      () => Promise.resolve(),
     );
 
     const running = runner.run_turn(provider, "organize my notes", "acp");
@@ -466,6 +468,7 @@ describe("AgentRunner.run_turn", () => {
       create_test_proposal_producer(),
       () => Promise.resolve(1_000),
       { proposals: new AssistantProposalStore(), ops: new OpStore() },
+      () => Promise.resolve(),
     );
 
     const before = rag_store.active?.messages.length ?? 0;
@@ -724,6 +727,7 @@ describe("AgentRunner end-of-turn proposals", () => {
       proposals,
       () => Promise.resolve(disk_mtime),
       { proposals: new AssistantProposalStore(), ops: new OpStore() },
+      () => Promise.resolve(),
     );
 
     await runner.run_turn(provider, "organize my notes", "acp");
@@ -778,6 +782,7 @@ describe("AgentRunner end-of-turn proposals", () => {
       proposals,
       () => Promise.reject(new Error("note vanished")),
       { proposals: new AssistantProposalStore(), ops: new OpStore() },
+      () => Promise.resolve(),
     );
 
     const result = await runner.run_turn(provider, "organize my notes", "acp");
