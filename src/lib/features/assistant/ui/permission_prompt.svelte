@@ -28,6 +28,8 @@
   const escalation = $derived(choices.escalation);
   const refusal = $derived(choices.refusal);
 
+  const agent_keeps_permission = $derived(primary?.kind === "allow_always");
+
   // One prompt, one answer: the parked request is gone after the first click,
   // so a second would resolve to nobody.
   let responded = $state(false);
@@ -143,11 +145,22 @@
       </Popover.Root>
     {/if}
   </div>
+
+  {#if agent_keeps_permission}
+    <p
+      class="basis-full text-xs text-muted-foreground"
+      data-testid="permission-standing-note"
+    >
+      This agent has no one-time option. It keeps this permission by its own
+      rule.
+    </p>
+  {/if}
 </div>
 
 <style>
   .PermissionPrompt {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--space-2);
     font-size: var(--text-xs);

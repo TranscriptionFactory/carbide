@@ -388,19 +388,41 @@ fn a_command_grant_covers_the_same_command_with_the_same_inputs_only() {
 }
 
 #[test]
-fn a_command_with_no_known_folder_offers_and_records_no_grant() {
-    for input in [
-        json!({ "command": "rm -rf build" }),
-        json!({ "command": "rm -rf build", "cwd": "" }),
-        json!({ "command": "rm -rf build", "cwd": "~/work" }),
-    ] {
-        assert_eq!(always_label(&command_call(input.clone())), None, "{input}");
-        assert_eq!(
-            evaluate_after_always_allow(input.clone(), input.clone()),
+fn a_grant_for_a_command_with_no_stated_folder_covers_the_same_call_only() {
+    let granted = json!({ "command": "ls -la" });
+    assert_eq!(
+        always_label(&command_call(granted.clone())).as_deref(),
+        Some("Always allow this exact command in any folder (vault \"vault\"): ls -la")
+    );
+
+    for (next, expected) in [
+        (granted.clone(), Evaluation::Allow),
+        (json!({ "command": "ls -la", "description": "List" }), Evaluation::Allow),
+        (json!({ "command": "ls" }), Evaluation::Prompt),
+        (
+            json!({ "command": "ls -la", "dangerouslyDisableSandbox": true }),
             Evaluation::Prompt,
-            "{input}"
+        ),
+        (json!({ "command": "ls -la", "cwd": "/vault" }), Evaluation::Prompt),
+        (json!({ "command": "ls -la", "cwd": "~/work" }), Evaluation::Prompt),
+    ] {
+        assert_eq!(
+            evaluate_after_always_allow(granted.clone(), next.clone()),
+            expected,
+            "{next}"
         );
     }
+}
+
+#[test]
+fn a_command_in_a_folder_that_only_the_agent_can_locate_gets_no_grant() {
+    let input = json!({ "command": "rm -rf build", "cwd": "~/work" });
+
+    assert_eq!(always_label(&command_call(input.clone())), None);
+    assert_eq!(
+        evaluate_after_always_allow(input.clone(), input),
+        Evaluation::Prompt
+    );
 }
 
 #[test]

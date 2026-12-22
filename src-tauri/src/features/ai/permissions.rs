@@ -152,15 +152,17 @@ impl PermissionRequestSpec {
     }
 
     /// The options with "always" stating what it stores. It is withheld when
-    /// there is no scope to state, and when the agent has no "allow once": the
-    /// only yes left to answer with is then the wider rule of the agent.
+    /// there is no scope to state.
     fn offered_options(&self) -> Vec<PermissionOptionSpec> {
         if self.kind == ToolKind::SwitchMode {
             return self.options.clone();
         }
-        let scope = self
-            .grant_scope()
-            .filter(|_| self.allow_once_option().is_some());
+        let label = if self.only_yes_is_always() {
+            Some("Allow".to_string())
+        } else {
+            self.grant_scope()
+                .map(|scope| format!("Always allow {}", scope.describe(self.vault.path())))
+        };
         self.options
             .iter()
             .filter_map(|option| {
@@ -168,11 +170,18 @@ impl PermissionRequestSpec {
                     return Some(option.clone());
                 }
                 Some(PermissionOptionSpec {
-                    label: format!("Always allow {}", scope.as_ref()?.describe(self.vault.path())),
+                    label: label.clone()?,
                     ..option.clone()
                 })
             })
             .collect()
+    }
+
+    /// The agent then keeps the permission by its own rule, whatever scope
+    /// Carbide would state, so Carbide states none and records none.
+    fn only_yes_is_always(&self) -> bool {
+        select_allow(&self.options)
+            .is_some_and(|option| option.kind == PermissionOptionKind::AllowAlways)
     }
 
     fn allow_once_option(&self) -> Option<&PermissionOptionSpec> {
@@ -219,12 +228,16 @@ impl PermissionRequestSpec {
         }
     }
 
-    /// A command does something else in another folder, so there is no scope
-    /// when the agent does not state the folder.
+    /// A folder that is stated but cannot be resolved gives no scope: a grant
+    /// that dropped it would say "any folder" about a call that named one.
     fn command_scope(&self) -> Option<GrantScope> {
+        let dir = match &self.target.command_dir {
+            Some(dir) => Some(self.vault.resolve(dir)?),
+            None => None,
+        };
         Some(GrantScope::Command {
             command: self.target.command.clone()?,
-            dir: self.vault.resolve(self.target.command_dir.as_deref()?)?,
+            dir,
             inputs: self.target.command_inputs.clone(),
         })
     }
@@ -487,7 +500,7 @@ impl PermissionEngine {
     }
 
     pub fn record_choice(&self, spec: &PermissionRequestSpec, kind: PermissionOptionKind) {
-        if kind != PermissionOptionKind::AllowAlways {
+        if kind != PermissionOptionKind::AllowAlways || spec.only_yes_is_always() {
             return;
         }
         let Some(scope) = spec.grant_scope() else {

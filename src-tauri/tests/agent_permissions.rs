@@ -661,17 +661,44 @@ fn no_always_option_is_offered_without_a_scope_to_state() {
     );
 }
 
-#[test]
-fn no_always_option_is_offered_without_an_allow_once_option() {
-    for request in [spec("Terminal", ToolKind::Execute, &[]), shell("ls")] {
-        let mut request = with_always(request);
-        request
-            .options
-            .retain(|option| option.kind != PermissionOptionKind::AllowOnce);
-        let kinds: Vec<_> = offered(&request).iter().map(|option| option.kind).collect();
+fn without_allow_once(request: PermissionRequestSpec) -> PermissionRequestSpec {
+    let mut request = with_always(request);
+    request
+        .options
+        .retain(|option| option.kind != PermissionOptionKind::AllowOnce);
+    request
+}
 
-        assert_eq!(kinds, [PermissionOptionKind::RejectOnce], "{}", request.name);
+#[test]
+fn an_agent_with_no_allow_once_option_gets_a_plain_allow() {
+    for request in [spec("Terminal", ToolKind::Execute, &[]), shell("ls")] {
+        let options = offered(&without_allow_once(request));
+
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[0].kind, PermissionOptionKind::RejectOnce);
+        assert_eq!(options[1].kind, PermissionOptionKind::AllowAlways);
+        assert_eq!(options[1].option_id, "allow-always");
+        assert_eq!(options[1].label, "Allow");
     }
+}
+
+#[tokio::test]
+async fn a_plain_allow_answers_with_the_option_of_the_agent_and_records_no_grant() {
+    let (_dir, engine) = temp_engine();
+    let receiver = engine.park("perm-1".to_string(), without_allow_once(shell("ls")));
+
+    assert!(engine.resolve("perm-1", "allow-always", PermissionOptionKind::AllowAlways));
+
+    assert_eq!(
+        receiver.await.unwrap(),
+        ParkedDecision::Selected {
+            option_id: "allow-always".to_string(),
+            kind: PermissionOptionKind::AllowAlways,
+            auto: false,
+        }
+    );
+    assert!(engine.grants().is_empty());
+    assert_eq!(engine.evaluate(&off(), &shell("ls")), Evaluation::Prompt);
 }
 
 // A mode switch is the agent's own choice list; its labels are the meaning.
@@ -1003,7 +1030,7 @@ fn store_path(dir: &Path) -> std::path::PathBuf {
 fn command_scope(command: &str) -> GrantScope {
     GrantScope::Command {
         command: command.to_string(),
-        dir: VAULT.into(),
+        dir: Some(VAULT.into()),
         inputs: None,
     }
 }
@@ -1030,8 +1057,13 @@ fn store_round_trips_every_scope_through_disk() {
         command_scope("ls"),
         GrantScope::Command {
             command: "ls".to_string(),
-            dir: VAULT.into(),
+            dir: Some(VAULT.into()),
             inputs: Some("{\"args\":[\"-la\"]}".to_string()),
+        },
+        GrantScope::Command {
+            command: "ls".to_string(),
+            dir: None,
+            inputs: None,
         },
         folder_scope(GrantTool::Named("edit_note".to_string()), "/vault/notes"),
         folder_scope(GrantTool::Kind(ToolKind::Edit), "/vault/notes"),

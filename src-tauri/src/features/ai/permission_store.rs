@@ -25,7 +25,8 @@ pub enum GrantTool {
 pub enum GrantScope {
     Command {
         command: String,
-        dir: PathBuf,
+        /// `None` when the agent stated no folder.
+        dir: Option<PathBuf>,
         inputs: Option<String>,
     },
     Folder { tool: GrantTool, path: PathBuf },
@@ -58,10 +59,10 @@ impl GrantScope {
                 dir,
                 inputs,
             } => {
-                let folder = if dir == vault {
-                    String::new()
-                } else {
-                    format!(" in \"{}\"", display_folder(dir, vault))
+                let folder = match dir {
+                    None => " in any folder".to_string(),
+                    Some(dir) if dir == vault => String::new(),
+                    Some(dir) => format!(" in \"{}\"", display_folder(dir, vault)),
                 };
                 let inputs = inputs
                     .as_ref()
