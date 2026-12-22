@@ -19,6 +19,7 @@ pub struct LspClientConfig {
     // minimal PATH, under which an npm-installed server's `env node` shebang
     // cannot find node.
     pub path_env: Option<String>,
+    pub env: Vec<(String, String)>,
     pub request_timeout_ms: u64,
     pub init_timeout_ms: u64,
 }

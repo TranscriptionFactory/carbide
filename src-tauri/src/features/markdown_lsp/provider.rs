@@ -1,3 +1,4 @@
+use crate::features::ai::text_run_lockdown::text_run_env;
 use crate::features::toolchain;
 use crate::shared::lsp_client::provider::LspProvider;
 use crate::shared::lsp_client::types::LspClientConfig;
@@ -156,6 +157,7 @@ impl LspProvider for IweProvider {
             }),
             working_dir: Some(working_dir.to_string()),
             path_env: None,
+            env: text_run_env(),
             request_timeout_ms: 30_000,
             init_timeout_ms: 30_000,
         }
@@ -275,6 +277,7 @@ impl LspProvider for MarkdownOxideProvider {
             }),
             working_dir: Some(working_dir.to_string()),
             path_env: None,
+            env: vec![],
             request_timeout_ms: 30_000,
             init_timeout_ms: 30_000,
         }
@@ -396,6 +399,7 @@ impl LspProvider for MarksmanProvider {
             }),
             working_dir: Some(working_dir.to_string()),
             path_env: None,
+            env: vec![],
             request_timeout_ms: 30_000,
             init_timeout_ms: 30_000,
         }

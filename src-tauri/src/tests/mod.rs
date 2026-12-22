@@ -409,3 +409,6 @@ mod notes_move_conflicts;
 
 #[path = "../../tests/link_rewrite_line_endings.rs"]
 mod link_rewrite_line_endings;
+
+#[path = "../../tests/iwe_text_run_lockdown.rs"]
+mod iwe_text_run_lockdown;

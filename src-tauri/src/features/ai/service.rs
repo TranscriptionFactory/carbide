@@ -1,5 +1,5 @@
 use super::stream::stderr_detail;
-use super::text_run_lockdown::restrict_text_run;
+use super::text_run_lockdown::{restrict_text_run_args, restrict_text_run_env};
 use crate::features::pipeline::service as pipeline;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -250,13 +250,13 @@ pub async fn execute_cli(
 
             let res = pipeline::execute_pipeline(
                 command.clone(),
-                final_args,
+                restrict_text_run_args(command, &final_args),
                 stdin_input,
                 vault_path,
                 timeout_seconds,
                 output_path,
                 abort_rx,
-                Some(restrict_text_run),
+                Some(restrict_text_run_env),
             )
             .await;
 

@@ -60,6 +60,7 @@ impl LintLspSession {
             }),
             working_dir: Some(vault_path.to_string_lossy().into_owned()),
             path_env: None,
+            env: vec![],
             request_timeout_ms: 15_000,
             init_timeout_ms: 30_000,
         };
