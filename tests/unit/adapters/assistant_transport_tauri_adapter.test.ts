@@ -528,6 +528,36 @@ describe("assistant_transport_tauri_adapter", () => {
       });
     }
 
+    it("names the speaker of each turn in a conversation", async () => {
+      mock_invoke.mockResolvedValue({ success: true, output: "done" });
+      create_assistant_transport_tauri_adapter().stream({
+        provider_config: blocking_provider,
+        request: {
+          ...blocking_request,
+          messages: [
+            { role: "user", content: "first question" },
+            { role: "assistant", content: "first answer" },
+            { role: "user", content: "second question" },
+          ],
+        },
+        vault_path: "/vault",
+        unattended: false,
+      });
+      await flush();
+
+      expect(start_args_of("ai_execute_cli").prompt).toBe(
+        "be terse\n\nUser: first question\n\nAssistant: first answer\n\nUser: second question",
+      );
+    });
+
+    it("sends one message with no speaker name", async () => {
+      mock_invoke.mockResolvedValue({ success: true, output: "done" });
+      stream_blocking();
+      await flush();
+
+      expect(start_args_of("ai_execute_cli").prompt).toBe("be terse\n\nhello");
+    });
+
     it("passes a request id to ai_execute_cli so the run can be cancelled", async () => {
       mock_invoke.mockResolvedValue({
         success: true,
