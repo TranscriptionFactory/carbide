@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -9,6 +9,7 @@ use tokio::sync::oneshot;
 
 use crate::features::mcp::auth;
 use crate::features::mcp::router::McpRouter;
+use crate::features::mcp::tools::notes::page_note;
 use crate::features::mcp::types::{ContentBlock, ToolDefinition, ToolResult};
 
 use super::permissions::{
@@ -89,6 +90,8 @@ pub fn resolve_max_iterations(requested: Option<u32>, unattended: bool) -> u32 {
     chosen.min(MAX_ITERATIONS_HARD_CAP)
 }
 pub const TOOL_RESULT_MAX_CHARS: usize = 4000;
+/// The largest part of a note that one `read_note` call gives the model.
+pub const READ_NOTE_MAX_CHARS: usize = 20_000;
 pub const HISTORY_MAX_MESSAGES: usize = 40;
 pub const HISTORY_MAX_CHARS: usize = 100_000;
 pub const SUMMARY_MAX_CHARS: usize = 200;
@@ -117,6 +120,135 @@ pub fn truncate_tool_result(text: &str) -> String {
     let head: String = chars[..TOOL_RESULT_MAX_CHARS].iter().collect();
     let dropped = chars.len() - TOOL_RESULT_MAX_CHARS;
     format!("{head}\n…[truncated {dropped} chars]")
+}
+
+type NoteKey = (String, String);
+
+struct ReadProgress {
+    /// The note is known from its start to here, with no gap.
+    read_to: usize,
+    total: usize,
+}
+
+/// How far the model read each note in this turn. A tool that replaces a whole
+/// note is refused while the model knows only a part of it.
+#[derive(Default)]
+struct NoteReads {
+    notes: HashMap<NoteKey, ReadProgress>,
+}
+
+fn note_key(vault: &VaultRoot, args: &Value, path_field: &str) -> Option<NoteKey> {
+    let path = args.get(path_field)?.as_str()?;
+    let vault_id = args
+        .get("vault_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .unwrap_or(vault.id());
+    // Only the vault of the session has a known folder to follow links in.
+    let location = (vault_id == vault.id())
+        .then(|| vault.resolve(path))
+        .flatten()
+        .map_or_else(|| path.to_string(), |real| real.to_string_lossy().into_owned());
+    Some((vault_id.to_string(), location))
+}
+
+fn replaces_whole_note(name: &str, args: &Value) -> bool {
+    match name {
+        "update_note" => true,
+        "create_note" => args.get("overwrite").and_then(Value::as_bool) == Some(true),
+        _ => false,
+    }
+}
+
+impl NoteReads {
+    fn overwrite_refusal(&self, vault: &VaultRoot, name: &str, args: &Value) -> Option<String> {
+        if !replaces_whole_note(name, args) {
+            return None;
+        }
+        let progress = self.notes.get(&note_key(vault, args, "path")?)?;
+        let ReadProgress { read_to, total } = progress;
+        (read_to < total).then(|| {
+            format!(
+                "Tool '{name}' was not executed. It replaces the whole note, and you read only \
+                 {read_to} of its {total} characters. Call read_note with offset {read_to} to read \
+                 the rest, or change a part of the note with edit_note."
+            )
+        })
+    }
+
+    fn record_page(&mut self, key: NoteKey, offset: usize, end: usize, total: usize) {
+        let progress = self.notes.entry(key).or_insert(ReadProgress { read_to: 0, total });
+        progress.total = total;
+        if offset <= progress.read_to {
+            progress.read_to = progress.read_to.max(end);
+        }
+    }
+
+    /// Reads to the end of the note and cuts here, so that the length of the
+    /// note is known without a parse of the result text.
+    fn read_page<D>(&mut self, vault: &VaultRoot, args: &Value, dispatch: &mut D) -> ToolResult
+    where
+        D: FnMut(&str, Option<&Value>) -> ToolResult,
+    {
+        let number = |field: &str| args.get(field).and_then(Value::as_u64).map(|n| n as usize);
+        let offset = number("offset").unwrap_or(0);
+        let limit = number("limit")
+            .filter(|limit| *limit > 0)
+            .unwrap_or(READ_NOTE_MAX_CHARS)
+            .min(READ_NOTE_MAX_CHARS);
+        let mut to_end = args.clone();
+        if let Some(fields) = to_end.as_object_mut() {
+            fields.remove("limit");
+        }
+        let result = dispatch("read_note", Some(&to_end));
+        if result.is_error {
+            return result;
+        }
+        let page = page_note(&tool_result_text(&result), offset, Some(limit));
+        if let Some(key) = note_key(vault, args, "path") {
+            self.record_page(key, offset, page.end, page.total);
+        }
+        ToolResult::text(page.text)
+    }
+
+    fn after_change(&mut self, name: &str, before: Option<NoteKey>, after: Option<NoteKey>) {
+        let Some(progress) = before.and_then(|key| self.notes.remove(&key)) else {
+            return;
+        };
+        if let ("rename_note", Some(key)) = (name, after) {
+            self.notes.insert(key, progress);
+        }
+    }
+
+    fn dispatch<D>(
+        &mut self,
+        vault: &VaultRoot,
+        name: &str,
+        args: Option<&Value>,
+        dispatch: &mut D,
+    ) -> (ToolResult, String)
+    where
+        D: FnMut(&str, Option<&Value>) -> ToolResult,
+    {
+        if let ("read_note", Some(args)) = (name, args) {
+            let result = self.read_page(vault, args, dispatch);
+            let text = tool_result_text(&result);
+            return (result, text);
+        }
+        // A link must be followed before the call moves or deletes it.
+        let key = |field: &str| args.and_then(|args| note_key(vault, args, field));
+        let (before, after) = match name {
+            "rename_note" => (key("old_path"), key("new_path")),
+            "update_note" | "create_note" | "delete_note" => (key("path"), None),
+            _ => (None, None),
+        };
+        let result = dispatch(name, args);
+        if !result.is_error {
+            self.after_change(name, before, after);
+        }
+        let text = truncate_tool_result(&tool_result_text(&result));
+        (result, text)
+    }
 }
 
 fn message_char_len(message: &AiMessage) -> usize {
@@ -325,6 +457,7 @@ pub async fn run_native_turn<C, D, E, A>(
 
     let mut num_turns: u32 = 0;
     let mut stopped_at_cap = false;
+    let mut note_reads = NoteReads::default();
 
     loop {
         if abort_rx.try_recv().is_ok() {
@@ -446,6 +579,7 @@ pub async fn run_native_turn<C, D, E, A>(
             if let Some(denial) = unattended
                 .then(|| proposal_only_refusal(&name, args_value.as_ref(), mutating))
                 .flatten()
+                .or_else(|| note_reads.overwrite_refusal(&vault, &name, args_value.as_ref()?))
             {
                 emit(AgentEvent::ToolEnd {
                     id: id.clone(),
@@ -525,9 +659,9 @@ pub async fn run_native_turn<C, D, E, A>(
                 continue;
             }
 
-            let result = dispatch(&name, args_value.as_ref());
+            let (result, text) =
+                note_reads.dispatch(&vault, &name, args_value.as_ref(), &mut dispatch);
             let ok = !result.is_error;
-            let text = truncate_tool_result(&tool_result_text(&result));
             emit(AgentEvent::ToolEnd {
                 id: id.clone(),
                 name: name.clone(),

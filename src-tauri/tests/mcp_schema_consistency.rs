@@ -13,7 +13,7 @@ use crate::features::mcp::tools::git::{
 };
 use crate::features::mcp::tools::graph::{PathArgs, QueryByPropertyArgs, VaultArgs as GraphVaultArgs};
 use crate::features::mcp::tools::notes::{
-    EditNoteArgs, ListMemoriesArgs, NoteContentArgs, SaveMemoryArgs,
+    EditNoteArgs, ListMemoriesArgs, NoteContentArgs, ReadNoteArgs, SaveMemoryArgs,
 };
 use crate::features::mcp::tools::rag::{RagQueryArgs, RagStatusArgs};
 use crate::features::mcp::tools::references::{ListReferencesArgs, SearchReferencesArgs};
@@ -84,7 +84,8 @@ fn check_tool<T: Serialize + Default + DeserializeOwned>(def: &ToolDefinition) {
 fn check(def: &ToolDefinition) {
     match def.name.as_str() {
         "list_notes" => check_tool::<ListNotesArgs>(def),
-        "read_note" | "delete_note" | "ensure_frontmatter" | "get_note_metadata" => {
+        "read_note" => check_tool::<ReadNoteArgs>(def),
+        "delete_note" | "ensure_frontmatter" | "get_note_metadata" => {
             check_tool::<VaultPathArgs>(def)
         }
         "create_note" => check_tool::<CreateNoteArgs>(def),

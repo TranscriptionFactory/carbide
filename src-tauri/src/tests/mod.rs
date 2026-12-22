@@ -427,3 +427,6 @@ mod ai_cli_model;
 
 #[path = "../../tests/git_turn_diff_new_notes.rs"]
 mod git_turn_diff_new_notes;
+
+#[path = "../../tests/native_agent_note_reads.rs"]
+mod native_agent_note_reads;
