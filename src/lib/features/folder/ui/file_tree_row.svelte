@@ -47,6 +47,7 @@
     is_starred?: boolean;
     drag_over_state?: "none" | "valid" | "invalid";
     is_drag_source?: boolean;
+    is_tab_stop?: boolean;
     on_row_pointer?:
       | ((node: FlatTreeNode, event: MouseEvent) => void)
       | undefined;
@@ -76,7 +77,7 @@
     on_request_rename?: ((note: NoteMeta) => void) | undefined;
     on_request_delete_folder?: ((folder_path: string) => void) | undefined;
     on_request_rename_folder?: ((folder_path: string) => void) | undefined;
-    on_request_create_note?: (() => void) | undefined;
+    on_request_create_note?: ((folder_path: string) => void) | undefined;
     on_request_create_board?: ((folder: string) => void) | undefined;
     on_request_create_canvas?: (() => void) | undefined;
     on_request_create_spreadsheet?: ((folder_path: string) => void) | undefined;
@@ -106,6 +107,7 @@
     is_starred = false,
     drag_over_state = "none",
     is_drag_source = false,
+    is_tab_stop = true,
     on_row_pointer,
     on_row_keydown,
     on_drag_start_row,
@@ -222,6 +224,7 @@
   }
 
   function handle_keydown(e: KeyboardEvent) {
+    if (e.defaultPrevented) return;
     if (on_row_keydown) {
       on_row_keydown(node, e);
     }
@@ -300,7 +303,9 @@
       ? ` --note-color: ${note_color};`
       : ''}"
     role="treeitem"
-    tabindex="0"
+    aria-level={node.depth + 1}
+    aria-expanded={node.is_folder ? node.is_expanded : undefined}
+    tabindex={is_tab_stop ? 0 : -1}
     draggable={!node.is_load_more}
     aria-selected={is_selected}
     onclick={(event) => handle_click(event)}
@@ -318,6 +323,7 @@
       {#if node.has_error}
         <button
           type="button"
+          tabindex="-1"
           class="TreeRow__toggle"
           onclick={handle_retry}
           title={node.error_message ?? "Failed to load folder"}
@@ -328,6 +334,7 @@
       {:else}
         <button
           type="button"
+          tabindex="-1"
           class="TreeRow__toggle"
           onclick={handle_toggle}
           onkeydown={handle_toggle_keydown}
@@ -360,6 +367,7 @@
       {#if node.has_error}
         <button
           type="button"
+          tabindex="-1"
           class="TreeRow__action"
           onclick={handle_retry}
           aria-label="Retry loading"
@@ -514,7 +522,7 @@
           {#if !is_linked}
             <ContextMenu.Item
               onSelect={() => {
-                on_request_create_note?.();
+                on_request_create_note?.(node.path);
               }}
             >
               <FilePlus class="mr-2 h-4 w-4" />

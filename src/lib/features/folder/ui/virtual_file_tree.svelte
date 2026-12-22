@@ -1,13 +1,18 @@
 <script lang="ts">
-  import { untrack } from "svelte";
-  import { createVirtualizer } from "@tanstack/svelte-virtual";
+  import { tick, untrack } from "svelte";
+  import {
+    createVirtualizer,
+    defaultRangeExtractor,
+    type Range,
+  } from "@tanstack/svelte-virtual";
+  import { ACTION_IDS } from "$lib/app";
   import { get_invalid_drop_reason } from "$lib/features/folder/domain/filetree";
   import {
     is_external_file_drag,
     resolve_external_drop_folder,
   } from "$lib/features/folder/domain/external_import";
   import type { FlatTreeNode, MoveItem } from "$lib/shared/types/filetree";
-  import type { NoteMeta } from "$lib/shared/types/note";
+  import { is_linked_note_path, type NoteMeta } from "$lib/shared/types/note";
   import type {
     FileTreeStyle,
     FileTreeBlurbPosition,
@@ -43,7 +48,7 @@
     on_request_rename?: ((note: NoteMeta) => void) | undefined;
     on_request_delete_folder?: ((folder_path: string) => void) | undefined;
     on_request_rename_folder?: ((folder_path: string) => void) | undefined;
-    on_request_create_note?: (() => void) | undefined;
+    on_request_create_note?: ((folder_path: string) => void) | undefined;
     on_request_create_board?: ((folder: string) => void) | undefined;
     on_request_create_canvas?: (() => void) | undefined;
     on_request_create_spreadsheet?: ((folder_path: string) => void) | undefined;
@@ -113,7 +118,7 @@
     on_import_external_files,
   }: Props = $props();
 
-  const { stores } = use_app_context();
+  const { stores, action_registry } = use_app_context();
 
   const git_status_by_path = $derived.by(() => {
     const statuses = new Map<string, "modified" | "untracked">();
@@ -282,6 +287,209 @@
       break;
     }
   });
+
+  let active_id = $state<string | null>(null);
+
+  function is_current(node: FlatTreeNode): boolean {
+    if (node.is_folder) return selected_path === node.path;
+    return revealed_note_path === node.path || open_note_path === node.path;
+  }
+
+  const active_index = $derived.by(() => {
+    const find = (matches: (node: FlatTreeNode) => boolean) =>
+      filtered_nodes.findIndex((node) => !node.is_load_more && matches(node));
+    const candidates = [
+      find((node) => node.id === active_id),
+      find((node) => !node.is_folder && is_current(node)),
+      find(is_current),
+      find(() => true),
+    ];
+    return candidates.find((index) => index >= 0) ?? -1;
+  });
+
+  // The active row stays in the page when it scrolls out of view. Without its
+  // element the tree has no tab stop and the keyboard focus goes to the body.
+  $effect(() => {
+    const index = active_index;
+    const v = untrack(() => $virtualizer);
+    v.setOptions({
+      rangeExtractor: (range: Range) => {
+        const visible = defaultRangeExtractor(range);
+        if (index < 0 || index >= range.count || visible.includes(index)) {
+          return visible;
+        }
+        return [...visible, index].sort((a, b) => a - b);
+      },
+    });
+  });
+
+  async function focus_row(index: number) {
+    const node = filtered_nodes[index];
+    if (!node) return;
+    active_id = node.id;
+    $virtualizer.scrollToIndex(index);
+    await tick();
+    scroll_container
+      ?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]')
+      ?.focus({ preventScroll: true });
+  }
+
+  function move_focus(index: number, extend_selection = false) {
+    const node = filtered_nodes[index];
+    if (!node) return;
+    on_select_item?.({
+      path: node.path,
+      ordered_paths,
+      shift_key: extend_selection,
+      additive_key: false,
+    });
+    void focus_row(index);
+  }
+
+  let handled_reveal_path = "";
+
+  $effect(() => {
+    const path = revealed_note_path;
+    if (!path) {
+      handled_reveal_path = "";
+      return;
+    }
+    if (path === handled_reveal_path || !node_by_path.has(path)) return;
+    const index = filtered_nodes.findIndex((node) => node.path === path);
+    if (index < 0) {
+      clear_filter();
+      return;
+    }
+    handled_reveal_path = path;
+    active_id = filtered_nodes[index]?.id ?? null;
+    void tick().then(() => $virtualizer.scrollToIndex(index));
+  });
+
+  let was_renaming = false;
+
+  $effect(() => {
+    const is_renaming = stores.ui.inline_rename !== null;
+    const has_ended = was_renaming && !is_renaming;
+    was_renaming = is_renaming;
+    if (!has_ended || document.activeElement !== document.body) return;
+    untrack(() => {
+      if (filtered_nodes[active_index]?.id === active_id) {
+        void focus_row(active_index);
+      }
+    });
+  });
+
+  function row_step(from: number, step: 1 | -1): number {
+    let index = from + step;
+    while (filtered_nodes[index]?.is_load_more) index += step;
+    return filtered_nodes[index] ? index : from;
+  }
+
+  function parent_index(index: number): number {
+    const depth = filtered_nodes[index]?.depth ?? 0;
+    const parent = filtered_nodes.findLastIndex(
+      (node, i) => i < index && node.depth < depth,
+    );
+    return parent < 0 ? index : parent;
+  }
+
+  function toggle_folder(node: FlatTreeNode) {
+    if (on_toggle_folder_node) on_toggle_folder_node(node);
+    else on_toggle_folder(node.path);
+  }
+
+  function expand_or_enter(node: FlatTreeNode, index: number) {
+    if (!node.is_folder) return;
+    if (!node.is_expanded) {
+      toggle_folder(node);
+      return;
+    }
+    const child = row_step(index, 1);
+    if ((filtered_nodes[child]?.depth ?? 0) > node.depth) move_focus(child);
+  }
+
+  function collapse_or_leave(node: FlatTreeNode, index: number) {
+    if (node.is_folder && node.is_expanded) toggle_folder(node);
+    else move_focus(parent_index(index));
+  }
+
+  function can_manage(node: FlatTreeNode): boolean {
+    const is_multiple =
+      selected_items.length > 1 && selected_items.includes(node.path);
+    return !is_multiple && !is_linked_note_path(node.path);
+  }
+
+  function rename_row(node: FlatTreeNode) {
+    if (!can_manage(node)) return;
+    if (node.file_meta) {
+      void action_registry.execute(ACTION_IDS.file_request_rename, node.path);
+      return;
+    }
+    if (!(node.is_folder ? on_request_rename_folder : on_request_rename)) {
+      return;
+    }
+    void action_registry.execute(
+      ACTION_IDS.file_start_inline_rename,
+      node.is_folder ? "folder" : "note",
+      node.path,
+      node.name,
+    );
+  }
+
+  function delete_row(node: FlatTreeNode, index: number) {
+    if (!can_manage(node)) return;
+    if (node.file_meta) {
+      void action_registry.execute(ACTION_IDS.file_request_delete, node.path);
+      return;
+    }
+    const next = filtered_nodes.findIndex(
+      (entry, i) =>
+        i > index && !entry.is_load_more && entry.depth <= node.depth,
+    );
+    const neighbor = next < 0 ? row_step(index, -1) : next;
+    if (node.is_folder && on_request_delete_folder) {
+      on_request_delete_folder(node.path);
+    } else if (node.note && on_request_delete) {
+      on_request_delete(node.note);
+    } else {
+      return;
+    }
+    move_focus(neighbor);
+  }
+
+  function handle_row_command(event: KeyboardEvent): boolean {
+    const index = active_index;
+    const node = filtered_nodes[index];
+    if (!node) return false;
+    switch (event.key) {
+      case "ArrowDown":
+        move_focus(row_step(index, 1), event.shiftKey);
+        return true;
+      case "ArrowUp":
+        move_focus(row_step(index, -1), event.shiftKey);
+        return true;
+      case "Home":
+        move_focus(row_step(-1, 1), event.shiftKey);
+        return true;
+      case "End":
+        move_focus(row_step(filtered_nodes.length, -1), event.shiftKey);
+        return true;
+      case "ArrowRight":
+        expand_or_enter(node, index);
+        return true;
+      case "ArrowLeft":
+        collapse_or_leave(node, index);
+        return true;
+      case "F2":
+        if (!event.repeat) rename_row(node);
+        return true;
+      case "Delete":
+        if (!event.repeat) delete_row(node, index);
+        return true;
+      default:
+        return false;
+    }
+  }
 
   function reset_drag_state() {
     dragging_items = [];
@@ -510,28 +718,51 @@
     });
   });
 
+  function clear_filter() {
+    filter_query = "";
+    debounced_filter = "";
+  }
+
   function handle_tree_keydown(event: KeyboardEvent) {
+    if (event.defaultPrevented) return;
     if (event.key === "Escape" && filter_query) {
       event.preventDefault();
-      filter_query = "";
+      clear_filter();
+      void focus_row(active_index);
       return;
     }
-    if (
-      event.key.length === 1 &&
-      !event.metaKey &&
-      !event.ctrlKey &&
-      !event.altKey
-    ) {
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (handle_row_command(event)) {
+      event.preventDefault();
+      return;
+    }
+    if (event.key.length === 1 && (event.key !== " " || filter_query)) {
       filter_query += event.key;
       requestAnimationFrame(() => filter_input_el?.focus());
     }
   }
 
+  function handle_tree_focus(event: FocusEvent) {
+    const row =
+      event.target instanceof Element
+        ? event.target.closest<HTMLElement>("[data-tree-index]")
+        : null;
+    const node = row && filtered_nodes[Number(row.dataset.treeIndex)];
+    if (node && !node.is_load_more) active_id = node.id;
+  }
+
   function handle_filter_keydown(event: KeyboardEvent) {
     if (event.key === "Escape") {
       event.preventDefault();
-      filter_query = "";
-      scroll_container?.focus();
+      clear_filter();
+      void focus_row(active_index);
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      debounced_filter = filter_query;
+      const match = filtered_nodes.findIndex((node) => !node.is_folder);
+      move_focus(match < 0 ? active_index : match);
     }
   }
 </script>
@@ -555,9 +786,10 @@
   data-tree-style={tree_style}
   data-show-blurb={show_blurb || undefined}
   role="tree"
-  tabindex="0"
+  tabindex={active_index < 0 ? 0 : -1}
   aria-label="File tree"
   onkeydown={handle_tree_keydown}
+  onfocusin={handle_tree_focus}
   ondragover={handle_container_drag_over}
   ondrop={handle_container_drop}
   ondragleave={() => {
@@ -573,17 +805,15 @@
       {#if node}
         <div
           class="absolute left-0 top-0 w-full"
+          data-tree-index={virtual_row.index}
           style="height: {virtual_row.size}px; transform: translateY({virtual_row.start}px)"
         >
           <FileTreeRow
             {node}
             {show_blurb}
             {blurb_position}
-            is_selected={selected_items.length <= 1 &&
-              (node.is_folder
-                ? selected_path === node.path
-                : revealed_note_path === node.path ||
-                  open_note_path === node.path)}
+            is_tab_stop={virtual_row.index === active_index}
+            is_selected={selected_items.length <= 1 && is_current(node)}
             is_multi_selected={selected_items.includes(node.path)}
             is_starred={starred_paths.includes(node.path)}
             drag_over_state={drag_over_target === node.path
