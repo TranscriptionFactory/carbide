@@ -412,3 +412,6 @@ mod link_rewrite_line_endings;
 
 #[path = "../../tests/iwe_text_run_lockdown.rs"]
 mod iwe_text_run_lockdown;
+
+#[path = "../../tests/ai_stream_endings.rs"]
+mod ai_stream_endings;
