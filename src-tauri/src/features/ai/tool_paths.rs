@@ -2,7 +2,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::shared::storage::vault_id_for_path;
+use crate::shared::storage::{lexically_normalize, vault_id_for_path};
 
 pub const PATH_KEYS: [&str; 5] = [
     "file_path",
@@ -164,7 +164,7 @@ pub struct VaultRoot {
 
 impl VaultRoot {
     pub fn new(vault_path: &str) -> Self {
-        let path = normalize(Path::new(vault_path));
+        let path = lexically_normalize(Path::new(vault_path));
         let real_path = real_location(Path::new(vault_path)).unwrap_or_else(|| path.clone());
         Self {
             id: vault_id_for_path(vault_path),
@@ -195,7 +195,7 @@ impl VaultRoot {
         }
         let real = real_location(&self.path.join(path))?;
         Some(match real.strip_prefix(&self.real_path) {
-            Ok(inside) => normalize(&self.path.join(inside)),
+            Ok(inside) => lexically_normalize(&self.path.join(inside)),
             Err(_) => real,
         })
     }
@@ -209,25 +209,11 @@ fn real_location(path: &Path) -> Option<PathBuf> {
         if let Ok(real) = std::fs::canonicalize(existing) {
             let missing = path.strip_prefix(existing).ok()?;
             let goes_up = missing.components().any(|part| part == Component::ParentDir);
-            return (!goes_up).then(|| normalize(&real.join(missing)));
+            return (!goes_up).then(|| lexically_normalize(&real.join(missing)));
         }
         if std::fs::symlink_metadata(existing).is_ok() {
             return None;
         }
     }
     None
-}
-
-fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
-            }
-            other => out.push(other),
-        }
-    }
-    out
 }

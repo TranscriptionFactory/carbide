@@ -2,7 +2,7 @@ use crate::shared::asset_cache::{serve_with_cache, AssetCacheState, CachePolicy}
 use crate::shared::io_utils;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::http::{Request, Response};
@@ -160,6 +160,21 @@ pub fn normalize_relative_path(path: &Path) -> String {
         .map(|c| c.to_string_lossy())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+// Resolves `.`/`..` components lexically (without touching the filesystem).
+pub fn lexically_normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 pub fn vault_path(app: &AppHandle, vault_id: &str) -> Result<PathBuf, String> {

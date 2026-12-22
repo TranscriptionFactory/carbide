@@ -3863,7 +3863,10 @@ fn resolve_existing_linked_path(
     let mut candidates: Vec<String> = Vec::new();
 
     if let (Some(vrp), Some(root)) = (&vault_relative_path, vault_root) {
-        candidates.push(lexically_normalize(Path::new(root).join(vrp)));
+        // An anchor like `../linked/x.pdf` must give a clean absolute path
+        // rather than one containing `..` segments.
+        let path = storage::lexically_normalize(&Path::new(root).join(vrp));
+        candidates.push(path.to_string_lossy().into_owned());
     }
     if let (Some(hrp), Some(home)) = (&home_relative_path, home_dir) {
         if let Some(rest) = hrp.strip_prefix("~/") {
@@ -3879,24 +3882,6 @@ fn resolve_existing_linked_path(
         .find(|p| exists(p))
         .cloned()
         .or_else(|| candidates.into_iter().next())
-}
-
-// Resolves `.`/`..` components lexically (without touching the filesystem) so a
-// vault-relative anchor like `../linked/x.pdf` joined onto the vault root yields
-// a clean absolute path rather than one containing `..` segments.
-fn lexically_normalize(path: PathBuf) -> String {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::CurDir => {}
-            other => out.push(other),
-        }
-    }
-    out.to_string_lossy().into_owned()
 }
 
 #[tauri::command]
