@@ -8,6 +8,10 @@ import type { RunEvent, RunSpec } from "$lib/features/assistant";
 import { create_test_run_starter } from "../../adapters/test_run_starter";
 import { create_chat_seam } from "../helpers/assistant_chat_seam";
 import {
+  create_assistant_run_harness,
+  settle,
+} from "../helpers/assistant_run_harness";
+import {
   DEFAULT_EDITOR_SETTINGS,
   type EditorSettings,
 } from "$lib/shared/types/editor_settings";
@@ -336,5 +340,36 @@ describe("collect_chat_query_response", () => {
       citations: [{ index: 1, note_path: "a.md", title: "A" }],
       error: null,
     });
+  });
+
+  it("reports an answer that stopped before its end as an error", async () => {
+    async function* events(): AsyncGenerator<AssistantChatStreamEvent> {
+      yield await Promise.resolve({ type: "text" as const, text: "half an" });
+    }
+
+    const response = await collect_chat_query_response(events());
+
+    expect(response.answer).toBe("half an");
+    expect(response.error).toContain("stopped before the answer was complete");
+  });
+});
+
+describe("an MCP query that a vault switch stops", () => {
+  it("returns the partial answer with an error", async () => {
+    const h = create_assistant_run_harness();
+    const response = answer_chat_mcp_query(
+      h.chat_service,
+      () => Promise.resolve(provider),
+      h.ui.editor_settings,
+      mcp_event,
+    );
+    await settle();
+    await h.channel(0).emit({ type: "text", text: "half an" });
+
+    h.kernel.stop_all();
+
+    const { answer, error } = await response;
+    expect(answer).toBe("half an");
+    expect(error).toContain("the open vault changed");
   });
 });

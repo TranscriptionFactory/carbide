@@ -351,7 +351,17 @@ pub async fn run_native_turn<C, D, E, A>(
         let mut tool_calls: Vec<(String, String, String)> = Vec::new();
         let mut errored = false;
 
-        while let Some(event) = stream.next().await {
+        loop {
+            // A receiver whose sender is gone must not be polled again.
+            let next = tokio::select! {
+                biased;
+                Ok(()) = &mut abort_rx, if !abort_rx.is_terminated() => {
+                    emit(AgentEvent::Error { message: "aborted".into() });
+                    return;
+                }
+                next = stream.next() => next,
+            };
+            let Some(event) = next else { break };
             match event {
                 AiStreamEvent::Text { text } => {
                     emit(AgentEvent::Text {
@@ -599,8 +609,14 @@ impl ModelClient for TransportModelClient {
         let config = self.provider_config.clone();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
-            if let Err(error) = request_completion(config, messages, tools, tx.clone()).await {
-                let _ = tx.send(AiStreamEvent::Error { error });
+            // The turn drops the receiver when it stops, which closes the request.
+            tokio::select! {
+                result = request_completion(config, messages, tools, tx.clone()) => {
+                    if let Err(error) = result {
+                        let _ = tx.send(AiStreamEvent::Error { error });
+                    }
+                }
+                () = tx.closed() => {}
             }
         });
         futures_util::stream::unfold(rx, |mut rx| async move {

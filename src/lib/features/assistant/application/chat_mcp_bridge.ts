@@ -10,6 +10,8 @@ import { build_chat_query_input } from "$lib/features/assistant/application/chat
 const log = create_logger("chat_mcp_bridge");
 
 const AI_DISABLED_ERROR = "AI Assistant is disabled in settings";
+const INCOMPLETE_ANSWER_ERROR =
+  "The run stopped before the answer was complete. A user stopped it, or the open vault changed.";
 
 export type ChatMcpCitation = {
   index: number;
@@ -29,6 +31,7 @@ export async function collect_chat_query_response(
   let answer = "";
   const citations: ChatMcpCitation[] = [];
   let error: string | null = null;
+  let is_complete = false;
 
   for await (const event of events) {
     if (event.type === "text") {
@@ -37,8 +40,11 @@ export async function collect_chat_query_response(
       citations.push(event.citation);
     } else if (event.type === "error") {
       error = event.error;
+    } else if (event.type === "done") {
+      is_complete = true;
     }
   }
+  if (!is_complete) error ??= INCOMPLETE_ANSWER_ERROR;
 
   return { answer, citations, error };
 }

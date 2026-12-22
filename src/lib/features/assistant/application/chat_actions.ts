@@ -39,6 +39,65 @@ export function chat_op_key(session_id: string | null): string {
   return session_id ? `rag.ask:${session_id}` : "rag.ask";
 }
 
+export type ChatTurnClaim = {
+  readonly asked_in: string | null;
+  readonly vault_id: string | null;
+  is_current(): boolean;
+  // Gives the slot back when no turn starts, with any prompt that waited for it.
+  release(): void;
+  // Moves the slot to the session that holds the turn, which can be new.
+  assign(session_id: string): string;
+};
+
+// Takes the chat's slot before the first await of a turn. A turn that takes it
+// after the provider resolves lets a second submit pass the same check. Null
+// when a turn already holds it.
+export function claim_chat_turn(
+  chat_store: AssistantChatStore,
+  stores: Pick<ActionRegistrationInput["stores"], "op" | "vault">,
+): ChatTurnClaim | null {
+  const asked_in = chat_store.active_id;
+  const vault_id = stores.vault.active_vault_id;
+  const revision = chat_store.revision;
+  const claimed_key = chat_op_key(asked_in);
+  if (stores.op.is_pending(claimed_key)) return null;
+  stores.op.start(claimed_key, Date.now());
+
+  return {
+    asked_in,
+    vault_id,
+    // The open vault changes before its sessions load, and the revision only
+    // changes after.
+    is_current: () =>
+      revision === chat_store.revision &&
+      vault_id === stores.vault.active_vault_id,
+    release: () => {
+      stores.op.reset(claimed_key);
+      chat_store.restore_queued_prompt(asked_in);
+    },
+    assign: (session_id) => {
+      const op_key = chat_op_key(session_id);
+      if (op_key !== claimed_key) {
+        stores.op.reset(claimed_key);
+        stores.op.start(op_key, Date.now());
+      }
+      return op_key;
+    },
+  };
+}
+
+export async function resolve_or_release<T>(
+  claim: ChatTurnClaim,
+  resolving: Promise<T>,
+): Promise<T> {
+  try {
+    return await resolving;
+  } catch (error) {
+    claim.release();
+    throw error;
+  }
+}
+
 // Both open surfaces (sidebar rag.open, panel assistant.open_panel) prime the
 // same store the same way: resolve a provider on first open. Consent is not
 // primed — it starts off for every session and is only ever granted in the
@@ -182,8 +241,19 @@ export function register_chat_actions(
     if (session_id) ask_handles.get(session_id)?.stop();
   }
 
-  function is_open_chat_busy(): boolean {
-    return stores.op.is_pending(chat_op_key(chat_store.active_id));
+  function claim_turn(): ChatTurnClaim | null {
+    return claim_chat_turn(chat_store, stores);
+  }
+
+  // A regenerated question never came from the composer, so it has nothing to
+  // go back to.
+  function refuse_turn(
+    claim: ChatTurnClaim,
+    prompt: string,
+    is_rerun: boolean,
+  ) {
+    if (!is_rerun) chat_store.restore_to_composer(prompt, claim.asked_in);
+    claim.release();
   }
 
   function settle_turn(session_id: string, vault_id: string | null) {
@@ -242,20 +312,13 @@ export function register_chat_actions(
   // A runner returns the chat its turn ended in, or null when no turn ran to
   // its end there. The caller drains that chat's queued prompt.
   async function run_ask(
+    claim: ChatTurnClaim,
     question: string,
-    reuse_last_user = false,
+    reuse_last_user: boolean,
   ): Promise<string | null> {
-    if (is_open_chat_busy()) {
-      chat_store.queue_prompt(question);
-      return null;
-    }
-    const asked_in = chat_store.active_id;
-    const revision = chat_store.revision;
-    const provider = await resolve_ask_provider();
-    if (!provider || revision !== chat_store.revision) {
-      // A regenerated question never came from the composer, so it has nothing
-      // to go back to.
-      if (!reuse_last_user) chat_store.restore_to_composer(question, asked_in);
+    const provider = await resolve_or_release(claim, resolve_ask_provider());
+    if (!provider || !claim.is_current()) {
+      refuse_turn(claim, question, reuse_last_user);
       return null;
     }
 
@@ -268,14 +331,16 @@ export function register_chat_actions(
       : messages;
     if (!reuse_last_user) chat_store.add_user_message(question);
     const session_id = chat_store.active_id;
-    if (!session_id) return null;
-    const vault_id = stores.vault.active_vault_id;
-    const op_key = chat_op_key(session_id);
+    if (!session_id) {
+      claim.release();
+      return null;
+    }
+    const { vault_id } = claim;
+    const op_key = claim.assign(session_id);
     const turn_id = chat_store.begin_turn(session_id);
     const is_live = () => chat_store.is_turn_live(session_id, turn_id);
     const { scope, attached_document: attached } = chat_store;
     chat_store.start_loading(session_id);
-    stores.op.start(op_key, Date.now());
 
     const open_note = stores.editor.open_note;
     let image_parts: AiImagePart[] = [];
@@ -395,31 +460,28 @@ export function register_chat_actions(
   }
 
   async function run_agent(
+    claim: ChatTurnClaim,
     prompt: string,
-    reuse_last_user = false,
+    reuse_last_user: boolean,
   ): Promise<string | null> {
-    if (is_open_chat_busy()) {
-      chat_store.queue_prompt(prompt);
-      return null;
-    }
-    const asked_in = chat_store.active_id;
-    const revision = chat_store.revision;
-    const run = await resolve_agent_run();
-    if (!run || revision !== chat_store.revision) {
-      if (!reuse_last_user) chat_store.restore_to_composer(prompt, asked_in);
+    const run = await resolve_or_release(claim, resolve_agent_run());
+    if (!run || !claim.is_current()) {
+      refuse_turn(claim, prompt, reuse_last_user);
       return null;
     }
     const { provider, backend } = run;
 
     if (!reuse_last_user) chat_store.add_user_message(prompt);
     const session_id = chat_store.active_id;
-    if (!session_id) return null;
-    const vault_id = stores.vault.active_vault_id;
-    const op_key = chat_op_key(session_id);
+    if (!session_id) {
+      claim.release();
+      return null;
+    }
+    const { vault_id } = claim;
+    const op_key = claim.assign(session_id);
     const turn_id = chat_store.begin_turn(session_id);
     chat_store.start_loading(session_id);
     chat_store.set_loading_stage("generating", session_id);
-    stores.op.start(op_key, Date.now());
 
     const result = await agent_runner
       .run_turn(provider, prompt, backend)
@@ -445,12 +507,22 @@ export function register_chat_actions(
   }
 
   function run_chat_turn(
+    claim: ChatTurnClaim,
     question: string,
-    reuse_last_user = false,
+    reuse_last_user: boolean,
   ): Promise<string | null> {
     return chat_store.mode === "agent"
-      ? run_agent(question, reuse_last_user)
-      : run_ask(question, reuse_last_user);
+      ? run_agent(claim, question, reuse_last_user)
+      : run_ask(claim, question, reuse_last_user);
+  }
+
+  async function submit_prompt(prompt: string): Promise<string | null> {
+    const claim = claim_turn();
+    if (!claim) {
+      chat_store.queue_prompt(prompt);
+      return null;
+    }
+    return await run_chat_turn(claim, prompt, false);
   }
 
   // A queued prompt sends only into the chat the user is looking at. In a chat
@@ -464,7 +536,7 @@ export function register_chat_actions(
       }
       const queued = chat_store.take_queued_prompt(session_id);
       if (queued === null) return;
-      session_id = await run_chat_turn(queued);
+      session_id = await submit_prompt(queued);
     }
   }
 
@@ -474,7 +546,7 @@ export function register_chat_actions(
     execute: async (payload: unknown) => {
       const question = payload_field(payload, "question").trim();
       if (!question) return;
-      await drain_queued_prompts(await run_chat_turn(question));
+      await drain_queued_prompts(await submit_prompt(question));
     },
   });
 
@@ -484,17 +556,23 @@ export function register_chat_actions(
     execute: async () => {
       const question = chat_store.last_question;
       const last = chat_store.messages.at(-1);
-      if (!question || !last || is_open_chat_busy()) return;
-      const revision = chat_store.revision;
-      const runnable =
+      if (!question || !last) return;
+      const claim = claim_turn();
+      if (!claim) return;
+      const runnable = await resolve_or_release<unknown>(
+        claim,
         chat_store.mode === "agent"
-          ? await resolve_agent_run()
-          : await resolve_ask_provider();
-      if (!runnable || revision !== chat_store.revision) return;
+          ? resolve_agent_run()
+          : resolve_ask_provider(),
+      );
+      if (!runnable || !claim.is_current()) {
+        claim.release();
+        return;
+      }
       // A failed attempt that ran tools changed things; its record stays and
       // the new attempt follows it.
       if (!chat_store.last_turn_ran_tools) chat_store.truncate_after(last.id);
-      await drain_queued_prompts(await run_chat_turn(question, true));
+      await drain_queued_prompts(await run_chat_turn(claim, question, true));
     },
   });
 
@@ -598,7 +676,7 @@ export function register_chat_actions(
     label: "Regenerate Vault Chat Reply",
     execute: async (...args: unknown[]) => {
       const id = typeof args[0] === "string" ? args[0] : "";
-      if (!id || is_open_chat_busy()) return;
+      if (!id) return;
       const messages = chat_store.messages;
       const idx = messages.findIndex((m) => m.id === id);
       if (idx === -1) return;
@@ -608,11 +686,15 @@ export function register_chat_actions(
       }
       const question = messages[user_idx]?.content.trim();
       if (!question) return;
-      const revision = chat_store.revision;
-      if (!(await resolve_ask_provider())) return;
-      if (revision !== chat_store.revision) return;
+      const claim = claim_turn();
+      if (!claim) return;
+      const provider = await resolve_or_release(claim, resolve_ask_provider());
+      if (!provider || !claim.is_current()) {
+        claim.release();
+        return;
+      }
       chat_store.truncate_after(id);
-      await drain_queued_prompts(await run_ask(question, true));
+      await drain_queued_prompts(await run_ask(claim, question, true));
     },
   });
 

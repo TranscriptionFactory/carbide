@@ -145,6 +145,8 @@ type InlineRun = {
   // reply has been written: the first terminal state wins, and a detached
   // stream arriving afterwards must not overwrite it.
   session_id: string | null;
+  // The vault that owns the session. The run can end after another one opens.
+  vault_id: string | null;
   session_settled: boolean;
   before_markdown: string | null;
   prompts: { system_prompt: string; user_prompt: string } | null;
@@ -591,6 +593,7 @@ export function register_ai_actions(
         inline_run = {
           request,
           session_id: open_inline_session(request),
+          vault_id: input.stores.vault.active_vault_id,
           session_settled: false,
           before_markdown: await read_note_from_disk(),
           prompts: null,
@@ -736,8 +739,7 @@ export function register_ai_actions(
     result: string,
     outcome?: InlineOutcome,
   ): string | null {
-    const vault_id = input.stores.vault.active_vault_id;
-    if (!run.session_id || !vault_id) return null;
+    if (!run.session_id || !run.vault_id) return null;
     // "Already written" and "has no session" are different answers. Returning
     // null for both let a second terminal state — accept after a failed stream
     // leaves the menu open — read as "no session" and skip the proposal
@@ -753,7 +755,8 @@ export function register_ai_actions(
     );
 
     const stored = assistant_sessions.get_loaded(run.session_id);
-    if (stored) void assistant_sessions_service.save_session(vault_id, stored);
+    if (stored)
+      void assistant_sessions_service.save_session(run.vault_id, stored);
     return run.session_id;
   }
 
