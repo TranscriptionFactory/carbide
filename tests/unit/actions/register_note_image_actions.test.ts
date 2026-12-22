@@ -126,15 +126,19 @@ describe("register_note_actions image flows", () => {
   });
 
   it("opens a remote image in the browser", async () => {
-    const { registry, services } = create_harness();
+    const { registry } = create_harness();
+    const open_url = vi.fn();
+    registry.register({
+      id: ACTION_IDS.shell_open_url,
+      label: "Open External URL",
+      execute: open_url,
+    });
 
     await registry.execute(
       ACTION_IDS.image_open_in_browser,
       "https://example.com/a.png",
     );
 
-    expect(services.shell.open_url).toHaveBeenCalledWith(
-      "https://example.com/a.png",
-    );
+    expect(open_url).toHaveBeenCalledWith("https://example.com/a.png");
   });
 });
