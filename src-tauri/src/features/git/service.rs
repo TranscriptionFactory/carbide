@@ -1639,7 +1639,7 @@ fn ensure_no_markers(vault_path: &str, file_path: &str) -> Result<(), String> {
     let bytes = std::fs::read(&abs).map_err(|e| format!("failed to read {}: {}", file_path, e))?;
     if String::from_utf8_lossy(&bytes).lines().any(is_conflict_marker) {
         return Err(format!(
-            "{} still has conflict markers. Remove the lines that start with <<<<<<< and >>>>>>>.",
+            "{} still has conflict markers. Remove the lines that start with <<<<<<<, |||||||, ======= and >>>>>>>.",
             file_path
         ));
     }

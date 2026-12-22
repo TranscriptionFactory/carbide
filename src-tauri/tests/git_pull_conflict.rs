@@ -424,3 +424,12 @@ fn resolving_a_path_outside_the_conflict_changes_nothing() {
     }
     assert_eq!(vault.read("other.md"), "other\n");
 }
+
+#[test]
+fn the_marker_message_names_each_marker_line() {
+    let vault = conflicted_note();
+    let error = git_mark_resolved_inner(vault.root.clone(), "note.md".into()).unwrap_err();
+    for marker in ["<<<<<<<", "|||||||", "=======", ">>>>>>>"] {
+        assert!(error.contains(marker), "{marker} is not in: {error}");
+    }
+}
