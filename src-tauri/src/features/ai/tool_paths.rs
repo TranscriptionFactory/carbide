@@ -63,29 +63,80 @@ pub fn push_unique(out: &mut Vec<String>, path: String) {
 const COMMAND_KEYS: [&str; 2] = ["command", "cmd"];
 const COMMAND_DIR_KEYS: [&str; 4] = ["cwd", "workdir", "working_directory", "directory"];
 
+/// Inputs that change nothing about what a command does: text for people, the
+/// time limit, and the ids of the call. Any other input is part of the command.
+const COMMAND_NOTE_KEYS: [&str; 6] = [
+    "description",
+    "reason",
+    "timeout",
+    "call_id",
+    "turn_id",
+    "approval_id",
+];
+
+/// The `command` values of the text editor tool, which are not shell commands.
+const EDITOR_VERBS: [&str; 5] = ["view", "create", "str_replace", "insert", "undo_edit"];
+
 /// What a tool call acts on apart from the paths it names.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ToolTarget {
     pub command: Option<String>,
     pub command_dir: Option<String>,
+    /// The other inputs of a command, such as `args` or a sandbox flag, as JSON.
+    pub command_inputs: Option<String>,
     pub url: Option<String>,
     pub searches_web: bool,
     pub vault_id: Option<String>,
 }
 
 pub fn extract_tool_target(input: &Value) -> ToolTarget {
+    let command = find_text(input, &COMMAND_KEYS, command_text);
+    let command_dir = find_text(input, &COMMAND_DIR_KEYS, non_empty_text);
+    let used_keys = [&command, &command_dir].map(|found| found.as_ref().map(|(key, _)| *key));
     ToolTarget {
-        command: COMMAND_KEYS
-            .iter()
-            .find_map(|key| command_text(input.get(key)?)),
-        command_dir: COMMAND_DIR_KEYS
-            .iter()
-            .find_map(|key| non_empty_text(input.get(key)?)),
+        command_inputs: command.as_ref().and_then(|_| other_inputs(input, &used_keys)),
+        command: command.map(|(_, text)| text),
+        command_dir: command_dir.map(|(_, text)| text),
         url: input.get("url").and_then(non_empty_text),
         searches_web: input.get("url").is_none()
             && input.get("query").and_then(non_empty_text).is_some(),
         vault_id: input.get("vault_id").and_then(non_empty_text),
     }
+}
+
+fn find_text(
+    input: &Value,
+    keys: &[&'static str],
+    text: fn(&Value) -> Option<String>,
+) -> Option<(&'static str, String)> {
+    keys.iter()
+        .find_map(|key| Some((*key, text(input.get(key)?)?)))
+}
+
+fn other_inputs(input: &Value, used_keys: &[Option<&str>]) -> Option<String> {
+    let others: serde_json::Map<String, Value> = input
+        .as_object()?
+        .iter()
+        .filter(|(key, value)| {
+            !value.is_null()
+                && !used_keys.contains(&Some(key.as_str()))
+                && !COMMAND_NOTE_KEYS.contains(&key.as_str())
+        })
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    (!others.is_empty()).then(|| Value::Object(others).to_string())
+}
+
+/// Whether a call with a `command` runs it in a shell. The text editor tool also
+/// takes a `command`: one verb, next to the path that it acts on.
+pub fn is_shell_command(input: &Value) -> bool {
+    let Some((_, command)) = find_text(input, &COMMAND_KEYS, command_text) else {
+        return false;
+    };
+    let is_editor_call = EDITOR_VERBS.contains(&command.as_str())
+        && input.get("args").is_none()
+        && !extract_tool_paths(input).is_empty();
+    !is_editor_call
 }
 
 /// An argument list stays JSON: joining it with spaces would make
@@ -114,7 +165,7 @@ pub struct VaultRoot {
 impl VaultRoot {
     pub fn new(vault_path: &str) -> Self {
         let path = normalize(Path::new(vault_path));
-        let real_path = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let real_path = real_location(Path::new(vault_path)).unwrap_or_else(|| path.clone());
         Self {
             id: vault_id_for_path(vault_path),
             path,
@@ -135,18 +186,36 @@ impl VaultRoot {
             .is_some_and(|resolved| resolved.starts_with(&self.path))
     }
 
-    /// The absolute form of a path from a tool call. `None` for a form whose
-    /// real location only the agent knows, such as `~/x` or `file:///x`.
+    /// The real location of a path from a tool call, below `path` when it is in
+    /// the vault. `None` when only the agent knows the location (`~/x`,
+    /// `file:///x`), or when the file system cannot tell it.
     pub fn resolve(&self, path: &str) -> Option<PathBuf> {
         if path.starts_with('~') || path.contains("://") {
             return None;
         }
-        let resolved = normalize(&self.path.join(path));
-        Some(match resolved.strip_prefix(&self.real_path) {
+        let real = real_location(&self.path.join(path))?;
+        Some(match real.strip_prefix(&self.real_path) {
             Ok(inside) => normalize(&self.path.join(inside)),
-            Err(_) => resolved,
+            Err(_) => real,
         })
     }
+}
+
+/// Follows links the way the operating system does when it opens `path`, whose
+/// last segments may not exist yet. `None` for a link with no target, because a
+/// write creates that target, and for `..` after a segment that does not exist.
+fn real_location(path: &Path) -> Option<PathBuf> {
+    for existing in path.ancestors() {
+        if let Ok(real) = std::fs::canonicalize(existing) {
+            let missing = path.strip_prefix(existing).ok()?;
+            let goes_up = missing.components().any(|part| part == Component::ParentDir);
+            return (!goes_up).then(|| normalize(&real.join(missing)));
+        }
+        if std::fs::symlink_metadata(existing).is_ok() {
+            return None;
+        }
+    }
+    None
 }
 
 fn normalize(path: &Path) -> PathBuf {

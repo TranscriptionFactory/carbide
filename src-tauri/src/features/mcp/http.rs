@@ -104,6 +104,7 @@ pub(crate) fn resolve_request_scope(
         return Some(TokenScope {
             selector: ToolSelector::Full,
             policy: GLOBAL_TOKEN_POLICY.clone(),
+            vault_id: None,
         });
     }
     scoped_tokens.lookup(provided)
@@ -306,6 +307,7 @@ pub(crate) fn handle_scoped_request(
         }
     }
 
+    router.set_session_vault(scope.vault_id.clone());
     let response = router.handle_request(request)?;
 
     if request.method == method::TOOLS_LIST {
@@ -479,8 +481,10 @@ impl HttpServerState {
         &self,
         selector: ToolSelector,
         policy: Arc<SessionPolicy>,
+        vault_id: Option<String>,
     ) -> String {
-        self.scoped_tokens.mint_scoped_token(selector, policy)
+        self.scoped_tokens
+            .mint_scoped_token(selector, policy, vault_id)
     }
 
     pub fn revoke_scoped_token(&self, token: &str) {
@@ -641,7 +645,7 @@ mod tests {
         let config_dir = tempfile::tempdir().unwrap();
         let global = Arc::new(GlobalToken::new(config_dir.path().to_path_buf()));
         let tokens = Arc::new(ScopedTokenTable::default());
-        let scoped = tokens.mint_scoped_token(ToolSelector::Full, GLOBAL_TOKEN_POLICY.clone());
+        let scoped = tokens.mint_scoped_token(ToolSelector::Full, GLOBAL_TOKEN_POLICY.clone(), None);
         let entered = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
         let (on_enter, on_release) = (entered.clone(), release.clone());
@@ -908,7 +912,7 @@ mod tests {
     #[tokio::test]
     async fn cli_boundary_rejects_even_a_full_scoped_token() {
         let tokens = Arc::new(ScopedTokenTable::default());
-        let scoped = tokens.mint_scoped_token(ToolSelector::Full, GLOBAL_TOKEN_POLICY.clone());
+        let scoped = tokens.mint_scoped_token(ToolSelector::Full, GLOBAL_TOKEN_POLICY.clone(), None);
         let routes = protected_routes(
             test_token("global"),
             tokens,

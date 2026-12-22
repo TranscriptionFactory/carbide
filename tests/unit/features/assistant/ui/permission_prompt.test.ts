@@ -98,6 +98,46 @@ afterEach(() => {
 });
 
 describe("permission_prompt.svelte", () => {
+  it("says that the agent keeps the permission when it has no one-time option", () => {
+    const on_respond = vi.fn();
+    const view = render_prompt({
+      options: [REJECT_ONCE, { ...ALLOW_ALWAYS, label: "Allow" }],
+      on_respond,
+    });
+
+    expect(
+      view.target
+        .querySelector('[data-testid="permission-standing-note"]')
+        ?.textContent?.replace(/\s+/g, " ")
+        .trim(),
+    ).toBe(
+      "This agent has no one-time option. It keeps this permission by its own rule.",
+    );
+    expect(
+      view.target.querySelector('[data-testid="permission-escalate-option"]'),
+    ).toBeNull();
+
+    const primary = by_testid(view.target, "permission-primary");
+    expect(primary.textContent?.trim()).toBe("Allow");
+    click(primary);
+    expect(on_respond).toHaveBeenCalledWith({
+      option_id: "opt-allow-always",
+      kind: "allow_always",
+    });
+    view.cleanup();
+  });
+
+  it("shows no note when the agent has a one-time option", () => {
+    const view = render_prompt({
+      options: [REJECT_ONCE, ALLOW_ONCE, ALLOW_ALWAYS],
+    });
+
+    expect(
+      view.target.querySelector('[data-testid="permission-standing-note"]'),
+    ).toBeNull();
+    view.cleanup();
+  });
+
   it("makes allow_once the primary action and reports its id and kind", () => {
     const on_respond = vi.fn();
     const view = render_prompt({

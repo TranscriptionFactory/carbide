@@ -121,6 +121,9 @@ pub(crate) fn random_token() -> String {
 pub struct TokenScope {
     pub selector: ToolSelector,
     pub policy: Arc<SessionPolicy>,
+    /// The vault of the session. Its permission checks assume this vault for a
+    /// call that names none. `None` when there is no session behind the token.
+    pub vault_id: Option<String>,
 }
 
 /// Per-session bearer tokens carrying the scope an agent run was granted. The
@@ -133,10 +136,21 @@ pub struct ScopedTokenTable {
 }
 
 impl ScopedTokenTable {
-    pub fn mint_scoped_token(&self, selector: ToolSelector, policy: Arc<SessionPolicy>) -> String {
+    pub fn mint_scoped_token(
+        &self,
+        selector: ToolSelector,
+        policy: Arc<SessionPolicy>,
+        vault_id: Option<String>,
+    ) -> String {
         let token = random_token();
-        self.lock()
-            .insert(token.clone(), TokenScope { selector, policy });
+        self.lock().insert(
+            token.clone(),
+            TokenScope {
+                selector,
+                policy,
+                vault_id,
+            },
+        );
         token
     }
 

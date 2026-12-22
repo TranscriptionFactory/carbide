@@ -139,11 +139,19 @@ pub struct SessionHandle {
 impl SessionHandle {
     pub fn prompt(&self, turn_id: String, text: String, sink: EventSink) -> Result<(), String> {
         self.clock.start_turn();
-        self.send(SessionCommand::Prompt(QueuedTurn {
+        let ended = Arc::new(AtomicBool::new(false));
+        let turn = QueuedTurn {
             turn_id,
             text,
-            sink: ending_once(sink, self.clock.clone()),
-        }))
+            sink: ending_once(sink, self.clock.clone(), ended.clone()),
+        };
+        self.cmd_tx
+            .send(SessionCommand::Prompt(turn))
+            .map_err(|_rejected| {
+                // The caller reports this turn, so its sink must stay silent.
+                ended.store(true, Ordering::Relaxed);
+                SESSION_STOPPED.to_string()
+            })
     }
 
     pub fn cancel(&self, turn_id: String) -> Result<(), String> {
@@ -174,20 +182,40 @@ impl SessionHandle {
 }
 
 /// The turn loop and the teardown of the session can both report the end of a
-/// turn. The first report wins, and nothing follows it.
-fn ending_once(sink: EventSink, clock: TurnClock) -> EventSink {
-    let ended = AtomicBool::new(false);
-    Arc::new(move |event| {
+/// turn. The first report wins, and nothing follows it. When the session thread
+/// fails before either reports, the last clone of the sink reports the end as it
+/// is dropped.
+fn ending_once(sink: EventSink, clock: TurnClock, ended: Arc<AtomicBool>) -> EventSink {
+    let turn = TurnEvents { sink, clock, ended };
+    Arc::new(move |event| turn.report(event))
+}
+
+struct TurnEvents {
+    sink: EventSink,
+    clock: TurnClock,
+    ended: Arc<AtomicBool>,
+}
+
+impl TurnEvents {
+    fn report(&self, event: AgentEvent) {
         if event.is_end_of_turn() {
-            if ended.swap(true, Ordering::Relaxed) {
+            if self.ended.swap(true, Ordering::Relaxed) {
                 return;
             }
-            clock.end_turn();
-        } else if ended.load(Ordering::Relaxed) {
+            self.clock.end_turn();
+        } else if self.ended.load(Ordering::Relaxed) {
             return;
         }
-        sink(event);
-    })
+        (self.sink)(event);
+    }
+}
+
+impl Drop for TurnEvents {
+    fn drop(&mut self) {
+        self.report(AgentEvent::Error {
+            message: SESSION_STOPPED.to_string(),
+        });
+    }
 }
 
 struct QueuedTurn {
@@ -322,19 +350,17 @@ impl SessionState {
         }
     }
 
-    /// Waits for the user. The check, the event and the park happen before the
+    /// Waits for the user. The check, the park and the event happen before the
     /// first await, so a cancel sees either a parked request or none.
     async fn ask_user(&self, request_id: &str, spec: &PermissionRequestSpec) -> Option<String> {
         if self.phase() != TurnPhase::Running {
             return None;
         }
-        emit(&self.sink, spec.to_event(request_id.to_string()));
-        self.policy.park(request_id.to_string());
-        let outcome = self
+        let decision = self
             .permissions
-            .await_decision(request_id.to_string(), spec.clone())
-            .await;
-        self.policy.unpark(request_id);
+            .ask(&self.policy, request_id.to_string(), spec.clone());
+        emit(&self.sink, spec.to_event(request_id.to_string()));
+        let outcome = decision.await;
         settle_prompt(&self.sink, request_id, &self.policy, spec, outcome)
     }
 }
@@ -347,6 +373,15 @@ impl SessionState {
 /// session runs on its own thread with a current-thread runtime and is reached
 /// only through the `Send` command channel returned here.
 pub fn spawn_acp_session(config: AcpSessionConfig) -> Result<SessionHandle, String> {
+    spawn_acp_session_on(config, || {
+        tokio::runtime::Builder::new_current_thread().enable_all().build()
+    })
+}
+
+pub(crate) fn spawn_acp_session_on(
+    config: AcpSessionConfig,
+    build_runtime: impl FnOnce() -> std::io::Result<tokio::runtime::Runtime> + Send + 'static,
+) -> Result<SessionHandle, String> {
     let (cmd_tx, rx) = mpsc::unbounded_channel();
     let queue = CommandQueue {
         rx,
@@ -356,14 +391,13 @@ pub fn spawn_acp_session(config: AcpSessionConfig) -> Result<SessionHandle, Stri
     std::thread::Builder::new()
         .name("acp-session".to_string())
         .spawn(move || {
-            let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
-                Ok(runtime) => runtime,
+            match build_runtime() {
+                Ok(runtime) => runtime.block_on(run_session(config, queue)),
                 Err(e) => {
                     log::error!("ACP session runtime failed to start: {e}");
-                    return;
+                    queue.close(&format!("Carbide could not start the ACP agent session: {e}"));
                 }
-            };
-            runtime.block_on(run_session(config, queue));
+            }
         })
         .map_err(|e| format!("Failed to start the ACP session thread: {e}"))?;
 

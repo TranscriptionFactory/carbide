@@ -8,7 +8,7 @@ use crate::features::ai::agent_stream::{
 };
 use crate::features::ai::harness::{MutatingToolSet, MCP_TOOL_PREFIX};
 use crate::features::ai::permissions::PermissionRequestSpec;
-use crate::features::ai::tool_paths::{extract_tool_paths, extract_tool_target, VaultRoot};
+use crate::features::ai::tool_paths::{extract_tool_target, is_shell_command, VaultRoot};
 
 use super::translate::{collect_paths, stated_kind};
 
@@ -33,10 +33,8 @@ pub fn build_request_spec(
     let target = raw_input.map(extract_tool_target).unwrap_or_default();
     let labelled_kind = permission_kind(fields.kind, &name);
     // Some agents label a shell command by what it does, so `cat x` arrives as
-    // a read. An editor tool also takes a `command`, but next to a path.
-    let runs_command = target.command.is_some()
-        && raw_input.is_some_and(|input| extract_tool_paths(input).is_empty());
-    let kind = if runs_command {
+    // a read.
+    let kind = if raw_input.is_some_and(is_shell_command) {
         ToolKind::Execute
     } else {
         labelled_kind

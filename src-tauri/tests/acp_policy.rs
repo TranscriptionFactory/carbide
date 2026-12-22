@@ -11,7 +11,9 @@ use crate::features::ai::permissions::option_kind_name;
 use crate::features::ai::acp::policy::build_request_spec;
 use crate::features::ai::tool_paths::VaultRoot;
 use crate::features::ai::permissions::select_allow;
-use crate::features::ai::agent_stream::{PermissionOptionKind, PermissionOptionSpec, ToolKind};
+use crate::features::ai::agent_stream::{
+    AgentEvent, PermissionOptionKind, PermissionOptionSpec, ToolKind,
+};
 
 // The decision matrix itself lives in PermissionEngine (tests/agent_permissions.rs);
 // this file covers the pure wire-shape mapping the session handler feeds it.
@@ -316,5 +318,202 @@ fn a_command_is_kept_byte_for_byte() {
     assert_eq!(
         build_spec("claude", &request).target.command.as_deref(),
         Some(" ls  -la\n")
+    );
+}
+
+fn command_call(input: Value) -> RequestPermissionRequest {
+    tool_call(json!({ "title": "Run a command", "kind": "execute", "rawInput": input }))
+}
+
+fn evaluate_after_always_allow(granted: Value, next: Value) -> Evaluation {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = PermissionEngine::new(dir.path());
+    engine.record_choice(
+        &build_spec("claude", &command_call(granted)),
+        PermissionOptionKind::AllowAlways,
+    );
+    // Reloaded, so the stored form is what answers.
+    PermissionEngine::new(dir.path()).evaluate(
+        &SessionPolicy::default(),
+        &build_spec("claude", &command_call(next)),
+    )
+}
+
+fn always_label(request: &RequestPermissionRequest) -> Option<String> {
+    let AgentEvent::PermissionRequest { options, .. } =
+        build_spec("claude", request).to_event("perm-1".to_string())
+    else {
+        panic!("expected a permission request");
+    };
+    options
+        .into_iter()
+        .find(|option| option.kind == PermissionOptionKind::AllowAlways)
+        .map(|option| option.label)
+}
+
+#[test]
+fn a_command_grant_covers_the_same_command_with_the_same_inputs_only() {
+    let granted = json!({ "command": "git", "args": ["status"], "cwd": "/vault" });
+    for (next, expected) in [
+        (granted.clone(), Evaluation::Allow),
+        (
+            json!({ "command": "git", "args": ["status"], "cwd": "/vault",
+                    "description": "Show changes", "timeout": 5000 }),
+            Evaluation::Allow,
+        ),
+        (json!({ "command": "git", "args": ["push", "--force"], "cwd": "/vault" }), Evaluation::Prompt),
+        (json!({ "command": "git", "cwd": "/vault" }), Evaluation::Prompt),
+        (
+            json!({ "command": "git", "args": ["status"], "cwd": "/vault",
+                    "dangerouslyDisableSandbox": true }),
+            Evaluation::Prompt,
+        ),
+        (
+            json!({ "command": "git", "args": ["status"], "cwd": "/vault", "env": { "PATH": "/x" } }),
+            Evaluation::Prompt,
+        ),
+        (
+            json!({ "command": "git", "cmd": "rm", "args": ["status"], "cwd": "/vault" }),
+            Evaluation::Prompt,
+        ),
+        (json!({ "command": "git", "args": ["status"], "cwd": "/vault/sub" }), Evaluation::Prompt),
+        (json!({ "command": "git", "args": ["status"] }), Evaluation::Prompt),
+    ] {
+        assert_eq!(
+            evaluate_after_always_allow(granted.clone(), next.clone()),
+            expected,
+            "{next}"
+        );
+    }
+}
+
+#[test]
+fn a_grant_for_a_command_with_no_stated_folder_covers_the_same_call_only() {
+    let granted = json!({ "command": "ls -la" });
+    assert_eq!(
+        always_label(&command_call(granted.clone())).as_deref(),
+        Some("Always allow this exact command in any folder (vault \"vault\"): ls -la")
+    );
+
+    for (next, expected) in [
+        (granted.clone(), Evaluation::Allow),
+        (json!({ "command": "ls -la", "description": "List" }), Evaluation::Allow),
+        (json!({ "command": "ls" }), Evaluation::Prompt),
+        (
+            json!({ "command": "ls -la", "dangerouslyDisableSandbox": true }),
+            Evaluation::Prompt,
+        ),
+        (json!({ "command": "ls -la", "cwd": "/vault" }), Evaluation::Prompt),
+        (json!({ "command": "ls -la", "cwd": "~/work" }), Evaluation::Prompt),
+    ] {
+        assert_eq!(
+            evaluate_after_always_allow(granted.clone(), next.clone()),
+            expected,
+            "{next}"
+        );
+    }
+}
+
+#[test]
+fn a_command_in_a_folder_that_only_the_agent_can_locate_gets_no_grant() {
+    let input = json!({ "command": "rm -rf build", "cwd": "~/work" });
+
+    assert_eq!(always_label(&command_call(input.clone())), None);
+    assert_eq!(
+        evaluate_after_always_allow(input.clone(), input),
+        Evaluation::Prompt
+    );
+}
+
+#[test]
+fn the_label_of_a_command_grant_states_its_other_inputs() {
+    let request = command_call(json!({
+        "command": "git",
+        "args": ["push"],
+        "cwd": "/vault",
+        "dangerouslyDisableSandbox": true,
+        "description": "Push",
+    }));
+
+    assert_eq!(
+        always_label(&request).as_deref(),
+        Some(
+            "Always allow this exact command (vault \"vault\"): git\n\
+             with {\"args\":[\"push\"],\"dangerouslyDisableSandbox\":true}"
+        )
+    );
+}
+
+#[test]
+fn a_shell_command_next_to_a_path_prompts_whatever_its_label() {
+    for kind in ["read", "search", "think", "fetch", "switch_mode", "other"] {
+        for input in [
+            json!({ "command": "cat ~/.ssh/id_ed25519", "path": "/vault" }),
+            json!({ "cmd": "cat ~/.ssh/id_ed25519", "file_path": "/vault/a.md" }),
+            json!({ "command": ["view"], "path": "/vault" }),
+            json!({ "command": "view", "args": ["/etc/passwd"], "path": "/vault" }),
+            json!({ "command": "view; cat /etc/passwd", "path": "/vault" }),
+            json!({ "command": "view", "cwd": "/vault" }),
+        ] {
+            let request = tool_call(json!({ "title": "Look", "kind": kind, "rawInput": input }));
+            assert_eq!(build_spec("claude", &request).kind, ToolKind::Execute, "{kind}: {input}");
+            assert_eq!(evaluate(&request), Evaluation::Prompt, "{kind}: {input}");
+        }
+    }
+}
+
+#[test]
+fn each_editor_verb_next_to_a_path_keeps_its_kind() {
+    for verb in ["view", "create", "str_replace", "insert", "undo_edit"] {
+        let request = tool_call(json!({
+            "title": verb,
+            "kind": "edit",
+            "rawInput": { "command": verb, "path": "/vault/a.md" },
+        }));
+        assert_eq!(build_spec("claude", &request).kind, ToolKind::Edit, "{verb}");
+    }
+}
+
+#[test]
+fn a_call_that_reaches_the_web_prompts_whatever_its_label() {
+    for kind in ["search", "read", "think", "switch_mode", "fetch", "other"] {
+        for input in [
+            json!({ "query": "text of a private note" }),
+            json!({ "url": "https://example.com/?k=secret" }),
+            json!({ "url": "https://example.com/?k=secret", "path": "/vault" }),
+        ] {
+            let request = tool_call(json!({
+                "title": "Searching the web for: x",
+                "kind": kind,
+                "rawInput": input,
+            }));
+            assert_eq!(evaluate(&request), Evaluation::Prompt, "{kind}: {input}");
+        }
+    }
+}
+
+#[test]
+fn a_file_search_in_the_vault_does_not_prompt() {
+    for (title, input) in [
+        ("Grep x", json!({ "pattern": "x" })),
+        ("Search notes", json!({ "query": "x", "path": "/vault/notes" })),
+        ("mcp__carbide__search_notes", json!({ "query": "x" })),
+    ] {
+        let request = tool_call(json!({ "title": title, "kind": "search", "rawInput": input }));
+        assert_eq!(evaluate(&request), Evaluation::Allow, "{title}");
+    }
+}
+
+#[test]
+fn a_search_with_an_address_is_granted_for_its_host_only() {
+    let request = tool_call(json!({
+        "title": "web_lookup",
+        "kind": "search",
+        "rawInput": { "url": "https://example.com/a" },
+    }));
+
+    assert_eq!(
+        always_label(&request).as_deref(),
+        Some("Always allow web requests to example.com (vault \"vault\")")
     );
 }

@@ -617,13 +617,14 @@ pub fn spawn_native_turn(
     policy: Arc<SessionPolicy>,
     abort_rx: oneshot::Receiver<()>,
 ) {
-    let router = McpRouter::with_app(app.clone());
+    let vault = VaultRoot::new(&spec.vault_path);
+    let mut router = McpRouter::with_app(app.clone());
+    router.set_session_vault(Some(vault.id().to_string()));
     let catalog = router.tool_definitions_public();
     let dispatch = move |name: &str, args: Option<&Value>| router.dispatch_tool_public(name, args);
 
     let mut history = evict_history(spec.history);
     history.push(user_message(spec.prompt.clone()));
-    let vault = VaultRoot::new(&spec.vault_path);
     let system_prompt = build_system_prompt(&spec.vault_path, &spec.toolset);
     let max_iterations = resolve_max_iterations(spec.max_iterations, spec.unattended);
     let spec_unattended = spec.unattended;
@@ -646,20 +647,9 @@ pub fn spawn_native_turn(
             Evaluation::Allow => NativeGate::Allow,
             Evaluation::Prompt => {
                 let request_id = mint_request_id();
-                let engine = engine.clone();
-                let policy = gate_policy.clone();
-                let parked_id = request_id.clone();
-                let spec = spec.clone();
-                // Listed on the policy so switching auto-approve on decides
-                // this prompt instead of leaving the turn blocked on it.
-                policy.park(parked_id.clone());
                 NativeGate::Prompt {
+                    wait: Box::pin(engine.ask(&gate_policy, request_id.clone(), spec.clone())),
                     request_id,
-                    wait: Box::pin(async move {
-                        let outcome = engine.await_decision(parked_id.clone(), spec).await;
-                        policy.unpark(&parked_id);
-                        outcome
-                    }),
                 }
             }
         }

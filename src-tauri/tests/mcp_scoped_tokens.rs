@@ -14,6 +14,8 @@ use crate::features::mcp::auth::{ScopedTokenTable, TokenScope};
 use crate::features::mcp::http::{handle_scoped_request, resolve_request_scope};
 use crate::features::mcp::router::McpRouter;
 use crate::features::mcp::types::JsonRpcRequest;
+use crate::shared::storage::vault_id_for_path;
+use serde_json::{json, Value};
 
 const GLOBAL_TOKEN: &str = "global-secret";
 const MUTATING_TOOL: &str = "create_note";
@@ -83,7 +85,7 @@ fn test_router(scoped_tokens: Arc<ScopedTokenTable>) -> Router {
 /// the policy alone decides whether a mutation goes through.
 fn chat_session(table: &ScopedTokenTable) -> (String, Arc<SessionPolicy>) {
     let policy = Arc::new(SessionPolicy::default());
-    let token = table.mint_scoped_token(ToolSelector::Full, policy.clone());
+    let token = table.mint_scoped_token(ToolSelector::Full, policy.clone(), None);
     (token, policy)
 }
 
@@ -292,6 +294,7 @@ async fn only_selector_honors_named_tools_regardless_of_consent() {
             names: vec![READ_TOOL.into()],
         },
         policy.clone(),
+        None,
     );
 
     for auto_approve in [false, true] {
@@ -340,8 +343,8 @@ fn minted_tokens_are_unique_hex_and_carry_their_own_policy() {
 
     let first_policy = Arc::new(SessionPolicy::default());
     let second_policy = Arc::new(SessionPolicy::default());
-    let first = table.mint_scoped_token(ToolSelector::Full, first_policy);
-    let second = table.mint_scoped_token(ToolSelector::Full, second_policy.clone());
+    let first = table.mint_scoped_token(ToolSelector::Full, first_policy, None);
+    let second = table.mint_scoped_token(ToolSelector::Full, second_policy.clone(), None);
 
     assert_ne!(first, second);
     assert_eq!(first.len(), 64);
@@ -363,4 +366,80 @@ fn minted_tokens_are_unique_hex_and_carry_their_own_policy() {
         "one session's flip must not reach another's"
     );
     assert!(table.lookup("absent").is_none());
+}
+
+// --- the vault of a call that names none ----------------------------------
+
+/// The arguments that a tool gets for a call on `token` while vault B is open.
+fn arguments_seen_by_the_tool(
+    table: &ScopedTokenTable,
+    token: &str,
+    arguments: Option<Value>,
+) -> Option<Value> {
+    let scope = resolve_request_scope(Some(token), GLOBAL_TOKEN, table).unwrap();
+    let request: JsonRpcRequest = serde_json::from_value(json!({
+        "jsonrpc": "2.0",
+        "method": "tools/call",
+        "params": { "name": "append_note", "arguments": arguments },
+        "id": 1,
+    }))
+    .unwrap();
+    let mut router = McpRouter::new();
+    scope.policy.grant_ticket("append_note");
+    handle_scoped_request(&mut router, &request, &scope).unwrap();
+    router.arguments_with_vault(arguments.as_ref(), || Some(vault_id_for_path("/vault-b")))
+}
+
+#[test]
+fn a_session_call_that_names_no_vault_acts_on_the_session_vault() {
+    let table = ScopedTokenTable::default();
+    let vault_a = vault_id_for_path("/vault-a");
+    let token = table.mint_scoped_token(
+        ToolSelector::Full,
+        Arc::new(SessionPolicy::default()),
+        Some(vault_a.clone()),
+    );
+
+    for arguments in [
+        json!({ "path": "Daily/today.md" }),
+        json!({ "path": "Daily/today.md", "vault_id": null }),
+        json!({ "path": "Daily/today.md", "vault_id": "" }),
+        json!({ "path": "Daily/today.md", "vault_id": "  " }),
+    ] {
+        assert_eq!(
+            arguments_seen_by_the_tool(&table, &token, Some(arguments.clone())),
+            Some(json!({ "path": "Daily/today.md", "vault_id": vault_a })),
+            "{arguments}"
+        );
+    }
+    assert_eq!(
+        arguments_seen_by_the_tool(&table, &token, None),
+        Some(json!({ "vault_id": vault_a }))
+    );
+}
+
+#[test]
+fn a_session_call_that_names_a_vault_keeps_it() {
+    let table = ScopedTokenTable::default();
+    let token = table.mint_scoped_token(
+        ToolSelector::Full,
+        Arc::new(SessionPolicy::default()),
+        Some(vault_id_for_path("/vault-a")),
+    );
+    let arguments = json!({ "path": "a.md", "vault_id": "vault-c" });
+
+    assert_eq!(
+        arguments_seen_by_the_tool(&table, &token, Some(arguments.clone())),
+        Some(arguments)
+    );
+}
+
+#[test]
+fn a_global_token_call_that_names_no_vault_acts_on_the_open_vault() {
+    let table = ScopedTokenTable::default();
+
+    assert_eq!(
+        arguments_seen_by_the_tool(&table, GLOBAL_TOKEN, Some(json!({ "path": "a.md" }))),
+        Some(json!({ "path": "a.md", "vault_id": vault_id_for_path("/vault-b") }))
+    );
 }

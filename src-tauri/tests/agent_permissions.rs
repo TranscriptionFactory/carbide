@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::features::ai::permission_store::{GrantScope, GrantStore, GrantTool};
 use crate::features::ai::permissions::{
-    Evaluation, ParkedDecision, PermissionEngine, PermissionRequestSpec,
+    Evaluation, ParkOutcome, ParkedDecision, PermissionEngine, PermissionRequestSpec,
     SessionPolicy,
 };
 use crate::features::ai::agent_stream::{
@@ -68,6 +68,7 @@ fn spec(name: &str, kind: ToolKind, paths: &[&str]) -> PermissionRequestSpec {
 fn shell(command: &str) -> PermissionRequestSpec {
     let mut request = spec(command, ToolKind::Execute, &[]);
     request.target.command = Some(command.to_string());
+    request.target.command_dir = Some(VAULT.to_string());
     request
 }
 
@@ -462,7 +463,7 @@ fn reads_and_searches_prompt_only_outside_the_vault() {
             ("/vault/a.md", Evaluation::Allow),
             ("notes/a.md", Evaluation::Allow),
             ("/vault", Evaluation::Allow),
-            ("/vault/notes/../a.md", Evaluation::Allow),
+            ("/vault/notes/../a.md", Evaluation::Prompt),
             ("/home/u/.ssh/id_ed25519", Evaluation::Prompt),
             ("/vault-backup/a.md", Evaluation::Prompt),
             ("../secret.md", Evaluation::Prompt),
@@ -514,6 +515,73 @@ fn a_path_reported_through_the_real_location_of_the_vault_is_inside_it() {
     assert!(vault.contains(&real.join("a.md").to_string_lossy()));
     assert!(vault.contains(&link.join("a.md").to_string_lossy()));
     assert!(!vault.contains(&dir.path().join("a.md").to_string_lossy()));
+}
+
+/// `/vault` with a `notes` folder, next to an `outside` folder. `notes/ext`
+/// links to `outside/deep`, and `notes/near` links to a folder of the vault.
+#[cfg(unix)]
+fn linked_vault() -> (tempfile::TempDir, std::path::PathBuf) {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let vault = root.join("vault");
+    std::fs::create_dir_all(vault.join("notes")).unwrap();
+    std::fs::create_dir_all(vault.join("archive")).unwrap();
+    std::fs::create_dir_all(root.join("outside/deep")).unwrap();
+    std::fs::write(root.join("outside/secret.md"), "x").unwrap();
+    symlink(root.join("outside/deep"), vault.join("notes/ext")).unwrap();
+    symlink(vault.join("archive"), vault.join("notes/near")).unwrap();
+    symlink(root.join("outside/absent.md"), vault.join("notes/dangling.md")).unwrap();
+    symlink(root.join("outside/secret.md"), vault.join("notes/file.md")).unwrap();
+    (dir, vault)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_is_inside_the_vault_only_if_its_real_location_is() {
+    let (_dir, root) = linked_vault();
+    let (_store, engine) = temp_engine();
+    let vault = root.to_string_lossy();
+
+    for (path, expected) in [
+        ("notes/a.md", Evaluation::Allow),
+        ("notes/new/deep/a.md", Evaluation::Allow),
+        ("notes/../a.md", Evaluation::Allow),
+        ("notes/near/a.md", Evaluation::Allow),
+        ("notes/near/../a.md", Evaluation::Allow),
+        ("notes/ext/a.md", Evaluation::Prompt),
+        ("notes/ext/../secret.md", Evaluation::Prompt),
+        ("notes/ext/../../vault/a.md", Evaluation::Allow),
+        ("notes/file.md", Evaluation::Prompt),
+        ("notes/dangling.md", Evaluation::Prompt),
+        ("notes/missing/../a.md", Evaluation::Prompt),
+        ("../outside/secret.md", Evaluation::Prompt),
+    ] {
+        for path in [path.to_string(), format!("{vault}/{path}")] {
+            let call = in_vault(&vault, spec("Read x", ToolKind::Read, &[&path]));
+            assert_eq!(engine.evaluate(&off(), &call), expected, "{path}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_grant_does_not_follow_a_link_out_of_the_folder() {
+    let (_dir, root) = linked_vault();
+    let (_store, engine) = temp_engine();
+    let vault = root.to_string_lossy();
+    let edit = |path: &str| in_vault(&vault, spec("Edit x", ToolKind::Edit, &[path]));
+    always_allow(&engine, &edit("notes/a.md"));
+
+    for (path, expected) in [
+        ("notes/b.md", Evaluation::Allow),
+        ("notes/ext/config.yml", Evaluation::Prompt),
+        ("notes/ext/../secret.md", Evaluation::Prompt),
+        ("notes/dangling.md", Evaluation::Prompt),
+        ("notes/near/a.md", Evaluation::Prompt),
+    ] {
+        assert_eq!(engine.evaluate(&off(), &edit(path)), expected, "{path}");
+    }
 }
 
 // --- what the prompt says ------------------------------------------------
@@ -593,14 +661,44 @@ fn no_always_option_is_offered_without_a_scope_to_state() {
     );
 }
 
-#[test]
-fn an_always_option_that_is_the_only_yes_stays() {
-    let mut request = with_always(spec("Terminal", ToolKind::Execute, &[]));
+fn without_allow_once(request: PermissionRequestSpec) -> PermissionRequestSpec {
+    let mut request = with_always(request);
     request
         .options
         .retain(|option| option.kind != PermissionOptionKind::AllowOnce);
+    request
+}
 
-    assert_eq!(offered(&request), request.options);
+#[test]
+fn an_agent_with_no_allow_once_option_gets_a_plain_allow() {
+    for request in [spec("Terminal", ToolKind::Execute, &[]), shell("ls")] {
+        let options = offered(&without_allow_once(request));
+
+        assert_eq!(options.len(), 2);
+        assert_eq!(options[0].kind, PermissionOptionKind::RejectOnce);
+        assert_eq!(options[1].kind, PermissionOptionKind::AllowAlways);
+        assert_eq!(options[1].option_id, "allow-always");
+        assert_eq!(options[1].label, "Allow");
+    }
+}
+
+#[tokio::test]
+async fn a_plain_allow_answers_with_the_option_of_the_agent_and_records_no_grant() {
+    let (_dir, engine) = temp_engine();
+    let receiver = engine.park("perm-1".to_string(), without_allow_once(shell("ls")));
+
+    assert!(engine.resolve("perm-1", "allow-always", PermissionOptionKind::AllowAlways));
+
+    assert_eq!(
+        receiver.await.unwrap(),
+        ParkedDecision::Selected {
+            option_id: "allow-always".to_string(),
+            kind: PermissionOptionKind::AllowAlways,
+            auto: false,
+        }
+    );
+    assert!(engine.grants().is_empty());
+    assert_eq!(engine.evaluate(&off(), &shell("ls")), Evaluation::Prompt);
 }
 
 // A mode switch is the agent's own choice list; its labels are the meaning.
@@ -791,6 +889,48 @@ async fn resolve_auto_is_none_for_an_unknown_request() {
     assert!(engine.resolve_auto("perm-missing").is_none());
 }
 
+/// The answers of a flip that runs right after `ask` returns, before the wait
+/// is polled: this is what `agent_run_set_auto_approve` does.
+fn flip_on(engine: &PermissionEngine, policy: &SessionPolicy) {
+    policy.set_auto_approve(true);
+    for request_id in policy.take_parked() {
+        engine.resolve_auto(&request_id);
+    }
+}
+
+#[tokio::test]
+async fn a_flip_just_before_or_just_after_the_park_answers_the_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = std::sync::Arc::new(engine(dir.path()));
+
+    for flips_first in [true, false] {
+        let policy = std::sync::Arc::new(off());
+        let request = with_always(spec("Edit", ToolKind::Edit, &["/vault/a.md"]));
+        assert_eq!(engine.evaluate(&policy, &request), Evaluation::Prompt);
+
+        if flips_first {
+            flip_on(&engine, &policy);
+        }
+        let waiting = engine.ask(&policy, "perm-1".to_string(), request);
+        if !flips_first {
+            flip_on(&engine, &policy);
+        }
+
+        let outcome = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+            .await
+            .expect("the flip answers the prompt");
+        assert_eq!(
+            outcome,
+            ParkOutcome::Selected {
+                option_id: "allow-once".to_string(),
+                kind: PermissionOptionKind::AllowOnce,
+                auto: true,
+            },
+            "flips_first: {flips_first}"
+        );
+        assert!(policy.take_parked().is_empty());
+    }
+}
 
 // --- recording choices ---------------------------------------------------
 
@@ -890,7 +1030,8 @@ fn store_path(dir: &Path) -> std::path::PathBuf {
 fn command_scope(command: &str) -> GrantScope {
     GrantScope::Command {
         command: command.to_string(),
-        dir: VAULT.into(),
+        dir: Some(VAULT.into()),
+        inputs: None,
     }
 }
 
@@ -914,6 +1055,16 @@ fn store_round_trips_every_scope_through_disk() {
     let dir = tempfile::tempdir().unwrap();
     let scopes = [
         command_scope("ls"),
+        GrantScope::Command {
+            command: "ls".to_string(),
+            dir: Some(VAULT.into()),
+            inputs: Some("{\"args\":[\"-la\"]}".to_string()),
+        },
+        GrantScope::Command {
+            command: "ls".to_string(),
+            dir: None,
+            inputs: None,
+        },
         folder_scope(GrantTool::Named("edit_note".to_string()), "/vault/notes"),
         folder_scope(GrantTool::Kind(ToolKind::Edit), "/vault/notes"),
         GrantScope::Host {
