@@ -17,6 +17,8 @@ const heading_parser = unified()
   .use(remarkParse)
   .use(remarkFrontmatter, ["yaml"]);
 
+type FrontmatterOperation = Extract<EditOperation, { kind: "set_frontmatter" }>;
+
 type Span = { start: number; end: number; text: string; hunk_id: string };
 
 export function valid_note_operation_path(path: unknown): path is string {
@@ -108,19 +110,7 @@ export function validate_edit_operations(proposal: Proposal): void {
         throw new Error("Unknown edit operation");
     }
   }
-  const spans = proposal.operations
-    .filter((operation) => operation.kind !== "rename_with_repair")
-    .map((operation) => operation_span(base, operation))
-    .sort((a, b) => a.start - b.start);
-  let previous: Span | undefined;
-  for (const span of spans) {
-    if (
-      previous &&
-      (span.start < previous.end || span.start === previous.start)
-    )
-      throw new Error("Overlapping edit operations");
-    previous = span;
-  }
+  assert_no_overlap(base, proposal.operations);
   for (const hunk of proposal.hunks) {
     const operations = proposal.operations.filter(
       (operation) => operation.hunk_id === hunk.id,
@@ -135,10 +125,7 @@ export function validate_edit_operations(proposal: Proposal): void {
         throw new Error("Rename review does not match operation");
       continue;
     }
-    const expected = apply_spans(
-      proposal.base_content,
-      operations.map((operation) => operation_span(base, operation)),
-    );
+    const expected = apply_to_base(base, operations);
     if (
       apply_proposal_hunks(proposal.base_content, [
         { ...hunk, selected: true },
@@ -146,6 +133,59 @@ export function validate_edit_operations(proposal: Proposal): void {
     )
       throw new Error("Review hunk does not match operation");
   }
+}
+
+function split_frontmatter(operations: EditOperation[]): {
+  text: EditOperation[];
+  frontmatter: FrontmatterOperation[];
+} {
+  const text: EditOperation[] = [];
+  const frontmatter: FrontmatterOperation[] = [];
+  for (const operation of operations) {
+    if (operation.kind === "set_frontmatter") frontmatter.push(operation);
+    else if (operation.kind !== "rename_with_repair") text.push(operation);
+  }
+  return { text, frontmatter };
+}
+
+function spans_overlap(a: Span, b: Span): boolean {
+  return a.start === b.start || (a.start < b.end && b.start < a.end);
+}
+
+// Two properties of one note share an insertion point, so frontmatter
+// operations overlap each other by key and overlap text edits by span.
+function assert_no_overlap(base: string, operations: EditOperation[]): void {
+  const { text, frontmatter } = split_frontmatter(operations);
+  const text_spans = text
+    .map((operation) => operation_span(base, operation))
+    .sort((a, b) => a.start - b.start);
+  const frontmatter_spans = frontmatter.map((operation) =>
+    operation_span(base, operation),
+  );
+  const keys = new Set(frontmatter.map((operation) => operation.key));
+  if (
+    keys.size !== frontmatter.length ||
+    text_spans.some((span, index) => {
+      const next = text_spans[index + 1];
+      return next !== undefined && spans_overlap(span, next);
+    }) ||
+    frontmatter_spans.some((property) =>
+      text_spans.some((span) => spans_overlap(property, span)),
+    )
+  )
+    throw new Error("Overlapping edit operations");
+}
+
+function apply_to_base(base: string, operations: EditOperation[]): string {
+  const { text, frontmatter } = split_frontmatter(operations);
+  return frontmatter.reduce(
+    (content, operation) =>
+      apply_spans(content, [operation_span(content, operation)]),
+    apply_spans(
+      base,
+      text.map((operation) => operation_span(base, operation)),
+    ),
+  );
 }
 
 function valid_json(value: unknown): boolean {
@@ -163,6 +203,28 @@ function valid_json(value: unknown): boolean {
       !["__proto__", "constructor", "prototype"].includes(key) &&
       valid_json(item),
   );
+}
+
+function parse_frontmatter(content: string) {
+  const match = /^---\r?\n((?:[^\n]*\n)*?)---(?:\r?\n|$)/.exec(content);
+  if (/^---\r?\n/.test(content) && !match)
+    throw new Error("Unclosed frontmatter");
+  const document = parseDocument(match?.[1] ?? "");
+  if (
+    document.errors.length ||
+    (document.contents !== null && !isMap(document.contents))
+  )
+    throw new Error("Invalid frontmatter mapping");
+  return { block: match?.[0] ?? "", document };
+}
+
+// Undefined means that the property is absent.
+function frontmatter_value(content: string, key: string): string | undefined {
+  const properties = (parse_frontmatter(content).document.toJS() ??
+    {}) as Record<string, unknown>;
+  return Object.hasOwn(properties, key)
+    ? JSON.stringify(properties[key])
+    : undefined;
 }
 
 function operation_span(base: string, operation: EditOperation): Span {
@@ -195,17 +257,8 @@ function operation_span(base: string, operation: EditOperation): Span {
       };
     }
     case "set_frontmatter": {
-      const match = /^---\r?\n((?:[^\n]*\n)*?)---(?:\r?\n|$)/.exec(base);
-      if (/^---\r?\n/.test(base) && !match)
-        throw new Error("Unclosed frontmatter");
-      const document = parseDocument(match?.[1] ?? "");
-      if (
-        document.errors.length ||
-        (document.contents !== null && !isMap(document.contents))
-      )
-        throw new Error("Invalid frontmatter mapping");
+      const { block: before, document } = parse_frontmatter(base);
       document.set(operation.key, operation.value);
-      const before = match?.[0] ?? "";
       const after = `---\n${document.toString()}---\n`;
       let start = 0;
       while (
@@ -240,13 +293,18 @@ export function apply_edit_operations(
   const selected = new Set(
     proposal.hunks.filter((hunk) => hunk.selected).map((hunk) => hunk.id),
   );
+  const { text, frontmatter } = split_frontmatter(
+    (proposal.operations ?? []).filter((operation) =>
+      selected.has(operation.hunk_id),
+    ),
+  );
+  if (base === current)
+    return {
+      content: apply_to_base(base, [...text, ...frontmatter]),
+      conflict: null,
+    };
   const spans: Span[] = [];
-  for (const operation of proposal.operations ?? []) {
-    if (
-      !selected.has(operation.hunk_id) ||
-      operation.kind === "rename_with_repair"
-    )
-      continue;
+  for (const operation of text) {
     const span = operation_span(base, operation);
     const position = rebase_span(base, current, span);
     if (position === null)
@@ -278,15 +336,29 @@ export function apply_edit_operations(
       };
     previous = span;
   }
-  let content = current;
-  for (const span of spans)
-    content =
-      content.slice(0, span.start) + span.text + content.slice(span.end);
+  let content = apply_spans(current, spans);
+  for (const operation of frontmatter) {
+    const { key, value } = operation;
+    const current_value = frontmatter_value(current, key);
+    if (current_value === JSON.stringify(value)) continue;
+    if (current_value !== frontmatter_value(base, key)) {
+      const { start, end, hunk_id } = operation_span(base, operation);
+      return {
+        content: current,
+        conflict: {
+          hunk_id,
+          start,
+          end,
+          reason: `The property "${key}" changed in the note.`,
+        },
+      };
+    }
+    content = apply_spans(content, [operation_span(content, operation)]);
+  }
   return { content, conflict: null };
 }
 
 function rebase_span(base: string, current: string, span: Span): number | null {
-  if (base === current) return span.start;
   let prefix = 0;
   while (
     prefix < Math.min(base.length, current.length) &&
@@ -367,10 +439,7 @@ export function operation_hunks(
           selected: true,
           lines: [],
         };
-      const next = apply_spans(
-        base,
-        group.map((operation) => operation_span(base, operation)),
-      );
+      const next = apply_to_base(base, group);
       const old_lines = base.split("\n");
       const new_lines = next.split("\n");
       let start = 0;
