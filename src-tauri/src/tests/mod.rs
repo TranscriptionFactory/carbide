@@ -424,3 +424,12 @@ mod ai_stream_endings;
 
 #[path = "../../tests/ai_cli_model.rs"]
 mod ai_cli_model;
+
+#[path = "../../tests/mcp_note_guard_gaps.rs"]
+mod mcp_note_guard_gaps;
+
+#[path = "../../tests/mcp_property_existence.rs"]
+mod mcp_property_existence;
+
+#[path = "../../tests/mcp_edit_note_over_http.rs"]
+mod mcp_edit_note_over_http;

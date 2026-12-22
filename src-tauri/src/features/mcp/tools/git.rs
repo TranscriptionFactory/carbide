@@ -1,11 +1,12 @@
 use std::collections::HashMap;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::AppHandle;
 
 use crate::features::git::service as git_service;
-use crate::features::mcp::shared_ops::{self, VAULT_ID_OPTIONAL_DESC};
+use crate::features::mcp::shared_ops::{self, OpError, VAULT_ID_OPTIONAL_DESC};
 use crate::features::mcp::tools::{op_err_to_tool_result, parse_args, prop};
 use crate::features::mcp::types::{InputSchema, PropertySchema, ToolDefinition, ToolResult};
 use crate::shared::storage;
@@ -342,11 +343,20 @@ fn handle_read_note_version(app: &AppHandle, arguments: Option<&Value>) -> ToolR
         Err(e) => return e,
     };
 
-    match git_service::git_show_file_following_renames(&vault_path, &args.path, &args.commit_ref)
-    {
+    match note_version(&vault_path, &args.path, &args.commit_ref) {
         Ok(content) => ToolResult::text(content),
-        Err(e) => ToolResult::error(e),
+        Err(e) => op_err_to_tool_result(e),
     }
+}
+
+pub(crate) fn note_version(
+    vault_path: &str,
+    path: &str,
+    commit_ref: &str,
+) -> Result<String, OpError> {
+    shared_ops::resolve_note_abs(Path::new(vault_path), path)?;
+    git_service::git_show_file_following_renames(vault_path, path, commit_ref)
+        .map_err(OpError::Internal)
 }
 
 fn handle_create_checkpoint(app: &AppHandle, arguments: Option<&Value>) -> ToolResult {

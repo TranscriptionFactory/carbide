@@ -122,7 +122,7 @@ impl McpRouter {
     }
 
     fn handle_tools_list(&self) -> Result<Value, JsonRpcError> {
-        let tools = self.get_tool_definitions();
+        let tools = tools::notes::without_typed_operation(self.get_tool_definitions());
         serde_json::to_value(serde_json::json!({ "tools": tools })).map_err(|e| JsonRpcError {
             code: INTERNAL_ERROR,
             message: format!("Serialization error: {}", e),
@@ -145,7 +145,9 @@ impl McpRouter {
                 data: None,
             })?;
 
-        let result = self.dispatch_tool(&call_params.name, call_params.arguments.as_ref());
+        let arguments = call_params.arguments.as_ref();
+        let result = tools::notes::refuse_typed_operation(&call_params.name, arguments)
+            .unwrap_or_else(|| self.dispatch_tool(&call_params.name, arguments));
 
         serde_json::to_value(result).map_err(|e| JsonRpcError {
             code: INTERNAL_ERROR,
