@@ -26,9 +26,9 @@ const ordered_list_rule = wrappingInputRule(
 
 const blockquote_rule = wrappingInputRule(/^>\s$/, schema.nodes.blockquote);
 
-const hr_rule = new InputRule(/^---$/, (state, _match, start, _end) => {
+const hr_rule = new InputRule(/^---$/, (state, _match, start, end) => {
   const $start = state.doc.resolve(start);
-  if (!$start.parent.isTextblock) return null;
+  if (!$start.parent.isTextblock || end !== $start.end()) return null;
 
   const block_start = $start.before();
   const block_end = $start.after();
