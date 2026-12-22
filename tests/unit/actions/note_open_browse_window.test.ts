@@ -164,8 +164,9 @@ describe("note_open in browse window context", () => {
     expect(stores.tab.active_tab_id).toBe("docs/report.pdf");
   });
 
-  it("opens unknown file types externally via shell", async () => {
-    const { registry, stores, services } = create_note_open_harness();
+  it("shows unknown file types in the file manager", async () => {
+    const { registry, stores, services, reveal_in_file_manager } =
+      create_note_open_harness();
     stores.vault.set_vault(make_vault());
     services.search.resolve_note_link.mockResolvedValue("docs/archive.docx");
 
@@ -177,9 +178,10 @@ describe("note_open in browse window context", () => {
 
     expect(services.note.open_note).not.toHaveBeenCalled();
     expect(services.document.open_document).not.toHaveBeenCalled();
-    expect(services.shell.open_path).toHaveBeenCalledWith(
+    expect(reveal_in_file_manager).toHaveBeenCalledWith(
       "/vaults/v1/docs/archive.docx",
     );
+    expect(services.shell.open_path).not.toHaveBeenCalled();
   });
 
   it("passes pdf page fragments through to the document viewer", async () => {

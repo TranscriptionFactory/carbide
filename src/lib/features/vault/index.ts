@@ -12,6 +12,7 @@ export { default as ConfirmCrossVaultOpenDialog } from "$lib/features/vault/ui/c
 export { default as VaultDashboardPanel } from "$lib/features/vault/ui/vault_dashboard_panel.svelte";
 export { default as VaultLauncher } from "$lib/features/vault/ui/vault_launcher.svelte";
 export { default as VaultSwitcherDropdown } from "$lib/features/vault/ui/vault_switcher_dropdown.svelte";
+export { default as OpenFolderChoiceDialog } from "$lib/features/vault/ui/open_folder_choice_dialog.svelte";
 export type { Vault, VaultMode } from "$lib/shared/types/vault";
 export type {
   VaultChoosePathResult,

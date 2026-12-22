@@ -329,16 +329,38 @@ pub fn open_folder_inner(app: AppHandle, args: OpenVaultArgs) -> Result<Vault, S
     log::info!("Opening folder path={}", args.vault_path);
     let resolved = resolve_open_path(&args)?;
 
-    let has_carbide_dir = PathBuf::from(&resolved.vault_path)
-        .join(".carbide")
-        .is_dir();
-    let mode = if has_carbide_dir {
+    let mode = folder_mode(&resolved.vault_path, &storage::load_store(&app)?);
+    let reuse_note_count = mode == VaultMode::Vault;
+
+    finish_open(&app, resolved, mode, reuse_note_count)
+}
+
+pub(crate) fn folder_mode(canonical_path: &str, store: &VaultStore) -> VaultMode {
+    let id = storage::vault_id_for_path(canonical_path);
+    let is_registered_vault = store
+        .vaults
+        .iter()
+        .any(|entry| entry.vault.id == id && entry.vault.mode == VaultMode::Vault);
+    let has_carbide_dir = PathBuf::from(canonical_path).join(".carbide").is_dir();
+
+    if is_registered_vault || has_carbide_dir {
         VaultMode::Vault
     } else {
         VaultMode::Browse
-    };
+    }
+}
 
-    finish_open(&app, resolved, mode, has_carbide_dir)
+#[tauri::command]
+#[specta::specta]
+pub async fn is_vault_folder(app: AppHandle, args: OpenVaultArgs) -> Result<bool, String> {
+    crate::shared::blocking::blocking("is_vault_folder", move || is_vault_folder_inner(app, args))
+        .await
+}
+
+pub fn is_vault_folder_inner(app: AppHandle, args: OpenVaultArgs) -> Result<bool, String> {
+    let resolved = resolve_open_path(&args)?;
+    let mode = folder_mode(&resolved.vault_path, &storage::load_store(&app)?);
+    Ok(mode == VaultMode::Vault)
 }
 
 #[derive(Debug, Deserialize, Type)]

@@ -5,7 +5,8 @@ import { save_dirty_tab } from "$lib/features/tab";
 import { is_unavailable_vault_error } from "$lib/features/vault/domain/vault_errors";
 import { PAGE_SIZE } from "$lib/shared/constants/pagination";
 import type { EditorSettings } from "$lib/shared/types/editor_settings";
-import type { VaultId } from "$lib/shared/types/ids";
+import type { VaultId, VaultPath } from "$lib/shared/types/ids";
+import type { VaultOpenResult } from "$lib/features/vault/types/vault_service_result";
 import { toast } from "$lib/shared/ui/toast";
 import { toast_error } from "$lib/shared/ui/error_toast";
 import { announce } from "$lib/shared/a11y/live_announcer.svelte";
@@ -50,6 +51,7 @@ export function register_vault_actions(input: ActionRegistrationInput) {
   const { registry, stores, services } = input;
   let change_vault_request_revision = 0;
   let pending_discard_confirm_change: (() => Promise<void>) | null = null;
+  let reopen_change_dialog_on_cancel = true;
 
   const fail_save_and_change = (error: string) => {
     stores.ui.change_vault = {
@@ -73,19 +75,36 @@ export function register_vault_actions(input: ActionRegistrationInput) {
     };
   };
 
-  const run_with_unsaved_confirm = async (run_change: () => Promise<void>) => {
+  const run_with_unsaved_confirm = async (
+    run_change: () => Promise<void>,
+    { reopen_on_cancel = true }: { reopen_on_cancel?: boolean } = {},
+  ) => {
     if (!has_unsaved_editor_changes()) {
       await run_change();
       return;
     }
 
     pending_discard_confirm_change = run_change;
+    reopen_change_dialog_on_cancel = reopen_on_cancel;
     stores.ui.change_vault = {
       ...stores.ui.change_vault,
       open: false,
       confirm_discard_open: true,
       error: null,
     };
+  };
+
+  const show_change_error = (title: string, error: string) => {
+    stores.ui.change_vault = {
+      ...stores.ui.change_vault,
+      is_loading: false,
+      error,
+    };
+    const is_error_visible =
+      stores.vault.vault === null || stores.ui.change_vault.open;
+    if (!is_error_visible) {
+      toast_error(title, error);
+    }
   };
 
   const handle_open_result = async (
@@ -125,11 +144,7 @@ export function register_vault_actions(input: ActionRegistrationInput) {
       return;
     }
 
-    stores.ui.change_vault = {
-      ...stores.ui.change_vault,
-      is_loading: false,
-      error: result.error,
-    };
+    show_change_error("Couldn't open the vault", result.error);
 
     if (attempted_vault_id && is_unavailable_vault_error(result.error)) {
       stores.vault.set_vault_availability(attempted_vault_id, false);
@@ -162,49 +177,121 @@ export function register_vault_actions(input: ActionRegistrationInput) {
     },
   });
 
+  const start_change = (): number => {
+    stores.ui.change_vault = {
+      ...stores.ui.change_vault,
+      is_loading: true,
+      error: null,
+    };
+    return ++change_vault_request_revision;
+  };
+
+  const pick_folder = async (
+    request_revision: number,
+  ): Promise<VaultPath | null> => {
+    stores.ui.set_system_dialog_open(true);
+    const path_result = await services.vault.choose_vault_path();
+    stores.ui.set_system_dialog_open(false);
+
+    if (request_revision !== change_vault_request_revision) {
+      return null;
+    }
+    if (path_result.status === "cancelled") {
+      stores.ui.change_vault = {
+        ...stores.ui.change_vault,
+        is_loading: false,
+      };
+      services.vault.reset_change_operation();
+      return null;
+    }
+    if (path_result.status === "failed") {
+      show_change_error("Couldn't choose a folder", path_result.error);
+      return null;
+    }
+    return path_result.path;
+  };
+
+  const ask_how_to_open = (path: VaultPath) => {
+    stores.ui.change_vault = { ...stores.ui.change_vault, is_loading: false };
+    stores.ui.folder_open_choice = { path };
+  };
+
+  const answer_folder_choice = async (
+    open: (path: VaultPath) => Promise<VaultOpenResult>,
+  ) => {
+    const choice = stores.ui.folder_open_choice;
+    if (!choice) return;
+    stores.ui.folder_open_choice = null;
+    const request_revision = start_change();
+    await handle_open_result(request_revision, await open(choice.path));
+  };
+
   registry.register({
     id: ACTION_IDS.vault_choose,
     label: "Choose Vault",
     execute: async () => {
       await run_with_unsaved_confirm(async () => {
-        const request_revision = ++change_vault_request_revision;
-        stores.ui.change_vault = {
-          ...stores.ui.change_vault,
-          is_loading: true,
-          error: null,
-        };
+        const request_revision = start_change();
+        const path = await pick_folder(request_revision);
+        if (!path) return;
 
-        stores.ui.set_system_dialog_open(true);
-        const path_result = await services.vault.choose_vault_path();
-        stores.ui.set_system_dialog_open(false);
-
-        if (request_revision !== change_vault_request_revision) {
+        const check = await services.vault.is_vault_folder(path);
+        if (request_revision !== change_vault_request_revision) return;
+        if (check.status === "failed") {
+          show_change_error("Couldn't open the folder", check.error);
+          return;
+        }
+        if (!check.is_vault) {
+          ask_how_to_open(path);
           return;
         }
 
-        if (path_result.status === "cancelled") {
-          stores.ui.change_vault = {
-            ...stores.ui.change_vault,
-            is_loading: false,
-          };
-          services.vault.reset_change_operation();
-          return;
-        }
-
-        if (path_result.status === "failed") {
-          stores.ui.change_vault = {
-            ...stores.ui.change_vault,
-            is_loading: false,
-            error: path_result.error,
-          };
-          return;
-        }
-
-        const result = await services.vault.change_folder_by_path(
-          path_result.path,
+        await handle_open_result(
+          request_revision,
+          await services.vault.change_folder_by_path(path),
         );
-        await handle_open_result(request_revision, result);
       });
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.vault_create,
+    label: "Create Vault",
+    execute: async () => {
+      await run_with_unsaved_confirm(async () => {
+        const request_revision = start_change();
+        const path = await pick_folder(request_revision);
+        if (!path) return;
+        await handle_open_result(
+          request_revision,
+          await services.vault.change_vault_by_path(path),
+        );
+      });
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.vault_use_folder_as_vault,
+    label: "Use Folder as a Vault",
+    execute: () =>
+      answer_folder_choice((path) => services.vault.change_vault_by_path(path)),
+  });
+
+  registry.register({
+    id: ACTION_IDS.vault_browse_folder,
+    label: "Browse Folder",
+    execute: () =>
+      answer_folder_choice((path) =>
+        services.vault.change_folder_by_path(path),
+      ),
+  });
+
+  registry.register({
+    id: ACTION_IDS.vault_cancel_folder_choice,
+    label: "Cancel Folder Choice",
+    execute: () => {
+      stores.ui.folder_open_choice = null;
+      services.vault.reset_change_operation();
     },
   });
 
@@ -321,7 +408,7 @@ export function register_vault_actions(input: ActionRegistrationInput) {
       clear_discard_confirm_state();
       stores.ui.change_vault = {
         ...stores.ui.change_vault,
-        open: true,
+        open: reopen_change_dialog_on_cancel,
         is_loading: false,
         error: null,
       };
@@ -385,22 +472,26 @@ export function register_vault_actions(input: ActionRegistrationInput) {
     },
   });
 
+  const promote = async () => {
+    const result = await services.vault.promote_current_to_vault();
+    stores.ui.change_vault = { ...stores.ui.change_vault, is_loading: false };
+    if (result.status === "opened") {
+      await apply_opened_vault(
+        input,
+        result.editor_settings,
+        result.root_total_count,
+      );
+    } else if (result.status === "failed") {
+      toast_error("Couldn't promote the folder to a vault", result.error);
+    }
+  };
+
   registry.register({
     id: ACTION_IDS.vault_promote,
     label: "Promote to Vault",
     when: () => stores.vault.vault !== null && !stores.vault.is_vault_mode,
-    execute: async () => {
-      const result = await services.vault.promote_current_to_vault();
-      if (result.status === "opened") {
-        await apply_opened_vault(
-          input,
-          result.editor_settings,
-          result.root_total_count,
-        );
-      } else if (result.status === "failed") {
-        toast_error("Couldn't promote the folder to a vault", result.error);
-      }
-    },
+    execute: () =>
+      run_with_unsaved_confirm(promote, { reopen_on_cancel: false }),
   });
 
   registry.register({

@@ -27,6 +27,8 @@ function render_editor_status_bar(props?: {
   width_mode?: "normal" | "wide";
   on_width_toggle?: () => void;
   vault_name?: string | null;
+  is_browse_mode?: boolean;
+  on_promote_to_vault?: () => void;
   last_saved_at?: number | null;
   zoom_percent?: number;
   on_zoom_reset?: () => void;
@@ -72,6 +74,8 @@ function render_editor_status_bar(props?: {
         error: null,
       },
       vault_name: props?.vault_name ?? null,
+      is_browse_mode: props?.is_browse_mode ?? false,
+      on_promote_to_vault: props?.on_promote_to_vault ?? vi.fn(),
       git_enabled: false,
       git_branch: "",
       git_is_dirty: false,
@@ -522,5 +526,28 @@ describe("editor_status_bar.svelte", () => {
 
     view.cleanup();
     await new Promise((resolve) => setTimeout(resolve, 100));
+  });
+});
+
+describe("the Browse mode item", () => {
+  it("shows in Browse mode and promotes the folder on click", () => {
+    const on_promote_to_vault = vi.fn();
+    const view = render_editor_status_bar({
+      vault_name: "Notes",
+      is_browse_mode: true,
+      on_promote_to_vault,
+    });
+    const item = get_by_testid("status-browse-mode");
+    expect(item?.textContent?.trim()).toBe("Browse mode");
+    item?.click();
+
+    expect(on_promote_to_vault).toHaveBeenCalledTimes(1);
+    view.cleanup();
+  });
+
+  it("is absent for a vault", () => {
+    const view = render_editor_status_bar({ vault_name: "Notes" });
+    expect(get_by_testid("status-browse-mode")).toBeNull();
+    view.cleanup();
   });
 });

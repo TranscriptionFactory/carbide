@@ -81,6 +81,9 @@ export function create_mock_vault_port(): VaultPort & {
       if (!resolved) return Promise.reject(new Error("no mock vault"));
       return Promise.resolve(resolved);
     },
+    is_vault_folder(_vault_path: VaultPath) {
+      return Promise.resolve(true);
+    },
     promote_to_vault(vault_id: VaultId) {
       const vault = mock._mock_vaults.find((v) => v.id === vault_id);
       if (!vault) return Promise.reject(new Error("vault not found"));

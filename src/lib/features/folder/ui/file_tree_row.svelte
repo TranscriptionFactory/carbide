@@ -755,16 +755,14 @@
           {#if node.note && on_set_note_property && !is_linked}
             {@render note_visual_menu(node.note.path, "Color", "Icon")}
           {/if}
-          {#if is_linked && on_open_in_default_app}
+          {#if is_linked && on_reveal_in_finder}
             <ContextMenu.Separator />
             <ContextMenu.Item
               onSelect={() =>
-                on_open_in_default_app(
-                  node.note?.external_file_path ?? node.path,
-                )}
+                on_reveal_in_finder(node.note?.external_file_path ?? node.path)}
             >
-              <ExternalLink class="mr-2 h-4 w-4" />
-              <span>Open in Default App</span>
+              <FolderOpen class="mr-2 h-4 w-4" />
+              <span>Reveal in File Manager</span>
             </ContextMenu.Item>
           {/if}
           {#if !is_linked && on_open_to_side}

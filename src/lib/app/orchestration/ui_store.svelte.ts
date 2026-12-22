@@ -16,7 +16,12 @@ import {
   type PdfExportOptions,
 } from "$lib/shared/types/pdf_export";
 import type { NoteMeta } from "$lib/shared/types/note";
-import type { NoteId, NotePath, VaultId } from "$lib/shared/types/ids";
+import type {
+  NoteId,
+  NotePath,
+  VaultId,
+  VaultPath,
+} from "$lib/shared/types/ids";
 import type {
   FolderLoadState,
   FolderPaginationState,
@@ -335,6 +340,8 @@ export class UIStore {
     status: "idle",
     error: null,
   });
+
+  folder_open_choice = $state<{ path: VaultPath } | null>(null);
 
   change_vault = $state<{
     open: boolean;

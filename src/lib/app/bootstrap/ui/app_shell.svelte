@@ -11,6 +11,10 @@
   } from "$lib/features/window";
   import TitleBarControls from "$lib/app/bootstrap/ui/title_bar_controls.svelte";
   import { VaultLauncher } from "$lib/features/vault";
+  import { SettingsTab } from "$lib/features/settings";
+  import { SETTINGS_TAB_ID } from "$lib/features/tab";
+  import { Button } from "$lib/components/ui/button";
+  import { ArrowLeft } from "@lucide/svelte";
   import { use_keyboard_shortcuts } from "$lib/hooks/use_keyboard_shortcuts.svelte";
   import { use_external_links } from "$lib/hooks/use_external_links.svelte";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
@@ -31,6 +35,9 @@
   });
 
   const has_vault = $derived(stores.vault.vault !== null);
+  const settings_open = $derived(
+    stores.tab.tabs.some((tab) => tab.kind === "settings"),
+  );
   const omnibar_open = $derived(stores.ui.omnibar.open);
 
   const is_mac_desktop = is_tauri() && is_mac();
@@ -52,6 +59,7 @@
     stores.ui.system_dialog_open ||
       stores.ui.change_vault.open ||
       stores.ui.change_vault.confirm_discard_open ||
+      stores.ui.folder_open_choice !== null ||
       stores.ui.file_dialog.mode !== null ||
       stores.ui.rename_note_dialog.open ||
       stores.ui.save_note_dialog.open ||
@@ -120,7 +128,26 @@
   </MacosDragStrip>
 {/if}
 
-{#if !has_vault}
+{#if !has_vault && settings_open}
+  <main class="LauncherSettings">
+    <div class="LauncherSettings__header">
+      <Button
+        variant="ghost"
+        size="sm"
+        data-testid="launcher-settings-back"
+        onclick={() =>
+          void action_registry.execute(ACTION_IDS.tab_close, SETTINGS_TAB_ID)}
+      >
+        <ArrowLeft />
+        Back
+      </Button>
+      <p class="LauncherSettings__note">
+        No vault is open. Settings marked “Vault” are not saved here.
+      </p>
+    </div>
+    <div class="LauncherSettings__body"><SettingsTab /></div>
+  </main>
+{:else if !has_vault}
   <VaultLauncher
     recent_vaults={stores.vault.recent_vaults}
     pinned_vault_ids={stores.vault.pinned_vault_ids}
@@ -128,6 +155,9 @@
     error={stores.ui.startup.error ?? stores.ui.change_vault.error}
     app_version={__APP_VERSION__}
     on_choose_vault_dir={handle_choose_vault_dir}
+    on_create_vault={() => {
+      void action_registry.execute(ACTION_IDS.vault_create);
+    }}
     on_select_vault={handle_select_vault}
     on_toggle_pin_vault={(vault_id) => {
       void action_registry.execute(ACTION_IDS.vault_toggle_pin, vault_id);
@@ -160,3 +190,38 @@
   onkeydowncapture={keyboard.handle_keydown_capture}
   onkeydown={keyboard.handle_keydown}
 />
+
+<style>
+  .LauncherSettings {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    background-color: var(--background);
+  }
+
+  :global(body.custom-title-bar) .LauncherSettings {
+    padding-block-start: var(--size-titlebar);
+  }
+
+  :global(body.macos-drag-strip) .LauncherSettings {
+    padding-block-start: var(--macos-drag-strip-height);
+  }
+
+  .LauncherSettings__header {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-2) var(--space-4);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .LauncherSettings__note {
+    font-size: var(--text-xs);
+    color: var(--muted-foreground);
+  }
+
+  .LauncherSettings__body {
+    flex: 1;
+    min-height: 0;
+  }
+</style>

@@ -4,6 +4,7 @@
     VaultDialog,
     VaultDashboardDialog,
     ConfirmVaultSwitchDialog,
+    OpenFolderChoiceDialog,
     ConfirmCrossVaultOpenDialog,
   } from "$lib/features/vault";
   import {
@@ -234,6 +235,15 @@
     void action_registry.execute(ACTION_IDS.vault_confirm_discard_change)}
   on_cancel={() =>
     void action_registry.execute(ACTION_IDS.vault_cancel_discard_change)}
+/>
+
+<OpenFolderChoiceDialog
+  folder_path={stores.ui.folder_open_choice?.path ?? null}
+  on_use_as_vault={() =>
+    void action_registry.execute(ACTION_IDS.vault_use_folder_as_vault)}
+  on_browse={() => void action_registry.execute(ACTION_IDS.vault_browse_folder)}
+  on_cancel={() =>
+    void action_registry.execute(ACTION_IDS.vault_cancel_folder_choice)}
 />
 
 <DeleteNoteDialog

@@ -486,6 +486,9 @@
               error: null,
             }}
         vault_name={stores.vault.vault?.name ?? null}
+        is_browse_mode={stores.vault.vault !== null && !is_vault_mode}
+        on_promote_to_vault={() =>
+          void action_registry.execute(ACTION_IDS.vault_promote)}
         git_enabled={is_vault_mode && stores.git.enabled}
         git_branch={is_vault_mode ? stores.git.branch : ""}
         git_is_dirty={is_vault_mode && stores.git.is_dirty}

@@ -111,21 +111,16 @@ export class SettingsService {
     current_settings: EditorSettings,
   ): Promise<SettingsLoadResult> {
     const vault_id = this.get_active_vault_id();
-    if (!vault_id) {
-      return {
-        status: "skipped",
-        settings: current_settings,
-      };
-    }
 
     this.start_operation("settings.load");
 
     try {
-      const stored_raw =
-        await this.vault_settings_port.get_vault_setting<unknown>(
-          vault_id,
-          SETTINGS_KEY,
-        );
+      const stored_raw = vault_id
+        ? await this.vault_settings_port.get_vault_setting<unknown>(
+            vault_id,
+            SETTINGS_KEY,
+          )
+        : null;
       const { settings: stored, had_global_keys } =
         sanitize_vault_scoped_settings(stored_raw);
       const merged = stored
@@ -134,7 +129,7 @@ export class SettingsService {
       const get_setting = (k: string) =>
         this.settings_port.get_setting<unknown>(k);
       const settings = await apply_global_only_overrides(merged, get_setting);
-      if (stored && had_global_keys) {
+      if (vault_id && stored && had_global_keys) {
         await this.vault_settings_port.set_vault_setting(
           vault_id,
           SETTINGS_KEY,
@@ -209,14 +204,11 @@ export class SettingsService {
 
   async save_settings(settings: EditorSettings): Promise<SettingsSaveResult> {
     const vault_id = this.get_active_vault_id();
-    if (!vault_id) {
-      return { status: "skipped" };
-    }
 
     this.start_operation("settings.save");
 
     try {
-      if (this.vault_store.is_vault_mode) {
+      if (vault_id && this.vault_store.is_vault_mode) {
         const vault_scoped = omit_global_only_keys(
           settings as unknown as Record<string, unknown>,
         );

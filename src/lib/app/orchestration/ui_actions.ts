@@ -7,6 +7,8 @@ import {
   with_view_location,
   type WorkbenchLocation,
 } from "$lib/app/workbench/workbench_location";
+import type { ShellResult } from "$lib/features/shell";
+import { toast_error } from "$lib/shared/ui/error_toast";
 import { view_hooks } from "$lib/app/workbench/view_hooks";
 import {
   coerce_status_bar_hidden_items,
@@ -82,36 +84,43 @@ export function register_ui_actions(input: ActionRegistrationInput) {
     stores.ui.sidebar_switcher = { open };
   }
 
-  function execute_open_external_url(url: unknown) {
-    if (typeof url !== "string") {
-      return;
-    }
-    void services.shell.open_url(url);
+  function register_shell_action(
+    id: string,
+    label: string,
+    error_title: string,
+    call: (target: string) => Promise<ShellResult>,
+  ) {
+    registry.register({
+      id,
+      label,
+      execute: async (target: unknown) => {
+        if (typeof target !== "string") return;
+        const result = await call(target);
+        if (result.status === "failed") toast_error(error_title, result.error);
+      },
+    });
   }
 
-  registry.register({
-    id: ACTION_IDS.shell_open_url,
-    label: "Open External URL",
-    execute: execute_open_external_url,
-  });
+  register_shell_action(
+    ACTION_IDS.shell_open_url,
+    "Open External URL",
+    "Couldn't open the link",
+    (url) => services.shell.open_url(url),
+  );
 
-  registry.register({
-    id: ACTION_IDS.shell_open_path,
-    label: "Open File Path",
-    execute: (path: unknown) => {
-      if (typeof path !== "string") return;
-      void services.shell.open_path(path);
-    },
-  });
+  register_shell_action(
+    ACTION_IDS.shell_open_path,
+    "Open File Path",
+    "Couldn't open the file",
+    (path) => services.shell.open_path(path),
+  );
 
-  registry.register({
-    id: ACTION_IDS.shell_reveal_in_file_manager,
-    label: "Reveal in File Manager",
-    execute: (path: unknown) => {
-      if (typeof path !== "string") return;
-      void services.shell.reveal_in_file_manager(path);
-    },
-  });
+  register_shell_action(
+    ACTION_IDS.shell_reveal_in_file_manager,
+    "Reveal in File Manager",
+    "Couldn't show the item in the file manager",
+    (path) => services.shell.reveal_in_file_manager(path),
+  );
 
   registry.register({
     id: ACTION_IDS.ui_toggle_sidebar,

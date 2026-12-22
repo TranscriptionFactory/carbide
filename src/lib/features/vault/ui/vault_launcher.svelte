@@ -15,7 +15,14 @@
     vault_initial,
   } from "$lib/features/vault/domain/vault_switcher";
   import { onMount } from "svelte";
-  import { CircleHelp, FolderOpen, Pin, Settings, X } from "@lucide/svelte";
+  import {
+    CircleHelp,
+    FolderOpen,
+    FolderPlus,
+    Pin,
+    Settings,
+    X,
+  } from "@lucide/svelte";
 
   interface Props {
     recent_vaults: Vault[];
@@ -24,6 +31,7 @@
     error?: string | null;
     app_version?: string;
     on_choose_vault_dir: () => void;
+    on_create_vault: () => void;
     on_select_vault: (vault_id: VaultId) => void;
     on_toggle_pin_vault: (vault_id: VaultId) => void;
     on_remove_vault: (vault_id: VaultId) => void;
@@ -38,6 +46,7 @@
     error = null,
     app_version,
     on_choose_vault_dir,
+    on_create_vault,
     on_select_vault,
     on_toggle_pin_vault,
     on_remove_vault,
@@ -146,6 +155,15 @@
       >
         <FolderOpen />
         Open Folder…
+      </Button>
+      <Button
+        variant="outline"
+        onclick={on_create_vault}
+        disabled={is_loading}
+        class="VaultLauncher__choose-btn"
+      >
+        <FolderPlus />
+        Create Vault…
       </Button>
     </div>
     <div class="VaultLauncher__rail-foot">

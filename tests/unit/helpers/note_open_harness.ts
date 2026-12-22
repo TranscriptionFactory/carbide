@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { register_note_actions } from "$lib/features/note/application/note_actions";
 import { register_document_actions } from "$lib/features/document/application/document_actions";
@@ -177,5 +178,18 @@ export function create_note_open_harness() {
     },
   });
 
-  return { registry, stores, services, open_note_results };
+  const reveal_in_file_manager = vi.fn();
+  registry.register({
+    id: ACTION_IDS.shell_reveal_in_file_manager,
+    label: "Reveal in File Manager",
+    execute: reveal_in_file_manager,
+  });
+
+  return {
+    registry,
+    stores,
+    services,
+    open_note_results,
+    reveal_in_file_manager,
+  };
 }

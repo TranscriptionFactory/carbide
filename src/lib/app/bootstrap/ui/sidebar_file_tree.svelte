@@ -5,7 +5,7 @@
   import type { NoteMeta } from "$lib/shared/types/note";
   import type { FlatTreeNode } from "$lib/shared/types/filetree";
 
-  const { stores, action_registry, services } = use_app_context();
+  const { stores, action_registry } = use_app_context();
 
   let {
     nodes,
@@ -22,6 +22,16 @@
   function default_select_folder(path: string) {
     void action_registry.execute(ACTION_IDS.ui_select_folder, path);
     void action_registry.execute(ACTION_IDS.filetree_open_folder_note, path);
+  }
+
+  function reveal_in_file_manager(path: string) {
+    const vault_path = stores.vault.vault?.path;
+    if (!vault_path) return;
+    const absolute = path.startsWith("/") ? path : `${vault_path}/${path}`;
+    void action_registry.execute(
+      ACTION_IDS.shell_reveal_in_file_manager,
+      absolute,
+    );
   }
 
   function toggle_star_for_selection(payload: {
@@ -106,22 +116,7 @@
     void action_registry.execute(ACTION_IDS.tab_open_to_side, path)}
   on_open_in_new_window={(file_path: string) =>
     void action_registry.execute(ACTION_IDS.window_open_viewer, file_path)}
-  on_reveal_in_finder={(path: string) => {
-    const vault_path = stores.vault.vault?.path;
-    if (vault_path) {
-      void services.shell.reveal_in_file_manager(`${vault_path}/${path}`);
-    }
-  }}
-  on_open_in_default_app={(path: string) => {
-    if (path.startsWith("/")) {
-      void services.shell.open_path(path);
-    } else {
-      const vault_path = stores.vault.vault?.path;
-      if (vault_path) {
-        void services.shell.open_path(`${vault_path}/${path}`);
-      }
-    }
-  }}
+  on_reveal_in_finder={reveal_in_file_manager}
   on_generate_description={stores.ui.editor_settings.ai_enabled
     ? (path: string) =>
         void action_registry.execute(ACTION_IDS.ai_generate_description, path)

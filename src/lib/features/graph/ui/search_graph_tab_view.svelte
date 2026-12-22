@@ -190,12 +190,11 @@
 
   async function reveal_in_file_manager(path: string) {
     const absolute = await resolve_absolute_path(path);
-    if (absolute) void services.shell.reveal_in_file_manager(absolute);
-  }
-
-  async function open_in_default_app(path: string) {
-    const absolute = await resolve_absolute_path(path);
-    if (absolute) void services.shell.open_path(absolute);
+    if (!absolute) return;
+    void action_registry.execute(
+      ACTION_IDS.shell_reveal_in_file_manager,
+      absolute,
+    );
   }
 </script>
 
@@ -367,7 +366,6 @@
             on_open_to_side={open_to_side}
             on_copy_path={copy_path}
             on_reveal_in_file_manager={reveal_in_file_manager}
-            on_open_in_default_app={open_in_default_app}
             on_find_similar={find_similar}
           />
         </Resizable.Pane>

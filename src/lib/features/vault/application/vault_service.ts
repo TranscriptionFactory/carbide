@@ -26,6 +26,7 @@ import {
 import { migrate_ai_settings } from "$lib/features/ai";
 import type {
   VaultChoosePathResult,
+  VaultFolderCheckResult,
   VaultInitializeResult,
   VaultOpenResult,
 } from "$lib/features/vault/types/vault_service_result";
@@ -185,6 +186,17 @@ export class VaultService {
         status: "failed",
         error: error_message(error),
       };
+    }
+  }
+
+  async is_vault_folder(
+    vault_path: VaultPath,
+  ): Promise<VaultFolderCheckResult> {
+    try {
+      const is_vault = await this.vault_port.is_vault_folder(vault_path);
+      return { status: "checked", is_vault };
+    } catch (error) {
+      return { status: "failed", error: error_message(error) };
     }
   }
 

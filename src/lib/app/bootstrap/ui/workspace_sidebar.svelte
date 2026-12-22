@@ -140,7 +140,10 @@
                 );
               }}
               on_reveal_vault={(path) => {
-                void action_registry.execute(ACTION_IDS.shell_open_url, path);
+                void action_registry.execute(
+                  ACTION_IDS.shell_reveal_in_file_manager,
+                  path,
+                );
               }}
               on_dropdown_opened={() => {
                 void action_registry.execute(

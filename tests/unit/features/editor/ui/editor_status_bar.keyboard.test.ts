@@ -43,6 +43,8 @@ function render_editor_status_bar(overrides?: {
         error: null,
       },
       vault_name: null,
+      is_browse_mode: false,
+      on_promote_to_vault: vi.fn(),
       git_enabled: false,
       git_branch: "",
       git_is_dirty: false,

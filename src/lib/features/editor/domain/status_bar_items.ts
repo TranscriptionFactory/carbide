@@ -8,6 +8,7 @@ export type StatusBarItemDef = {
 
 export const BUILT_IN_STATUS_BAR_ITEMS = [
   { id: "vault", label: "Vault", side: "left" },
+  { id: "browse_mode", label: "Browse mode", side: "left" },
   { id: "git", label: "Git status", side: "left" },
   { id: "problems", label: "Problems", side: "left" },
   { id: "git_conflicts", label: "Merge conflicts", side: "left" },

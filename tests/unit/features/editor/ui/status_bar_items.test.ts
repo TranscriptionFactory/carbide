@@ -21,11 +21,16 @@ describe("status_bar_items", () => {
     }
   });
 
-  it("orders the left side vault, git, problems and the right side cursor, words, mode", () => {
+  it("orders the left side vault, browse mode, git, problems and the right side cursor, words, mode", () => {
     const state = { present: all_present, failing: none, hidden: [] };
     const left = visible_status_bar_item_ids(defs, "left", state);
     const right = visible_status_bar_item_ids(defs, "right", state);
-    expect(left.slice(0, 3)).toEqual(["vault", "git", "problems"]);
+    expect(left.slice(0, 4)).toEqual([
+      "vault",
+      "browse_mode",
+      "git",
+      "problems",
+    ]);
     expect(right.slice(0, 3)).toEqual(["cursor", "word_count", "editor_mode"]);
     expect(right.at(-1)).toBe("notifications");
   });
