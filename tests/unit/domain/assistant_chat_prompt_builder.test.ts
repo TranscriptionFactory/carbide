@@ -199,3 +199,114 @@ describe("build_chat_prompt", () => {
     expect(system_prompt).toContain("earlier sessions");
   });
 });
+
+describe("build_chat_prompt history budget", () => {
+  const BUDGET_TOKENS = 1500;
+  const BUDGET_CHARS = BUDGET_TOKENS * 4;
+
+  function turn(
+    role: "user" | "assistant",
+    id: string,
+    content: string,
+  ): AssistantMessage {
+    return { id, role, content, citations: [] };
+  }
+
+  function history_of(history: AssistantMessage[], budget = BUDGET_TOKENS) {
+    return build_chat_prompt({
+      question: "why?",
+      contexts,
+      history,
+      history_token_budget: budget,
+    }).history;
+  }
+
+  function chars(history: { content: unknown }[]): number {
+    return history.reduce((sum, m) => sum + String(m.content).length, 0);
+  }
+
+  const long_answer = `START ${"x".repeat(6500)} END`;
+
+  it("keeps the last exchange and the earlier turns when the last answer is over the budget", () => {
+    const history = history_of([
+      turn("user", "u1", "first question"),
+      turn("assistant", "a1", "first answer"),
+      turn("user", "u2", "second question"),
+      turn("assistant", "a2", long_answer),
+    ]);
+
+    expect(history.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+      "user",
+      "assistant",
+    ]);
+    expect(history.slice(0, 3).map((m) => m.content)).toEqual([
+      "first question",
+      "first answer",
+      "second question",
+    ]);
+    const answer = String(history[3]?.content);
+    expect(answer.startsWith("START")).toBe(true);
+    expect(answer.endsWith("END")).toBe(true);
+    expect(answer).toContain("[middle truncated]");
+    expect(chars(history)).toBeLessThanOrEqual(BUDGET_CHARS);
+  });
+
+  it("keeps the turns before a long answer that is not the last one", () => {
+    const history = history_of([
+      turn("user", "u1", "first question"),
+      turn("assistant", "a1", "first answer"),
+      turn("user", "u2", "second question"),
+      turn("assistant", "a2", long_answer),
+      turn("user", "u3", "third question"),
+      turn("assistant", "a3", "third answer"),
+    ]);
+
+    expect(history).toHaveLength(6);
+    expect(history[0]?.content).toBe("first question");
+    expect(history[5]?.content).toBe("third answer");
+    expect(chars(history)).toBeLessThanOrEqual(BUDGET_CHARS);
+  });
+
+  it("keeps both sides of the last exchange when both are over the budget", () => {
+    const history = history_of([
+      turn("user", "u1", `ASK ${"q".repeat(9000)}`),
+      turn("assistant", "a1", long_answer),
+    ]);
+
+    expect(history.map((m) => m.role)).toEqual(["user", "assistant"]);
+    expect(String(history[0]?.content).startsWith("ASK")).toBe(true);
+    expect(chars(history)).toBeLessThanOrEqual(BUDGET_CHARS);
+  });
+
+  it("does not let an answer that only just fits push out its question", () => {
+    const history = history_of([
+      turn("user", "u1", "the question"),
+      turn("assistant", "a1", "x".repeat(BUDGET_CHARS - 4)),
+    ]);
+
+    expect(history[0]?.content).toBe("the question");
+  });
+
+  it("keeps a question that has no answer", () => {
+    const history = history_of([turn("user", "u1", `ASK ${"q".repeat(9000)}`)]);
+
+    expect(history).toHaveLength(1);
+    expect(chars(history)).toBeLessThanOrEqual(BUDGET_CHARS);
+  });
+
+  it("does not change a history that fits", () => {
+    const answer = "x".repeat(4000);
+    const history = history_of([
+      turn("user", "u1", "question"),
+      turn("assistant", "a1", answer),
+    ]);
+
+    expect(history[1]?.content).toBe(answer);
+  });
+
+  it("sends no history with a budget of zero", () => {
+    expect(history_of([turn("user", "u1", "question")], 0)).toEqual([]);
+  });
+});

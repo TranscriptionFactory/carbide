@@ -2,9 +2,14 @@ import type { AssistantMessage } from "$lib/features/assistant/types/session";
 import type { ResolvedAttachment } from "$lib/features/assistant/types/attachment";
 import type { AssistantRetrievedContext } from "$lib/features/assistant/types/chat_stream";
 import type { AiMessage } from "$lib/features/ai";
-import { estimate_tokens } from "$lib/features/assistant/domain/context_assembler";
+import {
+  DEFAULT_CHARS_PER_TOKEN,
+  shorten_to,
+} from "$lib/features/assistant/domain/context_assembler";
 
 const DEFAULT_HISTORY_TOKEN_BUDGET = 1500;
+const MAX_TURN_SHARE = 0.75;
+const MIN_SHORTENED_TURN_CHARS = 100;
 const CITATION_MARKER = /\s*\[\d+\]/g;
 
 export function section(label: string, value: string): string {
@@ -40,20 +45,29 @@ function drop_leading_assistant(turns: AiMessage[]): AiMessage[] {
   return turns.slice(start);
 }
 
+// Newest first. A message that is too long is shortened to a share of what is
+// left, so the messages before it still have room. Until the newest question
+// is in, no answer may take more than that share.
 function build_history(
   history: AssistantMessage[],
   token_budget: number,
 ): AiMessage[] {
   const kept: AiMessage[] = [];
-  let used = 0;
-  for (const message of [...history].reverse()) {
-    if (message.role !== "user" && message.role !== "assistant") continue;
-    const content = message.content.replace(CITATION_MARKER, "").trim();
+  let remaining = token_budget * DEFAULT_CHARS_PER_TOKEN;
+  let has_question = false;
+  for (const { role, content: raw } of [...history].reverse()) {
+    if (role !== "user" && role !== "assistant") continue;
+    let content = raw.replace(CITATION_MARKER, "").trim();
     if (content === "") continue;
-    const cost = estimate_tokens(content);
-    if (used + cost > token_budget) break;
-    kept.unshift({ role: message.role, content });
-    used += cost;
+    const share = Math.floor(remaining * MAX_TURN_SHARE);
+    const is_last_answer = role === "assistant" && !has_question;
+    if (content.length > (is_last_answer ? share : remaining)) {
+      if (share < MIN_SHORTENED_TURN_CHARS) break;
+      content = shorten_to(content, share);
+    }
+    kept.unshift({ role, content });
+    remaining -= content.length;
+    has_question ||= role === "user";
   }
   return drop_leading_assistant(kept);
 }
