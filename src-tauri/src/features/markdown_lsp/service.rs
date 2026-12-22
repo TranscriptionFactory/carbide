@@ -1,4 +1,5 @@
 use crate::features::ai::service::AiProviderConfig;
+use crate::features::ai::text_run_lockdown::restrict_text_run_args;
 use crate::shared::lsp_client::{
     forwarding, uri_utils, LspClientError, LspSessionStatus, RestartableConfig,
     RestartableLspClient, ServerNotification, ServerRequest,
@@ -1713,23 +1714,13 @@ fn rewrite_iwe_config(
     output
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn iwe_config_rewrite_provider(
-    app: AppHandle,
-    vault_id: String,
-    provider_config: AiProviderConfig,
-) -> Result<(), String> {
-    let vault_path = storage::vault_path(&app, &vault_id)?;
-    let config_path = vault_path.join(".iwe").join("config.toml");
-
-    if !config_path.exists() {
-        return Err("IWE config does not exist yet".to_string());
-    }
-
+pub(crate) fn iwe_config_for_provider(
+    content: &str,
+    provider_config: &AiProviderConfig,
+) -> Result<String, String> {
     let (command, args) = match &provider_config.transport {
         crate::features::ai::service::AiTransport::Cli { command, args, .. } => {
-            (command.clone(), args.clone())
+            (command, restrict_text_run_args(command, args))
         }
         crate::features::ai::service::AiTransport::Api { .. } => {
             return Err("API providers are not supported for IWE transforms".to_string());
@@ -1744,11 +1735,34 @@ pub async fn iwe_config_rewrite_provider(
     }
 
     let model = provider_config.model.as_deref().unwrap_or("");
+    Ok(rewrite_iwe_config(
+        content,
+        command,
+        &args,
+        model,
+        &provider_config.name,
+    ))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn iwe_config_rewrite_provider(
+    app: AppHandle,
+    vault_id: String,
+    provider_config: AiProviderConfig,
+) -> Result<(), String> {
+    let vault_path = storage::vault_path(&app, &vault_id)?;
+    let config_path = vault_path.join(".iwe").join("config.toml");
+
+    if !config_path.exists() {
+        return Err("IWE config does not exist yet".to_string());
+    }
+
     let content = tokio::fs::read_to_string(&config_path)
         .await
         .map_err(|e| format!("Failed to read IWE config: {}", e))?;
 
-    let rewritten = rewrite_iwe_config(&content, &command, &args, model, &provider_config.name);
+    let rewritten = iwe_config_for_provider(&content, &provider_config)?;
 
     if rewritten == content {
         log::debug!(

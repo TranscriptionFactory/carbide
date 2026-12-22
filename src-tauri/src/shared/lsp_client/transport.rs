@@ -285,6 +285,7 @@ async fn lsp_run_loop(
     if let Some(path) = &config.path_env {
         cmd.env("PATH", path);
     }
+    cmd.envs(config.env.iter().map(|(key, value)| (key, value)));
     let child_result = cmd.spawn();
 
     let mut child: Child = match child_result {

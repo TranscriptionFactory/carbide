@@ -159,6 +159,7 @@ pub fn build_lsp_config(
         }),
         working_dir: Some(working_dir.to_string()),
         path_env: Some(get_expanded_path()),
+        env: vec![],
         request_timeout_ms: 30_000,
         init_timeout_ms: 30_000,
     }

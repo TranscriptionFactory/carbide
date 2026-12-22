@@ -10,7 +10,7 @@ use tokio::process::Command;
 use tokio::sync::Mutex;
 
 use super::service::{AiProviderConfig, AiTransport};
-use super::text_run_lockdown::restrict_text_run;
+use super::text_run_lockdown::{restrict_text_run_args, restrict_text_run_env};
 use crate::features::mcp::types::ToolDefinition;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -744,7 +744,7 @@ pub(crate) fn streamed_text_command(
     cwd: Option<&str>,
 ) -> Command {
     let mut cmd = Command::new(command);
-    cmd.args(args)
+    cmd.args(restrict_text_run_args(command, args))
         .env("PATH", path)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -752,7 +752,7 @@ pub(crate) fn streamed_text_command(
     if let Some(dir) = cwd.filter(|d| !d.is_empty()) {
         cmd.current_dir(dir);
     }
-    restrict_text_run(cmd.as_std_mut());
+    restrict_text_run_env(cmd.as_std_mut());
     cmd
 }
 
