@@ -658,6 +658,10 @@ pub fn write_note_inner(args: NoteWriteArgs, app: AppHandle) -> Result<i64, Stri
     buffer_manager
         .update_buffer(buffer_id.clone(), &args.markdown)
         .or_else(|_| {
+            if !abs.exists() {
+                buffer_manager.create_buffer(buffer_id.clone(), &abs, &args.markdown);
+                return Ok(());
+            }
             // If buffer doesn't exist, open it first
             buffer_manager.open_buffer(
                 &app,

@@ -34,6 +34,14 @@ export function build_turn_report_notice(
       "Created, left on disk and not reviewable (a new note is in no commit, so it cannot be rolled back loss-free)",
     ),
     line(
+      report.renamed.map(({ from, to }) => `${from} → ${to}`),
+      "Renamed and kept under the new name",
+    ),
+    line(
+      report.approved_deletions,
+      "Deleted with your approval and moved to the trash",
+    ),
+    line(
       report.reverted_deletions,
       "Deleted by the agent, restored from the checkpoint",
     ),

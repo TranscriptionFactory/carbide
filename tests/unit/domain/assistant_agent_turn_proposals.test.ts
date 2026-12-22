@@ -332,7 +332,7 @@ describe("build_turn_proposals", () => {
     }
   });
 
-  it("also strips a CRLF terminator", () => {
+  it("strips only the newline of a CRLF terminator, so the line stays CRLF", () => {
     const [proposal] = build_turn_proposals(
       [
         {
@@ -345,7 +345,7 @@ describe("build_turn_proposals", () => {
               ]),
             ],
           },
-          base_content: "one\n",
+          base_content: "one\r\n",
         },
       ],
       origin,
@@ -353,8 +353,8 @@ describe("build_turn_proposals", () => {
     );
 
     expect(proposal?.hunks[0]?.lines.map((l) => l.content)).toEqual([
-      "one",
-      "ONE",
+      "one\r",
+      "ONE\r",
     ]);
   });
 

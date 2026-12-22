@@ -2,6 +2,8 @@ import { error_message } from "$lib/shared/utils/error_message";
 import {
   plan_session_revert,
   plan_turn_revert,
+  user_edited_note_paths,
+  type NoteRevertState,
   type ReadyTurnRevertPlan,
   type TurnRevertPlan,
 } from "$lib/features/assistant/domain/proposal_turns";
@@ -17,6 +19,7 @@ import {
   proposal_path,
   proposal_mutation_paths,
 } from "$lib/features/assistant/types/proposal";
+import type { ProposalMutation } from "$lib/features/assistant/types/edit_operation";
 import type { RunId } from "$lib/features/assistant/types/run";
 
 // Structural, following AgentProposalGit in agent_proposal_service.ts. The
@@ -38,7 +41,12 @@ export type ProposalRevertDeps = {
   mutations?: ProposalMutationPort;
 };
 
-export type ProposalRevertOptions = { confirmed: boolean };
+export type ProposalRevertOptions = {
+  confirmed: boolean;
+  // The proposals the confirmation named. A turn applied while the question was
+  // open widens the plan, and the answer does not cover it.
+  confirmed_proposal_ids?: readonly string[];
+};
 
 export type ProposalRevertOutcome =
   | {
@@ -47,7 +55,11 @@ export type ProposalRevertOutcome =
       restored_note_paths: string[];
       failed: { note_path: string; error: string }[];
     }
-  | { status: "needs_confirmation"; plan: ReadyTurnRevertPlan }
+  | {
+      status: "needs_confirmation";
+      plan: ReadyTurnRevertPlan;
+      edited_note_paths: string[];
+    }
   | { status: "refused"; reason: string }
   | { status: "nothing" };
 
@@ -84,8 +96,9 @@ export class ProposalRevertService {
     options: ProposalRevertOptions,
   ): Promise<ProposalRevertOutcome> {
     if (plan.status !== "ready") return plan;
-    if (plan.later_turns.length > 0 && !options.confirmed) {
-      return { status: "needs_confirmation", plan };
+    const confirmed = options.confirmed && covers_plan(options, plan);
+    if (plan.later_turns.length > 0 && !confirmed) {
+      return { status: "needs_confirmation", plan, edited_note_paths: [] };
     }
 
     if (this.deps.ops.is_pending(PROPOSAL_MUTATION_OP)) {
@@ -96,7 +109,7 @@ export class ProposalRevertService {
     }
     this.deps.ops.start(PROPOSAL_MUTATION_OP, Date.now());
     try {
-      return await this.restore_plan(plan);
+      return await this.restore_plan(plan, confirmed);
     } finally {
       this.deps.ops.reset(PROPOSAL_MUTATION_OP);
     }
@@ -104,6 +117,7 @@ export class ProposalRevertService {
 
   private async restore_plan(
     plan: ReadyTurnRevertPlan,
+    confirmed: boolean,
   ): Promise<ProposalRevertOutcome> {
     const vault = this.deps.mutations?.current_vault();
     const reverting = new Set(plan.proposals.map((proposal) => proposal.id));
@@ -130,7 +144,7 @@ export class ProposalRevertService {
     const structured = plan.proposals.some(
       (proposal) => proposal.mutations !== undefined,
     );
-    let restore_mutations;
+    let restore_mutations: ProposalMutation[] | undefined;
     if (structured) {
       if (!this.deps.mutations)
         return {
@@ -146,11 +160,19 @@ export class ProposalRevertService {
         return { status: "refused", reason: error_message(error) };
       }
     }
+    const edited_note_paths = confirmed
+      ? []
+      : user_edited_note_paths(
+          plan,
+          await this.note_states(plan, restore_mutations),
+        );
     if (vault !== this.deps.mutations?.current_vault())
       return {
         status: "refused",
         reason: "The active vault changed; nothing reverted.",
       };
+    if (edited_note_paths.length > 0)
+      return { status: "needs_confirmation", plan, edited_note_paths };
     const checkpoint = await this.deps.checkpoint.create_checkpoint(
       `before reverting turn ${String(plan.target.ordinal)}`,
     );
@@ -212,6 +234,31 @@ export class ProposalRevertService {
     return { status: "reverted", plan, restored_note_paths, failed };
   }
 
+  // The structured restore already carries both sides of every note it would
+  // change, read together; a note it leaves out matches the checkpoint. A note
+  // absent from the checkpoint reads as null here, and its restore reports why.
+  private async note_states(
+    plan: ReadyTurnRevertPlan,
+    restore_mutations: ProposalMutation[] | undefined,
+  ): Promise<NoteRevertState[]> {
+    if (restore_mutations) {
+      return restore_mutations.map(({ path, before, after }) => ({
+        path,
+        disk: before,
+        anchor: after,
+      }));
+    }
+    return Promise.all(
+      plan.note_paths.map(async (path) => ({
+        path,
+        disk: await this.deps.notes.read_note(path),
+        anchor: await this.deps.git
+          .get_file_at_commit(path, plan.anchor)
+          .catch(() => null),
+      })),
+    );
+  }
+
   // The note port's write is guarded by the mtime of its last read, so the
   // read is not optional: without it the guard compares against the read
   // taken before the apply and refuses the restore as a conflict.
@@ -222,4 +269,13 @@ export class ProposalRevertService {
     if (current === content) return;
     await this.deps.notes.write_note(note_path, content);
   }
+}
+
+function covers_plan(
+  { confirmed_proposal_ids }: ProposalRevertOptions,
+  plan: ReadyTurnRevertPlan,
+): boolean {
+  if (!confirmed_proposal_ids) return true;
+  const named = new Set(confirmed_proposal_ids);
+  return plan.proposals.every((proposal) => named.has(proposal.id));
 }

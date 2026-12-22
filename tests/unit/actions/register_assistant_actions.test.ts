@@ -194,7 +194,11 @@ describe("register_assistant_actions — revert actions", () => {
 
   it("assistant_revert_turn: passes confirmed=false by default and surfaces a pending confirmation", async () => {
     const { registry, proposal_revert } = create_harness({
-      revert_outcome: { status: "needs_confirmation", plan: ready_plan() },
+      revert_outcome: {
+        status: "needs_confirmation",
+        plan: ready_plan(),
+        edited_note_paths: [],
+      },
     });
 
     await registry.execute(ACTION_IDS.assistant_revert_turn, "run-2");
@@ -204,9 +208,57 @@ describe("register_assistant_actions — revert actions", () => {
     });
     expect(toast.warning).toHaveBeenCalledWith(
       "This revert needs confirmation",
-      { description: expect.stringContaining("also undoes turn 2") as string },
+      expect.objectContaining({
+        description: expect.stringContaining("also undoes turn 2") as string,
+      }),
     );
   });
+
+  it.each([
+    [ACTION_IDS.assistant_revert_turn, "revert_turn", "run-2"],
+    [ACTION_IDS.assistant_revert_session, "revert_session", "session-1"],
+  ] as const)(
+    "%s: names the notes the user edited and reverts only from the toast button",
+    async (action_id, method, target_id) => {
+      const plan = ready_plan();
+      const { registry, proposal_revert, services } = create_harness({
+        open_note: { path: "a.md", is_dirty: false },
+        revert_outcome: {
+          status: "needs_confirmation",
+          plan,
+          edited_note_paths: ["a.md"],
+        },
+      });
+
+      await registry.execute(action_id, target_id);
+
+      expect(services.note.open_note).not.toHaveBeenCalled();
+      const options = vi.mocked(toast.warning).mock.calls[0]?.[1];
+      expect(options?.description).toContain("You edited a.md");
+      expect(options?.duration).toBe(Number.POSITIVE_INFINITY);
+      const action = options?.action as {
+        label: string;
+        onClick: () => void;
+      };
+      expect(action.label).toBe("Revert anyway");
+
+      proposal_revert[method].mockResolvedValue({
+        status: "reverted",
+        plan,
+        restored_note_paths: ["a.md"],
+        failed: [],
+      });
+      action.onClick();
+      await vi.waitFor(() => {
+        expect(services.note.open_note).toHaveBeenCalledTimes(1);
+      });
+
+      expect(proposal_revert[method]).toHaveBeenLastCalledWith(target_id, {
+        confirmed: true,
+        confirmed_proposal_ids: plan.proposals.map((proposal) => proposal.id),
+      });
+    },
+  );
 
   it("assistant_revert_turn: reports notes that could not be restored", async () => {
     const { registry } = create_harness({

@@ -2,6 +2,7 @@ use crate::shared::io_utils;
 use crate::shared::storage;
 use ropey::Rope;
 use std::collections::{HashMap, VecDeque};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tauri::Manager;
 
@@ -36,7 +37,13 @@ impl BufferManager {
         let abs = crate::features::notes::service::safe_vault_abs(&root, &relative_path)?;
 
         let content = io_utils::read_file_to_string(&abs)?;
-        let rope = Rope::from_str(&content);
+        Ok(self.create_buffer(id, &abs, &content))
+    }
+
+    /// Holds `content` for `path` without reading the disk, so the file does not
+    /// have to exist yet.
+    pub fn create_buffer(&self, id: String, path: &Path, content: &str) -> usize {
+        let rope = Rope::from_str(content);
         let line_count = rope.len_lines();
 
         let mut buffers = self.buffers.lock().unwrap();
@@ -58,11 +65,11 @@ impl BufferManager {
             id.clone(),
             Arc::new(ManagedBuffer {
                 rope,
-                path: abs.to_string_lossy().to_string(),
+                path: path.to_string_lossy().to_string(),
             }),
         );
         access_order.push_back(id);
-        Ok(line_count)
+        line_count
     }
 
     pub fn update_buffer(&self, id: String, content: &str) -> Result<(), String> {

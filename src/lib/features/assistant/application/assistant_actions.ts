@@ -16,6 +16,7 @@ import type {
   ProposalApplyService,
 } from "$lib/features/assistant/application/proposal_apply_service";
 import type {
+  ProposalRevertOptions,
   ProposalRevertOutcome,
   ProposalRevertService,
 } from "$lib/features/assistant/application/proposal_revert_service";
@@ -56,7 +57,10 @@ function report_apply_outcome(outcome: ProposalApplyOutcome) {
 
 // A revert that did its work is silent like a clean apply — the turn row
 // flips to reverted. The three ways it can decline must each say why.
-function report_revert_outcome(outcome: ProposalRevertOutcome) {
+function report_revert_outcome(
+  outcome: ProposalRevertOutcome,
+  confirm: (proposal_ids: string[]) => void,
+) {
   switch (outcome.status) {
     case "reverted":
       if (outcome.failed.length > 0) {
@@ -70,7 +74,17 @@ function report_revert_outcome(outcome: ProposalRevertOutcome) {
       return;
     case "needs_confirmation":
       toast.warning("This revert needs confirmation", {
-        description: describe_turn_revert(outcome.plan),
+        description: describe_turn_revert(
+          outcome.plan,
+          outcome.edited_note_paths,
+        ),
+        duration: Number.POSITIVE_INFINITY,
+        action: {
+          label: "Revert anyway",
+          onClick: () => {
+            confirm(outcome.plan.proposals.map((proposal) => proposal.id));
+          },
+        },
       });
       return;
     case "refused":
@@ -273,11 +287,20 @@ export function register_assistant_actions(
   });
 
   // The restored notes reach the editor the same way applied ones do.
-  async function revert_and_report(outcome: ProposalRevertOutcome) {
+  async function revert_and_report(
+    revert: (options: ProposalRevertOptions) => Promise<ProposalRevertOutcome>,
+    options: ProposalRevertOptions,
+  ) {
+    const outcome = await revert(options);
     if (outcome.status === "reverted") {
       await sync_changed_notes(input, outcome.restored_note_paths);
     }
-    report_revert_outcome(outcome);
+    report_revert_outcome(outcome, (confirmed_proposal_ids) => {
+      void revert_and_report(revert, {
+        confirmed: true,
+        confirmed_proposal_ids,
+      });
+    });
   }
 
   registry.register({
@@ -288,7 +311,8 @@ export function register_assistant_actions(
       if (!turn_id) return;
       const confirmed = args[1] === true;
       await revert_and_report(
-        await proposal_revert.revert_turn(turn_id, { confirmed }),
+        (options) => proposal_revert.revert_turn(turn_id, options),
+        { confirmed },
       );
     },
   });
@@ -301,7 +325,8 @@ export function register_assistant_actions(
       if (!session_id) return;
       const confirmed = args[1] === true;
       await revert_and_report(
-        await proposal_revert.revert_session(session_id, { confirmed }),
+        (options) => proposal_revert.revert_session(session_id, options),
+        { confirmed },
       );
     },
   });

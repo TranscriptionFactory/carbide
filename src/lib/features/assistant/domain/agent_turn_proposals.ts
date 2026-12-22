@@ -1,4 +1,11 @@
 import { apply_proposal_hunks } from "$lib/features/assistant/domain/apply_proposal_hunks";
+import {
+  is_successful_mutating_call,
+  MCP_TOOL_PREFIX,
+  paths_from_call,
+  to_vault_relative_path,
+  type AgentToolCall,
+} from "$lib/features/assistant/domain/agent_file_ops";
 import type { GitDiff } from "$lib/features/git";
 import {
   compute_note_revision,
@@ -29,9 +36,58 @@ export type AgentTurnDiffTriage = {
   modified: AgentTurnFileDiff[];
   created_paths: string[];
   deleted_paths: string[];
+  approved_deletions: string[];
   skipped_non_note: string[];
   skipped_binary: string[];
 };
+
+export type NoteRename = { from: string; to: string };
+
+export type AgentNoteMoves = {
+  renames: NoteRename[];
+  approved_deletions: string[];
+};
+
+const NO_MOVES: AgentNoteMoves = { renames: [], approved_deletions: [] };
+
+// Folded in call order and keyed by the path at the checkpoint, so a chain of
+// renames is one rename. A rename needs no approval to stand: it loses no text,
+// and restoring its old path alone would leave two notes. A delete does, and an
+// unapproved delete of a renamed note drops the rename, so that the original is
+// restored.
+export function note_moves_from_tools(
+  calls: readonly AgentToolCall[],
+  vault_path: string,
+): AgentNoteMoves {
+  const renamed = new Map<string, string>();
+  const deleted = new Set<string>();
+  const origin_of = (path: string) =>
+    [...renamed].find(([, current]) => current === path)?.[0] ?? path;
+
+  for (const call of calls) {
+    if (!is_successful_mutating_call(call)) continue;
+    const tool = call.name.replace(MCP_TOOL_PREFIX, "");
+    const [path, to] = paths_from_call(call).map((item) =>
+      to_vault_relative_path(vault_path, item),
+    );
+    if (!path) continue;
+    const origin = origin_of(path);
+    if (tool === "rename_note" && to) {
+      deleted.delete(to);
+      if (origin === to) renamed.delete(origin);
+      else renamed.set(origin, to);
+    } else if (tool === "delete_note") {
+      renamed.delete(origin);
+      if (call.approved) deleted.add(origin);
+      else deleted.delete(origin);
+    }
+  }
+
+  return {
+    renames: [...renamed].map(([from, to]) => ({ from, to })),
+    approved_deletions: [...deleted],
+  };
+}
 
 const LINE_KIND: Record<GitDiffLine["type"], ProposalLineKind> = {
   addition: "add",
@@ -53,18 +109,23 @@ export function is_note_path(path: string): boolean {
 export function triage_turn_diff(
   hunks: readonly GitDiffHunk[],
   touched_paths: readonly string[],
+  moves: AgentNoteMoves = NO_MOVES,
 ): AgentTurnDiffTriage {
   const touched = new Set(touched_paths);
+  const renamed_from = new Set(moves.renames.map((rename) => rename.from));
+  const renamed_to = new Set(moves.renames.map((rename) => rename.to));
+  const approved_deletions = new Set(moves.approved_deletions);
   const triage: AgentTurnDiffTriage = {
     modified: [],
     created_paths: [],
     deleted_paths: [],
+    approved_deletions: [],
     skipped_non_note: [],
     skipped_binary: [],
   };
 
   for (const [note_path, file_hunks] of group_by_file(hunks)) {
-    if (!touched.has(note_path)) continue;
+    if (!touched.has(note_path) || renamed_to.has(note_path)) continue;
     if (!is_note_path(note_path)) {
       triage.skipped_non_note.push(note_path);
       continue;
@@ -79,7 +140,14 @@ export function triage_turn_diff(
     if (lines.every((line) => line.old_line === null)) {
       triage.created_paths.push(note_path);
     } else if (lines.every((line) => line.new_line === null)) {
-      triage.deleted_paths.push(note_path);
+      if (renamed_from.has(note_path)) continue;
+      if (approved_deletions.has(note_path)) {
+        triage.approved_deletions.push(note_path);
+      } else {
+        triage.deleted_paths.push(note_path);
+      }
+    } else if (renamed_from.has(note_path)) {
+      triage.created_paths.push(note_path);
     } else {
       triage.modified.push({ note_path, hunks: file_hunks });
     }
@@ -101,11 +169,15 @@ export function build_turn_proposals(
   origin: ProposalOrigin,
   created_at: number,
 ): Proposal[] {
-  return inputs.map(({ file, base_content }) => {
+  return inputs.flatMap(({ file, base_content }) => {
     const id = proposal_id(origin, created_at, file.note_path);
-    const hunks = file.hunks.map((hunk, index) =>
-      to_proposal_hunk(hunk, id, index),
-    );
+    const is_crlf = has_only_crlf_endings(base_content);
+    const hunks = file.hunks
+      .map((hunk, index) => to_proposal_hunk(hunk, id, index, is_crlf))
+      .filter(
+        (hunk) => apply_proposal_hunks(base_content, [hunk]) !== base_content,
+      );
+    if (hunks.length === 0) return [];
     const base_revision = compute_note_revision(base_content);
     const proposal: Proposal = {
       id,
@@ -145,7 +217,7 @@ export function build_turn_proposals(
       status: "pending",
       created_at,
     };
-    return proposal;
+    return [proposal];
   });
 }
 
@@ -161,19 +233,20 @@ function to_proposal_hunk(
   hunk: GitDiffHunk,
   proposal: string,
   index: number,
+  is_crlf: boolean,
 ): ProposalHunk {
   return {
     id: `${proposal}#${String(index)}`,
     header: hunk.header,
-    lines: content_lines(hunk).map(to_proposal_line),
+    lines: content_lines(hunk).map((line) => to_proposal_line(line, is_crlf)),
     selected: true,
   };
 }
 
-function to_proposal_line(line: GitDiffLine): ProposalLine {
+function to_proposal_line(line: GitDiffLine, is_crlf: boolean): ProposalLine {
   return {
     kind: LINE_KIND[line.type],
-    content: strip_line_terminator(line.content),
+    content: strip_newline(is_crlf ? with_crlf(line.content) : line.content),
     old_line: line.old_line,
     new_line: line.new_line,
   };
@@ -181,9 +254,20 @@ function to_proposal_line(line: GitDiffLine): ProposalLine {
 
 // libgit2 hands back each line with its terminator attached, and
 // apply_proposal_hunks rejoins the applied lines with "\n". Carrying the
-// terminator through would double every newline in an accepted proposal.
-function strip_line_terminator(content: string): string {
-  return content.replace(/\r?\n$/, "");
+// newline through would double every newline in an accepted proposal. A "\r"
+// stays with its line: that split and join is on "\n" alone, so the "\r" is what
+// keeps the line CRLF.
+function strip_newline(content: string): string {
+  return content.replace(/\n$/, "");
+}
+
+function has_only_crlf_endings(content: string): boolean {
+  return content.includes("\r\n") && !/(^|[^\r])\n/.test(content);
+}
+
+// Agents often write LF whatever the note uses.
+function with_crlf(content: string): string {
+  return content.replace(/\r?\n$/, "\r\n");
 }
 
 // A unified diff's line stream also carries file headers, hunk headers and the
