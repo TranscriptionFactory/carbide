@@ -65,6 +65,10 @@ const IDLE_TURN: TurnView = {
   composer_restore: null,
 };
 
+function join_prompts(waiting: string | null, text: string): string {
+  return waiting === null ? text : `${waiting}\n${text}`;
+}
+
 function new_message(
   role: AssistantRole,
   content: string,
@@ -524,7 +528,10 @@ export class AssistantChatStore {
   }
 
   queue_prompt(text: string) {
-    this.patch_turn(this.active_id, { queued_prompt: { text } });
+    const waiting = this.turn_view().queued_prompt?.text ?? null;
+    this.patch_turn(this.active_id, {
+      queued_prompt: { text: join_prompts(waiting, text) },
+    });
   }
 
   take_queued_prompt(
@@ -545,7 +552,10 @@ export class AssistantChatStore {
     text: string,
     session_id: string | null = this.active_id,
   ) {
-    this.patch_turn(session_id, { composer_restore: text });
+    const waiting = this.turn_view(session_id).composer_restore;
+    this.patch_turn(session_id, {
+      composer_restore: join_prompts(waiting, text),
+    });
   }
 
   clear_composer_restore() {

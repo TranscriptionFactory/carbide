@@ -17,7 +17,10 @@ import type {
 import type { Proposal } from "$lib/features/assistant/types/proposal";
 // An edit is a turn of the same conversation, so it takes the same in-flight
 // slot as ask.
-import { chat_op_key } from "$lib/features/assistant/application/chat_actions";
+import {
+  claim_chat_turn,
+  resolve_or_release,
+} from "$lib/features/assistant/application/chat_actions";
 
 function changed_hunk_count(proposal: Proposal): number {
   return proposal.hunks.filter((hunk) =>
@@ -116,34 +119,45 @@ export function register_assistant_edit_actions(
         toast.info("AI Assistant is disabled in settings");
         return;
       }
-      if (stores.op.is_pending(chat_op_key(chat_store.active_id))) return;
-      const asked_in = chat_store.active_id;
-      const revision = chat_store.revision;
+      const claim = claim_chat_turn(chat_store, stores);
+      if (!claim) {
+        chat_store.restore_to_composer(instructions);
+        return;
+      }
 
-      const provider = await assistant_kernel.resolve_provider(
-        chat_store.provider_id ||
-          stores.ui.editor_settings.ai_default_provider_id,
+      const provider = await resolve_or_release(
+        claim,
+        assistant_kernel.resolve_provider(
+          chat_store.provider_id ||
+            stores.ui.editor_settings.ai_default_provider_id,
+        ),
       );
       if (!provider) {
         toast.error("No AI provider configured");
+        claim.release();
         return;
       }
-      if (revision !== chat_store.revision) {
-        chat_store.restore_to_composer(instructions, asked_in);
+      if (!claim.is_current()) {
+        chat_store.restore_to_composer(instructions, claim.asked_in);
+        claim.release();
         return;
       }
 
       const target = resolve_target();
       if (!target) {
         toast.info("Open a note or an editable document to edit it");
+        claim.release();
         return;
       }
 
       chat_store.add_user_message(instructions);
       const session_id = chat_store.active_id;
-      if (!session_id) return;
-      const vault_id = stores.vault.active_vault_id;
-      const op_key = chat_op_key(session_id);
+      if (!session_id) {
+        claim.release();
+        return;
+      }
+      const { vault_id } = claim;
+      const op_key = claim.assign(session_id);
       const turn_id = chat_store.begin_turn(session_id);
       // The target and its text belong to the vault the edit started in.
       const is_live = () =>
@@ -151,7 +165,6 @@ export function register_assistant_edit_actions(
         stores.vault.active_vault_id === vault_id;
       chat_store.start_loading(session_id);
       chat_store.set_loading_stage("generating", session_id);
-      stores.op.start(op_key, Date.now());
 
       let run_id: string | null = null;
       try {

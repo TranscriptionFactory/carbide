@@ -42,6 +42,8 @@ export function create_assistant_run_harness(
   options: {
     retrieval_gate?: Promise<void>;
     transport?: AssistantTransportPort;
+    // Holds every provider probe, which only the "auto" provider runs.
+    probe_gate?: Promise<void>;
   } = {},
 ) {
   const registry = new ActionRegistry();
@@ -54,7 +56,9 @@ export function create_assistant_run_harness(
   const ui = new UIStore();
   ui.editor_settings.ai_enabled = true;
   ui.editor_settings.ai_providers = BUILTIN_PROVIDER_PRESETS;
-  ui.editor_settings.ai_default_provider_id = "claude";
+  ui.editor_settings.ai_default_provider_id = options.probe_gate
+    ? "auto"
+    : "claude";
   const stores = {
     ui,
     op: new OpStore(),
@@ -80,7 +84,12 @@ export function create_assistant_run_harness(
         return queue;
       },
     },
-    probe: { detect_status: () => Promise.resolve("present") },
+    probe: {
+      detect_status: async () => {
+        await options.probe_gate;
+        return "present";
+      },
+    },
     run_store: runs,
     vault_path: () => (vault.vault ? String(vault.vault.path) : null),
     providers: () => ui.editor_settings.ai_providers,
@@ -186,6 +195,7 @@ export function create_assistant_run_harness(
     ui,
     stores,
     kernel,
+    chat_service,
     channels,
     channel,
     session_service,
