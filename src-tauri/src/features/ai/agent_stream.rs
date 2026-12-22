@@ -461,7 +461,14 @@ async fn acquire_acp_session(
     let catalog = McpRouter::with_app(app.clone()).tool_definitions_public();
     let mutating = super::harness::MutatingToolSet::from_catalog(&catalog);
 
+    let agent_id = acp_spec.agent_id();
     let config = super::acp::AcpSessionConfig {
+        chat_key: session_key.to_string(),
+        earlier: super::acp::EarlierContext::new(
+            spec.resume_session_id.as_deref(),
+            &agent_id,
+            spec.history.clone(),
+        ),
         launch,
         cwd: spec.vault_path.clone(),
         path_env,
@@ -469,7 +476,7 @@ async fn acquire_acp_session(
         mcp_token: endpoint.token.clone(),
         policy,
         mutating,
-        agent_id: acp_spec.agent_id(),
+        agent_id,
         permissions: app
             .state::<std::sync::Arc<super::permissions::PermissionEngine>>()
             .inner()
@@ -500,20 +507,17 @@ async fn start_acp_turn(
     spec: &AgentRunSpec,
     abort_rx: oneshot::Receiver<()>,
 ) -> Result<(), String> {
-    // The provider session id round-trips through the frontend: the Init the
-    // frontend stores is this key, so a later turn's resume_session_id finds
-    // the same live process.
-    let session_key = spec
-        .resume_session_id
-        .clone()
-        .unwrap_or_else(|| request_id.to_string());
+    // The id round-trips through the frontend: it stores the one from Init, so
+    // a later turn's resume_session_id finds the same live process, or names
+    // the provider session that a new process continues.
+    let session_key = super::acp::chat_key(spec.resume_session_id.as_deref().unwrap_or(request_id));
     let (handle, policy) = acquire_acp_session(app, &session_key, spec).await?;
 
     // After acquiring, never before: the store is authoritative, and this is
     // the one place both paths agree on which cell is live.
     policy.set_auto_approve(spec.auto_approve);
 
-    let sink = acp_event_sink(app, event_name, request_id, &session_key);
+    let sink = acp_event_sink(app, event_name, request_id);
     if let Err(message) = handle.prompt(request_id.to_string(), spec.prompt.clone(), sink) {
         app.state::<super::acp::AcpSessionManager>()
             .remove(&session_key);
@@ -535,21 +539,11 @@ fn acp_event_sink(
     app: &AppHandle,
     event_name: &str,
     request_id: &str,
-    session_key: &str,
 ) -> super::acp::EventSink {
     let app = app.clone();
     let event_name = event_name.to_string();
     let request_id = request_id.to_string();
-    let session_key = session_key.to_string();
     Arc::new(move |event| {
-        let event = match event {
-            // The actor announces its own ACP session id; the frontend must
-            // get the manager key back or resume misses the cache.
-            AgentEvent::Init { .. } => AgentEvent::Init {
-                session_id: session_key.clone(),
-            },
-            other => other,
-        };
         let ended = event.is_end_of_turn();
         let _ = app.emit(&event_name, event);
         if ended {

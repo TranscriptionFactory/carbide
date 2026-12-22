@@ -424,3 +424,6 @@ mod ai_stream_endings;
 
 #[path = "../../tests/ai_cli_model.rs"]
 mod ai_cli_model;
+
+#[path = "../../tests/acp_session_resume.rs"]
+mod acp_session_resume;

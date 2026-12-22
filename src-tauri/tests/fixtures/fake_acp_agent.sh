@@ -24,6 +24,8 @@ on_initialize() {
     exit 3
     ;;
   mute_at_start) ;;
+  resume | resume_*) result "$1" '{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}}}}' ;;
+  load) result "$1" '{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}' ;;
   *) result "$1" '{"protocolVersion":1,"agentCapabilities":{}}' ;;
   esac
 }
@@ -35,10 +37,37 @@ on_new_session() {
   esac
 }
 
+on_continue_session() {
+  case $mode in
+  resume_refused) failure "$1" -32002 "Resource not found" ;;
+  resume_auth_required) failure "$1" -32000 "Authentication required" ;;
+  resume_mute) ;;
+  resume_exit)
+    echo "adapter exploded" >&2
+    exit 3
+    ;;
+  load)
+    say "replayed answer"
+    update '{"sessionUpdate":"tool_call","toolCallId":"old","title":"Old call","kind":"edit","status":"in_progress"}'
+    result "$1" '{}'
+    ;;
+  *) result "$1" '{}' ;;
+  esac
+}
+
+prompts=0
 on_prompt() {
+  prompts=$((prompts + 1))
   prompt=$1
   case $mode in
-  finish)
+  refuse_first_prompt)
+    if [ $prompts -eq 1 ]; then
+      failure "$prompt" -32000 "Authentication required"
+    else
+      result "$prompt" '{"stopReason":"end_turn"}'
+    fi
+    ;;
+  finish | load | resume | resume_*)
     say hello
     result "$prompt" '{"stopReason":"end_turn"}'
     ;;
@@ -86,6 +115,7 @@ while IFS= read -r line; do
   case $line in
   *'"method":"initialize"'*) on_initialize "$id" ;;
   *'"method":"session/new"'*) on_new_session "$id" ;;
+  *'"method":"session/resume"'* | *'"method":"session/load"'*) on_continue_session "$id" ;;
   *'"method":"session/prompt"'*) on_prompt "$id" ;;
   *'"method":"session/cancel"'*) on_cancel ;;
   *'"outcome"'*) on_permission_answer ;;

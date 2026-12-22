@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::features::ai::acp::session::{spawn_acp_session, spawn_acp_session_on};
 use crate::features::ai::acp::{
-    agent_def::AcpLaunch, AcpSessionConfig, AcpSessionManager, EventSink, SessionHandle,
+    agent_def::AcpLaunch, AcpSessionConfig, AcpSessionManager, EarlierContext, EventSink, SessionHandle,
     SessionLimits,
 };
 use crate::features::ai::agent_stream::AgentEvent;
@@ -45,6 +45,8 @@ impl FakeAgent {
         let script =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_acp_agent.sh");
         AcpSessionConfig {
+            chat_key: "chat".to_string(),
+            earlier: EarlierContext::default(),
             launch: AcpLaunch {
                 command: "/bin/sh".to_string(),
                 args: vec![
