@@ -1,3 +1,4 @@
+import { tick } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { SIDEBAR_VIEWS } from "$lib/app/sidebar_views";
@@ -12,6 +13,7 @@ import {
   remap_expanded_paths,
   remap_ui_paths_after_move,
   set_pagination,
+  should_load_folder,
   transform_filetree_paths,
 } from "$lib/features/folder/application/filetree_action_helpers";
 import { is_linked_note_path } from "$lib/shared/types/note";
@@ -31,6 +33,7 @@ import {
   flush_dirty_buffers_under,
   settle_replace_targets,
 } from "$lib/features/folder/application/deleted_item_undo";
+import { toast } from "$lib/shared/ui/toast";
 import { toast_error } from "$lib/shared/ui/error_toast";
 import { PAGE_SIZE } from "$lib/shared/constants/pagination";
 import type {
@@ -40,8 +43,13 @@ import type {
   MoveItem,
   MoveItemResult,
 } from "$lib/shared/types/filetree";
+import { is_draft_note_path } from "$lib/features/note";
 import { create_logger } from "$lib/shared/utils/logger";
-import { entry_name_error, parent_folder_path } from "$lib/shared/utils/path";
+import {
+  entry_name_error,
+  note_name_from_path,
+  parent_folder_path,
+} from "$lib/shared/utils/path";
 import { get_invalid_drop_reason } from "$lib/features/folder/domain/filetree";
 import {
   classify_external_files,
@@ -68,6 +76,20 @@ type MoveItemsPayload = {
   target_folder: string;
   on_conflict: MoveConflictPolicy;
 };
+
+type UndoMovePayload = {
+  vault_id: string;
+  moves: { item: MoveItem; origin_folder: string }[];
+};
+
+const UNDO_MOVE_TOAST_DURATION_MS = 10_000;
+
+function describe_items(paths: string[]): string {
+  const [first] = paths;
+  return first && paths.length === 1
+    ? note_name_from_path(first)
+    : `${String(paths.length)} items`;
+}
 
 type ToggleStarSelectionPayload = {
   paths: string[];
@@ -182,7 +204,8 @@ function parse_toggle_star_selection_payload(
 
 export function register_folder_actions(input: ActionRegistrationInput) {
   const { registry, stores, services } = input;
-  const loading_more = new Set<string>();
+  const loading_more = new Map<string, Promise<void>>();
+  let latest_reveal = 0;
 
   function close_move_conflict_dialog() {
     stores.ui.filetree_move_conflict_dialog = {
@@ -191,6 +214,10 @@ export function register_folder_actions(input: ActionRegistrationInput) {
       items: [],
       conflicts: [],
     };
+  }
+
+  function to_conflict_entry({ path, new_path, error }: MoveItemResult) {
+    return { path, new_path, error: error ?? "target already exists" };
   }
 
   function open_refused_moves_dialog(
@@ -203,11 +230,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
       open: true,
       target_folder,
       items: items.filter((item) => refused_paths.has(item.path)),
-      conflicts: refused.map(({ path, new_path, error }) => ({
-        path,
-        new_path,
-        error: error ?? "target already exists",
-      })),
+      conflicts: refused.map(to_conflict_entry),
     };
   }
 
@@ -215,7 +238,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
     items: MoveItem[],
     target_folder: string,
     on_conflict: MoveConflictPolicy,
-  ) {
+  ): Promise<void> {
     const invalid_reason = get_invalid_drop_reason(items, target_folder);
     if (invalid_reason) {
       log.warn("Invalid drop target", { target_folder, invalid_reason });
@@ -255,13 +278,31 @@ export function register_folder_actions(input: ActionRegistrationInput) {
       return;
     }
 
+    const results = await run_move(items, target_folder, on_conflict);
+    if (!results) return;
+
+    close_move_conflict_dialog();
+    const conflicts = results.filter((entry) => entry.target_exists);
+    if (conflicts.length > 0) {
+      open_refused_moves_dialog(items, target_folder, conflicts);
+    }
+    report_failed_moves(results.filter((entry) => !entry.target_exists));
+    announce_moved_items(items, target_folder, results);
+  }
+
+  async function run_move(
+    items: MoveItem[],
+    target_folder: string,
+    on_conflict: MoveConflictPolicy,
+  ): Promise<MoveItemResult[] | null> {
+    const moving_paths = new Set(items.map((item) => item.path.toLowerCase()));
     const replace_paths =
       on_conflict === "replace"
         ? [
             ...new Set(
-              preview.map((item) =>
-                services.folder.find_stored_path(item.new_path),
-              ),
+              services.folder
+                .build_move_preview(items, target_folder)
+                .map((item) => services.folder.find_stored_path(item.new_path)),
             ),
           ].filter((path) => !moving_paths.has(path.toLowerCase()))
         : [];
@@ -275,7 +316,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
             description: `${flush_failure}. The unsaved changes could not be saved, so nothing was moved.`,
           },
         );
-        return;
+        return null;
       }
     }
 
@@ -290,11 +331,10 @@ export function register_folder_actions(input: ActionRegistrationInput) {
       if (result.status === "failed") {
         toast_error("Couldn't move the items", result.error);
       }
-      return;
+      return null;
     }
 
     stores.vault.bump_generation();
-    close_move_conflict_dialog();
 
     const paths_to_clear = new Set<string>();
     for (const move_result of result.results) {
@@ -324,12 +364,108 @@ export function register_folder_actions(input: ActionRegistrationInput) {
 
     stores.ui.clear_selected_items();
     await settle_replace_targets(input, replace_targets, result.results);
+    return result.results;
+  }
 
-    const conflicts = result.results.filter((entry) => entry.target_exists);
-    if (conflicts.length > 0) {
-      open_refused_moves_dialog(items, target_folder, conflicts);
+  // A replaced target has its own Undo. An item that got a new name cannot go
+  // back under its old name with a move.
+  function announce_moved_items(
+    items: MoveItem[],
+    target_folder: string,
+    results: MoveItemResult[],
+  ) {
+    const vault_id = stores.vault.vault?.id;
+    const moves = results.flatMap((result) => {
+      const item = items.find((entry) => entry.path === result.path);
+      const is_reversible =
+        result.success &&
+        !result.replaced_trash_id &&
+        folder_name_from_path(result.path) ===
+          folder_name_from_path(result.new_path);
+      return item && is_reversible
+        ? [
+            {
+              item: { path: result.new_path, is_folder: item.is_folder },
+              origin_folder: parent_folder_path(result.path),
+            },
+          ]
+        : [];
+    });
+    if (!vault_id || moves.length === 0) return;
+
+    const payload: UndoMovePayload = { vault_id, moves };
+    const label = describe_items(moves.map(({ item }) => item.path));
+    const destination = target_folder
+      ? folder_name_from_path(target_folder)
+      : "the vault root";
+    toast(`Moved ${label} to ${destination}`, {
+      duration: UNDO_MOVE_TOAST_DURATION_MS,
+      action: {
+        label: "Undo",
+        onClick: () => {
+          void registry.execute(ACTION_IDS.filetree_undo_move, payload);
+        },
+      },
+    });
+  }
+
+  async function undo_move({ vault_id, moves }: UndoMovePayload) {
+    const items_by_origin = new Map<string, MoveItem[]>();
+    for (const { item, origin_folder } of moves) {
+      const items = items_by_origin.get(origin_folder) ?? [];
+      items_by_origin.set(origin_folder, [...items, item]);
     }
-    report_failed_moves(result.results.filter((entry) => !entry.target_exists));
+
+    const restored: string[] = [];
+    for (const [origin_folder, items] of items_by_origin) {
+      if (stores.vault.vault?.id !== vault_id) {
+        toast.error("Couldn't undo the move because another vault is open");
+        return;
+      }
+      const results = (await run_move(items, origin_folder, "fail")) ?? [];
+      report_failed_moves(results);
+      restored.push(
+        ...results
+          .filter((result) => result.success)
+          .map((result) => result.new_path),
+      );
+    }
+    if (restored.length > 0) {
+      toast.success(`Moved ${describe_items(restored)} back`);
+    }
+  }
+
+  // The dialog can list fewer conflicts than the disk has. The other items move
+  // first and replace nothing, so Replace applies only to targets that the user
+  // saw in the dialog.
+  async function replace_listed_conflicts() {
+    const { items, target_folder, conflicts } =
+      stores.ui.filetree_move_conflict_dialog;
+    const listed_paths = new Set(conflicts.map((entry) => entry.path));
+    const listed = items.filter((item) => listed_paths.has(item.path));
+    const unlisted = items.filter((item) => !listed_paths.has(item.path));
+
+    if (unlisted.length > 0) {
+      const results = await run_move(unlisted, target_folder, "fail");
+      if (!results) return;
+      report_failed_moves(results.filter((entry) => !entry.target_exists));
+      announce_moved_items(unlisted, target_folder, results);
+      if (results.some((result) => !result.success)) {
+        const refused = results.filter((entry) => entry.target_exists);
+        const refused_paths = new Set(refused.map((entry) => entry.path));
+        stores.ui.filetree_move_conflict_dialog = {
+          open: true,
+          target_folder,
+          items: [
+            ...listed,
+            ...unlisted.filter((item) => refused_paths.has(item.path)),
+          ],
+          conflicts: [...conflicts, ...refused.map(to_conflict_entry)],
+        };
+        return;
+      }
+    }
+    await execute_move_items(listed, target_folder, "replace");
   }
 
   function report_failed_moves(results: MoveItemResult[]) {
@@ -573,11 +709,18 @@ export function register_folder_actions(input: ActionRegistrationInput) {
       id: ACTION_IDS.filetree_confirm_move_overwrite,
       label: "Confirm File Tree Move Overwrite",
       execute: async () => {
-        const dialog = stores.ui.filetree_move_conflict_dialog;
-        if (!dialog.open) {
+        if (!stores.ui.filetree_move_conflict_dialog.open) {
           return;
         }
-        await execute_move_items(dialog.items, dialog.target_folder, "replace");
+        await replace_listed_conflicts();
+      },
+    });
+
+    registry.register({
+      id: ACTION_IDS.filetree_undo_move,
+      label: "Undo Move",
+      execute: async (payload: unknown) => {
+        await undo_move(payload as UndoMovePayload);
       },
     });
 
@@ -770,6 +913,105 @@ export function register_folder_actions(input: ActionRegistrationInput) {
     });
   }
 
+  async function fetch_next_page(folder_path: string) {
+    const pagination = stores.ui.filetree.pagination.get(folder_path);
+    if (!pagination || pagination.loaded_count >= pagination.total_count) {
+      return;
+    }
+
+    set_pagination(input, folder_path, {
+      ...pagination,
+      load_state: "loading",
+      error_message: null,
+    });
+
+    const generation = stores.vault.generation;
+    const show_hidden = stores.ui.editor_settings.show_hidden_files;
+    const result = await services.folder.load_folder_page(
+      folder_path,
+      pagination.loaded_count,
+      generation,
+      show_hidden,
+    );
+    if (result.status === "loaded") {
+      set_pagination(input, folder_path, {
+        loaded_count: Math.min(
+          pagination.loaded_count + PAGE_SIZE,
+          result.total_count,
+        ),
+        total_count: result.total_count,
+        load_state: "idle",
+        error_message: null,
+      });
+    } else if (result.status === "failed") {
+      set_pagination(input, folder_path, {
+        ...pagination,
+        load_state: "error",
+        error_message: result.error,
+      });
+    } else {
+      set_pagination(input, folder_path, {
+        ...pagination,
+        load_state: "idle",
+        error_message: null,
+      });
+    }
+  }
+
+  function load_more(folder_path: string): Promise<void> {
+    const running = loading_more.get(folder_path);
+    if (running) return running;
+    const request = fetch_next_page(folder_path).finally(() => {
+      loading_more.delete(folder_path);
+    });
+    loading_more.set(folder_path, request);
+    return request;
+  }
+
+  function reveal_target_path(note_input: unknown): string {
+    if (note_input !== undefined) {
+      return parse_reveal_note_path(note_input).trim();
+    }
+    const open_path = stores.editor.open_note?.meta.path;
+    return open_path && !is_draft_note_path(open_path) ? open_path : "";
+  }
+
+  function is_path_loaded(path: string): boolean {
+    return (
+      stores.notes.folder_paths.includes(path) ||
+      stores.notes.notes.some((note) => note.path === path) ||
+      stores.notes.files.some((file) => file.path === path)
+    );
+  }
+
+  async function load_pages_until(folder_path: string, child_path: string) {
+    while (!is_path_loaded(child_path)) {
+      const loaded_count = () =>
+        stores.ui.filetree.pagination.get(folder_path)?.loaded_count;
+      const before = loaded_count();
+      await load_more(folder_path);
+      if (loaded_count() === before) return;
+    }
+  }
+
+  async function load_path_in_tree(note_path: string) {
+    const folders = ancestor_folder_paths(note_path);
+    const path_below = (index: number) => folders[index] ?? note_path;
+
+    await load_pages_until("", path_below(0));
+    for (const [index, folder_path] of folders.entries()) {
+      if (!is_linked_note_path(folder_path)) {
+        await load_folder(input, folder_path);
+      } else if (
+        folder_path !== "@linked" &&
+        should_load_folder(stores.ui.filetree.load_states.get(folder_path))
+      ) {
+        await load_linked_source_folder(input, folder_path);
+      }
+      await load_pages_until(folder_path, path_below(index + 1));
+    }
+  }
+
   function register_navigation_actions() {
     registry.register({
       id: ACTION_IDS.folder_toggle,
@@ -804,9 +1046,21 @@ export function register_folder_actions(input: ActionRegistrationInput) {
     registry.register({
       id: ACTION_IDS.filetree_reveal_note,
       label: "Reveal Note In File Tree",
-      execute: (note_input: unknown) => {
-        const note_path = parse_reveal_note_path(note_input).trim();
+      execute: async (note_input: unknown) => {
+        const note_path = reveal_target_path(note_input);
         if (!note_path) {
+          return;
+        }
+
+        latest_reveal += 1;
+        const reveal = latest_reveal;
+        const vault_id = stores.vault.vault?.id;
+        stores.ui.set_filetree_revealed_note_path("");
+        await load_path_in_tree(note_path);
+        // The tree scrolls when the revealed path changes, so a second reveal of
+        // the same note needs a render with no revealed path.
+        await tick();
+        if (reveal !== latest_reveal || stores.vault.vault?.id !== vault_id) {
           return;
         }
 
@@ -824,6 +1078,11 @@ export function register_folder_actions(input: ActionRegistrationInput) {
         stores.ui.set_selected_folder_path(folder);
         stores.ui.set_filetree_revealed_note_path(note_path);
         stores.ui.show_view(SIDEBAR_VIEWS.explorer);
+
+        const mode = stores.ui.editor_settings.file_tree_mode;
+        if (mode === "recents" || mode === "bases") {
+          await registry.execute(ACTION_IDS.filetree_set_mode, "tree");
+        }
       },
     });
 
@@ -931,58 +1190,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
       id: ACTION_IDS.folder_load_more,
       label: "Load More Folder Contents",
       execute: async (path: unknown) => {
-        const folder_path = String(path);
-        if (loading_more.has(folder_path)) {
-          return;
-        }
-
-        const pagination = stores.ui.filetree.pagination.get(folder_path);
-        if (!pagination || pagination.loaded_count >= pagination.total_count) {
-          return;
-        }
-
-        set_pagination(input, folder_path, {
-          ...pagination,
-          load_state: "loading",
-          error_message: null,
-        });
-
-        loading_more.add(folder_path);
-        try {
-          const generation = stores.vault.generation;
-          const show_hidden = stores.ui.editor_settings.show_hidden_files;
-          const result = await services.folder.load_folder_page(
-            folder_path,
-            pagination.loaded_count,
-            generation,
-            show_hidden,
-          );
-          if (result.status === "loaded") {
-            set_pagination(input, folder_path, {
-              loaded_count: Math.min(
-                pagination.loaded_count + PAGE_SIZE,
-                result.total_count,
-              ),
-              total_count: result.total_count,
-              load_state: "idle",
-              error_message: null,
-            });
-          } else if (result.status === "failed") {
-            set_pagination(input, folder_path, {
-              ...pagination,
-              load_state: "error",
-              error_message: result.error,
-            });
-          } else {
-            set_pagination(input, folder_path, {
-              ...pagination,
-              load_state: "idle",
-              error_message: null,
-            });
-          }
-        } finally {
-          loading_more.delete(folder_path);
-        }
+        await load_more(String(path));
       },
     });
 
