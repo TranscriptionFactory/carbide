@@ -144,7 +144,7 @@ fn result_text(json: &serde_json::Value) -> String {
 }
 
 fn is_refusal(json: &serde_json::Value) -> bool {
-    json["result"]["is_error"] == true
+    json["result"]["isError"] == true
         && (result_text(json).contains("auto-approve is off")
             || result_text(json).contains("not available on this surface"))
 }
@@ -193,7 +193,7 @@ async fn auto_approve_off_refuses_a_mutating_call_with_actionable_copy() {
 
     let (status, json) = post_mcp(table, &token, &tools_call_body(MUTATING_TOOL)).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(json["result"]["is_error"], true);
+    assert_eq!(json["result"]["isError"], true);
 
     let text = result_text(&json);
     assert!(text.contains(MUTATING_TOOL), "refusal must name the tool: {text}");

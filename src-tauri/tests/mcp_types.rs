@@ -109,6 +109,21 @@ fn tool_result_error() {
 }
 
 #[test]
+fn tool_result_reports_failure_under_the_mcp_field_name() {
+    for (result, failed) in [
+        (ToolResult::error("oops".into()), true),
+        (ToolResult::text("hello".into()), false),
+    ] {
+        let wire = serde_json::to_value(&result).unwrap();
+        assert_eq!(wire["isError"], failed);
+        assert!(wire.get("is_error").is_none());
+
+        let parsed: ToolResult = serde_json::from_value(wire).unwrap();
+        assert_eq!(parsed.is_error, failed);
+    }
+}
+
+#[test]
 fn tool_definition_round_trip() {
     let tool = ToolDefinition {
         name: "read_note".into(),
