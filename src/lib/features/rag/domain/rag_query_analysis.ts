@@ -206,11 +206,34 @@ const CHANGED_NOTES = new RegExp(
   `\\bnotes? (?:\\w+ ){0,2}(?:${WRITTEN}|${CHANGED})\\b`,
   "i",
 );
+const CHANGE_REPORTED_BY_NOTES =
+  /\b(?:(?:do|does|did) (?:\w+ ){0,3}notes? (?:say|mention)|notes? (?:says?|said|mentions?|mentioned) (?:that )?(?:i|we))\b/i;
 const MENTIONS_NOTES = /\bnotes?\b/i;
 const NOTES_FROM_AT_END = /\bnotes?\b.*\bfrom\s*$/i;
 const PLANNED_FOR_AT_END = /\bfor\s*$/i;
 const POSSESSIVE_AT_START = /^['’]s\b/i;
 const POSSESSIVE_NOTES_AT_START = /^['’]s\s+notes?\b/i;
+
+// A period after a title or a short form does not end a sentence.
+const CLAUSE_END =
+  /[?!;]+\s+|(?<!\b(?:dr|mr|mrs|ms|prof|st|vs|e\.g|i\.e))\.\s+|,?\s+(?:and|but|so|then|also)\s+(?=(?:what|when|where|which|who|why|how)\b)/i;
+const NO_CLAUSE_OF_ITS_OWN =
+  /^\W*(?:(?:and|but|so|then|also|or|what|when|how|about|only|just)\b\W*)*$/i;
+
+// Only the clause that holds the date says what the date is about. A bare
+// "And this week?" takes its verb from the question before it.
+function clause_around_date(
+  before: string,
+  after: string,
+): { before: string; after: string } {
+  const clause = {
+    before: before.split(CLAUSE_END).at(-1) ?? "",
+    after: after.split(CLAUSE_END)[0] ?? "",
+  };
+  return NO_CLAUSE_OF_ITS_OWN.test(`${clause.before} ${clause.after}`)
+    ? { before, after }
+    : clause;
+}
 
 // The range filters on the time a note was last modified, so a date phrase may
 // become one only when the question asks when notes were written.
@@ -223,8 +246,9 @@ function is_time_of_writing(before: string, after: string): boolean {
   const rest = `${before} ${after}`;
   return (
     WRITING_BY_AUTHOR.test(rest) ||
-    CHANGED_NOTES.test(rest) ||
-    (MENTIONS_NOTES.test(rest) && CHANGE_BY_AUTHOR.test(rest))
+    (!CHANGE_REPORTED_BY_NOTES.test(rest) &&
+      (CHANGED_NOTES.test(rest) ||
+        (MENTIONS_NOTES.test(rest) && CHANGE_BY_AUTHOR.test(rest))))
   );
 }
 
@@ -238,7 +262,8 @@ function extract_date_range(
     const start = match.index ?? 0;
     const before = question.slice(0, start);
     const after = question.slice(start + match[0].length);
-    if (!is_time_of_writing(before, after)) break;
+    const clause = clause_around_date(before, after);
+    if (!is_time_of_writing(clause.before, clause.after)) break;
     return {
       date_range: rule.range(now, match),
       without_date: `${before} ${after.replace(POSSESSIVE_AT_START, "")}`,
