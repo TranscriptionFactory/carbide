@@ -8,4 +8,5 @@ pub mod permissions;
 pub mod secrets;
 pub mod service;
 pub mod stream;
+pub mod text_run_lockdown;
 pub mod tool_paths;

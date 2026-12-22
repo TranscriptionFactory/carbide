@@ -185,6 +185,65 @@ function refresh_retired_codex_args(
   };
 }
 
+// Returns the input by reference when no list changes. `args` and `stream_args`
+// are mapped separately because settings edits reach `args` alone.
+function map_cli_args(
+  provider: AiProviderConfig,
+  map: (args: string[]) => string[],
+): AiProviderConfig {
+  const stored = provider.transport;
+  if (stored?.kind !== "cli") return provider;
+
+  const args = map(stored.args);
+  const stream_args = stored.stream_args && map(stored.stream_args);
+  if (args === stored.args && stream_args === stored.stream_args) {
+    return provider;
+  }
+  return {
+    ...provider,
+    transport: { ...stored, args, ...(stream_args ? { stream_args } : {}) },
+  };
+}
+
+// npm installs pi as `pi.cmd` on Windows.
+const PI_COMMAND = /(^|[\\/])pi(\.exe|\.cmd)?$/i;
+
+function runs_pi({ id, transport }: AiProviderConfig): boolean {
+  return (
+    transport?.kind === "cli" &&
+    (id === "pi" || PI_COMMAND.test(transport.command.trim()))
+  );
+}
+
+const PI_TOOL_SELECTION_FLAGS = ["--no-tools", "-nt", "--tools", "-t"];
+
+// Applies to customised lists too: without the flag a text run can edit the
+// vault and run shell commands unasked. An explicit tool list is the user's
+// decision and stays.
+function restrict_pi_tools(provider: AiProviderConfig): AiProviderConfig {
+  if (!runs_pi(provider)) return provider;
+  return map_cli_args(provider, (args) =>
+    args.some((arg) => PI_TOOL_SELECTION_FLAGS.includes(arg))
+      ? args
+      : [...args, "--no-tools"],
+  );
+}
+
+const RETIRED_OLLAMA_ARGS = ["run", "{model}"];
+
+function refresh_retired_ollama_args(
+  provider: AiProviderConfig,
+): AiProviderConfig {
+  if (provider.id !== "ollama") return provider;
+  const preset = BUILTIN_PROVIDER_PRESETS.find((p) => p.id === "ollama");
+  if (preset?.transport.kind !== "cli") return provider;
+
+  const current = preset.transport.args;
+  return map_cli_args(provider, (args) =>
+    same_args(args, RETIRED_OLLAMA_ARGS) ? [...current] : args,
+  );
+}
+
 function refresh_preset_context_window(
   provider: AiProviderConfig,
 ): AiProviderConfig {
@@ -216,7 +275,11 @@ export function migrate_ai_settings(
     const converted = providers.map((provider) =>
       refresh_preset_context_window(
         refresh_preset_stream_args(
-          refresh_retired_codex_args(convert_agent_descriptor(provider)),
+          restrict_pi_tools(
+            refresh_retired_ollama_args(
+              refresh_retired_codex_args(convert_agent_descriptor(provider)),
+            ),
+          ),
         ),
       ),
     );

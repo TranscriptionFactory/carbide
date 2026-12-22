@@ -480,6 +480,7 @@ pub async fn execute_pipeline(
     timeout_seconds: Option<u64>,
     output_path: Option<PathBuf>,
     abort_rx: Option<tokio::sync::oneshot::Receiver<()>>,
+    configure: Option<fn(&mut std::process::Command)>,
 ) -> Result<PipelineResult, String> {
     let timeout_duration = std::time::Duration::from_secs(timeout_seconds.unwrap_or(300));
     let shared_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
@@ -521,6 +522,9 @@ pub async fn execute_pipeline(
             .stderr(Stdio::piped());
         for arg in &args {
             cmd.arg(arg);
+        }
+        if let Some(configure) = configure {
+            configure(&mut cmd);
         }
 
         let process = match cmd.spawn() {
@@ -659,6 +663,7 @@ pub async fn pipeline_execute(
         stdin_input,
         current_dir,
         timeout_seconds,
+        None,
         None,
         None,
     )

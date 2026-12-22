@@ -117,8 +117,9 @@ export const BUILTIN_PROVIDER_PRESETS: AiProviderConfig[] = [
     transport: {
       kind: "cli",
       command: "pi",
-      args: ["-p"],
-      stream_args: ["-p"],
+      // pi runs its tools without asking, so a text run starts with none.
+      args: ["-p", "--no-tools"],
+      stream_args: ["-p", "--no-tools"],
       acp: { kind: "preset", id: "pi" },
     },
     install_url: "https://pi.dev",
@@ -131,8 +132,10 @@ export const BUILTIN_PROVIDER_PRESETS: AiProviderConfig[] = [
     transport: {
       kind: "cli",
       command: "ollama",
-      args: ["run", "{model}"],
-      stream_args: ["run", "{model}"],
+      // Ollama prints a model's reasoning to stdout as plain text, where it
+      // cannot be told apart from the answer.
+      args: ["run", "--hidethinking", "{model}"],
+      stream_args: ["run", "--hidethinking", "{model}"],
     },
     model: "qwen3:8b",
     install_url: "https://ollama.com",
