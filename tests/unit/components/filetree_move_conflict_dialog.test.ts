@@ -43,9 +43,13 @@ function buttons(): HTMLButtonElement[] {
 
 const labels = () => buttons().map((button) => button.textContent.trim());
 
-afterEach(() => {
-  if (app) void unmount(app);
+// bits-ui releases its scroll lock on a timer that needs the document.
+const SCROLL_LOCK_RELEASE_MS = 50;
+
+afterEach(async () => {
+  if (app) await unmount(app);
   app = null;
+  await new Promise((resolve) => setTimeout(resolve, SCROLL_LOCK_RELEASE_MS));
   document.body.innerHTML = "";
 });
 
