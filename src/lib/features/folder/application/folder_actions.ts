@@ -239,9 +239,13 @@ export function register_folder_actions(input: ActionRegistrationInput) {
 
     const replace_paths =
       on_conflict === "replace"
-        ? [...new Set(preview.map((item) => item.new_path))].filter(
-            (path) => !moving_paths.has(path.toLowerCase()),
-          )
+        ? [
+            ...new Set(
+              preview.map((item) =>
+                services.folder.find_stored_path(item.new_path),
+              ),
+            ),
+          ].filter((path) => !moving_paths.has(path.toLowerCase()))
         : [];
     for (const path of [...items.map((item) => item.path), ...replace_paths]) {
       const flush_failure = await flush_dirty_buffers_under(input, path);
