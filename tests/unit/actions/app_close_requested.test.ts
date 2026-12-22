@@ -29,6 +29,16 @@ vi.mock("$lib/shared/adapters/tauri_invoke", () => ({
   tauri_invoke: tauri_invoke_mock,
 }));
 
+const { relaunch_mock, toast_error } = vi.hoisted(() => ({
+  relaunch_mock: vi.fn().mockResolvedValue(undefined),
+  toast_error: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: relaunch_mock }));
+vi.mock("svelte-sonner", () => ({
+  toast: { error: toast_error, dismiss: vi.fn() },
+}));
+
 function np(path: string): NotePath {
   return as_note_path(path);
 }
@@ -267,5 +277,63 @@ describe("app_close_requested", () => {
     await registry.execute(ACTION_IDS.tab_confirm_close_discard);
     expect(tauri_invoke_mock).toHaveBeenCalledWith("confirm_window_close");
     expect(stores.tab.tabs).toHaveLength(2);
+  });
+
+  describe("a failed save", () => {
+    beforeEach(() => {
+      toast_error.mockClear();
+      relaunch_mock.mockClear();
+    });
+
+    function create_dirty_harness() {
+      const harness = create_harness();
+      harness.stores.tab.open_tab(np("a.md"), "a");
+      harness.stores.tab.set_dirty("a.md", true);
+      harness.stores.editor.set_open_note(mock_open_note("a.md", true));
+      return harness;
+    }
+
+    it.each([
+      { mode: "single", action: ACTION_IDS.tab_close, args: ["a.md"] },
+      { mode: "quit", action: ACTION_IDS.app_close_requested, args: [] },
+      {
+        mode: "relaunch",
+        action: ACTION_IDS.app_close_requested,
+        args: ["relaunch"],
+      },
+    ])(
+      "shows an error and keeps the tab in $mode mode",
+      async ({ mode, action, args }) => {
+        const { registry, stores, services } = create_dirty_harness();
+        services.note.save_note.mockResolvedValueOnce({ status: "failed" });
+
+        await registry.execute(action, ...args);
+        expect(stores.ui.tab_close_confirm.close_mode).toBe(mode);
+        await registry.execute(ACTION_IDS.tab_confirm_close_save);
+
+        expect(toast_error).toHaveBeenCalledTimes(1);
+        expect(toast_error.mock.calls[0]?.[0]).toBe('Could not save "a"');
+        expect(stores.ui.tab_close_confirm.open).toBe(true);
+        expect(stores.tab.tabs).toHaveLength(1);
+        expect(tauri_invoke_mock).not.toHaveBeenCalled();
+        expect(relaunch_mock).not.toHaveBeenCalled();
+      },
+    );
+
+    it("shows an error when overwriting the disk fails", async () => {
+      const { registry, stores, services } = create_dirty_harness();
+      services.note.save_note
+        .mockResolvedValueOnce({ status: "conflict" })
+        .mockResolvedValueOnce({ status: "failed" });
+
+      await registry.execute(ACTION_IDS.app_close_requested);
+      await registry.execute(ACTION_IDS.tab_confirm_close_save);
+      expect(toast_error).not.toHaveBeenCalled();
+      await registry.execute(ACTION_IDS.tab_confirm_close_overwrite);
+
+      expect(toast_error).toHaveBeenCalledTimes(1);
+      expect(tauri_invoke_mock).not.toHaveBeenCalled();
+      expect(stores.ui.tab_close_confirm.open).toBe(true);
+    });
   });
 });

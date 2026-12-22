@@ -6,9 +6,9 @@ import {
   capture_active_tab_snapshot,
   close_unused_note_buffers,
   close_tab_immediate,
-  confirm_window_close,
   ensure_tab_capacity,
   execute_batch_close,
+  finish_app_close,
   list_tabs_for_batch_close,
   open_active_tab_note,
   open_note_in_secondary,
@@ -90,6 +90,10 @@ export function register_tab_actions(input: ActionRegistrationInput) {
       apply_to_all: false,
       has_conflict: false,
     };
+  }
+
+  function report_failed_save(tab_id: string) {
+    toast.error(`Could not save "${find_tab(tab_id)?.title ?? "this tab"}"`);
   }
 
   registry.register({
@@ -387,6 +391,7 @@ export function register_tab_actions(input: ActionRegistrationInput) {
 
       const active_saved = await save_dirty_tab(input, tab_id);
       if (active_saved === "failed") {
+        report_failed_save(tab_id);
         return;
       }
       if (active_saved === "conflict") {
@@ -427,6 +432,7 @@ export function register_tab_actions(input: ActionRegistrationInput) {
             return;
           }
           if (saved === "failed") {
+            report_failed_save(pending_id);
             stores.ui.tab_close_confirm = {
               ...stores.ui.tab_close_confirm,
               tab_id: pending_id,
@@ -475,6 +481,7 @@ export function register_tab_actions(input: ActionRegistrationInput) {
         overwrite_disk: true,
       });
       if (overwritten !== "saved") {
+        if (overwritten === "failed") report_failed_save(tab_id);
         return;
       }
 
@@ -532,7 +539,8 @@ export function register_tab_actions(input: ActionRegistrationInput) {
   registry.register({
     id: ACTION_IDS.app_close_requested,
     label: "Close Window",
-    execute: async () => {
+    execute: async (requested_mode?: unknown) => {
+      const mode = requested_mode === "relaunch" ? "relaunch" : "quit";
       services.editor.flush();
       const dirty = stores.tab.get_dirty_tabs();
       const open_note = stores.editor.open_note;
@@ -546,10 +554,10 @@ export function register_tab_actions(input: ActionRegistrationInput) {
         dirty.unshift(active_tab);
       }
       if (dirty.length === 0) {
-        await confirm_window_close();
+        await finish_app_close(mode);
         return;
       }
-      start_batch_close_confirm(stores, dirty, "quit", null);
+      start_batch_close_confirm(stores, dirty, mode, null);
     },
   });
 

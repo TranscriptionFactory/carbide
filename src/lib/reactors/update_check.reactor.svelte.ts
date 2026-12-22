@@ -38,7 +38,7 @@ export function skip_version(version: string): void {
   } catch {}
 }
 
-export function create_update_check_reactor(): () => void {
+export function create_update_check_reactor(restart: () => void): () => void {
   return $effect.root(() => {
     $effect(() => {
       if (!is_tauri) return;
@@ -46,7 +46,7 @@ export function create_update_check_reactor(): () => void {
 
       const handle = setTimeout(() => {
         mark_checked();
-        void run_auto_update_check(is_version_skipped, skip_version);
+        void run_auto_update_check(is_version_skipped, skip_version, restart);
       }, STARTUP_DELAY_MS);
 
       return () => clearTimeout(handle);

@@ -13,6 +13,7 @@ import { toast } from "$lib/shared/ui/toast";
 import { error_message } from "$lib/shared/utils/error_message";
 
 type BatchCloseMode = "all" | "other" | "right";
+type AppCloseMode = "quit" | "relaunch";
 export type SaveDirtyTabResult = "saved" | "needs_path" | "failed" | "conflict";
 
 // "failed" means the write threw; "conflict" means disk moved under a stale
@@ -236,7 +237,7 @@ export function reset_close_confirm(stores: ActionRegistrationInput["stores"]) {
 export function start_batch_close_confirm(
   stores: ActionRegistrationInput["stores"],
   dirty_tabs: Tab[],
-  close_mode: "all" | "other" | "right" | "quit",
+  close_mode: BatchCloseMode | AppCloseMode,
   keep_tab_id: string | null,
 ) {
   const first = dirty_tabs[0];
@@ -399,8 +400,21 @@ async function save_secondary_tab(
   return "saved";
 }
 
-export async function confirm_window_close(): Promise<void> {
+async function confirm_window_close(): Promise<void> {
   await tauri_invoke("confirm_window_close");
+}
+
+async function relaunch_app(): Promise<void> {
+  const { relaunch } = await import("@tauri-apps/plugin-process");
+  await relaunch();
+}
+
+export async function finish_app_close(mode: AppCloseMode): Promise<void> {
+  if (mode === "relaunch") {
+    await relaunch_app();
+    return;
+  }
+  await confirm_window_close();
 }
 
 export async function execute_batch_close(
@@ -411,9 +425,9 @@ export async function execute_batch_close(
   if (close_mode === "single") {
     return;
   }
-  if (close_mode === "quit") {
+  if (close_mode === "quit" || close_mode === "relaunch") {
     reset_close_confirm(stores);
-    await confirm_window_close();
+    await finish_app_close(close_mode);
     return;
   }
   const tabs_to_close = list_tabs_for_batch_close(
