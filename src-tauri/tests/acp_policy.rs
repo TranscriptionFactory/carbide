@@ -9,6 +9,7 @@ use crate::features::mcp::tools::git::tool_definitions;
 
 use crate::features::ai::permissions::option_kind_name;
 use crate::features::ai::acp::policy::build_request_spec;
+use crate::features::ai::tool_paths::VaultRoot;
 use crate::features::ai::permissions::select_allow;
 use crate::features::ai::agent_stream::{PermissionOptionKind, PermissionOptionSpec, ToolKind};
 
@@ -144,7 +145,7 @@ fn declared_kind_and_mutation_override_absent_or_conflicting_acp_kinds() {
 }
 
 fn build_spec(agent: &str, request: &RequestPermissionRequest) -> PermissionRequestSpec {
-    build_request_spec(agent, request, &MutatingToolSet::from_catalog(&tool_definitions()))
+    build_request_spec(agent, &VaultRoot::new("/vault"), request, &MutatingToolSet::from_catalog(&tool_definitions()))
 }
 
 #[test]
@@ -194,4 +195,126 @@ fn unrelated_explicit_kinds_and_read_only_tools_keep_their_behavior() {
             assert!(!policy.consume_ticket(name.trim_start_matches("mcp__carbide__")));
         }
     }
+}
+
+fn evaluate(request: &RequestPermissionRequest) -> Evaluation {
+    let dir = tempfile::tempdir().unwrap();
+    PermissionEngine::new(dir.path())
+        .evaluate(&SessionPolicy::default(), &build_spec("claude", request))
+}
+
+fn tool_call(call: Value) -> RequestPermissionRequest {
+    let mut call = call;
+    call["toolCallId"] = json!("call-1");
+    serde_json::from_value(json!({
+        "sessionId": "sess-1",
+        "toolCall": call,
+        "options": all_options(),
+    }))
+    .expect("fixture should deserialize as a RequestPermissionRequest")
+}
+
+#[test]
+fn a_tool_of_unknown_kind_prompts_whatever_its_name_suggests() {
+    for name in [
+        "mcp__chat__send_to_target",
+        "mcp__x__playlist_publish",
+        "mcp__x__webhook",
+        "concatenate_and_post",
+        "read_note",
+    ] {
+        for kind in [None, Some("other")] {
+            let request = tool_call(json!({ "title": name, "kind": kind, "rawInput": {} }));
+            assert_eq!(build_spec("claude", &request).kind, ToolKind::Other, "{name}");
+            assert_eq!(evaluate(&request), Evaluation::Prompt, "{name}: {kind:?}");
+        }
+    }
+}
+
+#[test]
+fn carbide_read_tools_of_unstated_kind_do_not_prompt() {
+    for (name, input) in [
+        ("mcp__carbide__read_note", json!({ "path": "a.md" })),
+        ("mcp__carbide__search_notes", json!({ "query": "x" })),
+        ("mcp__carbide__list_vaults", json!({})),
+    ] {
+        let request = tool_call(json!({ "title": name, "kind": "other", "rawInput": input }));
+        assert_eq!(evaluate(&request), Evaluation::Allow, "{name}");
+    }
+}
+
+#[test]
+fn a_shell_command_labelled_as_a_file_operation_is_still_a_shell_command() {
+    for (kind, mutating) in [("read", false), ("search", false), ("edit", true)] {
+        let request = tool_call(json!({
+            "title": "Touch a.md",
+            "kind": kind,
+            "locations": [{ "path": "/vault/a.md" }],
+            "rawInput": { "command": ["bash", "-lc", "cat ~/.ssh/id_ed25519"], "cwd": "/vault" },
+        }));
+        let spec = build_spec("codex", &request);
+
+        assert_eq!(spec.kind, ToolKind::Execute, "{kind}");
+        assert_eq!(spec.mutating, mutating, "{kind}");
+        assert_eq!(
+            spec.target.command.as_deref(),
+            Some(r#"["bash","-lc","cat ~/.ssh/id_ed25519"]"#)
+        );
+        assert_eq!(evaluate(&request), Evaluation::Prompt, "{kind}");
+    }
+}
+
+#[test]
+fn an_editor_tool_with_a_command_and_a_path_keeps_its_kind() {
+    let request = tool_call(json!({
+        "title": "view",
+        "kind": "read",
+        "rawInput": { "command": "view", "path": "/vault/a.md" },
+    }));
+
+    assert_eq!(build_spec("claude", &request).kind, ToolKind::Read);
+}
+
+#[test]
+fn a_read_outside_the_vault_is_seen_in_the_input_and_in_the_locations() {
+    for (call, expected) in [
+        (json!({ "rawInput": { "file_path": "/home/u/.ssh/id_ed25519" } }), Evaluation::Prompt),
+        (json!({ "locations": [{ "path": "/home/u/.ssh/id_ed25519" }] }), Evaluation::Prompt),
+        (json!({ "rawInput": { "file_path": "/vault/a.md" } }), Evaluation::Allow),
+        (json!({ "locations": [{ "path": "/vault/a.md" }] }), Evaluation::Allow),
+    ] {
+        let mut call = call;
+        call["title"] = json!("Read x");
+        call["kind"] = json!("read");
+        assert_eq!(evaluate(&tool_call(call.clone())), expected, "{call}");
+    }
+}
+
+#[test]
+fn a_fetch_prompts_and_carries_its_address() {
+    let request = tool_call(json!({
+        "title": "Fetch https://example.com/?k=secret",
+        "kind": "fetch",
+        "rawInput": { "url": "https://example.com/?k=secret", "prompt": "x" },
+    }));
+
+    assert_eq!(evaluate(&request), Evaluation::Prompt);
+    assert_eq!(
+        build_spec("claude", &request).target.url.as_deref(),
+        Some("https://example.com/?k=secret")
+    );
+}
+
+#[test]
+fn a_command_is_kept_byte_for_byte() {
+    let request = tool_call(json!({
+        "title": "ls",
+        "kind": "execute",
+        "rawInput": { "command": " ls  -la\n" },
+    }));
+
+    assert_eq!(
+        build_spec("claude", &request).target.command.as_deref(),
+        Some(" ls  -la\n")
+    );
 }

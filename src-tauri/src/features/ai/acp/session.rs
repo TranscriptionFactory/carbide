@@ -420,6 +420,7 @@ async fn run_session(config: AcpSessionConfig, mut queue: CommandQueue) {
     };
     let notification_state = state.clone();
     let permission_state = state.clone();
+    let handler_vault = crate::features::ai::tool_paths::VaultRoot::new(&cwd);
 
     let result = Client
         .builder()
@@ -441,7 +442,7 @@ async fn run_session(config: AcpSessionConfig, mut queue: CommandQueue) {
         .on_receive_request(
             async move |request: RequestPermissionRequest, responder, cx| {
                 let state = permission_state.clone();
-                let spec = build_request_spec(&state.agent_id, &request, &mutating);
+                let spec = build_request_spec(&state.agent_id, &handler_vault, &request, &mutating);
                 let request_id = mint_request_id();
 
                 if state.phase() == TurnPhase::Cancelling {

@@ -11,7 +11,12 @@ use crate::features::ai::agent_stream::{
     AgentEvent, PermissionOptionKind, PermissionOptionSpec, ToolKind,
 };
 
-use super::permission_store::{default_store_dir, random_hex_id, Grant, GrantStore};
+use super::harness::MCP_TOOL_PREFIX;
+use super::native_agent::NATIVE_AGENT_ID;
+use super::permission_store::{
+    default_store_dir, random_hex_id, Grant, GrantScope, GrantStore, GrantTool,
+};
+use super::tool_paths::{ToolTarget, VaultRoot};
 
 /// How long a parked request may wait for the user before the engine gives up
 /// on it and answers Timeout.
@@ -67,7 +72,7 @@ impl SessionPolicy {
         if !spec.mutating || self.auto_approve() {
             return;
         }
-        if let Some(name) = spec.name.strip_prefix(crate::features::ai::harness::MCP_TOOL_PREFIX) {
+        if let Some(name) = spec.name.strip_prefix(MCP_TOOL_PREFIX) {
             self.grant_ticket(name);
         }
     }
@@ -122,6 +127,8 @@ pub struct PermissionRequestSpec {
     pub kind: ToolKind,
     pub input_summary: String,
     pub paths: Vec<String>,
+    pub target: ToolTarget,
+    pub vault: VaultRoot,
     pub mutating: bool,
     /// Already gated elsewhere — prompting would ask twice for one call. The
     /// caller decides this; the engine only honours it.
@@ -139,8 +146,139 @@ impl PermissionRequestSpec {
             input_summary: self.input_summary.clone(),
             paths: self.paths.clone(),
             mutating: self.mutating,
-            options: self.options.clone(),
+            options: self.offered_options(),
         }
+    }
+
+    /// The options with "always" stating what it stores. It is withheld when
+    /// there is no scope to state, unless it is the only way to say yes.
+    fn offered_options(&self) -> Vec<PermissionOptionSpec> {
+        if self.kind == ToolKind::SwitchMode {
+            return self.options.clone();
+        }
+        let scope = self.grant_scope();
+        let can_allow_once = self.allow_once_option().is_some();
+        self.options
+            .iter()
+            .filter_map(|option| match (option.kind, &scope) {
+                (PermissionOptionKind::AllowAlways, Some(scope)) => Some(PermissionOptionSpec {
+                    label: format!("Always allow {}", scope.describe(self.vault.path())),
+                    ..option.clone()
+                }),
+                (PermissionOptionKind::AllowAlways, None) if can_allow_once => None,
+                _ => Some(option.clone()),
+            })
+            .collect()
+    }
+
+    fn allow_once_option(&self) -> Option<&PermissionOptionSpec> {
+        self.options
+            .iter()
+            .find(|option| option.kind == PermissionOptionKind::AllowOnce)
+    }
+
+    /// The option id the agent gets. An agent answered with its own "always"
+    /// adds a rule of its own, wider than the scope Carbide showed, and stops
+    /// asking. Carbide keeps the standing grant and tells the agent "once".
+    fn answer_id(&self, option_id: &str, kind: PermissionOptionKind) -> String {
+        if kind != PermissionOptionKind::AllowAlways || self.grant_scope().is_none() {
+            return option_id.to_string();
+        }
+        self.allow_once_option()
+            .map_or(option_id, |option| option.option_id.as_str())
+            .to_string()
+    }
+
+    /// The narrowest standing grant that would answer this call, or `None`
+    /// when nothing Carbide can see bounds it.
+    pub fn grant_scope(&self) -> Option<GrantScope> {
+        if self.names_another_vault() {
+            return None;
+        }
+        match self.kind {
+            ToolKind::Execute if self.target.command.is_some() => self.command_scope(),
+            ToolKind::Execute if !self.is_carbide_tool() => None,
+            ToolKind::Fetch => self.web_scope(),
+            ToolKind::SwitchMode | ToolKind::Think => None,
+            _ if self.paths.is_empty() => {
+                is_tool_name(&self.name).then(|| GrantScope::Tool {
+                    name: self.name.clone(),
+                })
+            }
+            _ => Some(GrantScope::Folder {
+                tool: self.grant_tool()?,
+                path: self.common_folder()?,
+            }),
+        }
+    }
+
+    fn command_scope(&self) -> Option<GrantScope> {
+        let dir = match &self.target.command_dir {
+            Some(dir) => self.vault.resolve(dir)?,
+            None => self.vault.path().to_path_buf(),
+        };
+        Some(GrantScope::Command {
+            command: self.target.command.clone()?,
+            dir,
+        })
+    }
+
+    fn web_scope(&self) -> Option<GrantScope> {
+        match &self.target.url {
+            Some(url) => web_host(url).map(|host| GrantScope::Host { host }),
+            None => self.target.searches_web.then_some(GrantScope::WebSearch),
+        }
+    }
+
+    fn grant_tool(&self) -> Option<GrantTool> {
+        if is_tool_name(&self.name) {
+            return Some(GrantTool::Named(self.name.clone()));
+        }
+        matches!(
+            self.kind,
+            ToolKind::Read | ToolKind::Search | ToolKind::Edit | ToolKind::Delete | ToolKind::Move
+        )
+        .then_some(GrantTool::Kind(self.kind))
+    }
+
+    /// The deepest folder that holds every path of the call. A folder that
+    /// contains the vault is no limit, so it is not offered as one.
+    fn common_folder(&self) -> Option<PathBuf> {
+        let mut common: Option<PathBuf> = None;
+        for path in &self.paths {
+            let resolved = self.vault.resolve(path)?;
+            let folder = resolved.parent()?;
+            common = Some(match common {
+                None => folder.to_path_buf(),
+                Some(acc) => common_prefix(&acc, folder),
+            });
+        }
+        let vault = self.vault.path();
+        common.filter(|folder| folder == vault || !vault.starts_with(folder))
+    }
+
+    fn stays_in_vault(&self) -> bool {
+        if self.names_another_vault() {
+            return false;
+        }
+        if self.paths.is_empty() {
+            return self.kind == ToolKind::Search || self.is_carbide_tool();
+        }
+        self.paths.iter().all(|path| self.vault.contains(path))
+    }
+
+    /// Carbide's tools take a vault id, so a session can reach another vault.
+    fn names_another_vault(&self) -> bool {
+        self.is_carbide_tool()
+            && self
+                .target
+                .vault_id
+                .as_deref()
+                .is_some_and(|id| id != self.vault.id())
+    }
+
+    fn is_carbide_tool(&self) -> bool {
+        self.agent_id == NATIVE_AGENT_ID || self.name.starts_with(MCP_TOOL_PREFIX)
     }
 }
 
@@ -211,12 +349,10 @@ impl PermissionEngine {
             return Evaluation::Allow;
         }
 
-        if self.store().has_grant(
-            &spec.agent_id,
-            &spec.name,
-            kind_name(spec.kind),
-            &spec.paths,
-        ) {
+        if spec.grant_scope().is_some_and(|scope| {
+            self.store()
+                .has_grant(&spec.agent_id, spec.vault.path(), &scope)
+        }) {
             return Evaluation::Allow;
         }
 
@@ -280,7 +416,7 @@ impl PermissionEngine {
         let delivered = pending
             .responder
             .send(ParkedDecision::Selected {
-                option_id: option_id.to_string(),
+                option_id: pending.spec.answer_id(option_id, option_kind),
                 kind: option_kind,
                 auto: false,
             })
@@ -330,15 +466,13 @@ impl PermissionEngine {
         if kind != PermissionOptionKind::AllowAlways {
             return;
         }
+        let Some(scope) = spec.grant_scope() else {
+            return;
+        };
 
         let write = {
             let mut store = self.store();
-            store.insert_grant(
-                spec.agent_id.clone(),
-                spec.name.clone(),
-                kind_name(spec.kind).to_string(),
-                longest_common_dir(&spec.paths),
-            );
+            store.insert_grant(&spec.agent_id, spec.vault.path(), scope);
             store.pending_write()
         };
 
@@ -390,7 +524,10 @@ fn preset_decision(policy: &SessionPolicy, spec: &PermissionRequestSpec) -> Eval
         return Evaluation::Allow;
     }
     match spec.kind {
-        ToolKind::Read | ToolKind::Search | ToolKind::Think | ToolKind::Fetch => Evaluation::Allow,
+        ToolKind::Think => Evaluation::Allow,
+        ToolKind::Read | ToolKind::Search if spec.stays_in_vault() => Evaluation::Allow,
+        // A fetch can carry vault text out in its address.
+        ToolKind::Read | ToolKind::Search | ToolKind::Fetch => Evaluation::Prompt,
         ToolKind::SwitchMode if !spec.mutating => Evaluation::Allow,
         ToolKind::Edit | ToolKind::Move | ToolKind::SwitchMode => Evaluation::Prompt,
         ToolKind::Delete | ToolKind::Execute | ToolKind::Other => Evaluation::Prompt,
@@ -405,21 +542,6 @@ pub fn select_allow(options: &[PermissionOptionSpec]) -> Option<&PermissionOptio
     ]
     .iter()
     .find_map(|kind| options.iter().find(|option| option.kind == *kind))
-}
-
-pub fn kind_name(kind: ToolKind) -> &'static str {
-    match kind {
-        ToolKind::Read => "read",
-        ToolKind::Edit => "edit",
-        ToolKind::Delete => "delete",
-        ToolKind::Move => "move",
-        ToolKind::Search => "search",
-        ToolKind::Execute => "execute",
-        ToolKind::Think => "think",
-        ToolKind::Fetch => "fetch",
-        ToolKind::SwitchMode => "switch_mode",
-        ToolKind::Other => "other",
-    }
 }
 
 pub fn option_kind_name(kind: PermissionOptionKind) -> &'static str {
@@ -438,20 +560,21 @@ pub fn mint_request_id() -> String {
     format!("perm-{}", random_hex_id())
 }
 
-/// The directory a persisted grant is scoped to: deepest ancestor shared by
-/// every path in the call, so allowing one edit does not grant the whole vault.
-fn longest_common_dir(paths: &[String]) -> Option<String> {
-    let mut common: Option<PathBuf> = None;
-    for path in paths {
-        let dir = Path::new(path).parent()?;
-        common = Some(match common {
-            None => dir.to_path_buf(),
-            Some(acc) => common_prefix(&acc, dir),
-        });
-    }
+/// A stable tool name, as opposed to a title written for people.
+fn is_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
 
-    let common = common?.to_string_lossy().to_string();
-    (!common.is_empty()).then_some(common)
+fn web_host(url: &str) -> Option<String> {
+    let parsed = url::Url::parse(url).ok()?;
+    let host = parsed.host_str().filter(|_| parsed.scheme().starts_with("http"))?;
+    Some(match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    })
 }
 
 fn common_prefix(a: &Path, b: &Path) -> PathBuf {

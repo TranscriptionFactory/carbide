@@ -1,15 +1,16 @@
 use agent_client_protocol::schema::v1::{
     PermissionOption, PermissionOptionKind as AcpPermissionOptionKind, RequestPermissionRequest,
+    ToolKind as AcpToolKind,
 };
 
 use crate::features::ai::agent_stream::{
-    summarize_json, PermissionOptionKind, PermissionOptionSpec, ToolKind,
+    infer_tool_kind, summarize_json, PermissionOptionKind, PermissionOptionSpec, ToolKind,
 };
-use crate::features::ai::harness::MutatingToolSet;
+use crate::features::ai::harness::{MutatingToolSet, MCP_TOOL_PREFIX};
 use crate::features::ai::permissions::PermissionRequestSpec;
-use crate::features::ai::tool_paths::extract_tool_paths;
+use crate::features::ai::tool_paths::{extract_tool_paths, extract_tool_target, VaultRoot};
 
-use super::translate::resolve_kind;
+use super::translate::{collect_paths, stated_kind};
 
 // Pure ACP-request → engine-spec mapping. The decision itself lives in
 // PermissionEngine; this module only translates wire shapes.
@@ -18,6 +19,7 @@ const INPUT_SUMMARY_CHARS: usize = 200;
 
 pub fn build_request_spec(
     agent_id: &str,
+    vault: &VaultRoot,
     request: &RequestPermissionRequest,
     mutating_tools: &MutatingToolSet,
 ) -> PermissionRequestSpec {
@@ -27,26 +29,37 @@ pub fn build_request_spec(
         .title
         .clone()
         .unwrap_or_else(|| tool_call_id.clone());
-    let kind = resolve_kind(fields.kind, &name);
-    let paths = fields
-        .raw_input
-        .as_ref()
-        .map(extract_tool_paths)
-        .unwrap_or_default();
+    let raw_input = fields.raw_input.as_ref();
+    let target = raw_input.map(extract_tool_target).unwrap_or_default();
+    let labelled_kind = permission_kind(fields.kind, &name);
+    // Some agents label a shell command by what it does, so `cat x` arrives as
+    // a read. An editor tool also takes a `command`, but next to a path.
+    let runs_command = target.command.is_some()
+        && raw_input.is_some_and(|input| extract_tool_paths(input).is_empty());
+    let kind = if runs_command {
+        ToolKind::Execute
+    } else {
+        labelled_kind
+    };
+    let paths = collect_paths(
+        fields.locations.as_deref(),
+        fields.content.as_deref(),
+        raw_input,
+    );
     let mutating = mutating_tools.contains(&name)
-        || matches!(kind, ToolKind::Edit | ToolKind::Delete | ToolKind::Move);
+        || matches!(labelled_kind, ToolKind::Edit | ToolKind::Delete | ToolKind::Move);
 
     PermissionRequestSpec {
         agent_id: agent_id.to_string(),
         tool_call_id: Some(tool_call_id),
         name: mutating_tools.mcp_name(&name).unwrap_or(&name).to_string(),
         kind,
-        input_summary: fields
-            .raw_input
-            .as_ref()
+        input_summary: raw_input
             .map(|input| summarize_json(input, INPUT_SUMMARY_CHARS))
             .unwrap_or_default(),
         paths,
+        target,
+        vault: vault.clone(),
         // Nothing arrives here already gated. Carbide's own MCP tools used to
         // be exempt because the scoped token hid the mutating ones outright;
         // now they are advertised and the engine is their gate too, with the
@@ -55,6 +68,18 @@ pub fn build_request_spec(
         mutating,
         options: request.options.iter().filter_map(map_option).collect(),
     }
+}
+
+/// The kind the decision is made on. A guess from the name may add a prompt but
+/// never remove one: `send_to_target` contains "get" and reads nothing. The
+/// guess is safe for Carbide's own tools, whose writes `mutating_tools` lists.
+fn permission_kind(wire: Option<AcpToolKind>, name: &str) -> ToolKind {
+    let guess = infer_tool_kind(name);
+    stated_kind(wire, name).unwrap_or(match guess {
+        ToolKind::Edit | ToolKind::Delete | ToolKind::Move | ToolKind::Execute => guess,
+        _ if name.starts_with(MCP_TOOL_PREFIX) => guess,
+        _ => ToolKind::Other,
+    })
 }
 
 fn map_option_kind(kind: AcpPermissionOptionKind) -> Option<PermissionOptionKind> {

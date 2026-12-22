@@ -19,7 +19,7 @@ use super::agent_stream::{
     infer_tool_kind, summarize_chars, summarize_json, AgentEvent, AgentRunSpec, AgentRunState, AgentRunStats,
     PermissionOptionKind, PermissionOptionSpec, ToolSelector,
 };
-use super::tool_paths::extract_tool_paths;
+use super::tool_paths::{extract_tool_paths, extract_tool_target, VaultRoot};
 use super::service::{AiProviderConfig, AiTransport};
 use super::stream::{AiContentPart, AiMessage, AiMessageContent, AiStreamEvent, AiToolCall};
 
@@ -292,6 +292,7 @@ pub const NATIVE_AGENT_ID: &str = "native";
 #[allow(clippy::too_many_arguments)]
 pub async fn run_native_turn<C, D, E, A>(
     client: C,
+    vault: VaultRoot,
     mut dispatch: D,
     session_id: String,
     system_prompt: String,
@@ -457,6 +458,8 @@ pub async fn run_native_turn<C, D, E, A>(
                 kind: infer_tool_kind(&name),
                 input_summary: input_summary.clone(),
                 paths: paths.clone(),
+                target: args_value.as_ref().map(extract_tool_target).unwrap_or_default(),
+                vault: vault.clone(),
                 mutating,
                 pre_authorized: false,
                 options: native_permission_options(),
@@ -620,6 +623,7 @@ pub fn spawn_native_turn(
 
     let mut history = evict_history(spec.history);
     history.push(user_message(spec.prompt.clone()));
+    let vault = VaultRoot::new(&spec.vault_path);
     let system_prompt = build_system_prompt(&spec.vault_path, &spec.toolset);
     let max_iterations = resolve_max_iterations(spec.max_iterations, spec.unattended);
     let spec_unattended = spec.unattended;
@@ -666,6 +670,7 @@ pub fn spawn_native_turn(
     tokio::spawn(async move {
         run_native_turn(
             client,
+            vault,
             dispatch,
             session_id,
             system_prompt,

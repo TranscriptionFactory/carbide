@@ -177,22 +177,28 @@ impl TurnTranslator {
 }
 
 pub(crate) fn resolve_kind(kind: Option<AcpToolKind>, name: &str) -> ToolKind {
+    stated_kind(kind, name).unwrap_or_else(|| infer_tool_kind(name))
+}
+
+/// The kind that Carbide's catalog or the agent states. `None` when only a
+/// guess from the name is left.
+pub(crate) fn stated_kind(kind: Option<AcpToolKind>, name: &str) -> Option<ToolKind> {
     if let Some(declared) = declared_tool_kind(&strip_mcp_prefix(name).to_ascii_lowercase()) {
-        return declared;
+        return Some(declared);
     }
-    match kind {
-        Some(AcpToolKind::Read) => ToolKind::Read,
-        Some(AcpToolKind::Edit) => ToolKind::Edit,
-        Some(AcpToolKind::Delete) => ToolKind::Delete,
-        Some(AcpToolKind::Move) => ToolKind::Move,
-        Some(AcpToolKind::Search) => ToolKind::Search,
-        Some(AcpToolKind::Execute) => ToolKind::Execute,
-        Some(AcpToolKind::Think) => ToolKind::Think,
-        Some(AcpToolKind::Fetch) => ToolKind::Fetch,
-        Some(AcpToolKind::SwitchMode) => ToolKind::SwitchMode,
+    match kind? {
+        AcpToolKind::Read => Some(ToolKind::Read),
+        AcpToolKind::Edit => Some(ToolKind::Edit),
+        AcpToolKind::Delete => Some(ToolKind::Delete),
+        AcpToolKind::Move => Some(ToolKind::Move),
+        AcpToolKind::Search => Some(ToolKind::Search),
+        AcpToolKind::Execute => Some(ToolKind::Execute),
+        AcpToolKind::Think => Some(ToolKind::Think),
+        AcpToolKind::Fetch => Some(ToolKind::Fetch),
+        AcpToolKind::SwitchMode => Some(ToolKind::SwitchMode),
         // `Other` is ACP's deserialize fallback for unknown kinds, so it carries
         // no more information than an absent kind does.
-        _ => infer_tool_kind(name),
+        _ => None,
     }
 }
 
@@ -260,7 +266,7 @@ fn is_mutating_kind(kind: ToolKind) -> bool {
     matches!(kind, ToolKind::Edit | ToolKind::Delete | ToolKind::Move)
 }
 
-fn collect_paths(
+pub(crate) fn collect_paths(
     locations: Option<&[ToolCallLocation]>,
     blocks: Option<&[ToolCallContent]>,
     raw_input: Option<&serde_json::Value>,

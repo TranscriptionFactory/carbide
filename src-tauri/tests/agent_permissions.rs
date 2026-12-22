@@ -1,15 +1,19 @@
 use std::path::Path;
 
-use crate::features::ai::permission_store::GrantStore;
+use crate::features::ai::permission_store::{GrantScope, GrantStore, GrantTool};
 use crate::features::ai::permissions::{
-    kind_name, Evaluation, ParkedDecision, PermissionEngine, PermissionRequestSpec,
+    Evaluation, ParkedDecision, PermissionEngine, PermissionRequestSpec,
     SessionPolicy,
 };
 use crate::features::ai::agent_stream::{
-    infer_tool_kind, PermissionOptionKind, PermissionOptionSpec, ToolKind,
+    infer_tool_kind, AgentEvent, PermissionOptionKind, PermissionOptionSpec, ToolKind,
 };
 
+use crate::features::ai::tool_paths::{ToolTarget, VaultRoot};
+use crate::shared::storage::vault_id_for_path;
+
 const AGENT: &str = "claude-code";
+const VAULT: &str = "/vault";
 
 #[test]
 fn note_history_and_version_are_evaluated_as_read() {
@@ -50,6 +54,8 @@ fn spec(name: &str, kind: ToolKind, paths: &[&str]) -> PermissionRequestSpec {
         kind,
         input_summary: "summary".to_string(),
         paths: paths.iter().map(|p| p.to_string()).collect(),
+        target: ToolTarget::default(),
+        vault: VaultRoot::new(VAULT),
         mutating: matches!(
             kind,
             ToolKind::Edit | ToolKind::Delete | ToolKind::Move | ToolKind::Execute
@@ -57,6 +63,31 @@ fn spec(name: &str, kind: ToolKind, paths: &[&str]) -> PermissionRequestSpec {
         pre_authorized: false,
         options: Vec::new(),
     }
+}
+
+fn shell(command: &str) -> PermissionRequestSpec {
+    let mut request = spec(command, ToolKind::Execute, &[]);
+    request.target.command = Some(command.to_string());
+    request
+}
+
+fn fetch(url: &str) -> PermissionRequestSpec {
+    let mut request = spec(&format!("Fetch {url}"), ToolKind::Fetch, &[]);
+    request.target.url = Some(url.to_string());
+    request
+}
+
+fn in_vault(vault: &str, mut request: PermissionRequestSpec) -> PermissionRequestSpec {
+    request.vault = VaultRoot::new(vault);
+    request
+}
+
+fn always_allow(engine: &PermissionEngine, request: &PermissionRequestSpec) {
+    engine.record_choice(request, PermissionOptionKind::AllowAlways);
+}
+
+fn descriptions(engine: &PermissionEngine) -> Vec<String> {
+    engine.grants().into_iter().map(|grant| grant.description).collect()
 }
 
 fn engine(dir: &Path) -> PermissionEngine {
@@ -81,7 +112,7 @@ fn preset_matrix_covers_every_kind_with_auto_approve_off_and_on() {
         (ToolKind::Read, Evaluation::Allow, Evaluation::Allow),
         (ToolKind::Search, Evaluation::Allow, Evaluation::Allow),
         (ToolKind::Think, Evaluation::Allow, Evaluation::Allow),
-        (ToolKind::Fetch, Evaluation::Allow, Evaluation::Allow),
+        (ToolKind::Fetch, Evaluation::Prompt, Evaluation::Allow),
         (ToolKind::Edit, Evaluation::Prompt, Evaluation::Allow),
         (ToolKind::Move, Evaluation::Prompt, Evaluation::Allow),
         // O2: auto-approve covers the destructive kinds too. Carving Delete
@@ -224,109 +255,389 @@ fn the_always_on_policy_allows_what_a_default_one_prompts_for() {
     );
 }
 
-// --- stored grants -------------------------------------------------------
+// --- scope of a standing grant -------------------------------------------
 
 #[test]
-fn exact_tool_grant_allows_a_prompting_kind() {
+fn a_shell_grant_covers_that_exact_command_only() {
     let dir = tempfile::tempdir().unwrap();
-    {
-        let mut store = GrantStore::load(dir.path());
-        store
-            .add_grant(
-                AGENT.to_string(),
-                "Bash".to_string(),
-                kind_name(ToolKind::Execute).to_string(),
-                None,
-            )
-            .unwrap();
+    always_allow(&engine(dir.path()), &shell("ls"));
+
+    // Reloaded, so the stored form is what answers.
+    let engine = engine(dir.path());
+    assert_eq!(engine.evaluate(&off(), &shell("ls")), Evaluation::Allow);
+    for other in ["rm -rf ~/x", "ls -la", "ls; rm x", " ls", "ls\n", "LS"] {
+        assert_eq!(
+            engine.evaluate(&off(), &shell(other)),
+            Evaluation::Prompt,
+            "{other:?}"
+        );
+    }
+}
+
+#[test]
+fn a_shell_grant_is_limited_to_the_folder_the_command_ran_in() {
+    let (_dir, engine) = temp_engine();
+    let mut at_root = shell("make clean");
+    at_root.target.command_dir = Some("/vault".to_string());
+    let mut elsewhere = shell("make clean");
+    elsewhere.target.command_dir = Some("/vault/build".to_string());
+    always_allow(&engine, &at_root);
+
+    assert_eq!(engine.evaluate(&off(), &shell("make clean")), Evaluation::Allow);
+    assert_eq!(engine.evaluate(&off(), &elsewhere), Evaluation::Prompt);
+}
+
+#[test]
+fn a_shell_call_that_shows_no_command_records_nothing() {
+    let (_dir, engine) = temp_engine();
+    let blind = spec("Terminal", ToolKind::Execute, &[]);
+
+    always_allow(&engine, &blind);
+
+    assert!(engine.grants().is_empty());
+    assert_eq!(engine.evaluate(&off(), &blind), Evaluation::Prompt);
+}
+
+#[test]
+fn a_folder_grant_limits_the_same_tool_to_that_folder() {
+    let (_dir, engine) = temp_engine();
+    always_allow(&engine, &spec("edit_note", ToolKind::Edit, &["Daily/a.md"]));
+
+    let cases = [
+        (vec!["Daily/b.md"], Evaluation::Allow),
+        (vec!["Daily/deep/b.md"], Evaluation::Allow),
+        (vec!["/vault/Daily/b.md"], Evaluation::Allow),
+        (vec!["Archive/a.md"], Evaluation::Prompt),
+        (vec!["root.md"], Evaluation::Prompt),
+        (vec!["Daily-backup/a.md"], Evaluation::Prompt),
+        (vec!["Daily/a.md", "Archive/a.md"], Evaluation::Prompt),
+        (vec!["Daily/../Archive/a.md"], Evaluation::Prompt),
+        (vec!["Daily/../../etc/x"], Evaluation::Prompt),
+        (vec!["~/Daily/a.md"], Evaluation::Prompt),
+        (vec![], Evaluation::Prompt),
+    ];
+    for (paths, expected) in cases {
+        let call = spec("edit_note", ToolKind::Edit, &paths);
+        assert_eq!(engine.evaluate(&off(), &call), expected, "{paths:?}");
+    }
+}
+
+#[test]
+fn a_folder_grant_does_not_cover_another_tool() {
+    let (_dir, engine) = temp_engine();
+    always_allow(&engine, &spec("edit_note", ToolKind::Edit, &["Daily/a.md"]));
+
+    for (name, kind) in [
+        ("update_note", ToolKind::Edit),
+        ("delete_note", ToolKind::Delete),
+    ] {
+        let call = spec(name, kind, &["Daily/a.md"]);
+        assert_eq!(engine.evaluate(&off(), &call), Evaluation::Prompt, "{name}");
+    }
+}
+
+// An ACP title names the file, so the title cannot be the tool.
+#[test]
+fn a_titled_file_tool_is_granted_by_its_kind_in_the_folder() {
+    let (_dir, engine) = temp_engine();
+    always_allow(
+        &engine,
+        &spec("Edit notes/a.md", ToolKind::Edit, &["/vault/notes/a.md"]),
+    );
+
+    let sibling = spec("Edit notes/b.md", ToolKind::Edit, &["/vault/notes/b.md"]);
+    let deletion = spec("Delete notes/b.md", ToolKind::Delete, &["/vault/notes/b.md"]);
+    assert_eq!(engine.evaluate(&off(), &sibling), Evaluation::Allow);
+    assert_eq!(engine.evaluate(&off(), &deletion), Evaluation::Prompt);
+}
+
+#[test]
+fn a_grant_from_one_vault_does_not_apply_in_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let calls = [
+        shell("ls"),
+        spec("edit_note", ToolKind::Edit, &["Daily/a.md"]),
+        spec("Edit x", ToolKind::Edit, &["/shared/a.md"]),
+        spec("mcp__todo__add", ToolKind::Other, &[]),
+        fetch("https://example.com/a"),
+    ];
+    for call in &calls {
+        always_allow(&engine(dir.path()), &in_vault("/vault-a", call.clone()));
     }
 
     let engine = engine(dir.path());
-    let request = spec("Bash", ToolKind::Execute, &["/vault/note.md"]);
+    for call in &calls {
+        let in_a = in_vault("/vault-a", call.clone());
+        let in_b = in_vault("/vault-b", call.clone());
+        assert_eq!(engine.evaluate(&off(), &in_a), Evaluation::Allow, "{}", call.name);
+        assert_eq!(engine.evaluate(&off(), &in_b), Evaluation::Prompt, "{}", call.name);
+    }
+}
 
+#[test]
+fn a_carbide_call_that_names_another_vault_is_outside_every_grant() {
+    let (_dir, engine) = temp_engine();
+    let mut call = spec("mcp__carbide__edit_note", ToolKind::Edit, &["Daily/a.md"]);
+    always_allow(&engine, &call);
+
+    call.target.vault_id = Some(vault_id_for_path(VAULT));
+    assert_eq!(engine.evaluate(&off(), &call), Evaluation::Allow);
+    call.target.vault_id = Some(vault_id_for_path("/vault-b"));
+    assert_eq!(engine.evaluate(&off(), &call), Evaluation::Prompt);
+    always_allow(&engine, &call);
+    assert_eq!(engine.evaluate(&off(), &call), Evaluation::Prompt);
+}
+
+#[test]
+fn paths_with_no_common_folder_below_the_vault_record_nothing() {
+    let (_dir, engine) = temp_engine();
+    always_allow(
+        &engine,
+        &spec("Edit", ToolKind::Edit, &["/vault/a.md", "/etc/hosts"]),
+    );
+
+    assert!(engine.grants().is_empty());
+}
+
+#[test]
+fn a_fetch_grant_covers_one_host() {
+    let (_dir, engine) = temp_engine();
+    always_allow(&engine, &fetch("https://example.com/a"));
+
+    for (url, expected) in [
+        ("https://example.com/b?q=1", Evaluation::Allow),
+        ("https://evil.example/", Evaluation::Prompt),
+        ("https://example.com.evil.example/", Evaluation::Prompt),
+        ("https://example.com@evil.example/", Evaluation::Prompt),
+        ("https://example.com:8443/", Evaluation::Prompt),
+        ("file://example.com/etc/passwd", Evaluation::Prompt),
+        ("not a url", Evaluation::Prompt),
+    ] {
+        assert_eq!(engine.evaluate(&off(), &fetch(url)), expected, "{url}");
+    }
+}
+
+#[test]
+fn a_web_search_grant_does_not_cover_a_fetch() {
+    let (_dir, engine) = temp_engine();
+    let mut search = spec("\"carbide\"", ToolKind::Fetch, &[]);
+    search.target.searches_web = true;
+    let mut next = search.clone();
+    next.name = "\"another query\"".to_string();
+    always_allow(&engine, &search);
+
+    assert_eq!(engine.evaluate(&off(), &next), Evaluation::Allow);
     assert_eq!(
-        engine.evaluate(&off(), &request),
-        Evaluation::Allow
+        engine.evaluate(&off(), &fetch("https://example.com/")),
+        Evaluation::Prompt
     );
 }
 
 #[test]
-fn kind_grant_allows_a_different_tool_under_its_path_prefix() {
-    let dir = tempfile::tempdir().unwrap();
-    {
-        let mut store = GrantStore::load(dir.path());
-        store
-            .add_grant(
-                AGENT.to_string(),
-                "Write".to_string(),
-                kind_name(ToolKind::Edit).to_string(),
-                Some("/vault/notes".to_string()),
-            )
-            .unwrap();
-    }
+fn a_free_text_title_with_no_target_records_nothing() {
+    let (_dir, engine) = temp_engine();
+    always_allow(&engine, &spec("Which note do you mean?", ToolKind::Other, &[]));
 
-    let engine = engine(dir.path());
-    let inside = spec("Edit", ToolKind::Edit, &["/vault/notes/daily.md"]);
-
-    assert_eq!(
-        engine.evaluate(&off(), &inside),
-        Evaluation::Allow
-    );
-}
-
-#[test]
-fn kind_grant_does_not_leak_outside_its_path_prefix() {
-    let dir = tempfile::tempdir().unwrap();
-    {
-        let mut store = GrantStore::load(dir.path());
-        store
-            .add_grant(
-                AGENT.to_string(),
-                "Write".to_string(),
-                kind_name(ToolKind::Edit).to_string(),
-                Some("/vault/notes".to_string()),
-            )
-            .unwrap();
-    }
-
-    let engine = engine(dir.path());
-    let outside = spec("Edit", ToolKind::Edit, &["/vault/archive/old.md"]);
-    // A sibling directory sharing the prefix as a string must not match either.
-    let sibling = spec("Edit", ToolKind::Edit, &["/vault/notes-backup/old.md"]);
-
-    assert_eq!(
-        engine.evaluate(&off(), &outside),
-        Evaluation::Prompt
-    );
-    assert_eq!(
-        engine.evaluate(&off(), &sibling),
-        Evaluation::Prompt
-    );
+    assert!(engine.grants().is_empty());
 }
 
 #[test]
 fn grants_are_scoped_to_the_agent_that_earned_them() {
-    let dir = tempfile::tempdir().unwrap();
-    {
-        let mut store = GrantStore::load(dir.path());
-        store
-            .add_grant(
-                AGENT.to_string(),
-                "Bash".to_string(),
-                kind_name(ToolKind::Execute).to_string(),
-                None,
-            )
-            .unwrap();
-    }
+    let (_dir, engine) = temp_engine();
+    always_allow(&engine, &shell("ls"));
 
-    let engine = engine(dir.path());
-    let mut request = spec("Bash", ToolKind::Execute, &[]);
+    let mut request = shell("ls");
     request.agent_id = "gemini".to_string();
 
+    assert_eq!(engine.evaluate(&off(), &request), Evaluation::Prompt);
+}
+
+// --- reads and the vault boundary ----------------------------------------
+
+#[test]
+fn reads_and_searches_prompt_only_outside_the_vault() {
+    let (_dir, engine) = temp_engine();
+    for kind in [ToolKind::Read, ToolKind::Search] {
+        for (path, expected) in [
+            ("/vault/a.md", Evaluation::Allow),
+            ("notes/a.md", Evaluation::Allow),
+            ("/vault", Evaluation::Allow),
+            ("/vault/notes/../a.md", Evaluation::Allow),
+            ("/home/u/.ssh/id_ed25519", Evaluation::Prompt),
+            ("/vault-backup/a.md", Evaluation::Prompt),
+            ("../secret.md", Evaluation::Prompt),
+            ("~/.ssh/id_ed25519", Evaluation::Prompt),
+            ("file:///etc/passwd", Evaluation::Prompt),
+        ] {
+            let call = spec("Read x", kind, &[path]);
+            assert_eq!(engine.evaluate(&off(), &call), expected, "{kind:?} {path}");
+        }
+    }
+    let mixed = spec("Read x", ToolKind::Read, &["/vault/a.md", "/etc/passwd"]);
+    assert_eq!(engine.evaluate(&off(), &mixed), Evaluation::Prompt);
+}
+
+#[test]
+fn a_read_with_no_visible_path_is_allowed_for_carbide_tools_only() {
+    let (_dir, engine) = temp_engine();
+    let carbide = spec("mcp__carbide__list_memories", ToolKind::Read, &[]);
+    let mut native = spec("list_memories", ToolKind::Read, &[]);
+    native.agent_id = "native".to_string();
+    let unknown = spec("Read File", ToolKind::Read, &[]);
+    let pathless_search = spec("grep \"todo\"", ToolKind::Search, &[]);
+
+    assert_eq!(engine.evaluate(&off(), &carbide), Evaluation::Allow);
+    assert_eq!(engine.evaluate(&off(), &native), Evaluation::Allow);
+    assert_eq!(engine.evaluate(&off(), &pathless_search), Evaluation::Allow);
+    assert_eq!(engine.evaluate(&off(), &unknown), Evaluation::Prompt);
+}
+
+#[test]
+fn a_carbide_read_of_another_vault_prompts() {
+    let (_dir, engine) = temp_engine();
+    let mut call = spec("mcp__carbide__read_note", ToolKind::Read, &["a.md"]);
+    call.target.vault_id = Some(vault_id_for_path("/vault-b"));
+
+    assert_eq!(engine.evaluate(&off(), &call), Evaluation::Prompt);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_reported_through_the_real_location_of_the_vault_is_inside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = std::fs::canonicalize(dir.path()).unwrap().join("real");
+    let link = dir.path().join("link");
+    std::fs::create_dir(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let vault = VaultRoot::new(&link.to_string_lossy());
+
+    assert!(vault.contains(&real.join("a.md").to_string_lossy()));
+    assert!(vault.contains(&link.join("a.md").to_string_lossy()));
+    assert!(!vault.contains(&dir.path().join("a.md").to_string_lossy()));
+}
+
+// --- what the prompt says ------------------------------------------------
+
+fn offered(request: &PermissionRequestSpec) -> Vec<PermissionOptionSpec> {
+    match request.to_event("perm-1".to_string()) {
+        AgentEvent::PermissionRequest { options, .. } => options,
+        other => panic!("expected a permission request, got {other:?}"),
+    }
+}
+
+fn with_always(mut request: PermissionRequestSpec) -> PermissionRequestSpec {
+    request.options = allow_options();
+    request.options.push(PermissionOptionSpec {
+        option_id: "allow-always".to_string(),
+        label: "Always Allow".to_string(),
+        kind: PermissionOptionKind::AllowAlways,
+    });
+    request
+}
+
+#[test]
+fn the_always_option_and_the_grants_list_state_the_same_scope() {
+    let mut in_folder = shell("make");
+    in_folder.target.command_dir = Some("sub".to_string());
+    let mut search = spec("\"q\"", ToolKind::Fetch, &[]);
+    search.target.searches_web = true;
+
+    for (request, text) in [
+        (shell("ls -la"), "this exact command (vault \"vault\"): ls -la"),
+        (in_folder, "this exact command in \"sub\" (vault \"vault\"): make"),
+        (
+            spec("mcp__carbide__edit_note", ToolKind::Edit, &["Daily/a.md"]),
+            "edit_note in \"Daily\" and its subfolders (vault \"vault\")",
+        ),
+        (
+            spec("delete_note", ToolKind::Delete, &["root.md"]),
+            "delete_note in all folders (vault \"vault\")",
+        ),
+        (
+            spec("Edit notes/a.md", ToolKind::Edit, &["/vault/notes/a.md"]),
+            "file edits in \"notes\" and its subfolders (vault \"vault\")",
+        ),
+        (
+            spec("Read hosts", ToolKind::Read, &["/etc/hosts"]),
+            "file reads in \"/etc\" and its subfolders (vault \"vault\")",
+        ),
+        (
+            fetch("https://example.com/a"),
+            "web requests to example.com (vault \"vault\")",
+        ),
+        (search, "web searches (vault \"vault\")"),
+        (
+            spec("mcp__carbide__create_checkpoint", ToolKind::Execute, &[]),
+            "create_checkpoint with any input (vault \"vault\")",
+        ),
+    ] {
+        let (_dir, engine) = temp_engine();
+        let request = with_always(request);
+        always_allow(&engine, &request);
+
+        assert_eq!(descriptions(&engine), [text]);
+        let always = offered(&request).pop().expect("the always option is last");
+        assert_eq!(always.kind, PermissionOptionKind::AllowAlways);
+        assert_eq!(always.label, format!("Always allow {text}"));
+    }
+}
+
+#[test]
+fn no_always_option_is_offered_without_a_scope_to_state() {
+    let request = with_always(spec("Terminal", ToolKind::Execute, &[]));
+    let kinds: Vec<_> = offered(&request).iter().map(|option| option.kind).collect();
+
     assert_eq!(
-        engine.evaluate(&off(), &request),
-        Evaluation::Prompt
+        kinds,
+        [PermissionOptionKind::RejectOnce, PermissionOptionKind::AllowOnce]
     );
+}
+
+#[test]
+fn an_always_option_that_is_the_only_yes_stays() {
+    let mut request = with_always(spec("Terminal", ToolKind::Execute, &[]));
+    request
+        .options
+        .retain(|option| option.kind != PermissionOptionKind::AllowOnce);
+
+    assert_eq!(offered(&request), request.options);
+}
+
+// A mode switch is the agent's own choice list; its labels are the meaning.
+#[tokio::test]
+async fn a_mode_switch_keeps_the_options_of_the_agent() {
+    let (_dir, engine) = temp_engine();
+    let request = with_always(spec("Ready to code?", ToolKind::SwitchMode, &[]));
+    assert_eq!(offered(&request), request.options);
+
+    let receiver = engine.park("perm-1".to_string(), request);
+    assert!(engine.resolve("perm-1", "allow-always", PermissionOptionKind::AllowAlways));
+    assert_eq!(
+        receiver.await.unwrap(),
+        ParkedDecision::Selected {
+            option_id: "allow-always".to_string(),
+            kind: PermissionOptionKind::AllowAlways,
+            auto: false,
+        }
+    );
+}
+
+#[tokio::test]
+async fn always_allow_answers_the_agent_with_its_allow_once_option() {
+    let (_dir, engine) = temp_engine();
+    let receiver = engine.park("perm-1".to_string(), with_always(shell("ls")));
+
+    assert!(engine.resolve("perm-1", "allow-always", PermissionOptionKind::AllowAlways));
+
+    assert_eq!(
+        receiver.await.unwrap(),
+        ParkedDecision::Selected {
+            option_id: "allow-once".to_string(),
+            kind: PermissionOptionKind::AllowAlways,
+            auto: false,
+        }
+    );
+    assert_eq!(engine.grants().len(), 1);
 }
 
 // --- parking -------------------------------------------------------------
@@ -501,10 +812,12 @@ async fn allow_always_persists_a_grant_scoped_to_the_common_directory() {
 
     let grants = engine.grants();
     assert_eq!(grants.len(), 1);
-    assert_eq!(grants[0].tool_name, "Edit");
-    assert_eq!(grants[0].kind, "edit");
-    assert_eq!(grants[0].path_prefix.as_deref(), Some("/vault/notes"));
-    assert!(grants[0].granted_at > 0);
+    assert_eq!(grants[0].agent_id, AGENT);
+    assert_eq!(grants[0].vault_path, VAULT);
+    assert_eq!(
+        grants[0].description,
+        "Edit in \"notes\" and its subfolders (vault \"vault\")"
+    );
 
     // S10: the grant is what makes the next identical call auto-allow even
     // with auto-approve off.
@@ -536,24 +849,25 @@ async fn allow_once_and_rejections_persist_nothing() {
 }
 
 #[test]
-fn a_pathless_call_records_an_unscoped_grant() {
+fn a_named_tool_with_no_path_is_granted_for_its_pathless_calls_only() {
     let (_dir, engine) = temp_engine();
+    always_allow(&engine, &spec("mcp__todo__add", ToolKind::Other, &[]));
 
-    engine.record_choice(
-        &spec("Bash", ToolKind::Execute, &[]),
-        PermissionOptionKind::AllowAlways,
-    );
-
-    let grants = engine.grants();
-    assert_eq!(grants.len(), 1);
-    assert_eq!(grants[0].path_prefix, None);
+    for (name, paths, expected) in [
+        ("mcp__todo__add", vec![], Evaluation::Allow),
+        ("mcp__todo__add", vec!["/vault/a.md"], Evaluation::Prompt),
+        ("mcp__todo__drop", vec![], Evaluation::Prompt),
+    ] {
+        let call = spec(name, ToolKind::Other, &paths);
+        assert_eq!(engine.evaluate(&off(), &call), expected, "{name} {paths:?}");
+    }
 }
 
 #[test]
 fn engine_revoke_removes_a_grant_and_restores_prompting() {
     let (_dir, engine) = temp_engine();
     engine.record_choice(
-        &spec("Bash", ToolKind::Execute, &[]),
+        &shell("ls"),
         PermissionOptionKind::AllowAlways,
     );
 
@@ -562,7 +876,7 @@ fn engine_revoke_removes_a_grant_and_restores_prompting() {
 
     assert!(engine.grants().is_empty());
     assert_eq!(
-        engine.evaluate(&off(), &spec("Bash", ToolKind::Execute, &[])),
+        engine.evaluate(&off(), &shell("ls")),
         Evaluation::Prompt
     );
 }
@@ -573,44 +887,59 @@ fn store_path(dir: &Path) -> std::path::PathBuf {
     dir.join("acp-permissions.json")
 }
 
-#[test]
-fn store_round_trips_through_disk() {
-    let dir = tempfile::tempdir().unwrap();
-    {
-        let mut store = GrantStore::load(dir.path());
-        store
-            .add_grant(
-                AGENT.to_string(),
-                "Edit".to_string(),
-                "edit".to_string(),
-                Some("/vault/notes".to_string()),
-            )
-            .unwrap();
+fn command_scope(command: &str) -> GrantScope {
+    GrantScope::Command {
+        command: command.to_string(),
+        dir: VAULT.into(),
     }
+}
+
+fn folder_scope(tool: GrantTool, path: &str) -> GrantScope {
+    GrantScope::Folder {
+        tool,
+        path: path.into(),
+    }
+}
+
+fn write_grants(dir: &Path, scopes: &[GrantScope]) {
+    let mut store = GrantStore::load(dir);
+    for scope in scopes {
+        store.insert_grant(AGENT, Path::new(VAULT), scope.clone());
+    }
+    store.pending_write().unwrap().commit().unwrap();
+}
+
+#[test]
+fn store_round_trips_every_scope_through_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let scopes = [
+        command_scope("ls"),
+        folder_scope(GrantTool::Named("edit_note".to_string()), "/vault/notes"),
+        folder_scope(GrantTool::Kind(ToolKind::Edit), "/vault/notes"),
+        GrantScope::Host {
+            host: "example.com".to_string(),
+        },
+        GrantScope::WebSearch,
+        GrantScope::Tool {
+            name: "mcp__todo__add".to_string(),
+        },
+    ];
+    write_grants(dir.path(), &scopes);
 
     let store = GrantStore::load(dir.path());
-    assert_eq!(store.grants().len(), 1);
-    assert!(store.has_grant(
-        AGENT,
-        "Other",
-        "edit",
-        &["/vault/notes/a.md".to_string()]
-    ));
-    assert!(!store.has_grant(AGENT, "Other", "edit", &["/elsewhere/a.md".to_string()]));
+    assert_eq!(store.grants().len(), scopes.len());
+    for scope in &scopes {
+        assert!(store.has_grant(AGENT, Path::new(VAULT), scope), "{scope:?}");
+        assert!(!store.has_grant(AGENT, Path::new("/other"), scope), "{scope:?}");
+    }
 }
 
 #[test]
 fn re_granting_the_same_scope_does_not_duplicate() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = GrantStore::load(dir.path());
+    write_grants(dir.path(), &[command_scope("ls"), command_scope("ls")]);
 
-    for _ in 0..2 {
-        store
-            .add_grant(AGENT.to_string(), "Edit".to_string(), "edit".to_string(), None)
-            .unwrap();
-    }
-
-    assert_eq!(store.grants().len(), 1);
+    assert_eq!(GrantStore::load(dir.path()).grants().len(), 1);
 }
 
 #[test]
@@ -624,7 +953,7 @@ fn a_corrupt_store_loads_empty() {
 #[test]
 fn an_unsupported_version_loads_empty_and_leaves_the_file_alone() {
     let dir = tempfile::tempdir().unwrap();
-    let raw = r#"{"version":2,"grants":[{"agent_id":"claude-code","tool_name":"Edit","kind":"edit","path_prefix":null,"granted_at":1}]}"#;
+    let raw = r#"{"version":3,"grants":[{"agent_id":"claude-code","reach":"future"}]}"#;
     std::fs::write(store_path(dir.path()), raw).unwrap();
 
     let store = GrantStore::load(dir.path());
@@ -637,46 +966,51 @@ fn an_unsupported_version_loads_empty_and_leaves_the_file_alone() {
     );
 }
 
+// Version 1 grants name no vault, so no scope is left to honour them in.
 #[test]
-fn writing_a_grant_leaves_valid_version_1_json_and_no_temp_file() {
+fn version_1_grants_are_ignored_and_stay_on_disk_until_the_next_grant() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = GrantStore::load(dir.path());
-    store
-        .add_grant(AGENT.to_string(), "Edit".to_string(), "edit".to_string(), None)
-        .unwrap();
+    let raw = r#"{"version":1,"grants":[
+        {"id":"a","agent_id":"claude-code","tool_name":"ls","kind":"execute","path_prefix":null,"granted_at":1},
+        {"id":"b","agent_id":"claude-code","tool_name":"Edit","kind":"edit","path_prefix":"/vault/notes","granted_at":1}]}"#;
+    std::fs::write(store_path(dir.path()), raw).unwrap();
+
+    let engine = engine(dir.path());
+    assert!(engine.grants().is_empty());
+    for call in [shell("ls"), spec("Edit", ToolKind::Edit, &["/vault/notes/a.md"])] {
+        assert_eq!(engine.evaluate(&off(), &call), Evaluation::Prompt, "{}", call.name);
+    }
+    assert_eq!(std::fs::read_to_string(store_path(dir.path())).unwrap(), raw);
+
+    always_allow(&engine, &shell("pwd"));
+    assert_eq!(GrantStore::load(dir.path()).grants().len(), 1);
+}
+
+#[test]
+fn writing_a_grant_leaves_valid_version_2_json_and_no_temp_file() {
+    let dir = tempfile::tempdir().unwrap();
+    write_grants(dir.path(), &[command_scope("ls")]);
 
     let raw = std::fs::read_to_string(store_path(dir.path())).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
 
-    assert_eq!(parsed["version"], 1);
-    assert_eq!(parsed["grants"][0]["tool_name"], "Edit");
+    assert_eq!(parsed["version"], 2);
+    assert_eq!(parsed["grants"][0]["vault_path"], VAULT);
+    assert_eq!(parsed["grants"][0]["scope"]["command"], "ls");
     assert!(!dir.path().join("acp-permissions.json.tmp").exists());
 }
 
 #[test]
 fn store_revoke_removes_the_matching_grant_on_disk() {
     let dir = tempfile::tempdir().unwrap();
-    {
-        let mut store = GrantStore::load(dir.path());
-        store
-            .add_grant(AGENT.to_string(), "Edit".to_string(), "edit".to_string(), None)
-            .unwrap();
-        store
-            .add_grant(AGENT.to_string(), "Bash".to_string(), "execute".to_string(), None)
-            .unwrap();
-        let edit_id = store
-            .grants()
-            .into_iter()
-            .find(|grant| grant.tool_name == "Edit")
-            .expect("the Edit grant was just written")
-            .id;
-        store.revoke(&edit_id).unwrap();
-    }
+    write_grants(dir.path(), &[command_scope("ls"), command_scope("pwd")]);
+    let mut store = GrantStore::load(dir.path());
+    let first = store.grants()[0].id.clone();
+    store.revoke(&first).unwrap();
 
-    let store = GrantStore::load(dir.path());
-    let grants = store.grants();
+    let grants = GrantStore::load(dir.path()).grants();
     assert_eq!(grants.len(), 1);
-    assert_eq!(grants[0].tool_name, "Bash");
+    assert!(grants[0].description.ends_with(": pwd"));
 }
 
 #[test]
