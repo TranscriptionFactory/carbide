@@ -237,6 +237,7 @@ mod specta_export {
                 crate::features::vault::service::open_vault,
                 crate::features::vault::service::open_vault_by_id,
                 crate::features::vault::service::open_folder,
+                crate::features::vault::service::is_vault_folder,
                 crate::features::vault::service::promote_to_vault,
                 crate::features::vault::service::list_vaults,
                 crate::features::vault::service::remove_vault_from_registry,
@@ -424,3 +425,6 @@ mod ai_stream_endings;
 
 #[path = "../../tests/ai_cli_model.rs"]
 mod ai_cli_model;
+
+#[path = "../../tests/vault_folder_mode.rs"]
+mod vault_folder_mode;

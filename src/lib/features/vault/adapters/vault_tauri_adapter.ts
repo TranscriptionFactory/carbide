@@ -22,6 +22,11 @@ export function create_vault_tauri_adapter(): VaultPort {
     async open_folder(vault_path: VaultPath) {
       return await invoke_vault_args<Vault>("open_folder", { vault_path });
     },
+    async is_vault_folder(vault_path: VaultPath) {
+      return await invoke_vault_args<boolean>("is_vault_folder", {
+        vault_path,
+      });
+    },
     async promote_to_vault(vault_id: VaultId) {
       return await invoke_vault_args<Vault>("promote_to_vault", { vault_id });
     },

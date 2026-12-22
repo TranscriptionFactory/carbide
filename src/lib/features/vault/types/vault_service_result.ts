@@ -26,6 +26,16 @@ export type VaultChoosePathResult =
       error: string;
     };
 
+export type VaultFolderCheckResult =
+  | {
+      status: "checked";
+      is_vault: boolean;
+    }
+  | {
+      status: "failed";
+      error: string;
+    };
+
 export type VaultOpenResult =
   | {
       status: "opened";

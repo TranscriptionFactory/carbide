@@ -55,6 +55,8 @@
       error: string | null;
     };
     vault_name: string | null;
+    is_browse_mode: boolean;
+    on_promote_to_vault: () => void;
     git_enabled: boolean;
     git_branch: string;
     git_is_dirty: boolean;
@@ -122,6 +124,8 @@
     is_reindex_pending,
     embedding_progress,
     vault_name,
+    is_browse_mode,
+    on_promote_to_vault,
     git_enabled,
     git_branch,
     git_is_dirty,
@@ -240,6 +244,7 @@
   const index_failed = $derived(index_progress.status === "failed");
   const present_ids = $derived.by(() => {
     const conditions: Record<string, boolean> = {
+      browse_mode: is_browse_mode,
       git: git_enabled,
       git_conflicts: git_conflicts > 0,
       vim_nav: vim_nav_enabled,
@@ -278,6 +283,7 @@
 
   const built_in_items = {
     vault: vault_item,
+    browse_mode: browse_mode_item,
     git: git_item,
     git_conflicts: git_conflicts_item,
     problems: problems_item,
@@ -319,6 +325,31 @@
     <FolderOpen />
     <span>{vault_name ?? "--"}</span>
   </button>
+{/snippet}
+
+{#snippet browse_mode_item()}
+  <Tooltip.Provider delayDuration={0}>
+    <Tooltip.Root>
+      <Tooltip.Trigger>
+        {#snippet child({ props })}
+          <button
+            {...props}
+            type="button"
+            class="StatusBar__item StatusBar__item--clickable StatusBar__browse-mode"
+            data-testid="status-browse-mode"
+            onclick={on_promote_to_vault}
+            aria-label="Browse mode — use this folder as a vault"
+          >
+            Browse mode
+          </button>
+        {/snippet}
+      </Tooltip.Trigger>
+      <Tooltip.Content side="top" sideOffset={4}>
+        Search, Git, and saved tabs are off. Click to use this folder as a
+        vault.
+      </Tooltip.Content>
+    </Tooltip.Root>
+  </Tooltip.Provider>
 {/snippet}
 
 {#snippet git_item()}
@@ -731,6 +762,11 @@
     border: none;
     padding: 0 var(--space-1);
     border-radius: var(--radius-sm);
+  }
+
+  .StatusBar__browse-mode {
+    font-weight: 500;
+    white-space: nowrap;
   }
 
   .StatusBar__trust--safe {

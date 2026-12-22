@@ -149,6 +149,10 @@ export function create_test_vault_adapter(): VaultPort {
       );
     },
 
+    is_vault_folder(vault_path: VaultPath): Promise<boolean> {
+      return Promise.resolve(vault_path === TEST_VAULT_PATH);
+    },
+
     promote_to_vault(vault_id: VaultId): Promise<Vault> {
       const vault = vaults.find((v) => v.id === vault_id);
       if (!vault) {

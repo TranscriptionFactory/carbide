@@ -41,6 +41,7 @@ function render(props: LauncherProps = {}) {
   document.body.appendChild(target);
 
   const on_choose_vault_dir = vi.fn();
+  const on_create_vault = vi.fn();
   const on_select_vault = vi.fn();
   const on_toggle_pin_vault = vi.fn();
   const on_remove_vault = vi.fn();
@@ -53,6 +54,7 @@ function render(props: LauncherProps = {}) {
       recent_vaults: [research, personal, lab, archive],
       pinned_vault_ids: ["research" as VaultId],
       on_choose_vault_dir,
+      on_create_vault,
       on_select_vault,
       on_toggle_pin_vault,
       on_remove_vault,
@@ -66,6 +68,7 @@ function render(props: LauncherProps = {}) {
   const view = {
     target,
     on_choose_vault_dir,
+    on_create_vault,
     on_select_vault,
     on_toggle_pin_vault,
     on_remove_vault,
@@ -291,5 +294,21 @@ describe("vault_launcher rail", () => {
     flushSync();
     expect(view.on_open_settings).toHaveBeenCalledOnce();
     expect(view.on_open_help).toHaveBeenCalledOnce();
+  });
+});
+
+describe("vault_launcher Create Vault", () => {
+  it.each([
+    ["with recent vaults", [research]],
+    ["with no vaults", []],
+  ])("runs the create callback %s", (_, recent_vaults) => {
+    const view = render({ recent_vaults, pinned_vault_ids: [] });
+    const button = [...view.target.querySelectorAll("button")].find(
+      (candidate) => candidate.textContent?.trim() === "Create Vault…",
+    );
+    button?.click();
+
+    expect(view.on_create_vault).toHaveBeenCalledTimes(1);
+    expect(view.on_choose_vault_dir).not.toHaveBeenCalled();
   });
 });

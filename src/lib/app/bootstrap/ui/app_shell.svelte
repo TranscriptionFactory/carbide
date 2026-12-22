@@ -59,6 +59,7 @@
     stores.ui.system_dialog_open ||
       stores.ui.change_vault.open ||
       stores.ui.change_vault.confirm_discard_open ||
+      stores.ui.folder_open_choice !== null ||
       stores.ui.file_dialog.mode !== null ||
       stores.ui.rename_note_dialog.open ||
       stores.ui.save_note_dialog.open ||
@@ -154,6 +155,9 @@
     error={stores.ui.startup.error ?? stores.ui.change_vault.error}
     app_version={__APP_VERSION__}
     on_choose_vault_dir={handle_choose_vault_dir}
+    on_create_vault={() => {
+      void action_registry.execute(ACTION_IDS.vault_create);
+    }}
     on_select_vault={handle_select_vault}
     on_toggle_pin_vault={(vault_id) => {
       void action_registry.execute(ACTION_IDS.vault_toggle_pin, vault_id);
