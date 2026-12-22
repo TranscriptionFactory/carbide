@@ -200,5 +200,5 @@ fn dispatch_unknown_tool_returns_error() {
     };
     let resp = router.handle_request(&req).unwrap();
     let result = resp.result.unwrap();
-    assert!(result["is_error"].as_bool().unwrap_or(false));
+    assert!(result["isError"].as_bool().unwrap_or(false));
 }

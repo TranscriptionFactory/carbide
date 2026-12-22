@@ -2,6 +2,15 @@ use std::path::PathBuf;
 
 use crate::auth;
 
+/// Claude Code expands this variable when it reads `.mcp.json`, so the vault never
+/// holds the token itself.
+const CLAUDE_CODE_AUTHORIZATION: &str = "Bearer ${CARBIDE_MCP_TOKEN}";
+
+#[cfg(not(target_os = "windows"))]
+const CLAUDE_CODE_TOKEN_HINT: &str = r#"Before you start Claude Code, set the token in the same shell: export CARBIDE_MCP_TOKEN="$(cat ~/.carbide/mcp-token)". To connect without this step, install the Carbide CLI and configure again."#;
+#[cfg(target_os = "windows")]
+const CLAUDE_CODE_TOKEN_HINT: &str = r#"Before you start Claude Code, set the token in the same PowerShell window: $env:CARBIDE_MCP_TOKEN = Get-Content "$HOME\.carbide\mcp-token". To connect without this step, install the Carbide CLI and configure again."#;
+
 fn home_dir() -> PathBuf {
     std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
@@ -99,10 +108,16 @@ pub fn setup_desktop() -> Result<(), String> {
 }
 
 pub fn setup_code(vault_path: &str) -> Result<(), String> {
-    let token = auth::read_token().map_err(|_| {
+    auth::read_token().map_err(|_| {
         "MCP token not found. Start Carbide at least once to generate it.".to_string()
     })?;
 
+    let message = write_claude_code_config(vault_path, cli_installed())?;
+    eprintln!("{message}");
+    Ok(())
+}
+
+fn write_claude_code_config(vault_path: &str, use_stdio: bool) -> Result<String, String> {
     let vault_dir = PathBuf::from(vault_path);
     if !vault_dir.is_dir() {
         return Err(format!("vault path does not exist: {vault_path}"));
@@ -118,13 +133,17 @@ pub fn setup_code(vault_path: &str) -> Result<(), String> {
         serde_json::json!({})
     };
 
-    let entry = serde_json::json!({
-        "type": "http",
-        "url": "http://localhost:3457/mcp",
-        "headers": {
-            "Authorization": format!("Bearer {}", token)
-        }
-    });
+    let entry = if use_stdio {
+        build_mcp_server_entry_stdio()
+    } else {
+        serde_json::json!({
+            "type": "http",
+            "url": "http://localhost:3457/mcp",
+            "headers": {
+                "Authorization": CLAUDE_CODE_AUTHORIZATION
+            }
+        })
+    };
 
     let servers = config
         .as_object_mut()
@@ -143,9 +162,15 @@ pub fn setup_code(vault_path: &str) -> Result<(), String> {
     std::fs::write(&mcp_json_path, output)
         .map_err(|e| format!("failed to write .mcp.json: {e}"))?;
 
-    eprintln!("configured Claude Code: {}", mcp_json_path.display());
-    eprintln!("  uses HTTP transport (direct)");
-    Ok(())
+    let transport = if use_stdio {
+        "uses stdio transport (carbide mcp)".to_string()
+    } else {
+        format!("uses HTTP transport (direct)\n  {CLAUDE_CODE_TOKEN_HINT}")
+    };
+    Ok(format!(
+        "configured Claude Code: {}\n  {transport}",
+        mcp_json_path.display()
+    ))
 }
 
 #[cfg(test)]
@@ -178,6 +203,63 @@ mod tests {
         );
         assert_eq!(entry["args"][0], "mcp");
         assert!(entry.get("type").is_none());
+    }
+
+    fn vault_with_old_setup() -> tempfile::TempDir {
+        let vault = tempfile::tempdir().unwrap();
+        let config = serde_json::json!({
+            "mcpServers": {
+                "carbide": {
+                    "type": "http",
+                    "url": "http://localhost:3457/mcp",
+                    "headers": { "Authorization": "Bearer clear_text_token" }
+                },
+                "other": { "command": "other" }
+            },
+            "custom": true
+        });
+        std::fs::write(vault.path().join(".mcp.json"), config.to_string()).unwrap();
+        vault
+    }
+
+    fn set_up(vault: &tempfile::TempDir, use_stdio: bool) -> (String, String, serde_json::Value) {
+        let path = vault.path().to_string_lossy().to_string();
+        let message = write_claude_code_config(&path, use_stdio).unwrap();
+        let content = std::fs::read_to_string(vault.path().join(".mcp.json")).unwrap();
+        let config = serde_json::from_str(&content).unwrap();
+        (message, content, config)
+    }
+
+    #[test]
+    fn code_setup_over_http_replaces_a_clear_text_token_with_the_variable() {
+        let vault = vault_with_old_setup();
+
+        let (message, content, config) = set_up(&vault, false);
+
+        assert!(!content.contains("clear_text_token"));
+        assert_eq!(
+            config["mcpServers"]["carbide"]["headers"]["Authorization"],
+            "Bearer ${CARBIDE_MCP_TOKEN}"
+        );
+        assert_eq!(config["mcpServers"]["other"]["command"], "other");
+        assert_eq!(config["custom"], true);
+        assert!(message.contains("CARBIDE_MCP_TOKEN"));
+        assert!(!message.contains("clear_text_token"));
+    }
+
+    #[test]
+    fn code_setup_with_the_cli_replaces_a_clear_text_token_with_stdio() {
+        let vault = vault_with_old_setup();
+
+        let (message, content, config) = set_up(&vault, true);
+
+        assert!(!content.contains("clear_text_token"));
+        assert_eq!(
+            config["mcpServers"]["carbide"],
+            build_mcp_server_entry_stdio()
+        );
+        assert_eq!(config["mcpServers"]["other"]["command"], "other");
+        assert!(!message.contains("CARBIDE_MCP_TOKEN"));
     }
 
     #[test]

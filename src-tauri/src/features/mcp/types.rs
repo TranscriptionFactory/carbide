@@ -203,7 +203,7 @@ pub struct ToolCallParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolResult {
     pub content: Vec<ContentBlock>,
-    #[serde(default)]
+    #[serde(rename = "isError", default)]
     pub is_error: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edit_operations: Vec<crate::features::notes::edit_operation::NativeEditOperation>,

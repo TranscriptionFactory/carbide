@@ -5,7 +5,7 @@ use tauri::AppHandle;
 use tauri::Manager;
 
 use crate::features::mcp::auth;
-use crate::features::mcp::http::DEFAULT_PORT;
+use crate::features::mcp::http::{HttpServerState, DEFAULT_PORT};
 use crate::shared::storage;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -26,6 +26,15 @@ pub struct SetupResult {
     pub path: String,
     pub message: String,
 }
+
+/// Claude Code expands this variable when it reads `.mcp.json`, so the vault never
+/// holds the token itself.
+const CLAUDE_CODE_AUTHORIZATION: &str = "Bearer ${CARBIDE_MCP_TOKEN}";
+
+#[cfg(not(target_os = "windows"))]
+const CLAUDE_CODE_TOKEN_HINT: &str = r#"Before you start Claude Code, set the token in the same shell: export CARBIDE_MCP_TOKEN="$(cat ~/.carbide/mcp-token)". To connect without this step, install the Carbide CLI and configure again."#;
+#[cfg(target_os = "windows")]
+const CLAUDE_CODE_TOKEN_HINT: &str = r#"Before you start Claude Code, set the token in the same PowerShell window: $env:CARBIDE_MCP_TOKEN = Get-Content "$HOME\.carbide\mcp-token". To connect without this step, install the Carbide CLI and configure again."#;
 
 fn mcp_server_url() -> String {
     format!("http://localhost:{}/mcp", DEFAULT_PORT)
@@ -68,10 +77,6 @@ fn carbide_cli_path_in(home: &Path) -> PathBuf {
     }
 }
 
-fn claude_desktop_config_path() -> PathBuf {
-    claude_desktop_config_path_in(&home_dir())
-}
-
 fn claude_desktop_config_path_in(home: &Path) -> PathBuf {
     #[cfg(target_os = "macos")]
     {
@@ -91,17 +96,17 @@ fn claude_desktop_config_path_in(home: &Path) -> PathBuf {
 }
 
 fn build_mcp_server_entry(token: &str) -> serde_json::Value {
+    build_mcp_server_entry_http(&format!("Bearer {token}"))
+}
+
+fn build_mcp_server_entry_http(authorization: &str) -> serde_json::Value {
     serde_json::json!({
         "type": "http",
         "url": mcp_server_url(),
         "headers": {
-            "Authorization": format!("Bearer {}", token)
+            "Authorization": authorization
         }
     })
-}
-
-fn build_mcp_server_entry_stdio() -> serde_json::Value {
-    build_mcp_server_entry_stdio_in(&home_dir())
 }
 
 fn build_mcp_server_entry_stdio_in(home: &Path) -> serde_json::Value {
@@ -173,7 +178,11 @@ fn write_claude_desktop_config_in(home: &Path, token: &str) -> Result<SetupResul
     })
 }
 
-pub fn write_claude_code_config(vault_path: &str, token: &str) -> Result<SetupResult, String> {
+pub fn write_claude_code_config(vault_path: &str) -> Result<SetupResult, String> {
+    write_claude_code_config_in(&home_dir(), vault_path)
+}
+
+fn write_claude_code_config_in(home: &Path, vault_path: &str) -> Result<SetupResult, String> {
     let vault_dir = PathBuf::from(vault_path);
     let mcp_json_path = vault_dir.join(".mcp.json");
 
@@ -187,10 +196,11 @@ pub fn write_claude_code_config(vault_path: &str, token: &str) -> Result<SetupRe
     };
 
     // Use stdio transport if CLI is installed, otherwise fall back to HTTP
-    let entry = if cli_installed() {
-        build_mcp_server_entry_stdio()
+    let uses_stdio = cli_installed_in(home);
+    let entry = if uses_stdio {
+        build_mcp_server_entry_stdio_in(home)
     } else {
-        build_mcp_server_entry(token)
+        build_mcp_server_entry_http(CLAUDE_CODE_AUTHORIZATION)
     };
 
     let servers = config
@@ -210,11 +220,18 @@ pub fn write_claude_code_config(vault_path: &str, token: &str) -> Result<SetupRe
     std::fs::write(&mcp_json_path, output)
         .map_err(|e| format!("Failed to write .mcp.json: {}", e))?;
 
-    let transport = if cli_installed() { "stdio" } else { "http" };
+    let message = if uses_stdio {
+        "Claude Code configured with Carbide MCP server (stdio transport)".to_string()
+    } else {
+        format!(
+            "Claude Code configured with Carbide MCP server (http transport). \
+             {CLAUDE_CODE_TOKEN_HINT}"
+        )
+    };
     Ok(SetupResult {
         success: true,
         path: mcp_json_path.to_string_lossy().to_string(),
-        message: format!("Claude Code configured with Carbide MCP server ({transport} transport)"),
+        message,
     })
 }
 
@@ -246,37 +263,37 @@ pub fn write_agent_mcp_config(port: u16, token: &str) -> Result<PathBuf, String>
 }
 
 pub fn check_claude_desktop_configured() -> bool {
-    let path = claude_desktop_config_path();
-    if !path.exists() {
-        return false;
-    }
-    let Ok(content) = std::fs::read_to_string(&path) else {
-        return false;
-    };
-    let Ok(config) = serde_json::from_str::<serde_json::Value>(&content) else {
+    check_claude_desktop_configured_in(&home_dir())
+}
+
+fn check_claude_desktop_configured_in(home: &Path) -> bool {
+    let Ok(token) = std::fs::read_to_string(home.join(".carbide/mcp-token")) else {
         return false;
     };
-    config
-        .get("mcpServers")
-        .and_then(|s| s.get("carbide"))
-        .is_some()
+    carbide_entry_connects(
+        &claude_desktop_config_path_in(home),
+        &format!("Bearer {}", token.trim()),
+    )
 }
 
 pub fn check_claude_code_configured(vault_path: &str) -> bool {
-    let mcp_json_path = PathBuf::from(vault_path).join(".mcp.json");
-    if !mcp_json_path.exists() {
-        return false;
-    }
-    let Ok(content) = std::fs::read_to_string(&mcp_json_path) else {
+    carbide_entry_connects(
+        &Path::new(vault_path).join(".mcp.json"),
+        CLAUDE_CODE_AUTHORIZATION,
+    )
+}
+
+/// A stdio entry reads the token file when it starts, so only an HTTP entry can
+/// hold a wrong credential.
+fn carbide_entry_connects(config_path: &Path, authorization: &str) -> bool {
+    let Ok(content) = std::fs::read_to_string(config_path) else {
         return false;
     };
     let Ok(config) = serde_json::from_str::<serde_json::Value>(&content) else {
         return false;
     };
-    config
-        .get("mcpServers")
-        .and_then(|s| s.get("carbide"))
-        .is_some()
+    let entry = &config["mcpServers"]["carbide"];
+    entry["command"].is_string() || entry["headers"]["Authorization"] == authorization
 }
 
 fn token_exists() -> bool {
@@ -314,9 +331,9 @@ pub async fn mcp_setup_claude_code(
     app: AppHandle,
     vault_id: String,
 ) -> Result<SetupResult, String> {
-    let token = auth::read_or_create_token()?;
+    auth::read_or_create_token()?;
     let vault_path = storage::vault_path(&app, &vault_id)?;
-    write_claude_code_config(&vault_path.to_string_lossy(), &token)
+    write_claude_code_config(&vault_path.to_string_lossy())
 }
 
 #[tauri::command]
@@ -327,8 +344,10 @@ pub async fn mcp_read_token() -> Result<String, String> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn mcp_regenerate_token() -> Result<String, String> {
-    auth::generate_and_save_token()
+pub async fn mcp_regenerate_token(
+    server: tauri::State<'_, HttpServerState>,
+) -> Result<String, String> {
+    server.regenerate_global_token()
 }
 
 fn install_dir() -> PathBuf {
@@ -552,7 +571,7 @@ mod tests {
 
     #[test]
     fn test_build_mcp_server_entry_stdio() {
-        let entry = build_mcp_server_entry_stdio();
+        let entry = build_mcp_server_entry_stdio_in(&home_dir());
         assert_eq!(
             entry["command"],
             carbide_cli_path().to_string_lossy().to_string()
@@ -619,7 +638,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let vault_path = dir.path().to_string_lossy().to_string();
 
-        let result = write_claude_code_config(&vault_path, "test_token_456").unwrap();
+        let result = write_claude_code_config(&vault_path).unwrap();
         assert!(result.success);
 
         let mcp_json = dir.path().join(".mcp.json");
@@ -638,9 +657,100 @@ mod tests {
             assert_eq!(config["mcpServers"]["carbide"]["type"], "http");
             assert_eq!(
                 config["mcpServers"]["carbide"]["headers"]["Authorization"],
-                "Bearer test_token_456"
+                "Bearer ${CARBIDE_MCP_TOKEN}"
             );
         }
+    }
+
+    #[test]
+    fn the_cli_gives_the_same_authorization_and_hint() {
+        let cli = include_str!("../../../crates/carbide-cli/src/setup.rs");
+        assert!(cli.contains(CLAUDE_CODE_AUTHORIZATION));
+        assert!(cli.contains(CLAUDE_CODE_TOKEN_HINT));
+    }
+
+    fn save_token(home: &Path, token: &str) {
+        let config_dir = home.join(".carbide");
+        std::fs::create_dir_all(&config_dir).unwrap();
+        std::fs::write(config_dir.join("mcp-token"), token).unwrap();
+    }
+
+    fn vault_mcp_json(vault: &Path) -> (String, serde_json::Value) {
+        let content = std::fs::read_to_string(vault.join(".mcp.json")).unwrap();
+        let config = serde_json::from_str(&content).unwrap();
+        (content, config)
+    }
+
+    #[test]
+    fn claude_code_setup_without_the_cli_keeps_the_token_out_of_the_vault() {
+        let home = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        let vault_path = vault.path().to_string_lossy().to_string();
+        save_token(home.path(), "clear_text_token");
+        std::fs::write(
+            vault.path().join(".mcp.json"),
+            serde_json::json!({ "mcpServers": {
+                "carbide": build_mcp_server_entry("clear_text_token"),
+                "other": { "command": "other" }
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        assert!(
+            !check_claude_code_configured(&vault_path),
+            "a clear-text token in the vault must ask for a new setup"
+        );
+
+        let result = write_claude_code_config_in(home.path(), &vault_path).unwrap();
+
+        let (content, config) = vault_mcp_json(vault.path());
+        assert!(!content.contains("clear_text_token"));
+        let entry = &config["mcpServers"]["carbide"];
+        assert_eq!(entry["type"], "http");
+        assert_eq!(
+            entry["headers"]["Authorization"],
+            "Bearer ${CARBIDE_MCP_TOKEN}"
+        );
+        assert_eq!(config["mcpServers"]["other"]["command"], "other");
+        assert!(result.message.contains("CARBIDE_MCP_TOKEN"));
+        assert!(result.message.contains(".carbide"));
+        assert!(!result.message.contains("clear_text_token"));
+        assert!(check_claude_code_configured(&vault_path));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn claude_code_setup_with_the_cli_uses_stdio_and_no_token() {
+        let home = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        let vault_path = vault.path().to_string_lossy().to_string();
+        let cli = carbide_cli_path_in(home.path());
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(&cli, "").unwrap();
+
+        let result = write_claude_code_config_in(home.path(), &vault_path).unwrap();
+
+        let (_, config) = vault_mcp_json(vault.path());
+        let entry = &config["mcpServers"]["carbide"];
+        assert_eq!(entry["command"], cli.to_string_lossy().to_string());
+        assert!(entry.get("headers").is_none());
+        assert!(!result.message.contains("CARBIDE_MCP_TOKEN"));
+        assert!(check_claude_code_configured(&vault_path));
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    #[test]
+    fn claude_desktop_needs_a_new_setup_after_the_token_changes() {
+        let home = tempfile::tempdir().unwrap();
+        save_token(home.path(), "old_token");
+        write_claude_desktop_config_in(home.path(), "old_token").unwrap();
+        assert!(check_claude_desktop_configured_in(home.path()));
+
+        save_token(home.path(), "new_token");
+        assert!(!check_claude_desktop_configured_in(home.path()));
+
+        write_claude_desktop_config_in(home.path(), "new_token").unwrap();
+        assert!(check_claude_desktop_configured_in(home.path()));
     }
 
     #[test]
@@ -656,7 +766,7 @@ mod tests {
         });
         std::fs::write(&mcp_json, serde_json::to_string_pretty(&existing).unwrap()).unwrap();
 
-        write_claude_code_config(&vault_path, "new_token").unwrap();
+        write_claude_code_config(&vault_path).unwrap();
 
         let content = std::fs::read_to_string(&mcp_json).unwrap();
         let config: serde_json::Value = serde_json::from_str(&content).unwrap();
@@ -676,7 +786,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let vault_path = dir.path().to_string_lossy().to_string();
 
-        write_claude_code_config(&vault_path, "tok").unwrap();
+        write_claude_code_config(&vault_path).unwrap();
         assert!(check_claude_code_configured(&vault_path));
     }
 

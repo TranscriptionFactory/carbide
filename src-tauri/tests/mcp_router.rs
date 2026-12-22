@@ -135,7 +135,7 @@ fn tools_call_without_app_returns_no_context_error() {
     let resp = router.handle_request(&req).unwrap();
     assert!(resp.error.is_none());
     let result = resp.result.unwrap();
-    assert!(result["is_error"].as_bool().unwrap());
+    assert!(result["isError"].as_bool().unwrap());
     let text = result["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("No app context"));
 }
@@ -147,7 +147,7 @@ fn tools_call_unknown_tool_returns_error_result() {
     let resp = router.handle_request(&req).unwrap();
     assert!(resp.error.is_none());
     let result = resp.result.unwrap();
-    assert!(result["is_error"].as_bool().unwrap());
+    assert!(result["isError"].as_bool().unwrap());
 }
 
 #[test]
