@@ -146,11 +146,19 @@ export function create_note_routing_harness() {
     execute: document_open,
   });
 
+  const reveal_in_file_manager = vi.fn();
+  registry.register({
+    id: ACTION_IDS.shell_reveal_in_file_manager,
+    label: "Reveal in File Manager",
+    execute: reveal_in_file_manager,
+  });
+
   return {
     registry,
     stores,
     services,
     document_open,
+    reveal_in_file_manager,
     resolve_linked_note_file_path,
   };
 }

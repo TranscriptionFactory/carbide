@@ -4,33 +4,43 @@ import { create_logger } from "$lib/shared/utils/logger";
 
 const log = create_logger("shell_service");
 
+export type ShellResult =
+  | { status: "success" }
+  | { status: "failed"; error: string };
+
 export class ShellService {
   constructor(private readonly shell_port: ShellPort) {}
 
-  async open_url(url: string): Promise<void> {
-    try {
-      await this.shell_port.open_url(url);
-    } catch (error) {
-      log.error("Open URL failed", { error: error_message(error), url });
-    }
+  open_url(url: string): Promise<ShellResult> {
+    return this.run("Open URL failed", { url }, () =>
+      this.shell_port.open_url(url),
+    );
   }
 
-  async open_path(path: string): Promise<void> {
-    try {
-      await this.shell_port.open_path(path);
-    } catch (error) {
-      log.error("Open path failed", { error: error_message(error), path });
-    }
+  open_path(path: string): Promise<ShellResult> {
+    return this.run("Open path failed", { path }, () =>
+      this.shell_port.open_path(path),
+    );
   }
 
-  async reveal_in_file_manager(path: string): Promise<void> {
+  reveal_in_file_manager(path: string): Promise<ShellResult> {
+    return this.run("Reveal in file manager failed", { path }, () =>
+      this.shell_port.reveal_in_file_manager(path),
+    );
+  }
+
+  private async run(
+    log_label: string,
+    target: Record<string, string>,
+    call: () => Promise<void>,
+  ): Promise<ShellResult> {
     try {
-      await this.shell_port.reveal_in_file_manager(path);
+      await call();
+      return { status: "success" };
     } catch (error) {
-      log.error("Reveal in file manager failed", {
-        error: error_message(error),
-        path,
-      });
+      const message = error_message(error);
+      log.error(log_label, { error: message, ...target });
+      return { status: "failed", error: message };
     }
   }
 }

@@ -51,8 +51,12 @@
     void action_registry.execute(ACTION_IDS.shell_open_url, url);
   }
 
-  function open_file(path: string) {
-    void action_registry.execute(ACTION_IDS.shell_open_path, path);
+  function open_attachment(path: string) {
+    void action_registry.execute(ACTION_IDS.note_open_wiki_link, {
+      raw_path: path,
+      base_note_path: stores.links.active_note_path ?? "",
+      source: "markdown",
+    });
   }
 
   function insert_link(title: string) {
@@ -153,7 +157,7 @@
           title={item.title}
           path={item.path}
           attachment
-          onclick={() => open_file(item.path)}
+          onclick={() => open_attachment(item.path)}
         />
       {/each}
     {/if}

@@ -227,7 +227,10 @@ export function register_note_actions(input: ActionRegistrationInput) {
     if (!vault_path) {
       return "handled";
     }
-    await services.shell.open_path(`${vault_path}/${resolved}`);
+    await registry.execute(
+      ACTION_IDS.shell_reveal_in_file_manager,
+      `${vault_path}/${resolved}`,
+    );
     return "handled";
   }
 
@@ -505,7 +508,10 @@ export function register_note_actions(input: ActionRegistrationInput) {
                 file_path: resolved,
               });
             } else {
-              await services.shell.open_path(resolved);
+              await registry.execute(
+                ACTION_IDS.shell_reveal_in_file_manager,
+                resolved,
+              );
             }
           }
           return;
@@ -633,7 +639,10 @@ export function register_note_actions(input: ActionRegistrationInput) {
                 file_path: abs_path,
               });
             } else {
-              await services.shell.open_path(abs_path);
+              await registry.execute(
+                ACTION_IDS.shell_reveal_in_file_manager,
+                abs_path,
+              );
             }
           }
           return;
@@ -908,7 +917,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
       execute: async (src: unknown) => {
         if (typeof src !== "string" || !src) return;
         if (/^[a-z][a-z0-9+.-]*:/i.test(src)) {
-          void services.shell.open_url(src);
+          void registry.execute(ACTION_IDS.shell_open_url, src);
         } else {
           toast.info("Local images cannot be opened in browser");
         }

@@ -44,7 +44,7 @@
     on_open_to_side: (path: string) => void;
     on_copy_path: (path: string) => void;
     on_reveal_in_file_manager: (path: string) => void;
-    on_open_in_default_app: (path: string) => void;
+    on_open_in_default_app?: ((path: string) => void) | undefined;
     on_find_similar: (path: string) => void;
   };
 

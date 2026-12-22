@@ -156,9 +156,14 @@ describe("omnibar confirm_item routing through note_open", () => {
     expect(services.note.open_note).not.toHaveBeenCalled();
   });
 
-  it("shell-opens a linked note that resolves to a markdown file", async () => {
-    const { registry, document_open, services, resolve_linked_note_file_path } =
-      create_harness();
+  it("shows a linked note that resolves to a markdown file in the file manager", async () => {
+    const {
+      registry,
+      document_open,
+      services,
+      resolve_linked_note_file_path,
+      reveal_in_file_manager,
+    } = create_harness();
 
     resolve_linked_note_file_path.mockResolvedValue("/external/notes.md");
 
@@ -167,7 +172,8 @@ describe("omnibar confirm_item routing through note_open", () => {
       make_note_item("@linked/zotero/notes.md"),
     );
 
-    expect(services.shell.open_path).toHaveBeenCalledWith("/external/notes.md");
+    expect(reveal_in_file_manager).toHaveBeenCalledWith("/external/notes.md");
+    expect(services.shell.open_path).not.toHaveBeenCalled();
     expect(document_open).not.toHaveBeenCalled();
     expect(services.note.open_note).not.toHaveBeenCalled();
   });
