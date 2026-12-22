@@ -257,6 +257,60 @@ describe("AssistantProposalStore", () => {
     });
   });
 
+  describe("reviewable", () => {
+    it("keeps pending and stale proposals and drops the finished ones", () => {
+      const store = new AssistantProposalStore();
+      const pending = make_proposal({ status: "pending" });
+      const stale = make_proposal({ status: "stale" });
+      store.add_many([
+        pending,
+        stale,
+        make_proposal({ status: "applied" }),
+        make_proposal({ status: "rejected" }),
+        make_proposal({ status: "reverted" }),
+      ]);
+
+      expect(store.reviewable).toEqual([pending, stale]);
+      expect(store.pending).toEqual([pending]);
+    });
+
+    it("replaces the stale cause on each new check and clears it on apply", () => {
+      const store = new AssistantProposalStore();
+      const proposal = make_proposal();
+      store.add(proposal);
+
+      store.set_stale(proposal.id, "missing");
+      expect(store.get(proposal.id)?.stale_reason).toBe("missing");
+
+      const conflict = { hunk_id: "h", start: 0, end: 1, reason: "moved" };
+      store.set_conflict(proposal.id, conflict);
+      expect(store.get(proposal.id)).toEqual({
+        ...proposal,
+        status: "stale",
+        conflict,
+      });
+
+      store.set_stale(proposal.id, "changed");
+      expect(store.get(proposal.id)?.conflict).toBeUndefined();
+
+      store.set_status(proposal.id, "applied");
+      expect(store.get(proposal.id)).toEqual({
+        ...proposal,
+        status: "applied",
+      });
+    });
+
+    it("lets the user choose the hunks of a stale proposal for a retry", () => {
+      const store = new AssistantProposalStore();
+      const proposal = make_proposal({ status: "stale" });
+      store.add(proposal);
+
+      store.set_all_hunks_selected(proposal.id, false);
+
+      expect(store.get(proposal.id)?.hunks[0]?.selected).toBe(false);
+    });
+  });
+
   describe("by_note / by_session", () => {
     it("return an empty array when nothing matches", () => {
       const store = new AssistantProposalStore();

@@ -180,6 +180,33 @@ describe("assistant_proposals_sync reactor", () => {
     cleanup();
   });
 
+  it.each(["changed", "missing"] as const)(
+    "saves a proposal that went stale (%s) instead of dropping it",
+    async (reason) => {
+      const stored = make_proposal({ id: "persisted" });
+      const proposals = new AssistantProposalStore();
+      const persistence = fake_persistence({ v1: [stored] });
+      const cleanup = create_assistant_proposals_sync_reactor(
+        proposals,
+        persistence,
+        vault_store_for("v1"),
+      );
+      flushSync();
+      await settle();
+      await vi.advanceTimersByTimeAsync(DEBOUNCE_MS * 2);
+      persistence.save_pending.mockClear();
+
+      proposals.set_stale(stored.id, reason);
+      flushSync();
+      await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+
+      expect(persistence.save_pending).toHaveBeenCalledExactlyOnceWith("v1", [
+        { ...stored, status: "stale", stale_reason: reason },
+      ]);
+      cleanup();
+    },
+  );
+
   it("never writes in Browse mode — the vault rejects .carbide writes", async () => {
     const proposals = new AssistantProposalStore();
     const persistence = fake_persistence();

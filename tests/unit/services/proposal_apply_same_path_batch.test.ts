@@ -17,6 +17,10 @@ import {
 
 const OVERLAP = "Proposal overlaps another pending mutation in this batch";
 
+function second_edit_refused(path: string): string {
+  return `Another edit to ${path} comes first in this batch. This one stays pending.`;
+}
+
 function legacy_proposal(
   id: string,
   path: string,
@@ -119,20 +123,95 @@ function harness(files_seed: Record<string, string>) {
 }
 
 describe("same-path proposals in one apply batch", () => {
-  it("applies two equivalent legacy writes naming the same note", async () => {
+  it("applies the first of two legacy writes to one note and leaves the second pending", async () => {
     const h = harness({ "a.md": "original" });
     h.proposals.add_many([
-      legacy_proposal("first", "a.md", "original", "edited"),
-      legacy_proposal("second", "a.md", "original", "edited"),
+      legacy_proposal("first", "a.md", "original", "first edit"),
+      legacy_proposal("second", "a.md", "original", "second edit"),
+    ]);
+
+    const outcome = await h.service.apply_batch(["first", "second"]);
+
+    expect(outcome.applied).toEqual(["first"]);
+    expect(outcome.failed).toEqual([
+      { id: "second", error: second_edit_refused("a.md") },
+    ]);
+    expect(outcome.written_note_paths).toEqual(["a.md"]);
+    expect(h.files.get("a.md")).toBe("first edit");
+    expect(h.proposals.get("second")?.status).toBe("pending");
+    expect(h.git.create_checkpoint).toHaveBeenCalledTimes(1);
+  });
+
+  it("stages the first of two legacy document edits and leaves the second pending", async () => {
+    const h = harness({});
+    h.buffers.set("a.txt", "original");
+    h.proposals.add_many(
+      ["first", "second"].map((id) => ({
+        ...legacy_proposal(id, "a.txt", "original", id),
+        target: { kind: "document" as const, file_path: "a.txt" },
+      })),
+    );
+
+    const outcome = await h.service.apply_batch(["first", "second"]);
+
+    expect(outcome.applied).toEqual(["first"]);
+    expect(outcome.failed).toEqual([
+      { id: "second", error: second_edit_refused("a.txt") },
+    ]);
+    expect(h.buffers.get("a.txt")).toBe("first");
+    expect(h.proposals.get("second")?.status).toBe("pending");
+  });
+
+  it("does not let a stale first proposal block the second one", async () => {
+    const h = harness({ "a.md": "current" });
+    h.proposals.add_many([
+      legacy_proposal("old", "a.md", "earlier", "x"),
+      legacy_proposal("fresh", "a.md", "current", "edited"),
+    ]);
+
+    const outcome = await h.service.apply_batch(["old", "fresh"]);
+
+    expect(outcome.stale).toEqual(["old"]);
+    expect(outcome.applied).toEqual(["fresh"]);
+    expect(h.files.get("a.md")).toBe("edited");
+  });
+
+  it("applies legacy writes to two different notes", async () => {
+    const h = harness({ "a.md": "a", "b.md": "b" });
+    h.proposals.add_many([
+      legacy_proposal("first", "a.md", "a", "A"),
+      legacy_proposal("second", "b.md", "b", "B"),
     ]);
 
     const outcome = await h.service.apply_batch(["first", "second"]);
 
     expect(outcome.applied).toEqual(["first", "second"]);
     expect(outcome.failed).toEqual([]);
-    expect(outcome.written_note_paths).toEqual(["a.md", "a.md"]);
-    expect(h.files.get("a.md")).toBe("edited");
-    expect(h.git.create_checkpoint).toHaveBeenCalledTimes(1);
+  });
+
+  it("adds both properties that two typed proposals set on one note", async () => {
+    const base = "---\ntitle: T\n---\nbody";
+    const h = harness({ "a.md": base });
+    h.proposals.add_many(
+      ["status", "owner"].map((key) =>
+        typed_proposal(key, base, [
+          {
+            kind: "set_frontmatter",
+            base_revision: compute_note_revision(base),
+            hunk_id: key,
+            key,
+            value: "x",
+          },
+        ]),
+      ),
+    );
+
+    const outcome = await h.service.apply_batch(["status", "owner"]);
+
+    expect(outcome.applied).toEqual(["status", "owner"]);
+    expect(h.files.get("a.md")).toBe(
+      "---\ntitle: T\nstatus: x\nowner: x\n---\nbody",
+    );
   });
 
   it.each([true, false])(

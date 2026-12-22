@@ -8,6 +8,7 @@
     type ProposalHunkId,
     type ProposalId,
   } from "$lib/features/assistant/types/proposal";
+  import { describe_stale_proposal } from "$lib/features/assistant/domain/describe_stale_proposal";
 
   interface Props {
     proposal: Proposal;
@@ -27,6 +28,7 @@
   // would bury the provenance groups this tab exists to surface.
   let expanded = $state(false);
 
+  const is_stale = $derived(proposal.status === "stale");
   const selected_count = $derived(
     proposal.hunks.filter((hunk) => hunk.selected).length,
   );
@@ -42,6 +44,12 @@
       class="rounded bg-accent px-1.5 py-0.5 font-medium text-accent-foreground"
       >Proposal</span
     >
+    {#if is_stale}
+      <span
+        class="rounded bg-muted px-1.5 py-0.5 font-medium text-muted-foreground"
+        data-testid="assistant-proposal-stale">Out of date</span
+      >
+    {/if}
     <span data-testid="assistant-proposal-note-path"
       >{proposal_path(proposal.target)} · {proposal.hunks.length}
       {proposal.hunks.length === 1 ? "hunk" : "hunks"}</span
@@ -62,6 +70,13 @@
     <p class="mt-2 text-xs text-destructive">
       Conflicting span {proposal.conflict.start}–{proposal.conflict.end}: {proposal
         .conflict.reason}
+    </p>
+  {:else if is_stale}
+    <p
+      class="mt-2 text-xs text-muted-foreground"
+      data-testid="assistant-proposal-stale-reason"
+    >
+      {describe_stale_proposal(proposal)}
     </p>
   {/if}
 
@@ -99,10 +114,9 @@
     <Button
       size="xs"
       data-testid="assistant-proposal-accept-all"
-      disabled={proposal.status !== "pending"}
       onclick={() => on_accept_all(proposal.id)}
     >
-      Accept all
+      {is_stale ? "Try again" : "Accept all"}
     </Button>
     <Button
       variant="ghost"

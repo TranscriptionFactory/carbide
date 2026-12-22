@@ -1,17 +1,18 @@
 import { validate_edit_operations } from "$lib/features/assistant/domain/edit_operations";
-import type {
-  Proposal,
-  ProposalTarget,
+import {
+  is_reviewable,
+  type Proposal,
+  type ProposalTarget,
 } from "$lib/features/assistant/types/proposal";
 
-// Persisted format for the pending proposal queue (I8 as amended
+// Persisted format for the review queue, pending and stale (I8 as amended
 // 2026-08-03). One file per vault: proposal ids contain `:`/`/`/`#`
 // (agent-turn ids embed run id, timestamp and note path), so the session
 // adapter's SAFE_ID per-file scheme cannot hold them.
 export const PROPOSAL_STORAGE_VERSION = 1;
 
-// Pending-only is self-limiting in practice; the cap is a backstop against a
-// runaway producer. Newest first, enforced on write AND read so a file from
+// Reviewable-only is self-limiting in practice; the cap is a backstop against a
+// runaway producer. Pending before stale, then newest first, enforced on write AND read so a file from
 // a version without the cap cannot flood the store.
 export const PROPOSAL_STORAGE_CAP = 500;
 
@@ -25,14 +26,18 @@ export function to_stored(
   proposals: readonly Proposal[],
   saved_at: number,
 ): StoredProposals {
-  const pending = proposals
-    .filter((proposal) => proposal.status === "pending")
-    .sort((a, b) => b.created_at - a.created_at)
+  const reviewable = proposals
+    .filter(is_reviewable)
+    .sort(
+      (a, b) =>
+        Number(a.status === "stale") - Number(b.status === "stale") ||
+        b.created_at - a.created_at,
+    )
     .slice(0, PROPOSAL_STORAGE_CAP);
   return {
     version: PROPOSAL_STORAGE_VERSION,
     saved_at,
-    proposals: pending,
+    proposals: reviewable,
   };
 }
 
@@ -59,7 +64,9 @@ function parse_entry(raw: unknown): Proposal | null {
   if (!is_record(raw)) return null;
   // Terminal statuses are never written; a file that carries one anyway
   // (hand-edited, or a future format change) must not resurrect it.
-  if (raw.status !== "pending" || raw.mutations !== undefined) return null;
+  if (raw.status !== "pending" && raw.status !== "stale") return null;
+  if (raw.mutations !== undefined) return null;
+  if (raw.conflict !== undefined && !valid_conflict(raw.conflict)) return null;
   if (typeof raw.id !== "string" || raw.id.length === 0) return null;
   if (typeof raw.base_revision !== "string") return null;
   if (typeof raw.created_at !== "number") return null;
@@ -85,6 +92,16 @@ function parse_entry(raw: unknown): Proposal | null {
     return null;
   }
   return raw as Proposal;
+}
+
+function valid_conflict(raw: unknown): boolean {
+  return (
+    is_record(raw) &&
+    typeof raw.hunk_id === "string" &&
+    typeof raw.start === "number" &&
+    typeof raw.end === "number" &&
+    typeof raw.reason === "string"
+  );
 }
 
 function parse_target(raw: unknown): ProposalTarget | null {

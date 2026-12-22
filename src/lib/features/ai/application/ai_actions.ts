@@ -852,6 +852,10 @@ export function register_ai_actions(
           ACTION_IDS.assistant_accept_proposal,
           proposal.id,
         );
+        // The buffer already holds the accepted text, so a stale record of it
+        // has nothing left to apply.
+        if (assistant_proposals.get(proposal.id)?.status === "stale")
+          assistant_proposals.remove(proposal.id);
       }
     },
   });

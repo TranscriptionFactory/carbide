@@ -8,7 +8,10 @@ import {
 import { scope_is_empty } from "$lib/features/assistant/types/session";
 import { prime_chat_store } from "$lib/features/assistant/application/chat_actions";
 import { sync_changed_notes } from "$lib/features/assistant/application/note_sync_actions";
+import { describe_stale_proposal } from "$lib/features/assistant/domain/describe_stale_proposal";
+import { as_note_path } from "$lib/shared/types/ids";
 import { toast } from "$lib/shared/ui/toast";
+import { paths_equal_ignore_case } from "$lib/shared/utils/path";
 import type { AssistantChatStore } from "$lib/features/assistant/state/assistant_chat_store.svelte";
 import type { AssistantKernelService } from "$lib/features/assistant/application/assistant_kernel_service";
 import type {
@@ -26,6 +29,7 @@ import type { AssistantRunStore } from "$lib/features/assistant/state/assistant_
 import type { AssistantSessionStore } from "$lib/features/assistant/state/assistant_session_store.svelte";
 import type { AssistantSessionService } from "$lib/features/assistant/application/assistant_session_service";
 import { ensure_assistant_session_loaded } from "$lib/features/assistant/application/assistant_sessions_load";
+import type { ProposalId } from "$lib/features/assistant/types/proposal";
 import type { RunId } from "$lib/features/assistant/types/run";
 import { UnattendedRunService } from "$lib/features/assistant/application/unattended_run_service";
 
@@ -33,7 +37,10 @@ import { UnattendedRunService } from "$lib/features/assistant/application/unatte
 // indistinguishable from a clean one: nothing changed on disk and nothing was
 // said. Silence stays the report for a clean apply — the review centre already
 // shows that — but the two ways an accept can decline to write must be visible.
-function report_apply_outcome(outcome: ProposalApplyOutcome) {
+function report_apply_outcome(
+  outcome: ProposalApplyOutcome,
+  proposals: AssistantProposalStore,
+) {
   if (outcome.failed.length > 0) {
     toast.error(
       outcome.failed.length === 1
@@ -42,17 +49,20 @@ function report_apply_outcome(outcome: ProposalApplyOutcome) {
       { description: outcome.failed[0]?.error ?? "" },
     );
   }
-  if (outcome.stale.length > 0) {
-    toast.warning(
-      outcome.stale.length === 1
-        ? "Proposal is out of date"
-        : `${String(outcome.stale.length)} proposals are out of date`,
-      {
-        description:
-          "The note changed after the draft was made, so nothing was applied.",
-      },
-    );
+  const [stale_id] = outcome.stale;
+  if (stale_id === undefined) return;
+  if (outcome.stale.length > 1) {
+    toast.warning(`${String(outcome.stale.length)} proposals are out of date`, {
+      description: "None of them was applied. Each card gives the reason.",
+    });
+    return;
   }
+  const proposal = proposals.get(stale_id);
+  toast.warning("Proposal is out of date", {
+    description:
+      proposal?.conflict?.reason ??
+      (proposal ? describe_stale_proposal(proposal) : ""),
+  });
 }
 
 // A revert that did its work is silent like a clean apply — the turn row
@@ -243,6 +253,29 @@ export function register_assistant_actions(
     },
   });
 
+  // A draft is built from the editor buffer but checked against disk, so text
+  // the user has not saved yet makes it stale. Only the tabs know that cause.
+  function mark_unsaved_targets(ids: ProposalId[]) {
+    for (const id of ids) {
+      const proposal = assistant_proposals.get(id);
+      if (
+        proposal?.stale_reason === "changed" &&
+        proposal.target.kind === "note" &&
+        has_unsaved_text(proposal.target.note_path)
+      )
+        assistant_proposals.set_stale(id, "unsaved");
+    }
+  }
+
+  function has_unsaved_text(note_path: string): boolean {
+    const open_note = stores.editor.open_note;
+    return (
+      (open_note?.is_dirty === true &&
+        paths_equal_ignore_case(note_path, String(open_note.meta.path))) ||
+      stores.tab.find_tab_by_path(as_note_path(note_path))?.is_dirty === true
+    );
+  }
+
   // A note proposal writes disk behind the editor's back and the watcher's
   // event for that write is suppressed as a self-write, so nothing would
   // reconcile the open buffer — the user saw the old text until they closed
@@ -250,8 +283,9 @@ export function register_assistant_actions(
   // same policy through sync_changed_notes.
   async function apply_and_report(ids: string[]) {
     const outcome = await proposal_apply.apply_batch(ids);
+    mark_unsaved_targets(outcome.stale);
     await sync_changed_notes(input, outcome.written_note_paths);
-    report_apply_outcome(outcome);
+    report_apply_outcome(outcome, assistant_proposals);
   }
 
   registry.register({

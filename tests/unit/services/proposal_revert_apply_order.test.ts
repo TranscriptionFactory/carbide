@@ -86,12 +86,19 @@ function make_harness() {
     proposals.add(proposal);
     return proposal.id;
   }
+  // One batch writes a note once, so the history of a second write to the same
+  // note is recorded directly.
+  async function apply_both(first: string, second: string) {
+    expect((await apply.apply_batch([first])).applied).toEqual([first]);
+    proposals.set_status(second, "applied");
+  }
   return {
     proposals,
     ops,
     notes,
     checkpoint,
     apply,
+    apply_both,
     revert,
     stage,
     content: () => disk,
@@ -110,10 +117,7 @@ describe("proposal apply order and checkpoint restoration", () => {
     const fresh = h.proposals.get(new_id);
     if (!fresh) throw new Error("Expected fresh proposal");
     fresh.created_at = 200;
-    expect((await h.apply.apply_batch([old_id, new_id])).applied).toEqual([
-      old_id,
-      new_id,
-    ]);
+    await h.apply_both(old_id, new_id);
 
     expect(
       (await h.revert.revert_turn("run-1", { confirmed: true })).status,
@@ -168,8 +172,7 @@ describe("proposal apply order and checkpoint restoration", () => {
       const second_id = ids[second - 1];
       if (!first_id || !second_id)
         throw new Error("Expected both staged proposals");
-      const apply_ids = [first_id, second_id];
-      expect((await h.apply.apply_batch(apply_ids)).applied).toEqual(apply_ids);
+      await h.apply_both(first_id, second_id);
       expect(h.content()).toBe("edited");
 
       const outcome = await h.revert.revert_turn("run-2", { confirmed: true });

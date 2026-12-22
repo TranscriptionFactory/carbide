@@ -10,8 +10,8 @@ import type {
 // checkpoint. Inline decorations, panel diffs and the review center are three
 // renderings of this one queue (mockup §3), never three apply paths.
 //
-// I8/R4 (amended 2026-08-03): PENDING proposals persist per vault; terminal
-// statuses (applied/rejected/stale) are never written. The original in-memory
+// I8/R4 (amended 2026-08-03): PENDING and STALE proposals persist per vault;
+// terminal statuses (applied/rejected/reverted) are never written. The original in-memory
 // ruling predated R7's agent-turn rollback, which rolls the notes back to the
 // checkpoint and leaves the pending proposal as the ONLY copy of the turn's
 // work — a restart that clears the queue now loses work, not just review
@@ -75,9 +75,9 @@ export type ProposalOrigin = {
   trigger?: UnattendedTrigger;
 };
 
-// `stale` is terminal-on-detection, not a fourth pending state: it means the
-// note moved under the proposal and the hunks can no longer be trusted to
-// apply where they were computed. Staleness is checked AT APPLY (R4), not
+// `stale` means the note moved under the proposal and the hunks can no longer be
+// trusted to apply where they were computed. The draft stays reviewable until
+// the user rejects it, and a retry repeats the full check. Staleness is checked AT APPLY (R4), not
 // polled — a proposal may sit `pending` over a note that has already drifted.
 // `reverted` is where an applied proposal lands after a turn revert restored
 // its note to the turn's anchor; like the other terminal statuses it is never
@@ -88,6 +88,9 @@ export type ProposalStatus =
   | "rejected"
   | "stale"
   | "reverted";
+
+// Absent on a stale proposal whose `conflict` names the cause.
+export type ProposalStaleReason = "changed" | "missing" | "unsaved";
 
 // The discriminated write target. A note proposal applies to a vault note on
 // disk; a document proposal stages into an open document buffer (the tab is
@@ -110,12 +113,17 @@ export type Proposal = {
   operations?: EditOperation[];
   conversion?: "native" | "best_effort";
   conflict?: OperationConflict;
+  stale_reason?: ProposalStaleReason;
   mutations?: ProposalMutation[];
   hunks: ProposalHunk[];
   origin: ProposalOrigin;
   status: ProposalStatus;
   created_at: number;
 };
+
+export function is_reviewable(proposal: Proposal): boolean {
+  return proposal.status === "pending" || proposal.status === "stale";
+}
 
 export type ProposalSummary = {
   id: ProposalId;

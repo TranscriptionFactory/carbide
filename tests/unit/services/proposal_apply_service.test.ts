@@ -257,6 +257,34 @@ describe("ProposalApplyService.apply_batch", () => {
     expect(proposals.get(proposal.id)?.status).toBe("stale");
   });
 
+  it("applies a stale proposal on retry once the note is back at its base", async () => {
+    const { proposals, notes, service } = make_harness();
+    const original = "alpha\nbeta";
+    const proposal = pending(original, {
+      target: { kind: "note", note_path: "note.md" },
+      hunks: [replace_line_hunk("h1", 2, "beta", "BETA")],
+    });
+    proposals.add(proposal);
+
+    notes.read_note.mockResolvedValue("alpha\nother");
+    await service.apply_batch([proposal.id]);
+    expect(proposals.reviewable.map((p) => p.id)).toEqual([proposal.id]);
+    expect(proposals.get(proposal.id)?.stale_reason).toBe("changed");
+
+    notes.read_note.mockResolvedValue(null);
+    await service.apply_batch([proposal.id]);
+    expect(proposals.get(proposal.id)?.stale_reason).toBe("missing");
+
+    notes.read_note.mockResolvedValue(original);
+    const retry = await service.apply_batch([proposal.id]);
+    expect(retry.applied).toEqual([proposal.id]);
+    expect(notes.write_note).toHaveBeenCalledExactlyOnceWith(
+      "note.md",
+      "alpha\nBETA",
+    );
+    expect(proposals.reviewable).toEqual([]);
+  });
+
   it("applies the healthy proposals of a mixed batch and still takes one checkpoint", async () => {
     const { proposals, notes, git, service } = make_harness();
     const healthy_content = "alpha\nbeta";

@@ -3,18 +3,27 @@ import type {
   ProposalMutation,
 } from "$lib/features/assistant/types/edit_operation";
 import {
+  is_reviewable,
   to_proposal_summary,
   type Proposal,
   type ProposalHunkId,
   type ProposalId,
+  type ProposalStaleReason,
   type ProposalStatus,
   type ProposalSummary,
 } from "$lib/features/assistant/types/proposal";
 
-// I5: the one proposal queue. Pending proposals persist per vault (I8 as
+function without_stale_cause(proposal: Proposal): Proposal {
+  const next = { ...proposal };
+  delete next.conflict;
+  delete next.stale_reason;
+  return next;
+}
+
+// I5: the one proposal queue. Reviewable proposals persist per vault (I8 as
 // amended 2026-08-03 — agent-turn rollback makes a pending proposal the only
 // copy of the turn's work); terminal statuses are never written, so
-// applied/rejected/stale entries cannot resurrect across a restart. The store
+// applied/rejected/reverted entries cannot resurrect across a restart. The store
 // itself stays synchronous and hydrate-shaped; the sync reactor owns both
 // load and save.
 export class AssistantProposalStore {
@@ -27,11 +36,7 @@ export class AssistantProposalStore {
   // mistake from W0; the producer owns its own clock.
 
   get reviewable(): Proposal[] {
-    return this.proposals.filter(
-      (proposal) =>
-        proposal.status === "pending" ||
-        (proposal.status === "stale" && proposal.conflict !== undefined),
-    );
+    return this.proposals.filter(is_reviewable);
   }
 
   get summaries(): ProposalSummary[] {
@@ -95,11 +100,26 @@ export class AssistantProposalStore {
   // Raw setter, no transition validation — the apply service owns which
   // transitions are meaningful.
   set_status(id: ProposalId, status: ProposalStatus): void {
-    this.patch(id, (proposal) => ({ ...proposal, status }));
+    this.patch(id, (proposal) => ({
+      ...without_stale_cause(proposal),
+      status,
+    }));
   }
 
   set_conflict(id: ProposalId, conflict: OperationConflict): void {
-    this.patch(id, (proposal) => ({ ...proposal, conflict, status: "stale" }));
+    this.patch(id, (proposal) => ({
+      ...without_stale_cause(proposal),
+      conflict,
+      status: "stale",
+    }));
+  }
+
+  set_stale(id: ProposalId, stale_reason: ProposalStaleReason): void {
+    this.patch(id, (proposal) => ({
+      ...without_stale_cause(proposal),
+      stale_reason,
+      status: "stale",
+    }));
   }
 
   set_mutations(id: ProposalId, mutations: ProposalMutation[]): void {
@@ -112,7 +132,7 @@ export class AssistantProposalStore {
     selected: boolean,
   ): void {
     this.patch(id, (proposal) => {
-      if (proposal.status !== "pending") return null;
+      if (!is_reviewable(proposal)) return null;
       const hunk_index = proposal.hunks.findIndex(
         (hunk) => hunk.id === hunk_id,
       );
@@ -127,7 +147,7 @@ export class AssistantProposalStore {
 
   set_all_hunks_selected(id: ProposalId, selected: boolean): void {
     this.patch(id, (proposal) => {
-      if (proposal.status !== "pending") return null;
+      if (!is_reviewable(proposal)) return null;
       return {
         ...proposal,
         hunks: proposal.hunks.map((hunk) => ({ ...hunk, selected })),
@@ -144,7 +164,7 @@ export class AssistantProposalStore {
   }
 
   // A transform returning null means "no change" (unknown id, or a
-  // selection edit on a non-pending proposal) and must not touch the array.
+  // selection edit on a proposal no longer in review) and must not touch the array.
   private patch(
     id: ProposalId,
     transform: (proposal: Proposal) => Proposal | null,
