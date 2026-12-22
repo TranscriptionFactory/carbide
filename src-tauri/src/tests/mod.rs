@@ -424,3 +424,6 @@ mod ai_stream_endings;
 
 #[path = "../../tests/ai_cli_model.rs"]
 mod ai_cli_model;
+
+#[path = "../../tests/git_turn_diff_new_notes.rs"]
+mod git_turn_diff_new_notes;
