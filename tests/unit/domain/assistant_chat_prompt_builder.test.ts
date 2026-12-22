@@ -221,8 +221,13 @@ describe("build_chat_prompt history budget", () => {
     }).history;
   }
 
+  function text_of(message: { content: unknown } | undefined): string {
+    if (typeof message?.content !== "string") throw new Error("expected text");
+    return message.content;
+  }
+
   function chars(history: { content: unknown }[]): number {
-    return history.reduce((sum, m) => sum + String(m.content).length, 0);
+    return history.reduce((sum, m) => sum + text_of(m).length, 0);
   }
 
   const long_answer = `START ${"x".repeat(6500)} END`;
@@ -246,7 +251,7 @@ describe("build_chat_prompt history budget", () => {
       "first answer",
       "second question",
     ]);
-    const answer = String(history[3]?.content);
+    const answer = text_of(history[3]);
     expect(answer.startsWith("START")).toBe(true);
     expect(answer.endsWith("END")).toBe(true);
     expect(answer).toContain("[middle truncated]");
@@ -276,7 +281,7 @@ describe("build_chat_prompt history budget", () => {
     ]);
 
     expect(history.map((m) => m.role)).toEqual(["user", "assistant"]);
-    expect(String(history[0]?.content).startsWith("ASK")).toBe(true);
+    expect(text_of(history[0]).startsWith("ASK")).toBe(true);
     expect(chars(history)).toBeLessThanOrEqual(BUDGET_CHARS);
   });
 
