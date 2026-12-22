@@ -391,3 +391,6 @@ mod tag_grammar_fixture;
 
 #[path = "../../tests/section_multi_vector.rs"]
 mod section_multi_vector;
+
+#[path = "../../tests/link_rewrite_line_endings.rs"]
+mod link_rewrite_line_endings;
