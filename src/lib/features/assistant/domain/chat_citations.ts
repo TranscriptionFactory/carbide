@@ -7,17 +7,39 @@ import type { AssistantCitation } from "$lib/features/assistant/types/session";
 type CitationMap = Map<number, AssistantCitation>;
 type CitationEnv = { citations: CitationMap };
 
-const CITATION_MARKER = /\[(\d+)\]/g;
-const CITATION_DEFINITION = /^\[\s*(\d+)\s*\]:/;
+const RANGE = String.raw`\d+(?:\s*[-\u2013]\s*\d+)?`;
+const GROUP = String.raw`${RANGE}(?:\s*,\s*${RANGE})*`;
+const CITATION_MARKER = new RegExp(String.raw`\[(${GROUP})\]`, "g");
+const CITATION_DEFINITION = new RegExp(String.raw`^\[\s*(${GROUP})\s*\]:`);
+const MAX_RANGE_SPAN = 100;
 
 export const CITATION_TOKEN = "citation";
 
-export function match_citation_markers(text: string): number[] {
+function group_indices(group: string): number[] {
   const indices: number[] = [];
-  for (const match of text.matchAll(CITATION_MARKER)) {
-    indices.push(Number(match[1]));
+  for (const range of group.split(",")) {
+    const [start = NaN, end = start] = range.split(/[-\u2013]/).map(Number);
+    if (end < start || end - start > MAX_RANGE_SPAN) return [];
+    for (let index = start; index <= end; index += 1) indices.push(index);
   }
   return indices;
+}
+
+export function match_citation_markers(text: string): number[] {
+  return [...text.matchAll(CITATION_MARKER)].flatMap((match) =>
+    group_indices(match[1] ?? ""),
+  );
+}
+
+// A group with an unknown number is more likely an interval or a list of
+// values than a citation, so it resolves to nothing.
+function cited_sources(
+  group: string,
+  citations: CitationMap,
+): AssistantCitation[] {
+  const indices = group_indices(group);
+  const sources = indices.flatMap((index) => citations.get(index) ?? []);
+  return sources.length === indices.length ? sources : [];
 }
 
 function split_citations(
@@ -37,13 +59,15 @@ function split_citations(
   };
 
   for (const match of token.content.matchAll(CITATION_MARKER)) {
-    const citation = citations.get(Number(match[1]));
-    if (!citation) continue;
+    const sources = cited_sources(match[1] ?? "", citations);
+    if (sources.length === 0) continue;
     push_text(token.content.slice(end, match.index));
-    const chip = new state.Token(CITATION_TOKEN, "", 0);
-    chip.meta = citation;
-    chip.level = token.level;
-    parts.push(chip);
+    for (const source of sources) {
+      const chip = new state.Token(CITATION_TOKEN, "", 0);
+      chip.meta = source;
+      chip.level = token.level;
+      parts.push(chip);
+    }
     end = match.index + match[0].length;
   }
   push_text(token.content.slice(end));
@@ -76,8 +100,8 @@ function citation_definition_rule(
   const line = state
     .getLines(start_line, start_line + 1, state.blkIndent, false)
     .trimStart();
-  const index = CITATION_DEFINITION.exec(line)?.[1];
-  if (index === undefined || !citations.has(Number(index))) return false;
+  const group = CITATION_DEFINITION.exec(line)?.[1] ?? "";
+  if (cited_sources(group, citations).length === 0) return false;
   const paragraph_rule = state.md.block.ruler.getRules("").at(-1);
   return paragraph_rule?.(state, start_line, end_line, silent) ?? false;
 }
