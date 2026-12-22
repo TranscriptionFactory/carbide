@@ -113,10 +113,10 @@ describe("load_assistant_sessions", () => {
 
   it("resets chat panel view state pointing at the previous vault", async () => {
     const { sessions, rag } = make_stores();
-    rag.active_id = "stale";
-    rag.streaming_id = "stale-msg";
-    rag.is_loading = true;
-    rag.error = "boom";
+    rag.add_user_message("stale");
+    rag.start_streaming();
+    rag.set_error("boom");
+    expect(rag.streaming_id).not.toBeNull();
 
     await load_assistant_sessions(sessions, rag, fake_service({}), "v1");
 
@@ -148,6 +148,7 @@ describe("assistant_sessions_load reactor", () => {
       service,
       vault_store,
       ui_store_with_retention(),
+      { stop_all: vi.fn() },
     );
     flushSync();
     await vi.waitFor(() => {
@@ -169,6 +170,7 @@ describe("assistant_sessions_load reactor", () => {
       service,
       vault_store,
       ui_store_with_retention(),
+      { stop_all: vi.fn() },
     );
     flushSync();
     await vi.waitFor(() => {
@@ -193,6 +195,7 @@ describe("assistant_sessions_load reactor", () => {
       service,
       vault_store,
       ui_store_with_retention(),
+      { stop_all: vi.fn() },
     );
     flushSync();
     await vi.waitFor(() => {
@@ -217,6 +220,7 @@ describe("assistant_sessions_load reactor", () => {
       service,
       new VaultStore(),
       ui_store_with_retention(),
+      { stop_all: vi.fn() },
     );
     flushSync();
 
@@ -239,6 +243,7 @@ describe("assistant_sessions_load reactor", () => {
       service,
       vault_store,
       ui_store_with_retention(),
+      { stop_all: vi.fn() },
     );
     flushSync();
     await vi.waitFor(() => {
@@ -272,6 +277,7 @@ describe("assistant_sessions_load reactor", () => {
       service,
       vault_store_for("v1"),
       ui_store_with_retention(30),
+      { stop_all: vi.fn() },
     );
     flushSync();
     await vi.waitFor(() => {

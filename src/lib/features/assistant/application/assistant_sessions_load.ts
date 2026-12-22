@@ -1,5 +1,6 @@
 import type { AssistantSessionStore } from "$lib/features/assistant/state/assistant_session_store.svelte";
 import type { AssistantChatStore } from "$lib/features/assistant/state/assistant_chat_store.svelte";
+import type { AssistantKernelService } from "$lib/features/assistant/application/assistant_kernel_service";
 import type { AssistantSessionService } from "$lib/features/assistant/application/assistant_session_service";
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -21,6 +22,22 @@ export async function load_assistant_sessions(
   sessions.hydrate_summaries(summaries, vault_id);
   prune_stale_sessions(sessions, session_service, vault_id, retention_days);
   chat_store.reset_view_state();
+}
+
+// Call before the next vault's sessions replace these: the turns in flight are
+// saved from the store, and afterwards it no longer holds them.
+export function stop_vault_turns(
+  runs: Pick<AssistantKernelService, "stop_all">,
+  chat_store: AssistantChatStore,
+  sessions: AssistantSessionStore,
+  session_service: AssistantSessionService,
+  vault_id: string,
+): void {
+  runs.stop_all();
+  for (const id of chat_store.stop_turns()) {
+    const session = sessions.get_loaded(id);
+    if (session) void session_service.save_session(vault_id, session);
+  }
 }
 
 // Loads a session's body into the store if it is listed but still a stub.

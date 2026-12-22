@@ -540,6 +540,7 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
       context.assistant_sessions_service,
       context.vault_store,
       context.ui_store,
+      context.assistant_kernel,
     ),
     create_assistant_session_tab_bodies_reactor(
       context.tab_store,

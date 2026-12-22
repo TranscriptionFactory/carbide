@@ -8,6 +8,7 @@ import type { VaultStore } from "$lib/features/vault";
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
 import type {
   AssistantChatStore,
+  RunEvent,
   RunHandle,
   RunId,
   RunSink,
@@ -25,6 +26,7 @@ import {
 import { merge_paths as merge_tool_paths } from "$lib/features/assistant/types/tool_event_fold";
 import { session_messages_to_history } from "$lib/features/assistant";
 import type { AgentTurnProposalProducer } from "$lib/features/assistant/application/agent_proposal_service";
+import { create_session_run_sink } from "$lib/features/assistant/application/session_run_sink";
 import { build_turn_report_notice } from "$lib/features/assistant/application/agent_turn_report_notice";
 
 const log = create_logger("agent_runner");
@@ -59,7 +61,7 @@ export type AgentNoteMtimeReader = (
 type PendingMtimes = Map<string, Promise<number | null>>;
 
 export class AgentRunner {
-  private handle: RunHandle | null = null;
+  private readonly handles = new Map<string, RunHandle>();
 
   constructor(
     private readonly run_starter: RunStarter,
@@ -79,11 +81,11 @@ export class AgentRunner {
   ) {}
 
   get is_running(): boolean {
-    return this.handle !== null;
+    return this.handles.size > 0;
   }
 
-  abort(): void {
-    this.handle?.stop();
+  abort(session_id = this.chat_store.active_id): void {
+    if (session_id) this.handles.get(session_id)?.stop();
   }
 
   async run_turn(
@@ -97,7 +99,10 @@ export class AgentRunner {
     if (!session) return this.fail("No active chat session");
 
     if (this.mutations.ops.is_pending(PROPOSAL_MUTATION_OP)) {
-      return this.fail("Another proposal operation is in progress.");
+      return this.fail(
+        "Another proposal operation is in progress.",
+        session.id,
+      );
     }
     this.mutations.ops.start(PROPOSAL_MUTATION_OP, Date.now());
     let anchor: string | null;
@@ -112,6 +117,14 @@ export class AgentRunner {
     } finally {
       this.mutations.ops.reset(PROPOSAL_MUTATION_OP);
     }
+    // The kernel reads the vault path when a run starts, so a run started now
+    // would act on whichever vault is open.
+    if (
+      !this.is_run_vault_active(String(vault.id)) ||
+      !this.chat_store.store.get(session.id)
+    ) {
+      return { status: "done" };
+    }
 
     // The prompt is the trailing user message. A retried turn can end on the
     // failed attempt instead, which stays in the replay so the agent knows
@@ -123,8 +136,10 @@ export class AgentRunner {
     const tool_calls: AgentToolCall[] = [];
     const mtimes: PendingMtimes = new Map();
 
+    let handle: RunHandle | null = null;
+
     try {
-      this.handle = await this.run_starter.start(
+      handle = await this.run_starter.start(
         {
           kind: "agent",
           label: prompt,
@@ -142,11 +157,12 @@ export class AgentRunner {
             backend,
           },
         },
-        this.transcript_sink(tool_calls, mtimes),
+        this.turn_sink(session.id, tool_calls, mtimes),
       );
 
-      const run_id = this.handle.id;
-      const outcome = await this.handle.outcome;
+      this.handles.set(session.id, handle);
+      const run_id = handle.id;
+      const outcome = await handle.outcome;
       await this.finish_turn(
         anchor,
         run_id,
@@ -162,10 +178,10 @@ export class AgentRunner {
       return { status: "done" };
     } catch (err) {
       const message = error_message(err);
-      this.chat_store.fail_streaming(message);
+      this.chat_store.fail_streaming(message, undefined, session.id);
       await this.finish_turn(
         anchor,
-        this.handle?.id ?? null,
+        handle?.id ?? null,
         session.id,
         tool_calls,
         mtimes,
@@ -174,123 +190,76 @@ export class AgentRunner {
       );
       return { status: "error", message };
     } finally {
-      this.handle = null;
+      if (this.handles.get(session.id) === handle) {
+        this.handles.delete(session.id);
+      }
     }
   }
 
-  // R8: the turn's transcript writes live here, not in the consumer loop, so
-  // retargeting where they land does not mean reopening this runner.
-  private transcript_sink(
+  private turn_sink(
+    session_id: string,
     tool_calls: AgentToolCall[],
     mtimes: PendingMtimes,
   ): RunSink {
-    return {
-      on_event: (_run_id, event) => {
-        switch (event.type) {
-          case "session":
-            this.chat_store.set_agent_session_id(event.provider_session_id);
-            return;
-          case "text":
-            this.ensure_streaming();
-            this.chat_store.append_streaming_text(event.text);
-            return;
-          case "tool_start":
-            this.ensure_streaming();
-            this.chat_store.add_streaming_tool_event({
-              id: event.id,
-              name: event.name,
-              kind: event.kind,
-              input_summary: event.input_summary,
-              paths: event.paths,
-              ...(event.locations.length > 0
-                ? { locations: event.locations }
-                : {}),
-            });
-            tool_calls.push({
-              id: event.id,
-              name: event.name,
-              input_summary: event.input_summary,
-              paths: event.paths,
-              mutating: event.mutating,
-            });
-            return;
-          case "tool_update":
-            this.chat_store.apply_streaming_tool_update({
-              id: event.id,
-              content: event.content,
-              paths: event.paths,
-              ...(event.input_summary != null
-                ? { input_summary: event.input_summary }
-                : {}),
-              ...(event.name != null ? { name: event.name } : {}),
-            });
-            return;
-          case "tool_end": {
-            this.chat_store.finish_streaming_tool_event(
-              { id: event.id, name: event.name },
-              {
-                ok: event.ok,
-                result_summary: event.result_summary,
-                paths: event.paths,
-              },
-            );
-            // Proposal production reads the accumulated calls, so the union
-            // the terminal event restates must land there too.
-            const call =
-              tool_calls.findLast((c) => c.id === event.id) ??
-              tool_calls.findLast((c) => c.name === event.name);
-            if (call) {
-              call.paths = merge_tool_paths(call.paths, event.paths);
-              call.mutating = (call.mutating ?? false) || event.mutating;
-              call.ok = event.ok;
-              call.edit_operations = event.edit_operations ?? [];
-              call.proposals = event.proposals ?? [];
-              if (
-                call.proposals.length > 0 &&
-                call.edit_operations.length === 0
-              )
-                call.mutating = false;
-              this.capture_mtimes(call, mtimes);
-            }
-            return;
-          }
-          case "error":
-            this.chat_store.fail_streaming(event.message);
-            return;
-          case "reasoning":
-            this.ensure_streaming();
-            this.chat_store.append_streaming_reasoning(event.text);
-            return;
-          case "permission_request":
-            this.ensure_streaming();
-            this.chat_store.apply_streaming_permission_request({
-              request_id: event.request_id,
-              tool_call_id: event.tool_call_id,
-              name: event.name,
-              kind: event.kind,
-              input_summary: event.input_summary,
-              paths: event.paths,
-              options: event.options,
-            });
-            return;
-          case "permission_resolved":
-            this.chat_store.apply_streaming_permission_resolved(
-              event.request_id,
-              event.outcome,
-              event.auto,
-            );
-            return;
-          case "done":
-            return;
-        }
+    const transcript = create_session_run_sink({
+      runs: { get: () => ({ origin: { session_id } }) },
+      sessions: this.chat_store.store,
+      on_message_opened: (opened_in, message_id) => {
+        this.chat_store.show_streaming(message_id, opened_in);
       },
-      // A stopped turn dispatches no terminal event, so the transcript is
+    });
+    return {
+      on_event: (run_id, event) => {
+        transcript.on_event(run_id, event);
+        this.collect_tool_call(event, tool_calls, mtimes);
+      },
+      // A stopped turn dispatches no terminal event, so the turn's view is
       // closed out from here rather than from the "done" event.
-      on_end: (_run_id, outcome) => {
-        if (outcome.status === "error") return;
-        this.chat_store.finish_streaming();
+      on_end: (run_id, outcome) => {
+        transcript.on_end?.(run_id, outcome);
+        if (outcome.status === "error") {
+          this.chat_store.fail_streaming(
+            outcome.error.message,
+            undefined,
+            session_id,
+          );
+          return;
+        }
+        this.chat_store.finish_streaming(session_id);
       },
     };
+  }
+
+  private collect_tool_call(
+    event: RunEvent,
+    tool_calls: AgentToolCall[],
+    mtimes: PendingMtimes,
+  ): void {
+    if (event.type === "tool_start") {
+      tool_calls.push({
+        id: event.id,
+        name: event.name,
+        input_summary: event.input_summary,
+        paths: event.paths,
+        mutating: event.mutating,
+      });
+      return;
+    }
+    if (event.type !== "tool_end") return;
+    // Proposal production reads the accumulated calls, so the union the
+    // terminal event restates must land there too.
+    const call =
+      tool_calls.findLast((c) => c.id === event.id) ??
+      tool_calls.findLast((c) => c.name === event.name);
+    if (!call) return;
+    call.paths = merge_tool_paths(call.paths, event.paths);
+    call.mutating = (call.mutating ?? false) || event.mutating;
+    call.ok = event.ok;
+    call.edit_operations = event.edit_operations ?? [];
+    call.proposals = event.proposals ?? [];
+    if (call.proposals.length > 0 && call.edit_operations.length === 0)
+      call.mutating = false;
+    this.capture_mtimes(call, mtimes);
   }
 
   // Proposals are produced before the vault refresh, not after: producing them
@@ -322,7 +291,7 @@ export class AgentRunner {
     // The tool paths and the notes to resync belong to the run's vault, so a
     // switch during proposal production takes the refresh with it.
     if (!this.is_run_vault_active(vault_id)) return;
-    await this.record_file_changes(tool_calls);
+    await this.record_file_changes(tool_calls, session_id);
   }
 
   private is_run_vault_active(vault_id: string): boolean {
@@ -412,7 +381,9 @@ export class AgentRunner {
       // An abandoned turn's notice would describe the vault the user just left.
       if (report.status === "vault_changed") return;
       const notice = build_turn_report_notice(report);
-      if (notice) this.chat_store.add_assistant_message(notice, []);
+      if (notice) {
+        this.chat_store.add_assistant_message(notice, [], session_id);
+      }
     } catch (err) {
       log.warn("Agent turn proposal production failed", {
         error: error_message(err),
@@ -426,22 +397,24 @@ export class AgentRunner {
   // the refresh is driven by the tool set, not by the resolved paths.
   private async record_file_changes(
     tool_calls: AgentToolCall[],
+    session_id: string,
   ): Promise<void> {
     if (!tool_calls.some(is_mutating_call)) return;
     const vault_path = String(this.vault_store.vault?.path ?? "");
     const changed = changed_files_from_tools(tool_calls, vault_path);
-    if (changed.length > 0) this.chat_store.add_changed_files(changed);
+    if (changed.length > 0) {
+      this.chat_store.add_changed_files(changed, session_id);
+    }
     await this.refresh_vault();
     await this.sync_changed_notes(changed);
   }
 
-  private fail(message: string): AgentTurnResult {
-    this.chat_store.set_error(message);
+  private fail(
+    message: string,
+    session_id: string | null = null,
+  ): AgentTurnResult {
+    this.chat_store.set_error(message, undefined, session_id);
     return { status: "error", message };
-  }
-
-  private ensure_streaming(): void {
-    if (!this.chat_store.streaming_id) this.chat_store.start_streaming();
   }
 
   // The commit the turn's end-of-turn diff anchors to. Anchoring to the

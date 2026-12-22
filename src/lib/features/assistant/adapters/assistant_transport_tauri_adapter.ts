@@ -140,6 +140,10 @@ const agent_turn_channel: ChannelDescriptor<AgentRequest, AgentEvent> = {
   },
 };
 
+// Longer than the 10 s the backend gives a cancelled ACP agent before it kills
+// the process, so this ends only a run whose end event is lost.
+const ABORT_END_TIMEOUT_MS = 15_000;
+
 function drive<Request extends RunRequest, Payload>(
   descriptor: ChannelDescriptor<Request, Payload>,
   input: TransportRequest,
@@ -149,12 +153,16 @@ function drive<Request extends RunRequest, Payload>(
   const queue = new AsyncQueue<RunEvent>();
   const signal = input.signal;
 
+  let abort_timer: ReturnType<typeof setTimeout> | undefined;
+
   void (async () => {
     const unlisten = await listen<Payload>(
       descriptor.channel(request_id),
       (event) => {
         const run_event = descriptor.to_run_event(event.payload);
-        queue.push(run_event);
+        // The run is over only when the backend says so: until then a
+        // cancelled agent can still write, and the caller must not settle.
+        if (!signal?.aborted) queue.push(run_event);
         if (run_event.type === "done" || run_event.type === "error") {
           teardown();
         }
@@ -162,18 +170,24 @@ function drive<Request extends RunRequest, Payload>(
     );
 
     const teardown = () => {
+      clearTimeout(abort_timer);
       unlisten();
       signal?.removeEventListener("abort", on_abort);
       queue.end();
     };
 
-    const on_abort = () => {
+    const send_abort = () => {
       void tauri_invoke(descriptor.abort_command, { requestId: request_id });
-      teardown();
+    };
+
+    const on_abort = () => {
+      send_abort();
+      abort_timer = setTimeout(teardown, ABORT_END_TIMEOUT_MS);
     };
 
     if (signal?.aborted) {
-      on_abort();
+      send_abort();
+      teardown();
       return;
     }
     signal?.addEventListener("abort", on_abort);
@@ -183,6 +197,8 @@ function drive<Request extends RunRequest, Payload>(
         descriptor.start_command,
         descriptor.start_args(request_id, input, request),
       );
+      // An abort sent before the backend registered the run reached nothing.
+      if (signal?.aborted) send_abort();
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
       queue.push({ type: "error", message });

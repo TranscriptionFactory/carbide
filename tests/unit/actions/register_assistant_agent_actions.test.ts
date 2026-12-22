@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
+import { chat_op_key } from "$lib/features/assistant/application/chat_actions";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { register_chat_actions } from "$lib/features/assistant";
 import {
@@ -311,7 +312,9 @@ describe("rag agent actions", () => {
     ]);
     expect(chat_store.messages[1]?.content).toBe("All organized.");
     expect(chat_store.active?.agent_session_id).toBe("sess-1");
-    expect(stores.op.get("rag.ask").status).toBe("success");
+    expect(stores.op.get(chat_op_key(chat_store.active_id)).status).toBe(
+      "success",
+    );
   });
 
   it("ask in agent mode: routes the claude provider to the acp backend", async () => {
@@ -333,7 +336,9 @@ describe("rag agent actions", () => {
 
     expect(assistant_kernel.specs).toHaveLength(1);
     expect(agent_spec(assistant_kernel.specs).backend).toBe("native");
-    expect(stores.op.get("rag.ask").status).toBe("success");
+    expect(stores.op.get(chat_op_key(chat_store.active_id)).status).toBe(
+      "success",
+    );
   });
 
   it("native agent run: streams tool events and completes coherently", async () => {
@@ -399,7 +404,9 @@ describe("rag agent actions", () => {
     expect(chat_store.active?.agent_session_id).toBe("native-sess");
     expect(chat_store.active?.changed_files).toEqual(["notes/new.md"]);
     expect(session_service.save_session).toHaveBeenCalled();
-    expect(stores.op.get("rag.ask").status).toBe("success");
+    expect(stores.op.get(chat_op_key(chat_store.active_id)).status).toBe(
+      "success",
+    );
   });
 
   it("set_auto_approve: updates the store and active session", async () => {

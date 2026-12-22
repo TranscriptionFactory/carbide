@@ -1,10 +1,13 @@
-import type { AssistantRunStore } from "$lib/features/assistant/state/assistant_run_store.svelte";
 import type { AssistantSessionStore } from "$lib/features/assistant/state/assistant_session_store.svelte";
 import {
   has_turn_evidence,
   type AssistantMessage,
 } from "$lib/features/assistant/types/session";
-import type { RunId, RunSink } from "$lib/features/assistant/types/run";
+import type {
+  RunId,
+  RunOrigin,
+  RunSink,
+} from "$lib/features/assistant/types/run";
 import {
   apply_permission_request,
   apply_permission_resolved,
@@ -14,13 +17,13 @@ import {
   hydrate_placeholder,
 } from "$lib/features/assistant/types/tool_event_fold";
 
-// R8 retarget: one kernel-registered sink lands run events on the run's origin
-// session. Association comes from RunRecord.origin.session_id, never from a
-// side table — which is also why this writes to the run's own session rather
-// than to whichever one happens to be active.
+// Lands run events on the run's origin session. Association comes from the
+// run's origin, which is why this writes to the run's own session rather than
+// to whichever one happens to be open.
 export function create_session_run_sink(deps: {
-  runs: AssistantRunStore;
+  runs: { get(run_id: RunId): { origin: RunOrigin } | null };
   sessions: AssistantSessionStore;
+  on_message_opened?: (session_id: string, message_id: string) => void;
 }): RunSink {
   const streaming = new Map<RunId, string>();
 
@@ -50,6 +53,7 @@ export function create_session_run_sink(deps: {
     };
     deps.sessions.append_message(session_id, message);
     streaming.set(run_id, message.id);
+    deps.on_message_opened?.(session_id, message.id);
     return message.id;
   };
 

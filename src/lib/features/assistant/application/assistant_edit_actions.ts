@@ -17,7 +17,7 @@ import type {
 import type { Proposal } from "$lib/features/assistant/types/proposal";
 // An edit is a turn of the same conversation, so it takes the same in-flight
 // slot as ask.
-import { CHAT_OP_KEY } from "$lib/features/assistant/application/chat_actions";
+import { chat_op_key } from "$lib/features/assistant/application/chat_actions";
 
 function changed_hunk_count(proposal: Proposal): number {
   return proposal.hunks.filter((hunk) =>
@@ -116,7 +116,9 @@ export function register_assistant_edit_actions(
         toast.info("AI Assistant is disabled in settings");
         return;
       }
-      if (stores.op.is_pending(CHAT_OP_KEY)) return;
+      if (stores.op.is_pending(chat_op_key(chat_store.active_id))) return;
+      const asked_in = chat_store.active_id;
+      const revision = chat_store.revision;
 
       const provider = await assistant_kernel.resolve_provider(
         chat_store.provider_id ||
@@ -126,6 +128,10 @@ export function register_assistant_edit_actions(
         toast.error("No AI provider configured");
         return;
       }
+      if (revision !== chat_store.revision) {
+        chat_store.restore_to_composer(instructions, asked_in);
+        return;
+      }
 
       const target = resolve_target();
       if (!target) {
@@ -133,11 +139,19 @@ export function register_assistant_edit_actions(
         return;
       }
 
-      const revision = chat_store.begin_turn();
       chat_store.add_user_message(instructions);
-      chat_store.start_loading();
-      chat_store.set_loading_stage("generating");
-      stores.op.start(CHAT_OP_KEY, Date.now());
+      const session_id = chat_store.active_id;
+      if (!session_id) return;
+      const vault_id = stores.vault.active_vault_id;
+      const op_key = chat_op_key(session_id);
+      const turn_id = chat_store.begin_turn(session_id);
+      // The target and its text belong to the vault the edit started in.
+      const is_live = () =>
+        chat_store.is_turn_live(session_id, turn_id) &&
+        stores.vault.active_vault_id === vault_id;
+      chat_store.start_loading(session_id);
+      chat_store.set_loading_stage("generating", session_id);
+      stores.op.start(op_key, Date.now());
 
       let run_id: string | null = null;
       try {
@@ -149,34 +163,36 @@ export function register_assistant_edit_actions(
             run_id = handle.id;
           },
         });
-        if (revision !== chat_store.revision) return;
+        if (!is_live()) return;
 
         if (result.status === "error") {
-          chat_store.fail_streaming(result.message);
-          stores.op.fail(CHAT_OP_KEY, result.message);
+          chat_store.fail_streaming(result.message, undefined, session_id);
+          stores.op.fail(op_key, result.message);
           return;
         }
         if (result.status === "stopped") {
-          chat_store.finish_streaming();
-          stores.op.succeed(CHAT_OP_KEY);
+          chat_store.finish_streaming(session_id);
+          stores.op.succeed(op_key);
           return;
         }
         if (result.status === "no_edits") {
           chat_store.add_assistant_message(
             `No changes to ${target.title} were proposed.\n\n${result.reply}`,
             [],
+            session_id,
           );
-          chat_store.finish_streaming();
-          stores.op.succeed(CHAT_OP_KEY);
+          chat_store.finish_streaming(session_id);
+          stores.op.succeed(op_key);
           return;
         }
         if (result.status === "empty") {
           chat_store.add_assistant_message(
             "The provider returned nothing to apply, so no changes were proposed.",
             [],
+            session_id,
           );
-          chat_store.finish_streaming();
-          stores.op.succeed(CHAT_OP_KEY);
+          chat_store.finish_streaming(session_id);
+          stores.op.succeed(op_key);
           return;
         }
 
@@ -191,7 +207,7 @@ export function register_assistant_edit_actions(
           draft_text: result.draft,
           span: "full_note",
           origin: {
-            session_id: chat_store.active_id ?? crypto.randomUUID(),
+            session_id,
             run_id,
           },
         });
@@ -201,21 +217,26 @@ export function register_assistant_edit_actions(
           chat_store.add_assistant_message(
             `No changes to ${target.title} were proposed.`,
             [],
+            session_id,
           );
         } else {
           assistant_proposals.add(proposal);
           chat_store.add_assistant_message(
             `Proposed ${String(changes)} change${changes === 1 ? "" : "s"} to ${target.title}. Open the review centre to apply them.`,
             [],
+            session_id,
           );
         }
-        chat_store.finish_streaming();
-        stores.op.succeed(CHAT_OP_KEY);
+        chat_store.finish_streaming(session_id);
+        stores.op.succeed(op_key);
       } catch (err) {
-        if (revision !== chat_store.revision) return;
+        if (!is_live()) return;
         const message = err instanceof Error ? err.message : String(err);
-        chat_store.fail_streaming(message);
-        stores.op.fail(CHAT_OP_KEY, message);
+        chat_store.fail_streaming(message, undefined, session_id);
+        stores.op.fail(op_key, message);
+      } finally {
+        if (is_live()) chat_store.end_turn(session_id);
+        else stores.op.reset(op_key);
       }
     },
   });

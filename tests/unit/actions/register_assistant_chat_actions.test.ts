@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
+import { chat_op_key } from "$lib/features/assistant/application/chat_actions";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import {
   register_chat_actions,
@@ -188,7 +189,9 @@ describe("register_chat_actions", () => {
     ]);
     expect(chat_store.messages[1]?.citations).toHaveLength(1);
     expect(chat_store.is_loading).toBe(false);
-    expect(stores.op.get("rag.ask").status).toBe("success");
+    expect(stores.op.get(chat_op_key(chat_store.active_id)).status).toBe(
+      "success",
+    );
   });
 
   it("asks: applies pending sources at event receipt and clears them on finish", async () => {
@@ -516,7 +519,9 @@ describe("register_chat_actions", () => {
     await registry.execute(ACTION_IDS.rag_ask, "q");
 
     expect(chat_store.error).toBe("index down");
-    expect(stores.op.get("rag.ask").status).toBe("error");
+    expect(stores.op.get(chat_op_key(chat_store.active_id)).status).toBe(
+      "error",
+    );
   });
 
   it("asks: persists the session even when the turn fails", async () => {
@@ -1220,7 +1225,7 @@ describe("register_chat_actions — retry", () => {
     const { registry, chat_store, chat_service, stores } = create_harness();
     fail_next_ask(chat_service, FAILED_MID_ANSWER);
     await registry.execute(ACTION_IDS.rag_ask, "what is it?");
-    stores.op.start("rag.ask", Date.now());
+    stores.op.start(chat_op_key(chat_store.active_id), Date.now());
 
     await registry.execute(ACTION_IDS.rag_retry);
 
