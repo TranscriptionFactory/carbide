@@ -41,13 +41,16 @@ class RagScopeError extends Error {
   }
 }
 
+type LineRange = { start_line: number; end_line: number };
+
 type RetrievalHit = {
   note_path: string;
   note_id: NoteId;
   title: string;
   score: number;
   source: HitSource;
-  sections?: { start_line: number; end_line: number }[];
+  matched_section?: LineRange | undefined;
+  sections?: LineRange[];
 };
 
 function note_to_hit(hit: HybridSearchHit): RetrievalHit {
@@ -57,6 +60,25 @@ function note_to_hit(hit: HybridSearchHit): RetrievalHit {
     title: hit.note.title,
     score: hit.score,
     source: hit.source,
+    matched_section: hit.matched_section,
+  };
+}
+
+function is_same_range(a: LineRange, b: LineRange): boolean {
+  return a.start_line === b.start_line && a.end_line === b.end_line;
+}
+
+// The section that matched the words goes first: the assembler cuts a long
+// block after its head, so what comes first is the last to be lost.
+function with_matched_section(hit: RetrievalHit): RetrievalHit {
+  const { matched_section: matched, sections } = hit;
+  if (!matched || !sections) return hit;
+  return {
+    ...hit,
+    sections: [
+      matched,
+      ...sections.filter((section) => !is_same_range(section, matched)),
+    ],
   };
 }
 
@@ -71,8 +93,9 @@ function fuse_block_ranking(
     notes.map((hit) => [hit.note_path, hit]),
   );
 
+  const ranked_paths = new Set<string>();
   const nearest_first = [...blocks].sort((a, b) => a.distance - b.distance);
-  nearest_first.forEach((block, rank) => {
+  for (const block of nearest_first) {
     const hit = by_path.get(block.note.path) ?? {
       note_path: block.note.path,
       note_id: block.note.id,
@@ -80,15 +103,18 @@ function fuse_block_ranking(
       score: 0,
       source: "vector" as HitSource,
     };
-    hit.score += 1 / (RRF_K + rank + 1);
+    if (!ranked_paths.has(block.note.path)) {
+      ranked_paths.add(block.note.path);
+      hit.score += 1 / (RRF_K + ranked_paths.size);
+    }
     (hit.sections ??= []).push({
       start_line: block.start_line,
       end_line: block.end_line,
     });
     by_path.set(block.note.path, hit);
-  });
+  }
 
-  return [...by_path.values()];
+  return [...by_path.values()].map(with_matched_section);
 }
 
 function boost_cited_notes(

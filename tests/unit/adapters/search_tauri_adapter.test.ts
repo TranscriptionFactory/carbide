@@ -131,3 +131,38 @@ describe("search_tauri_adapter note metadata", () => {
     expect(snapshot.backlinks[0]?.blurb).toBe(gist);
   });
 });
+
+describe("search_tauri_adapter.hybrid_search", () => {
+  it("passes the matched section of a hit through", async () => {
+    const note = {
+      id: "a.md",
+      path: "a.md",
+      title: "A",
+      name: "a",
+      mtime_ms: 0,
+      ctime_ms: 0,
+      size_bytes: 0,
+      blurb: "",
+    };
+    tauri_invoke_mock.mockResolvedValue([
+      {
+        note,
+        score: 0.03,
+        snippet: null,
+        source: "fts",
+        matched_section: { start_line: 7, end_line: 9 },
+      },
+      { note, score: 0.02, snippet: null, source: "vector" },
+    ]);
+
+    const hits = await create_search_tauri_adapter().hybrid_search(
+      as_vault_id("vault-1"),
+      QUERY,
+    );
+
+    expect(hits.map((hit) => hit.matched_section)).toEqual([
+      { start_line: 7, end_line: 9 },
+      undefined,
+    ]);
+  });
+});

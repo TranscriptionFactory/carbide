@@ -16,7 +16,7 @@ use crate::features::search::embedding_model::{self, DEFAULT_MODEL_SHORT_ID};
 use crate::features::search::embeddings::{usable_query_vector, EmbeddingService};
 use crate::features::search::hnsw_index::{SharedVectorIndex, VectorIndex};
 use crate::features::search::hybrid;
-use crate::features::search::model::{ScopeFilter, SearchScope};
+use crate::features::search::model::{HybridSearchHit, ScopeFilter, SearchScope};
 use crate::features::search::rerank::{self, PassageScorer};
 use crate::features::search::service::{apply_note_embedding_on_save, SaveEncoder, SearchQueryInput};
 use crate::features::search::vector_db;
@@ -463,22 +463,11 @@ fn run_blocks(
         .into_iter().map(|hit| (hit.note.path, Some(hit.heading_id))).collect()
 }
 
-#[test]
-#[ignore = "needs the downloaded encoder weights; run with --ignored --nocapture"]
-fn retrieval_eval_report() {
-    let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/retrieval_eval");
-    let vault_src = std::env::var("CARBIDE_EVAL_VAULT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| fixture_dir.join("vault"));
-    let queries_path = std::env::var("CARBIDE_EVAL_QUERIES")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| fixture_dir.join("queries.json"));
-    let mtimes_path = fixture_dir.join("mtimes.json");
-
+fn index_vault(vault_src: &Path, mtimes_path: &Path) -> (TempDir, TempDir, Connection) {
     let vault_tmp = TempDir::new().expect("vault temp dir");
-    copy_dir_all(&vault_src, vault_tmp.path()).expect("copy vault fixture");
+    copy_dir_all(vault_src, vault_tmp.path()).expect("copy vault fixture");
     if mtimes_path.exists() {
-        apply_mtimes(vault_tmp.path(), &mtimes_path);
+        apply_mtimes(vault_tmp.path(), mtimes_path);
     }
 
     let db_tmp = TempDir::new().expect("db temp dir");
@@ -496,6 +485,125 @@ fn retrieval_eval_report() {
         &mut || {},
     )
     .expect("rebuild index");
+    (vault_tmp, db_tmp, conn)
+}
+
+type NamedSearch = fn(
+    &Connection,
+    &VectorIndex,
+    fn() -> Result<Vec<f32>, String>,
+    &SearchQueryInput,
+    usize,
+    Option<(i64, i64)>,
+    bool,
+    Option<&ScopeFilter>,
+) -> Result<Vec<HybridSearchHit>, String>;
+
+fn no_query_vector() -> Result<Vec<f32>, String> {
+    Ok(vec![0.0, 0.0])
+}
+
+/// The keyword half of the eval: it needs no encoder, so it runs in each test
+/// run and guards the fusion of text and names.
+#[test]
+fn context_search_ranks_the_fixture_no_worse_than_the_name_lookup() {
+    let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/retrieval_eval");
+    let (_vault, _db, conn) =
+        index_vault(&fixture_dir.join("vault"), &fixture_dir.join("mtimes.json"));
+    let raw = std::fs::read_to_string(fixture_dir.join("queries.json")).expect("read queries");
+    let fixture: FixtureQueries = serde_json::from_str(&raw).expect("parse queries");
+    let index = VectorIndex::new(2);
+
+    let score = |search: NamedSearch| {
+        let mut acc = MetricAcc::default();
+        for q in &fixture.queries {
+            let scope = q.scope.as_ref().map(|raw| parse_scope(&conn, raw));
+            let Some(scope) = scope.map_or(Some(None), |s| s.map(Some)) else {
+                continue;
+            };
+            let expected: Vec<ExpectedHit> = q
+                .expected
+                .iter()
+                .map(|e| ExpectedHit { path: e.path.clone(), heading_id: e.heading_id.clone() })
+                .collect();
+            let date_range = q.date_range.as_ref().map(|d| {
+                (parse_rfc3339_utc_ms(&d.from), parse_rfc3339_utc_ms(&d.to) + 1000)
+            });
+            let query = SearchQueryInput {
+                raw: q.query.clone(),
+                text: q.query.clone(),
+                scope: SearchScope::All,
+                path_filter: None,
+            };
+            let hits = search(
+                &conn,
+                &index,
+                no_query_vector,
+                &query,
+                TOP_N.max(q.k),
+                date_range,
+                true,
+                scope.as_ref(),
+            )
+            .expect("search");
+            let hits: Vec<_> = hits.into_iter().map(|h| (h.note.path, None)).collect();
+            acc.record(&hits, &expected);
+        }
+        acc
+    };
+
+    let lookup = score(hybrid::search_with_embedder);
+    let context = score(hybrid::context_search_with_embedder);
+    println!("lookup:  {}\ncontext: {}", lookup.line(), context.line());
+
+    assert!(mean(&context.rr) >= mean(&lookup.rr));
+    for k in RECALL_CUTOFFS {
+        assert!(mean(&context.recall[&k]) >= mean(&lookup.recall[&k]), "recall@{k}");
+    }
+}
+
+/// One-word topics are where letters in order match by accident.
+#[test]
+fn short_topics_retrieve_text_before_names_in_the_fixture() {
+    let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/retrieval_eval");
+    let (_vault, _db, conn) =
+        index_vault(&fixture_dir.join("vault"), &fixture_dir.join("mtimes.json"));
+    let index = VectorIndex::new(2);
+
+    for topic in ["rust", "tea", "rain", "rent"] {
+        let text_hits = run_fts(&conn, topic, 15, None, None);
+        let query = SearchQueryInput {
+            raw: topic.into(),
+            text: topic.into(),
+            scope: SearchScope::All,
+            path_filter: None,
+        };
+        let hits = hybrid::context_search_with_embedder(
+            &conn, &index, no_query_vector, &query, 15, None, true, None,
+        )
+        .expect("search");
+        let head: HashSet<&str> =
+            hits.iter().take(text_hits.len()).map(|h| h.note.path.as_str()).collect();
+        println!("{topic}: {} text hits, {} hits", text_hits.len(), hits.len());
+        for (path, _) in &text_hits {
+            assert!(head.contains(path.as_str()), "{topic}: {path} is not in {head:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs the downloaded encoder weights; run with --ignored --nocapture"]
+fn retrieval_eval_report() {
+    let fixture_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/retrieval_eval");
+    let vault_src = std::env::var("CARBIDE_EVAL_VAULT")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| fixture_dir.join("vault"));
+    let queries_path = std::env::var("CARBIDE_EVAL_QUERIES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| fixture_dir.join("queries.json"));
+    let mtimes_path = fixture_dir.join("mtimes.json");
+
+    let (vault_tmp, _db_tmp, conn) = index_vault(&vault_src, &mtimes_path);
 
     let model =
         EmbeddingService::new(model_cache_dir(), DEFAULT_MODEL_SHORT_ID).expect("load embedding model");

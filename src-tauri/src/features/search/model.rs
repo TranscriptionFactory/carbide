@@ -90,6 +90,15 @@ pub struct HybridSearchHit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snippet_page: Option<u32>,
     pub source: HitSource,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_section: Option<LineRange>,
+}
+
+/// Zero-based and inclusive, like the rows of `note_sections`.
+#[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq, Type)]
+pub struct LineRange {
+    pub start_line: u32,
+    pub end_line: u32,
 }
 
 #[derive(Debug, Serialize, Clone, Type)]
