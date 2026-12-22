@@ -63,7 +63,9 @@ function notes_port(markdown_by_id: Record<string, string>) {
 
 function search_port(hits: HybridSearchHit[]) {
   return {
-    hybrid_search: vi.fn().mockResolvedValue(hits),
+    hybrid_search: vi
+      .fn()
+      .mockResolvedValue({ hits: hits, keyword_only: null }),
     search_blocks: vi.fn().mockResolvedValue([]),
   };
 }

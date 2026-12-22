@@ -418,3 +418,6 @@ mod buffer_for_missing_note;
 
 #[path = "../../tests/context_search.rs"]
 mod context_search;
+
+#[path = "../../tests/context_inputs.rs"]
+mod context_inputs;

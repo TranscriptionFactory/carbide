@@ -17,23 +17,26 @@ const provider: AiProviderConfig = {
 
 const search = {
   search_blocks: vi.fn().mockResolvedValue([]),
-  hybrid_search: vi.fn().mockResolvedValue([
-    {
-      note: {
-        id: "1",
-        path: "notes/q.md",
-        name: "q",
-        title: "Q",
-        blurb: "",
-        mtime_ms: 0,
-        ctime_ms: 0,
-        size_bytes: 100,
-        file_type: "md",
+  hybrid_search: vi.fn().mockResolvedValue({
+    hits: [
+      {
+        note: {
+          id: "1",
+          path: "notes/q.md",
+          name: "q",
+          title: "Q",
+          blurb: "",
+          mtime_ms: 0,
+          ctime_ms: 0,
+          size_bytes: 100,
+          file_type: "md",
+        },
+        score: 0.9,
+        source: "both",
       },
-      score: 0.9,
-      source: "both",
-    },
-  ]),
+    ],
+    keyword_only: null,
+  }),
 };
 const notes = { read_note: vi.fn().mockResolvedValue({ markdown: "Body." }) };
 

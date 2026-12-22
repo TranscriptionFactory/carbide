@@ -107,7 +107,9 @@ describe("SearchService", () => {
       resolve_note_link: vi.fn().mockResolvedValue(null),
       resolve_wiki_link: vi.fn().mockResolvedValue(null),
       semantic_search: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: [], keyword_only: null }),
       search_blocks: vi.fn().mockResolvedValue([]),
       get_embedding_status: vi.fn().mockResolvedValue(idle_embedding_status),
       find_similar_notes: vi.fn().mockResolvedValue([]),
@@ -168,7 +170,9 @@ describe("SearchService", () => {
       resolve_note_link: vi.fn().mockResolvedValue(null),
       resolve_wiki_link: vi.fn().mockResolvedValue(null),
       semantic_search: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: [], keyword_only: null }),
       search_blocks: vi.fn().mockResolvedValue([]),
       get_embedding_status: vi.fn().mockResolvedValue(idle_embedding_status),
       find_similar_notes: vi.fn().mockResolvedValue([]),
@@ -228,7 +232,9 @@ describe("SearchService", () => {
       resolve_note_link: vi.fn().mockResolvedValue(null),
       resolve_wiki_link: vi.fn().mockResolvedValue(null),
       semantic_search: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: [], keyword_only: null }),
       search_blocks: vi.fn().mockResolvedValue([]),
       get_embedding_status: vi.fn().mockResolvedValue(idle_embedding_status),
       find_similar_notes: vi.fn().mockResolvedValue([]),
@@ -285,7 +291,9 @@ describe("SearchService", () => {
       resolve_note_link: vi.fn().mockResolvedValue(null),
       resolve_wiki_link: vi.fn().mockResolvedValue(null),
       semantic_search: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: [], keyword_only: null }),
       search_blocks: vi.fn().mockResolvedValue([]),
       get_embedding_status: vi.fn().mockResolvedValue(idle_embedding_status),
       find_similar_notes: vi.fn().mockResolvedValue([]),
@@ -349,7 +357,9 @@ describe("SearchService", () => {
       resolve_note_link: vi.fn().mockResolvedValue(null),
       resolve_wiki_link: vi.fn().mockResolvedValue(null),
       semantic_search: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: [], keyword_only: null }),
       search_blocks: vi.fn().mockResolvedValue([]),
       get_embedding_status: vi.fn().mockResolvedValue(idle_embedding_status),
       find_similar_notes: vi.fn().mockResolvedValue([]),
@@ -421,7 +431,9 @@ describe("SearchService", () => {
       resolve_note_link: vi.fn().mockResolvedValue(null),
       resolve_wiki_link: vi.fn().mockResolvedValue(null),
       semantic_search: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: [], keyword_only: null }),
       search_blocks: vi.fn().mockResolvedValue([]),
       get_embedding_status: vi.fn().mockResolvedValue(idle_embedding_status),
       find_similar_notes: vi.fn().mockResolvedValue([]),
@@ -494,7 +506,9 @@ describe("SearchService", () => {
       resolve_note_link: vi.fn().mockResolvedValue(null),
       resolve_wiki_link: vi.fn().mockResolvedValue("docs/wiki.md"),
       semantic_search: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: [], keyword_only: null }),
       search_blocks: vi.fn().mockResolvedValue([]),
       get_embedding_status: vi.fn().mockResolvedValue(idle_embedding_status),
       find_similar_notes: vi.fn().mockResolvedValue([]),
@@ -551,7 +565,9 @@ describe("SearchService", () => {
         .mockResolvedValue("docs/exposomics/overview.md"),
       resolve_wiki_link: vi.fn().mockResolvedValue(null),
       semantic_search: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: [], keyword_only: null }),
       search_blocks: vi.fn().mockResolvedValue([]),
       get_embedding_status: vi.fn().mockResolvedValue(idle_embedding_status),
       find_similar_notes: vi.fn().mockResolvedValue([]),
@@ -620,7 +636,9 @@ describe("SearchService", () => {
       resolve_note_link: vi.fn().mockResolvedValue(null),
       resolve_wiki_link: vi.fn().mockResolvedValue("exposomics.md"),
       semantic_search: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: [], keyword_only: null }),
       search_blocks: vi.fn().mockResolvedValue([]),
       get_embedding_status: vi.fn().mockResolvedValue(idle_embedding_status),
       find_similar_notes: vi.fn().mockResolvedValue([]),
@@ -720,7 +738,10 @@ describe("SearchService", () => {
         semantic_search: vi.fn().mockResolvedValue([]),
         hybrid_search: overrides.hybrid_search_error
           ? vi.fn().mockRejectedValue(overrides.hybrid_search_error)
-          : vi.fn().mockResolvedValue(overrides.hybrid_search_results ?? []),
+          : vi.fn().mockResolvedValue({
+              hits: overrides.hybrid_search_results ?? [],
+              keyword_only: null,
+            }),
         search_blocks: vi.fn().mockResolvedValue([]),
         get_embedding_status: vi.fn().mockResolvedValue(idle_embedding_status),
         find_similar_notes: vi.fn().mockResolvedValue([]),
@@ -844,11 +865,10 @@ describe("SearchService", () => {
         ],
       });
 
-      const result =
-        await make_omnibar_service(search_port).search_omnibar(
-          "path:2_REFS needle",
-          true,
-        );
+      const result = await make_omnibar_service(search_port).search_omnibar(
+        "path:2_REFS needle",
+        true,
+      );
 
       expect(result.items[0]).toMatchObject({
         note: { path: "2_REFS/needle.md" },
@@ -1090,7 +1110,9 @@ describe("SearchService", () => {
         resolve_note_link: vi.fn().mockResolvedValue(null),
         resolve_wiki_link: vi.fn().mockResolvedValue(null),
         semantic_search: vi.fn().mockResolvedValue([]),
-        hybrid_search: vi.fn().mockResolvedValue([]),
+        hybrid_search: vi
+          .fn()
+          .mockResolvedValue({ hits: [], keyword_only: null }),
         search_blocks: vi.fn().mockResolvedValue([]),
         get_embedding_status: vi.fn().mockResolvedValue(idle_embedding_status),
         find_similar_notes: vi.fn().mockResolvedValue([]),

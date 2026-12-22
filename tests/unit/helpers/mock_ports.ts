@@ -776,7 +776,7 @@ export function create_mock_search_port(): SearchPort {
     find_similar_notes: () => Promise.resolve([]),
     find_missing_links: () => Promise.resolve([]),
     semantic_search: () => Promise.resolve([]),
-    hybrid_search: () => Promise.resolve([]),
+    hybrid_search: () => Promise.resolve({ hits: [], keyword_only: null }),
     search_blocks: () => Promise.resolve([]),
     semantic_search_batch: () => Promise.resolve([]),
     get_embedding_status: () =>

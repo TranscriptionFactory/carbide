@@ -97,9 +97,10 @@ describe("RetrievalService.retrieve", () => {
   it("retrieves the bare topic and a date window for a meta-query", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/m.md", "M", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/m.md", "M", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const service = make_service({
       search,
@@ -126,9 +127,10 @@ describe("RetrievalService.retrieve", () => {
   it("asks the backend to rerank context retrieval", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/m.md", "M", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/m.md", "M", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const service = make_service({
       search,
@@ -145,9 +147,10 @@ describe("RetrievalService.retrieve", () => {
   it("resolves a folder scope to a prefix filter without over-fetching", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("journal/a.md", "A", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("journal/a.md", "A", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const service = make_service({
       search,
@@ -172,9 +175,10 @@ describe("RetrievalService.retrieve", () => {
   it("resolves a note-only scope to an explicit path filter", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("journal/a.md", "A", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("journal/a.md", "A", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const service = make_service({
       search,
@@ -272,9 +276,10 @@ describe("RetrievalService.retrieve", () => {
     const linked_path = "@linked/papers/clustering.pdf";
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit(linked_path, "Clustering", "linked-1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit(linked_path, "Clustering", "linked-1", 0.9)],
+        keyword_only: null,
+      }),
       get_indexed_body: vi
         .fn()
         .mockResolvedValue("Clustering is significant for high dimensions."),
@@ -297,13 +302,135 @@ describe("RetrievalService.retrieve", () => {
     expect(outcome.retrieved[0]?.markdown).toContain("high dimensions");
   });
 
-  it("keeps hybrid keyword recall even when block search returns only unrelated sections", async () => {
+  it.each([
+    "papers/clustering.pdf",
+    "books/clustering.epub",
+    "pages/clustering.html",
+    "boards/clustering.canvas",
+    "data/clustering.txt",
+    "papers/CLUSTERING.PDF",
+  ])(
+    "reads %s in the vault from the index, not from its file",
+    async (path) => {
+      const search = {
+        search_blocks: vi.fn().mockResolvedValue([]),
+        hybrid_search: vi.fn().mockResolvedValue({
+          hits: [hit(path, "Clustering", path, 0.9)],
+          keyword_only: null,
+        }),
+        get_indexed_body: vi.fn().mockResolvedValue("Extracted text."),
+      };
+      const notes = {
+        read_note: vi
+          .fn()
+          .mockResolvedValue({ markdown: "%PDF-1.7 raw bytes" }),
+      };
+      const service = make_service({ search, notes });
+
+      const outcome = await service.retrieve(request({ query: "clustering" }));
+
+      expect(notes.read_note).not.toHaveBeenCalled();
+      if (outcome.status !== "hits") throw new Error("expected hits");
+      expect(outcome.retrieved[0]?.markdown).toBe("Extracted text.");
+    },
+  );
+
+  it("reads a mentioned PDF from the index", async () => {
+    const path = "papers/clustering.pdf";
     const search = {
+      search_blocks: vi.fn().mockResolvedValue([]),
       hybrid_search: vi
         .fn()
+        .mockResolvedValue({ hits: [], keyword_only: null }),
+      suggest_wiki_links: vi
+        .fn()
         .mockResolvedValue([
-          hit("notes/metaboloformer.md", "Metaboloformer", "1", 0.95),
+          { kind: "existing", note: note_meta(path, "Clustering", path) },
         ]),
+      get_indexed_body: vi.fn().mockResolvedValue("Extracted text."),
+    };
+    const notes = {
+      read_note: vi.fn().mockResolvedValue({ markdown: "%PDF-1.7 raw bytes" }),
+    };
+    const service = make_service({ search, notes });
+
+    const outcome = await service.retrieve(
+      request({ query: "clustering", pinned_titles: ["Clustering"] }),
+    );
+
+    if (outcome.status !== "hits") throw new Error("expected hits");
+    expect(outcome.pinned[0]?.markdown).toBe("Extracted text.");
+  });
+
+  it.each([
+    {
+      name: "says why an answer used keywords only",
+      keyword_only: "model_loading",
+      hits: [hit("a.md", "A", "1", 0.9)],
+      blocks: () => Promise.reject(new Error("model not ready")),
+      expected: { status: "hits", keyword_only: "model_loading" },
+    },
+    {
+      name: "says why when keywords found nothing",
+      keyword_only: "embeddings_disabled",
+      hits: [],
+      blocks: () => Promise.resolve([]),
+      expected: { status: "empty", keyword_only: "embeddings_disabled" },
+    },
+    {
+      name: "gives no reason when a section matched by vector",
+      keyword_only: "model_loading",
+      hits: [hit("a.md", "A", "1", 0.9)],
+      blocks: () => Promise.resolve([block_hit("b.md", "B", "2", 0, 4, 0.1)]),
+      expected: { status: "hits", keyword_only: undefined },
+    },
+    {
+      name: "gives no reason when the model ranked the notes",
+      keyword_only: null,
+      hits: [hit("a.md", "A", "1", 0.9)],
+      blocks: () => Promise.resolve([]),
+      expected: { status: "hits", keyword_only: undefined },
+    },
+  ])("$name", async ({ keyword_only, hits, blocks, expected }) => {
+    const service = make_service({
+      search: {
+        hybrid_search: vi.fn().mockResolvedValue({ hits, keyword_only }),
+        search_blocks: vi.fn(blocks),
+      },
+      notes: { read_note: vi.fn().mockResolvedValue({ markdown: "Body." }) },
+    });
+
+    const outcome = await service.retrieve(request({ query: "q" }));
+
+    expect(outcome).toMatchObject(expected);
+  });
+
+  it("drops a file that has no text in the index", async () => {
+    const search = {
+      search_blocks: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("img/photo.png", "photo.png", "1", 0.9)],
+        keyword_only: null,
+      }),
+      get_indexed_body: vi.fn().mockResolvedValue(""),
+    };
+    const notes = {
+      read_note: vi.fn().mockResolvedValue({ markdown: "PNG raw bytes" }),
+    };
+    const service = make_service({ search, notes });
+
+    const outcome = await service.retrieve(request({ query: "photo" }));
+
+    if (outcome.status !== "hits") throw new Error("expected hits");
+    expect(outcome.retrieved).toEqual([]);
+  });
+
+  it("keeps hybrid keyword recall even when block search returns only unrelated sections", async () => {
+    const search = {
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/metaboloformer.md", "Metaboloformer", "1", 0.95)],
+        keyword_only: null,
+      }),
       search_blocks: vi
         .fn()
         .mockResolvedValue([
@@ -332,9 +459,10 @@ describe("RetrievalService.retrieve", () => {
 
   it("retrieves a note that only block search found, with its sections", async () => {
     const search = {
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/keyword.md", "Keyword", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/keyword.md", "Keyword", "1", 0.9)],
+        keyword_only: null,
+      }),
       search_blocks: vi
         .fn()
         .mockResolvedValue([
@@ -359,7 +487,9 @@ describe("RetrievalService.retrieve", () => {
   it("drops linked hits from both legs when sources are excluded from search", async () => {
     const linked_path = "@linked/papers/clustering.pdf";
     const search = {
-      hybrid_search: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: [], keyword_only: null }),
       search_blocks: vi
         .fn()
         .mockResolvedValue([
@@ -385,12 +515,13 @@ describe("RetrievalService.retrieve", () => {
   it("restricts retrieved sources to the folder scope", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [
           hit("projects/a.md", "A", "1", 0.9),
           hit("archive/b.md", "B", "2", 0.8),
-        ]),
+        ],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockResolvedValue({ markdown: "Body." }),
@@ -408,13 +539,14 @@ describe("RetrievalService.retrieve", () => {
   it("restricts retrieved sources to the exact note in a note scope", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [
           hit("projects/a.md", "A", "1", 0.9),
           hit("projects/ab.md", "AB", "2", 0.8),
           hit("archive/a.md", "A elsewhere", "3", 0.7),
-        ]),
+        ],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockResolvedValue({ markdown: "Body." }),
@@ -434,9 +566,10 @@ describe("RetrievalService.retrieve", () => {
   it("does not let a note scope match a longer path that starts with it", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("projects/ab.md", "AB", "2", 0.8)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("projects/ab.md", "AB", "2", 0.8)],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockResolvedValue({ markdown: "Body." }),
@@ -454,9 +587,10 @@ describe("RetrievalService.retrieve", () => {
   it("reports scope_filtered when the scoped note is not among the hits", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("archive/b.md", "B", "2", 0.8)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("archive/b.md", "B", "2", 0.8)],
+        keyword_only: null,
+      }),
     };
     const service = make_service({ search });
 
@@ -470,9 +604,10 @@ describe("RetrievalService.retrieve", () => {
   it("intersects a note scope with a folder scope rather than widening", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("archive/a.md", "A", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("archive/a.md", "A", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const service = make_service({ search });
 
@@ -489,12 +624,13 @@ describe("RetrievalService.retrieve", () => {
   it("restricts retrieved sources to notes carrying the tag scope", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [
           hit("projects/a.md", "A", "1", 0.9),
           hit("archive/b.md", "B", "2", 0.8),
-        ]),
+        ],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockResolvedValue({ markdown: "Body." }),
@@ -519,12 +655,13 @@ describe("RetrievalService.retrieve", () => {
   it("restricts retrieved sources to the base view's note-set", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [
           hit("projects/a.md", "A", "1", 0.9),
           hit("archive/b.md", "B", "2", 0.8),
-        ]),
+        ],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockResolvedValue({ markdown: "Body." }),
@@ -557,9 +694,10 @@ describe("RetrievalService.retrieve", () => {
   it("raises the base query limit so a small saved-view page size cannot truncate the note-set", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("projects/a.md", "A", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("projects/a.md", "A", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const bases_port = {
       load_view: vi.fn().mockResolvedValue({
@@ -589,13 +727,14 @@ describe("RetrievalService.retrieve", () => {
   it("keeps a hit matched by any of several folder scopes", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [
           hit("projects/a.md", "A", "1", 0.9),
           hit("archive/b.md", "B", "2", 0.8),
           hit("other/c.md", "C", "3", 0.7),
-        ]),
+        ],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockResolvedValue({ markdown: "Body." }),
@@ -615,13 +754,14 @@ describe("RetrievalService.retrieve", () => {
   it("intersects folder and tag scopes across categories", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [
           hit("projects/a.md", "A", "1", 0.9),
           hit("projects/b.md", "B", "2", 0.8),
           hit("archive/c.md", "C", "3", 0.7),
-        ]),
+        ],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockResolvedValue({ markdown: "Body." }),
@@ -646,9 +786,10 @@ describe("RetrievalService.retrieve", () => {
   it("never calls scope ports when scope arrays are empty", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("projects/a.md", "A", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("projects/a.md", "A", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const tag_port = { get_notes_for_tag: vi.fn() };
     const bases_port = { load_view: vi.fn(), query: vi.fn() };
@@ -671,9 +812,10 @@ describe("RetrievalService.retrieve", () => {
   it("reports scope_failed and reads nothing when a base view fails to load", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("projects/a.md", "A", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("projects/a.md", "A", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const notes = { read_note: vi.fn() };
     const bases_port = {
@@ -693,9 +835,10 @@ describe("RetrievalService.retrieve", () => {
   it("reports scope_failed rather than widening when a tag scope lookup throws", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("projects/a.md", "A", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("projects/a.md", "A", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const notes = { read_note: vi.fn() };
     const tag_port = {
@@ -714,9 +857,10 @@ describe("RetrievalService.retrieve", () => {
   it("reports scope_filtered when raw retrieval had hits but the scope removed them all", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("archive/b.md", "B", "2", 0.8)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("archive/b.md", "B", "2", 0.8)],
+        keyword_only: null,
+      }),
     };
     const notes = { read_note: vi.fn() };
     const service = make_service({ search, notes });
@@ -732,7 +876,9 @@ describe("RetrievalService.retrieve", () => {
   it("reports empty when a scoped retrieval had no raw hits at all", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: [], keyword_only: null }),
     };
     const service = make_service({ search });
 
@@ -769,9 +915,10 @@ describe("RetrievalService.retrieve", () => {
   it("drops a note that cannot be read rather than returning it empty", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/a.md", "A", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/a.md", "A", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockRejectedValue(new Error("gone")),
@@ -791,7 +938,9 @@ describe("RetrievalService.retrieve", () => {
     );
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue(hits),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: hits, keyword_only: null }),
     };
     const notes = {
       read_note: vi.fn().mockResolvedValue({ markdown: "Body." }),
@@ -815,7 +964,9 @@ describe("RetrievalService.retrieve", () => {
     const service = make_service({
       search: {
         search_blocks: vi.fn().mockResolvedValue([]),
-        hybrid_search: vi.fn().mockResolvedValue(hits),
+        hybrid_search: vi
+          .fn()
+          .mockResolvedValue({ hits: hits, keyword_only: null }),
       },
       notes,
     });
@@ -830,9 +981,10 @@ describe("RetrievalService.retrieve", () => {
   it("keeps every matching section from the same note", async () => {
     const service = make_service({
       search: {
-        hybrid_search: vi
-          .fn()
-          .mockResolvedValue([hit("notes/a.md", "A", "1", 0.9)]),
+        hybrid_search: vi.fn().mockResolvedValue({
+          hits: [hit("notes/a.md", "A", "1", 0.9)],
+          keyword_only: null,
+        }),
         search_blocks: vi
           .fn()
           .mockResolvedValue([
@@ -864,7 +1016,9 @@ describe("RetrievalService.retrieve", () => {
       const service = make_service({
         search: {
           search_blocks: vi.fn().mockResolvedValue([]),
-          hybrid_search: vi.fn().mockResolvedValue(order),
+          hybrid_search: vi
+            .fn()
+            .mockResolvedValue({ hits: order, keyword_only: null }),
         },
         notes,
       });
@@ -890,7 +1044,9 @@ describe("RetrievalService.retrieve", () => {
   ) {
     const service = make_service({
       search: {
-        hybrid_search: vi.fn().mockResolvedValue(notes),
+        hybrid_search: vi
+          .fn()
+          .mockResolvedValue({ hits: notes, keyword_only: null }),
         search_blocks: vi.fn().mockResolvedValue(blocks),
       },
       notes: { read_note: vi.fn().mockResolvedValue({ markdown: "Body." }) },

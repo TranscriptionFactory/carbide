@@ -1,3 +1,4 @@
+import hybrid_search_responses from "../../fixtures/hybrid_search_responses.json";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { create_search_tauri_adapter } from "$lib/features/search/adapters/search_tauri_adapter";
 import { as_vault_id } from "$lib/shared/types/ids";
@@ -144,18 +145,21 @@ describe("search_tauri_adapter.hybrid_search", () => {
       size_bytes: 0,
       blurb: "",
     };
-    tauri_invoke_mock.mockResolvedValue([
-      {
-        note,
-        score: 0.03,
-        snippet: null,
-        source: "fts",
-        matched_section: { start_line: 7, end_line: 9 },
-      },
-      { note, score: 0.02, snippet: null, source: "vector" },
-    ]);
+    tauri_invoke_mock.mockResolvedValue({
+      hits: [
+        {
+          note,
+          score: 0.03,
+          snippet: null,
+          source: "fts",
+          matched_section: { start_line: 7, end_line: 9 },
+        },
+        { note, score: 0.02, snippet: null, source: "vector" },
+      ],
+      keyword_only: null,
+    });
 
-    const hits = await create_search_tauri_adapter().hybrid_search(
+    const { hits } = await create_search_tauri_adapter().hybrid_search(
       as_vault_id("vault-1"),
       QUERY,
     );
@@ -165,4 +169,18 @@ describe("search_tauri_adapter.hybrid_search", () => {
       undefined,
     ]);
   });
+
+  it.each(hybrid_search_responses)(
+    "passes the keyword-only reason $keyword_only of the Rust response through",
+    async (wire) => {
+      tauri_invoke_mock.mockResolvedValue(wire);
+
+      const response = await create_search_tauri_adapter().hybrid_search(
+        as_vault_id("vault-1"),
+        QUERY,
+      );
+
+      expect(response).toEqual({ hits: [], keyword_only: wire.keyword_only });
+    },
+  );
 });

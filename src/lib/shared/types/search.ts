@@ -134,6 +134,17 @@ export type HybridSearchHit = {
   matched_section?: { start_line: number; end_line: number } | undefined;
 };
 
+// Why a search ranked by keywords alone. Null when the embedding model took part.
+export type KeywordOnlyReason =
+  | "model_loading"
+  | "embeddings_disabled"
+  | "model_failed";
+
+export type HybridSearchResponse = {
+  hits: HybridSearchHit[];
+  keyword_only: KeywordOnlyReason | null;
+};
+
 export type BlockSectionHit = {
   note: NoteMeta;
   heading_id: string;

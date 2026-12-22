@@ -761,7 +761,10 @@ pub fn search_notes_hybrid(
     limit: usize,
 ) -> Result<(Vec<crate::features::search::model::HybridSearchHit>, Option<String>), OpError> {
     match search_service::context_search_sync(app, vault_id, query, limit) {
-        Ok(hits) => Ok((hits, None)),
+        Ok(response) => Ok((
+            response.hits,
+            response.keyword_only.map(|reason| reason.to_string()),
+        )),
         Err(err) => {
             log::warn!("semantic search unavailable, falling back to FTS: {err}");
             search_notes_index(app, vault_id, query, limit).map(|hits| {

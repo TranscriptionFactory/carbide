@@ -104,11 +104,16 @@ function note_meta(path: string, title: string, id: string) {
 function make_seam(...events: RunEvent[]) {
   const search = {
     search_blocks: vi.fn().mockResolvedValue([]),
-    hybrid_search: vi
-      .fn()
-      .mockResolvedValue([
-        { note: note_meta("notes/q.md", "Q", "1"), score: 0.9, source: "both" },
-      ]),
+    hybrid_search: vi.fn().mockResolvedValue({
+      hits: [
+        {
+          note: note_meta("notes/q.md", "Q", "1"),
+          score: 0.9,
+          source: "both",
+        },
+      ],
+      keyword_only: null,
+    }),
   };
   const notes = {
     read_note: vi.fn().mockResolvedValue({ markdown: LONG_BODY }),
