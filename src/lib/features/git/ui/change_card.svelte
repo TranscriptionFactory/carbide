@@ -9,13 +9,20 @@
   type Props = {
     file: GitFileStatus;
     is_staged: boolean;
+    read_only?: boolean;
     on_toggle_stage: (path: string) => void;
     on_view_diff: (path: string) => void;
     on_discard: (path: string) => void;
   };
 
-  let { file, is_staged, on_toggle_stage, on_view_diff, on_discard }: Props =
-    $props();
+  let {
+    file,
+    is_staged,
+    read_only = false,
+    on_toggle_stage,
+    on_view_diff,
+    on_discard,
+  }: Props = $props();
 
   const filename = $derived(note_name_from_path(file.path));
   const folder = $derived(parent_folder_path(file.path));
@@ -46,26 +53,28 @@
       <span class="ChangeCard__folder">{folder}</span>
     {/if}
   </button>
-  <button
-    type="button"
-    class="ChangeCard__toggle ChangeCard__toggle--discard"
-    onclick={() => on_discard(file.path)}
-    aria-label="Discard changes to {file.path}"
-  >
-    <Undo2 class="ChangeCard__icon" />
-  </button>
-  <button
-    type="button"
-    class="ChangeCard__toggle"
-    onclick={() => on_toggle_stage(file.path)}
-    aria-label="{is_staged ? 'Unstage' : 'Stage'} {file.path}"
-  >
-    {#if is_staged}
-      <Minus class="ChangeCard__icon" />
-    {:else}
-      <Plus class="ChangeCard__icon" />
-    {/if}
-  </button>
+  {#if !read_only}
+    <button
+      type="button"
+      class="ChangeCard__toggle ChangeCard__toggle--discard"
+      onclick={() => on_discard(file.path)}
+      aria-label="Discard changes to {file.path}"
+    >
+      <Undo2 class="ChangeCard__icon" />
+    </button>
+    <button
+      type="button"
+      class="ChangeCard__toggle"
+      onclick={() => on_toggle_stage(file.path)}
+      aria-label="{is_staged ? 'Unstage' : 'Stage'} {file.path}"
+    >
+      {#if is_staged}
+        <Minus class="ChangeCard__icon" />
+      {:else}
+        <Plus class="ChangeCard__icon" />
+      {/if}
+    </button>
+  {/if}
 </div>
 
 <style>

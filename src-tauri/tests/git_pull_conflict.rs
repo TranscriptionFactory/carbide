@@ -1,0 +1,426 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use git2::Repository;
+use tempfile::TempDir;
+
+use crate::features::canvas::watched_board::WatchedBoard;
+use crate::features::git::service::{
+    git_auto_commit_inner, git_cancel_pull_inner, git_create_checkpoint_inner,
+    git_discard_all_inner, git_finish_pull_inner, git_mark_resolved_inner, git_pull,
+    git_resolve_conflict_inner, git_restore_file_inner, git_stage_and_commit_inner,
+    git_status_inner, GitConflictVersion, GitPullKind, GitRemoteResult,
+};
+
+struct Diverged {
+    dir: TempDir,
+    root: String,
+}
+
+impl Diverged {
+    fn path(&self, name: &str) -> PathBuf {
+        Path::new(&self.root).join(name)
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.path(name)).unwrap()
+    }
+
+    fn head(&self) -> String {
+        run_git(Path::new(&self.root), &["rev-parse", "HEAD"])
+    }
+
+    fn pull(&self, strategy: &str) -> GitRemoteResult {
+        tauri::async_runtime::block_on(git_pull(self.root.clone(), Some(strategy.to_string())))
+    }
+
+    fn board(&self) -> WatchedBoard {
+        WatchedBoard::load(self.dir.path().join("watched-board.json"))
+    }
+
+    fn conflicted(&self) -> Vec<String> {
+        git_status_inner(self.root.clone())
+            .unwrap()
+            .files
+            .into_iter()
+            .filter(|file| file.status == "conflicted")
+            .map(|file| file.path)
+            .collect()
+    }
+}
+
+fn run_git(cwd: &Path, args: &[&str]) -> String {
+    let output = Command::new("git").current_dir(cwd).args(args).output().unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_string()
+}
+
+fn configure(root: &Path) {
+    let mut config = Repository::open(root).unwrap().config().unwrap();
+    config.set_str("user.name", "Test").unwrap();
+    config.set_str("user.email", "test@example.com").unwrap();
+    config.set_bool("commit.gpgsign", false).unwrap();
+    config.set_bool("rebase.autoStash", false).unwrap();
+}
+
+fn commit_files(root: &Path, files: &[(&str, Option<&str>)], message: &str) {
+    for (name, content) in files {
+        match content {
+            Some(text) => fs::write(root.join(name), text).unwrap(),
+            None => fs::remove_file(root.join(name)).unwrap(),
+        }
+    }
+    run_git(root, &["add", "--all"]);
+    run_git(root, &["commit", "--quiet", "-m", message]);
+}
+
+// `local` and `remote` each get one commit on top of the same base.
+fn diverge(
+    base: &[(&str, Option<&str>)],
+    local: &[(&str, Option<&str>)],
+    remote: &[(&str, Option<&str>)],
+) -> Diverged {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("vault");
+    let other = dir.path().join("other");
+    run_git(dir.path(), &["init", "--quiet", "--bare", "-b", "main", "origin.git"]);
+    run_git(dir.path(), &["clone", "--quiet", "origin.git", "vault"]);
+    configure(&root);
+    commit_files(&root, base, "base");
+    run_git(&root, &["push", "--quiet", "origin", "HEAD:main"]);
+
+    run_git(dir.path(), &["clone", "--quiet", "origin.git", "other"]);
+    configure(&other);
+    commit_files(&other, remote, "remote");
+    run_git(&other, &["push", "--quiet", "origin", "HEAD:main"]);
+
+    commit_files(&root, local, "local");
+    let root = root.to_string_lossy().to_string();
+    Diverged { dir, root }
+}
+
+fn diverged_note() -> Diverged {
+    diverge(
+        &[("note.md", Some("base\n")), ("other.md", Some("other\n"))],
+        &[("note.md", Some("local\n"))],
+        &[("note.md", Some("remote\n")), ("incoming.md", Some("incoming\n"))],
+    )
+}
+
+fn conflicted_note() -> Diverged {
+    let vault = diverged_note();
+    let result = vault.pull("merge");
+    assert!(!result.success);
+    assert_eq!(vault.conflicted(), ["note.md"]);
+    assert!(vault.read("note.md").contains("<<<<<<<"));
+    vault
+}
+
+fn assert_refused<T: std::fmt::Debug>(outcome: Result<T, String>) {
+    let error = outcome.unwrap_err();
+    assert!(error.contains("Finish or cancel the pull first"), "unexpected error: {error}");
+}
+
+#[test]
+fn committing_everything_during_a_conflicted_pull_never_records_the_markers() {
+    let vault = conflicted_note();
+    let head = vault.head();
+
+    let outcome = git_stage_and_commit_inner(vault.root.clone(), "Update".into(), None);
+
+    assert_eq!(vault.head(), head, "a commit was made: {outcome:?}");
+    assert_eq!(vault.conflicted(), ["note.md"]);
+    assert_refused(outcome);
+}
+
+#[test]
+fn autocommit_during_a_conflicted_pull_never_records_the_markers() {
+    let vault = conflicted_note();
+    let head = vault.head();
+
+    let outcome =
+        git_auto_commit_inner(vault.root.clone(), "Update".into(), Some(vec!["note.md".into()]));
+
+    assert_eq!(vault.head(), head, "a commit was made: {outcome:?}");
+    assert_refused(outcome);
+}
+
+#[test]
+fn a_checkpoint_during_a_conflicted_pull_never_records_the_markers() {
+    let vault = conflicted_note();
+    let head = vault.head();
+
+    let outcome = git_create_checkpoint_inner(vault.root.clone(), "before agent turn");
+
+    assert_eq!(vault.head(), head);
+    assert_refused(outcome);
+}
+
+#[test]
+fn discard_during_a_pull_keeps_the_files_that_the_pull_added() {
+    let vault = conflicted_note();
+
+    let outcome = git_discard_all_inner(
+        &vault.board(),
+        vault.root.clone(),
+        Some(vec!["incoming.md".into()]),
+    );
+
+    assert!(vault.path("incoming.md").exists(), "discard deleted a pulled note");
+    assert_refused(outcome);
+}
+
+#[test]
+fn restore_during_a_pull_leaves_the_note_unchanged() {
+    let vault = conflicted_note();
+    fs::remove_file(vault.path("other.md")).unwrap();
+    let head = vault.head();
+
+    let outcome = git_restore_file_inner(
+        &vault.board(),
+        vault.root.clone(),
+        "other.md".into(),
+        head,
+        None,
+    );
+
+    assert!(!vault.path("other.md").exists(), "restore wrote before it refused");
+    assert_refused(outcome);
+}
+
+#[test]
+fn a_second_pull_still_names_the_conflicts() {
+    let vault = conflicted_note();
+
+    let result = vault.pull("merge");
+
+    let error = result.error.unwrap();
+    assert!(error.contains("Finish or cancel the pull first"), "unexpected error: {error}");
+}
+
+fn keep(vault: &Diverged, name: &str, version: GitConflictVersion) {
+    git_resolve_conflict_inner(&vault.board(), vault.root.clone(), name.into(), version).unwrap();
+}
+
+fn pull_in_progress(vault: &Diverged) -> Option<GitPullKind> {
+    git_status_inner(vault.root.clone()).unwrap().pull_in_progress
+}
+
+fn head_parents(vault: &Diverged) -> usize {
+    let repo = Repository::open(&vault.root).unwrap();
+    let head = repo.head().unwrap().peel_to_commit().unwrap();
+    head.parent_count()
+}
+
+#[test]
+fn a_conflicted_pull_reports_its_kind_and_each_file() {
+    for (strategy, kind) in [("merge", GitPullKind::Merge), ("rebase", GitPullKind::Rebase)] {
+        let vault = diverged_note();
+        assert_eq!(pull_in_progress(&vault), None);
+
+        let error = vault.pull(strategy).error.unwrap();
+
+        assert!(error.contains("Choose a version for each file"), "{strategy}: {error}");
+        assert_eq!(vault.conflicted(), ["note.md"], "{strategy}");
+        assert_eq!(pull_in_progress(&vault), Some(kind));
+    }
+}
+
+#[test]
+fn each_version_means_the_same_computer_for_a_merge_and_a_rebase() {
+    for strategy in ["merge", "rebase"] {
+        for (version, expected) in
+            [(GitConflictVersion::Mine, "local\n"), (GitConflictVersion::Theirs, "remote\n")]
+        {
+            let vault = diverged_note();
+            vault.pull(strategy);
+
+            keep(&vault, "note.md", version);
+            assert_eq!(vault.read("note.md"), expected, "{strategy} {version:?}");
+            assert!(vault.conflicted().is_empty());
+            git_finish_pull_inner(vault.root.clone()).unwrap();
+
+            assert_eq!(vault.read("note.md"), expected, "{strategy} {version:?}");
+            assert_eq!(vault.read("incoming.md"), "incoming\n");
+            assert_eq!(pull_in_progress(&vault), None);
+            assert!(!git_status_inner(vault.root.clone()).unwrap().is_dirty);
+            assert_eq!(head_parents(&vault), if strategy == "merge" { 2 } else { 1 });
+        }
+    }
+}
+
+#[test]
+fn keeping_the_version_that_deleted_the_note_deletes_it() {
+    for strategy in ["merge", "rebase"] {
+        for (version, exists) in
+            [(GitConflictVersion::Mine, false), (GitConflictVersion::Theirs, true)]
+        {
+            let vault = diverge(
+                &[("note.md", Some("base\n")), ("other.md", Some("other\n"))],
+                &[("note.md", None)],
+                &[("note.md", Some("remote\n"))],
+            );
+            vault.pull(strategy);
+            assert_eq!(vault.conflicted(), ["note.md"]);
+
+            keep(&vault, "note.md", version);
+            git_finish_pull_inner(vault.root.clone()).unwrap();
+
+            assert_eq!(vault.path("note.md").exists(), exists, "{strategy} {version:?}");
+        }
+    }
+}
+
+#[test]
+fn finish_refuses_while_a_file_has_a_conflict() {
+    let vault = conflicted_note();
+    let head = vault.head();
+
+    let error = git_finish_pull_inner(vault.root.clone()).unwrap_err();
+
+    assert!(error.contains("files with conflicts"), "{error}");
+    assert_eq!(vault.head(), head);
+}
+
+#[test]
+fn mark_resolved_refuses_markers_also_after_the_visual_editor_saved_them() {
+    let vault = conflicted_note();
+    let quoted = "\\<<<<<<< HEAD\n\nlocal\n";
+    let nested = "local\n\n> > > > > > > abc123\n";
+    for text in [vault.read("note.md").as_str(), quoted, nested] {
+        fs::write(vault.path("note.md"), text).unwrap();
+        let error = git_mark_resolved_inner(vault.root.clone(), "note.md".into()).unwrap_err();
+        assert!(error.contains("still has conflict markers"), "{error}");
+        assert_eq!(vault.conflicted(), ["note.md"]);
+    }
+
+    fs::write(vault.path("note.md"), "Title\n=======\n\nlocal and remote\n").unwrap();
+    git_mark_resolved_inner(vault.root.clone(), "note.md".into()).unwrap();
+    git_finish_pull_inner(vault.root.clone()).unwrap();
+    assert_eq!(head_parents(&vault), 2);
+    assert!(vault.read("note.md").contains("local and remote"));
+}
+
+#[test]
+fn cancel_restores_the_commit_and_the_files_from_before_the_pull() {
+    for strategy in ["merge", "rebase"] {
+        let vault = diverged_note();
+        let head = vault.head();
+        vault.pull(strategy);
+        keep(&vault, "note.md", GitConflictVersion::Theirs);
+
+        git_cancel_pull_inner(vault.root.clone()).unwrap();
+
+        assert_eq!(vault.head(), head, "{strategy}");
+        assert_eq!(vault.read("note.md"), "local\n");
+        assert!(!vault.path("incoming.md").exists());
+        assert_eq!(pull_in_progress(&vault), None);
+        assert_eq!(run_git(Path::new(&vault.root), &["branch", "--show-current"]), "main");
+    }
+}
+
+#[test]
+fn cancel_refuses_instead_of_losing_an_edit_made_during_the_pull() {
+    for strategy in ["merge", "rebase"] {
+        let vault = diverged_note();
+        vault.pull(strategy);
+        fs::write(vault.path("incoming.md"), "edited\n").unwrap();
+
+        git_cancel_pull_inner(vault.root.clone()).unwrap_err();
+
+        assert_eq!(vault.read("incoming.md"), "edited\n", "{strategy}");
+        assert!(pull_in_progress(&vault).is_some());
+    }
+}
+
+#[test]
+fn an_edit_from_before_a_merge_survives_cancel_and_stays_out_of_the_merge() {
+    for finish in [true, false] {
+        let vault = diverged_note();
+        fs::write(vault.path("other.md"), "draft\n").unwrap();
+        vault.pull("merge");
+        keep(&vault, "note.md", GitConflictVersion::Mine);
+
+        if finish {
+            git_finish_pull_inner(vault.root.clone()).unwrap();
+        } else {
+            git_cancel_pull_inner(vault.root.clone()).unwrap();
+        }
+
+        assert_eq!(vault.read("other.md"), "draft\n");
+        assert_eq!(run_git(Path::new(&vault.root), &["show", "HEAD:other.md"]), "other");
+    }
+}
+
+#[test]
+fn finish_of_a_rebase_keeps_an_edit_made_during_the_pull() {
+    let vault = diverged_note();
+    vault.pull("rebase");
+    keep(&vault, "note.md", GitConflictVersion::Mine);
+    fs::write(vault.path("other.md"), "edited\n").unwrap();
+
+    git_finish_pull_inner(vault.root.clone()).unwrap();
+
+    assert_eq!(vault.read("other.md"), "edited\n");
+    assert_eq!(pull_in_progress(&vault), None);
+}
+
+#[test]
+fn finish_of_a_rebase_reports_the_conflict_of_the_next_commit() {
+    let vault = diverged_note();
+    commit_files(Path::new(&vault.root), &[("note.md", Some("local again\n"))], "local again");
+    vault.pull("rebase");
+    keep(&vault, "note.md", GitConflictVersion::Theirs);
+
+    let error = git_finish_pull_inner(vault.root.clone()).unwrap_err();
+
+    assert!(error.contains("Choose a version for each file"), "{error}");
+    assert_eq!(vault.conflicted(), ["note.md"]);
+    keep(&vault, "note.md", GitConflictVersion::Mine);
+    git_finish_pull_inner(vault.root.clone()).unwrap();
+    assert_eq!(vault.read("note.md"), "local again\n");
+}
+
+#[test]
+fn a_conflict_that_no_pull_made_offers_no_version_and_blocks_a_commit() {
+    let vault = diverged_note();
+    let root = Path::new(&vault.root);
+    run_git(root, &["fetch", "--quiet"]);
+    Command::new("git")
+        .current_dir(root)
+        .args(["cherry-pick", "origin/main"])
+        .output()
+        .unwrap();
+    assert_eq!(vault.conflicted(), ["note.md"]);
+    assert_eq!(pull_in_progress(&vault), None);
+
+    git_resolve_conflict_inner(
+        &vault.board(),
+        vault.root.clone(),
+        "note.md".into(),
+        GitConflictVersion::Mine,
+    )
+    .unwrap_err();
+    let error = git_stage_and_commit_inner(vault.root.clone(), "Update".into(), None).unwrap_err();
+    assert!(error.contains("files with conflicts"), "{error}");
+}
+
+#[test]
+fn resolving_a_path_outside_the_conflict_changes_nothing() {
+    let vault = conflicted_note();
+    for name in ["other.md", "../other/note.md"] {
+        git_resolve_conflict_inner(
+            &vault.board(),
+            vault.root.clone(),
+            name.into(),
+            GitConflictVersion::Theirs,
+        )
+        .unwrap_err();
+    }
+    assert_eq!(vault.read("other.md"), "other\n");
+}

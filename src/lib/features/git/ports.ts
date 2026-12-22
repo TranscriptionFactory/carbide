@@ -2,6 +2,7 @@ import type { VaultPath } from "$lib/shared/types/ids";
 import type { GitPullStrategy } from "$lib/shared/types/editor_settings";
 import type {
   GitCommit,
+  GitConflictVersion,
   GitDiff,
   GitRemoteResult,
   GitStatus,
@@ -66,6 +67,14 @@ export interface GitPort {
     vault_path: VaultPath,
     strategy: GitPullStrategy,
   ): Promise<GitRemoteResult>;
+  resolve_conflict(
+    vault_path: VaultPath,
+    file_path: string,
+    version: GitConflictVersion,
+  ): Promise<void>;
+  mark_resolved(vault_path: VaultPath, file_path: string): Promise<void>;
+  finish_pull(vault_path: VaultPath): Promise<void>;
+  cancel_pull(vault_path: VaultPath): Promise<void>;
   add_remote(vault_path: VaultPath, url: string): Promise<GitRemoteResult>;
   set_remote_url(vault_path: VaultPath, url: string): Promise<GitRemoteResult>;
   push_with_upstream(

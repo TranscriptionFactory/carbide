@@ -2,9 +2,9 @@ use crate::features::canvas::watched_board::{parse_board, WatchedBoard};
 use crate::features::notes::service::safe_vault_abs;
 use git2::{
     build::CheckoutBuilder, Delta, DiffFindOptions, DiffFormat, DiffOptions, IndexAddOption,
-    ObjectType, Repository, Signature, Sort, StatusOptions, StatusShow,
+    ObjectType, Repository, RepositoryState, Signature, Sort, StatusOptions, StatusShow,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -21,6 +21,20 @@ pub struct GitFileStatus {
     pub status: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum GitPullKind {
+    Merge,
+    Rebase,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum GitConflictVersion {
+    Mine,
+    Theirs,
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct GitStatus {
     pub branch: String,
@@ -30,6 +44,7 @@ pub struct GitStatus {
     pub has_remote: bool,
     pub has_upstream: bool,
     pub remote_url: Option<String>,
+    pub pull_in_progress: Option<GitPullKind>,
     pub files: Vec<GitFileStatus>,
 }
 
@@ -203,6 +218,7 @@ pub fn git_status_inner(vault_path: String) -> Result<GitStatus, String> {
         has_remote,
         has_upstream,
         remote_url,
+        pull_in_progress: unfinished_pull(&repo),
         files,
     })
 }
@@ -410,6 +426,7 @@ fn stage_and_commit_with_intent(
     allow_delete: bool,
 ) -> Result<String, String> {
     let repo = open_repo(&vault_path)?;
+    ensure_no_unfinished_pull(&repo)?;
     for _ in 0..COMMIT_RETRY_ATTEMPTS {
         match try_stage_and_commit(&repo, &vault_path, &message, files.clone(), allow_delete) {
             Err(err) if err == CONCURRENT_COMMIT_ERROR => continue,
@@ -1086,6 +1103,7 @@ pub fn git_restore_file_inner(
 ) -> Result<String, String> {
     let abs = safe_vault_abs(Path::new(&vault_path), &file_path)?;
     let repo = open_repo(&vault_path)?;
+    ensure_no_unfinished_pull(&repo)?;
     ensure_matches_head(&repo, &vault_path, &file_path)?;
     let content = read_blob_at_ref(&repo, &file_path, &commit_hash)?;
     if abs.extension().is_some_and(|ext| ext == "canvas") {
@@ -1250,6 +1268,7 @@ pub fn git_discard_all_inner(
     for path in &targets {
         ensure_not_conflicted(&repo, path)?;
     }
+    ensure_no_unfinished_pull(&repo)?;
     let absolute = targets
         .iter()
         .map(|p| safe_vault_abs(Path::new(&vault_path), p))
@@ -1340,8 +1359,6 @@ fn parse_pull_error(stderr: &str) -> String {
         msg
     } else if stderr.contains("local changes") || stderr.contains("unstaged changes") {
         "Commit your changes before syncing with remote.".to_string()
-    } else if stderr.contains("CONFLICT") || stderr.contains("Merge conflict") {
-        "Pull failed due to merge conflicts. Resolve conflicts manually.".to_string()
     } else if stderr.contains("not possible to fast-forward") {
         "Pull failed: local and remote have diverged. Try pulling with rebase or merging manually."
             .to_string()
@@ -1454,6 +1471,11 @@ pub async fn git_fetch(vault_path: String) -> GitRemoteResult {
 #[specta::specta]
 pub async fn git_pull(vault_path: String, strategy: Option<String>) -> GitRemoteResult {
     tauri::async_runtime::spawn_blocking(move || {
+        if let Err(error) =
+            open_repo(&vault_path).and_then(|repo| ensure_no_unfinished_pull(&repo))
+        {
+            return remote_failure(error);
+        }
         let selected_strategy = strategy.unwrap_or_else(|| "merge".to_string());
         let mut cmd = git_cmd(&vault_path);
         cmd.args([
@@ -1480,6 +1502,9 @@ pub async fn git_pull(vault_path: String, strategy: Option<String>) -> GitRemote
         match run_with_timeout(cmd, timeout) {
             Ok(output) => {
                 let stdout = String::from_utf8_lossy(&output.stdout);
+                if vault_has_conflicts(&vault_path) {
+                    return remote_failure(PULL_CONFLICTS.to_string());
+                }
                 if output.status.success() {
                     let message = if stdout.contains("Already up to date") {
                         "Already up to date"
@@ -1514,6 +1539,256 @@ pub async fn git_pull(vault_path: String, strategy: Option<String>) -> GitRemote
         message: None,
         error: Some(format!("task join error: {}", e)),
     })
+}
+
+const PULL_CONFLICTS: &str =
+    "The pull has conflicts. Choose a version for each file in Source Control, then finish the pull.";
+const UNFINISHED_PULL: &str =
+    "The last pull is not finished. Finish or cancel the pull first in Source Control.";
+const UNRESOLVED_CONFLICTS: &str =
+    "The vault has files with conflicts. Resolve them first in Source Control.";
+const NO_PULL_TO_FINISH: &str = "No pull is waiting to be finished.";
+
+fn remote_failure(error: String) -> GitRemoteResult {
+    GitRemoteResult {
+        success: false,
+        message: None,
+        error: Some(error),
+    }
+}
+
+fn unfinished_pull(repo: &Repository) -> Option<GitPullKind> {
+    match repo.state() {
+        RepositoryState::Merge => Some(GitPullKind::Merge),
+        RepositoryState::Rebase
+        | RepositoryState::RebaseInteractive
+        | RepositoryState::RebaseMerge => Some(GitPullKind::Rebase),
+        _ => None,
+    }
+}
+
+fn has_conflicts(repo: &Repository) -> Result<bool, String> {
+    let mut index = repo_index(repo)?;
+    index
+        .read(false)
+        .map_err(|e| format!("failed to read index: {}", e))?;
+    Ok(index.has_conflicts())
+}
+
+fn vault_has_conflicts(vault_path: &str) -> bool {
+    open_repo(vault_path)
+        .and_then(|repo| has_conflicts(&repo))
+        .unwrap_or(false)
+}
+
+// `commit_tree` writes one parent and staging a conflicted file accepts its
+// markers, so a commit here would record the markers and lose the merge.
+fn ensure_no_unfinished_pull(repo: &Repository) -> Result<(), String> {
+    if unfinished_pull(repo).is_some() {
+        return Err(UNFINISHED_PULL.to_string());
+    }
+    if has_conflicts(repo)? {
+        return Err(UNRESOLVED_CONFLICTS.to_string());
+    }
+    Ok(())
+}
+
+fn run_git_step(vault_path: &str, args: &[&str]) -> Result<(), String> {
+    let mut cmd = git_cmd(vault_path);
+    cmd.arg("--literal-pathspecs");
+    let has_identity = open_repo(vault_path)?.signature().is_ok();
+    if !has_identity {
+        cmd.args(["-c", "user.name=Carbide", "-c", "user.email=carbide@local"]);
+    }
+    cmd.args(args).env("GIT_EDITOR", "true");
+    let output = run_with_timeout(cmd, Duration::from_secs(GIT_REMOTE_TIMEOUT_SECS))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let detail = if stderr.is_empty() {
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    } else {
+        stderr
+    };
+    Err(format!("git {} failed: {}", args[0], detail))
+}
+
+// The visual editor can save a marker line as nested quotes (`> > > > > > >`)
+// or escape it, so spaces and backslashes do not count.
+fn is_conflict_marker(line: &str) -> bool {
+    let compact: String = line
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '\\')
+        .take(7)
+        .collect();
+    compact == "<<<<<<<" || compact == ">>>>>>>"
+}
+
+fn ensure_no_markers(vault_path: &str, file_path: &str) -> Result<(), String> {
+    let abs = safe_vault_abs(Path::new(vault_path), file_path)?;
+    if !abs.is_file() {
+        return Ok(());
+    }
+    let bytes = std::fs::read(&abs).map_err(|e| format!("failed to read {}: {}", file_path, e))?;
+    if String::from_utf8_lossy(&bytes).lines().any(is_conflict_marker) {
+        return Err(format!(
+            "{} still has conflict markers. Remove the lines that start with <<<<<<< and >>>>>>>.",
+            file_path
+        ));
+    }
+    Ok(())
+}
+
+fn conflict_entry(repo: &Repository, file_path: &str) -> Result<git2::IndexConflict, String> {
+    repo_index(repo)?
+        .conflict_get(Path::new(file_path))
+        .map_err(|_| format!("{} has no conflict.", file_path))
+}
+
+fn write_conflicted_file(
+    board: &WatchedBoard,
+    vault_path: &str,
+    file_path: &str,
+    write: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let abs = safe_vault_abs(Path::new(vault_path), file_path)?;
+    board
+        .local_writes(&[abs], write)?
+        .ok_or_else(|| "This agent-managed canvas is watch-only".into())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn git_resolve_conflict(
+    app: AppHandle,
+    vault_path: String,
+    file_path: String,
+    version: GitConflictVersion,
+) -> Result<(), String> {
+    crate::shared::blocking::blocking("git_resolve_conflict", move || {
+        git_resolve_conflict_inner(&app.state::<WatchedBoard>(), vault_path, file_path, version)
+    })
+    .await
+}
+
+// A rebase replays the local commits on top of the remote, so git calls the
+// remote version "ours" there.
+pub fn git_resolve_conflict_inner(
+    board: &WatchedBoard,
+    vault_path: String,
+    file_path: String,
+    version: GitConflictVersion,
+) -> Result<(), String> {
+    let repo = open_repo(&vault_path)?;
+    let pull = unfinished_pull(&repo).ok_or(NO_PULL_TO_FINISH)?;
+    let conflict = conflict_entry(&repo, &file_path)?;
+    let (side, kept) = match (pull, version) {
+        (GitPullKind::Merge, GitConflictVersion::Mine)
+        | (GitPullKind::Rebase, GitConflictVersion::Theirs) => ("--ours", conflict.our),
+        _ => ("--theirs", conflict.their),
+    };
+    write_conflicted_file(board, &vault_path, &file_path, || {
+        if kept.is_none() {
+            return run_git_step(&vault_path, &["rm", "--force", "--quiet", "--", &file_path]);
+        }
+        run_git_step(&vault_path, &["checkout", side, "--", &file_path])?;
+        run_git_step(&vault_path, &["add", "--force", "--", &file_path])
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn git_mark_resolved(vault_path: String, file_path: String) -> Result<(), String> {
+    crate::shared::blocking::blocking("git_mark_resolved", move || {
+        git_mark_resolved_inner(vault_path, file_path)
+    })
+    .await
+}
+
+pub fn git_mark_resolved_inner(vault_path: String, file_path: String) -> Result<(), String> {
+    let repo = open_repo(&vault_path)?;
+    conflict_entry(&repo, &file_path)?;
+    ensure_no_markers(&vault_path, &file_path)?;
+    run_git_step(&vault_path, &["add", "--all", "--force", "--", &file_path])
+}
+
+fn unstaged_edits(repo: &Repository) -> Result<Vec<String>, String> {
+    let statuses = repo
+        .statuses(Some(&mut working_status_options()))
+        .map_err(|e| format!("failed to get status: {}", e))?;
+    Ok(statuses
+        .iter()
+        .filter(|entry| {
+            let status = entry.status();
+            !status.is_conflicted() && (status.is_wt_modified() || status.is_wt_deleted())
+        })
+        .filter_map(|entry| entry.path().map(str::to_string))
+        .collect())
+}
+
+// A rebase starts from a clean tree and `--continue` refuses unstaged edits, so
+// edits made since the pull become part of the commit that it replays.
+fn continue_rebase(repo: &Repository, vault_path: &str) -> Result<(), String> {
+    for path in unstaged_edits(repo)? {
+        ensure_no_markers(vault_path, &path)?;
+    }
+    run_git_step(vault_path, &["add", "--update"])?;
+    run_git_step(vault_path, &["rebase", "--continue"])
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn git_finish_pull(vault_path: String) -> Result<(), String> {
+    crate::shared::blocking::blocking("git_finish_pull", move || {
+        git_finish_pull_inner(vault_path)
+    })
+    .await
+}
+
+pub fn git_finish_pull_inner(vault_path: String) -> Result<(), String> {
+    let repo = open_repo(&vault_path)?;
+    let pull = unfinished_pull(&repo).ok_or(NO_PULL_TO_FINISH)?;
+    if has_conflicts(&repo)? {
+        return Err(UNRESOLVED_CONFLICTS.to_string());
+    }
+    let outcome = match pull {
+        GitPullKind::Merge => run_git_step(&vault_path, &["commit", "--no-edit", "--quiet"]),
+        GitPullKind::Rebase => continue_rebase(&repo, &vault_path),
+    };
+    if has_conflicts(&repo)? {
+        return Err(PULL_CONFLICTS.to_string());
+    }
+    outcome
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn git_cancel_pull(vault_path: String) -> Result<(), String> {
+    crate::shared::blocking::blocking("git_cancel_pull", move || {
+        git_cancel_pull_inner(vault_path)
+    })
+    .await
+}
+
+pub fn git_cancel_pull_inner(vault_path: String) -> Result<(), String> {
+    let repo = open_repo(&vault_path)?;
+    match unfinished_pull(&repo).ok_or(NO_PULL_TO_FINISH)? {
+        GitPullKind::Merge => run_git_step(&vault_path, &["merge", "--abort"]),
+        GitPullKind::Rebase => abort_rebase(&repo, &vault_path),
+    }
+}
+
+// `merge --abort` refuses when it would lose an edit. `rebase --abort` resets
+// every tracked file without a check.
+fn abort_rebase(repo: &Repository, vault_path: &str) -> Result<(), String> {
+    if let Some(path) = unstaged_edits(repo)?.first() {
+        return Err(format!(
+            "{} changed after the pull started. Finish the pull to keep that change.",
+            path
+        ));
+    }
+    run_git_step(vault_path, &["rebase", "--abort"])
 }
 
 #[tauri::command]

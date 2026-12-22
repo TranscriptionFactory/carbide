@@ -4,7 +4,11 @@ import type { GitStore } from "$lib/features/git/state/git_store.svelte";
 import type { OpStore } from "$lib/app";
 import type { GitPullStrategy } from "$lib/shared/types/editor_settings";
 import type { VaultPath } from "$lib/shared/types/ids";
-import { CHECKPOINT_PREFIX, type GitDiff } from "$lib/features/git/types/git";
+import {
+  CHECKPOINT_PREFIX,
+  type GitConflictVersion,
+  type GitDiff,
+} from "$lib/features/git/types/git";
 import { error_message } from "$lib/shared/utils/error_message";
 
 function with_timeout<T>(
@@ -36,6 +40,10 @@ export type GitInitResult =
 
 export type GitDiscardResult =
   | { status: "discarded"; paths: string[] }
+  | { status: "failed"; error: string };
+
+export type GitPullStepResult =
+  | { status: "done" }
   | { status: "failed"; error: string };
 
 // `sha` is the commit an end-of-turn diff anchors to. It is carried here
@@ -193,6 +201,7 @@ export class GitService {
       }
       const msg = error_message(err);
       this.fail_git_mutation(op_key, msg);
+      await this.refresh_status();
       return { status: "failed", error: msg };
     }
   }
@@ -264,6 +273,7 @@ export class GitService {
         status.behind,
         status.files,
       );
+      this.git_store.set_pull_in_progress(status.pull_in_progress);
       this.op_store.succeed("git.status");
     } catch (err) {
       const msg = error_message(err);
@@ -582,6 +592,7 @@ export class GitService {
       const result = await this.git_port.pull(vault_path, strategy);
       if (!result.success) {
         this.fail_git_mutation("git.pull", result.error ?? "Pull failed");
+        await this.refresh_status();
         return result;
       }
       this.git_store.set_sync_status("idle");
@@ -600,6 +611,64 @@ export class GitService {
 
   async pull(strategy: GitPullStrategy = "merge") {
     return this.serialize(() => this.inner_pull(strategy));
+  }
+
+  // Suppression is one-shot, so a path is armed only for the step that writes it.
+  private async run_pull_step(
+    op_key: string,
+    step: (vault_path: VaultPath) => Promise<void>,
+    options?: { invalidate_history_cache?: boolean },
+  ): Promise<GitPullStepResult> {
+    const vault_path = this.get_vault_path();
+    this.op_store.start(op_key, this.now_ms());
+    this.git_store.set_error(null);
+    try {
+      await step(vault_path);
+      await this.finish_git_mutation_success(op_key, options);
+      return { status: "done" };
+    } catch (err) {
+      const msg = error_message(err);
+      this.fail_git_mutation(op_key, msg);
+      await this.refresh_status();
+      return { status: "failed", error: msg };
+    }
+  }
+
+  async resolve_conflict(path: string, version: GitConflictVersion) {
+    return this.serialize(() =>
+      this.run_pull_step("git.resolve_conflict", (vault_path) => {
+        this.suppress_watcher(path);
+        return this.git_port.resolve_conflict(vault_path, path, version);
+      }),
+    );
+  }
+
+  async mark_resolved(path: string) {
+    return this.serialize(() =>
+      this.run_pull_step("git.resolve_conflict", (vault_path) =>
+        this.git_port.mark_resolved(vault_path, path),
+      ),
+    );
+  }
+
+  async finish_pull() {
+    return this.serialize(() =>
+      this.run_pull_step(
+        "git.finish_pull",
+        (vault_path) => this.git_port.finish_pull(vault_path),
+        { invalidate_history_cache: true },
+      ),
+    );
+  }
+
+  async cancel_pull() {
+    return this.serialize(() =>
+      this.run_pull_step(
+        "git.cancel_pull",
+        (vault_path) => this.git_port.cancel_pull(vault_path),
+        { invalidate_history_cache: true },
+      ),
+    );
   }
 
   async fetch_remote() {

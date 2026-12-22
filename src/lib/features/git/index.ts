@@ -23,5 +23,6 @@ export {
   type GitStatus,
   type GitCommit,
   type GitDiff,
+  type GitConflictVersion,
   type GitRemoteResult,
 } from "$lib/features/git/types/git";
