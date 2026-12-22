@@ -217,23 +217,21 @@ function reopen_closed_tabs(
   if (active_id) tab_store.activate_tab(active_id);
 }
 
-// A refused target folder can hold a note that the same move took out of it.
-function repath_moved_tabs(
+function repath_tabs(
   input: ActionRegistrationInput,
-  snapshot: ClosedTabsSnapshot,
-  results: MoveItemResult[],
+  tabs: Tab[],
+  moves: Pick<MoveItemResult, "path" | "new_path">[],
 ) {
-  const moved = results.filter((result) => result.success);
-  for (const tab of snapshot.tabs) {
+  for (const tab of tabs) {
     const path = tab_file_path(tab);
     if (!path) continue;
-    const result = moved.find((entry) =>
+    const move = moves.find((entry) =>
       is_path_same_or_descendant(path, entry.path),
     );
-    if (!result) continue;
+    if (!move) continue;
     input.stores.tab.update_tab_path(
       as_note_path(path),
-      as_note_path(rebase_path(path, result.path, result.new_path)),
+      as_note_path(rebase_path(path, move.path, move.new_path)),
     );
   }
 }
@@ -255,6 +253,7 @@ export async function settle_replace_targets(
         : [],
     ),
   );
+  const moved = results.filter((result) => result.success);
   for (const target of targets.toReversed()) {
     const { closed_tabs } = target;
     if (!closed_tabs || trash_ids.has(normalize_path_key(target.path))) {
@@ -263,7 +262,8 @@ export async function settle_replace_targets(
     if (!input.stores.tab.restore_closed_tabs(closed_tabs)) {
       reopen_closed_tabs(input, closed_tabs);
     }
-    repath_moved_tabs(input, closed_tabs, results);
+    // A refused target folder can hold a note that the same move took out of it.
+    repath_tabs(input, closed_tabs.tabs, moved);
   }
   if (targets.some((target) => target.closed_tabs)) {
     await open_active_tab_note(input);
@@ -275,21 +275,6 @@ export async function settle_replace_targets(
       input,
       { ...target, trash_id },
       `Moved the replaced ${target.label} to the trash`,
-    );
-  }
-}
-
-function move_restored_tabs(
-  input: ActionRegistrationInput,
-  item: DeletedItem,
-  restored_path: string,
-) {
-  for (const tab of item.closed_tabs?.tabs ?? []) {
-    const path = tab_file_path(tab);
-    if (!path || !is_path_same_or_descendant(path, item.path)) continue;
-    input.stores.tab.update_tab_path(
-      as_note_path(path),
-      as_note_path(rebase_path(path, item.path, restored_path)),
     );
   }
 }
@@ -327,7 +312,9 @@ export async function undo_deleted_item(
 
   clear_folder_filetree_state(input, parent_folder_path(result.path));
   if (item.closed_tabs && stores.tab.restore_closed_tabs(item.closed_tabs)) {
-    move_restored_tabs(input, item, result.path);
+    repath_tabs(input, item.closed_tabs.tabs, [
+      { path: item.path, new_path: result.path },
+    ]);
     await open_active_tab_note(input);
   }
   announce_restored_item(item, result.path);
