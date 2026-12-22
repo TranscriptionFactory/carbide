@@ -48,6 +48,7 @@ import {
 } from "$lib/features/editor";
 import { find_frontmatter_span } from "$lib/shared/domain/frontmatter_parser";
 import { inject_initial_frontmatter } from "$lib/features/metadata";
+import { local_date_key } from "$lib/shared/utils/local_date";
 import { is_session_link } from "$lib/features/assistant";
 import { toast } from "$lib/shared/ui/toast";
 import { toast_error } from "$lib/shared/ui/error_toast";
@@ -1227,9 +1228,9 @@ export function register_note_actions(input: ActionRegistrationInput) {
       }
 
       const title = open_note.meta.title;
-      const date_created_iso = new Date(open_note.meta.mtime_ms)
-        .toISOString()
-        .slice(0, 10);
+      const date_created_iso = local_date_key(
+        new Date(open_note.meta.mtime_ms),
+      );
       const new_markdown = inject_initial_frontmatter(
         markdown,
         title,

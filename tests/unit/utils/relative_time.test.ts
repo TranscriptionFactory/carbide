@@ -14,12 +14,12 @@ describe("format_relative_time", () => {
   });
 
   it("formats day deltas and older dates", () => {
-    const now = Date.UTC(2026, 1, 13, 12, 0, 0);
+    const now = new Date(2026, 1, 13, 12, 0, 0).getTime();
     expect(format_relative_time(now - 2 * 24 * 60 * 60_000, now)).toBe(
       "2d ago",
     );
-    expect(format_relative_time(Date.UTC(2026, 0, 1, 0, 0, 0), now)).toBe(
-      "2026-01-01",
-    );
+    expect(
+      format_relative_time(new Date(2026, 0, 1, 0, 0, 0).getTime(), now),
+    ).toBe("2026-01-01");
   });
 });

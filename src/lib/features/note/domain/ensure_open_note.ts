@@ -1,5 +1,6 @@
 import type { OpenNoteState } from "$lib/shared/types/editor";
 import { as_markdown_text, as_note_path } from "$lib/shared/types/ids";
+import { local_date_key } from "$lib/shared/utils/local_date";
 import { format_note_name } from "$lib/features/note/domain/format_note_name";
 
 const DRAFT_PREFIX = "draft:";
@@ -42,12 +43,8 @@ function next_template_title(base: string, open_titles: string[]): string {
   return `${base}-${String(n)}`;
 }
 
-function format_date_iso(ms: number): string {
-  return new Date(ms).toISOString().slice(0, 10);
-}
-
 function build_initial_frontmatter(title: string, now_ms: number): string {
-  const date = format_date_iso(now_ms);
+  const date = local_date_key(new Date(now_ms));
   return `---\ntitle: "${title}"\ndate_created: ${date}\n---\n\n`;
 }
 

@@ -6,6 +6,7 @@ import {
   type RecentsSort,
   type SortDirection,
 } from "$lib/shared/types/editor_settings";
+import { parse_local_date_key } from "$lib/shared/utils/local_date";
 
 export type { RecentsPeriod, RecentsSort, SortDirection };
 export { coerce_recents_period };
@@ -58,24 +59,8 @@ function is_custom_period(
   return period.startsWith(RECENTS_CUSTOM_PREFIX);
 }
 
-/* Rejects dates the Date constructor rolls over (2026-02-31) as well as any
-   other shape, so a malformed encoded day can never reach the query as NaN. */
 function local_day_ms(day: string): number | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
-  if (!match) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const date = Number(match[3]);
-  const parsed = new Date(year, month - 1, date);
-  if (
-    parsed.getFullYear() !== year ||
-    parsed.getMonth() !== month - 1 ||
-    parsed.getDate() !== date
-  ) {
-    return null;
-  }
-  parsed.setHours(0, 0, 0, 0);
-  return parsed.getTime();
+  return parse_local_date_key(day)?.getTime() ?? null;
 }
 
 export function custom_recents_period(

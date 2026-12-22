@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { DailyNotesService } from "$lib/features/daily_notes/application/daily_notes_service";
+import { DailyNotesStore } from "$lib/features/daily_notes";
 import { VaultStore } from "$lib/features/vault";
 import { NotesStore } from "$lib/features/note";
 import type { NotesPort } from "$lib/features/note";
@@ -48,6 +49,8 @@ function make_service() {
     notes_store,
     now_ms,
     on_file_written,
+    { list_note_paths_by_prefix: vi.fn().mockResolvedValue([]) },
+    new DailyNotesStore(),
   );
 
   return { service, vault_store, notes_store, notes_port, on_file_written };

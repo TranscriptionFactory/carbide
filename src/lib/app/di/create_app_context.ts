@@ -1003,6 +1003,8 @@ export function create_app_context(input: {
     (path) => {
       watcher_service.suppress_next(path);
     },
+    input.ports.index,
+    stores.daily_notes,
   );
 
   const reference_service = new ReferenceService(
@@ -1743,6 +1745,7 @@ export function create_app_context(input: {
     links_service,
     terminal_service,
     graph_service,
+    daily_notes_service,
     bases_service,
     types_service,
     watcher_service,

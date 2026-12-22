@@ -15,6 +15,7 @@ import { GraphStore } from "$lib/features/graph";
 import { BasesStore, BaseCountsStore } from "$lib/features/bases";
 import { TypesStore } from "$lib/features/types";
 import { RecentsStore } from "$lib/features/folder";
+import { DailyNotesStore } from "$lib/features/daily_notes";
 import { TaskStore } from "$lib/features/task";
 import {
   PluginStore,
@@ -67,6 +68,7 @@ export type AppStores = {
   bases_counts: BaseCountsStore;
   types: TypesStore;
   recents: RecentsStore;
+  daily_notes: DailyNotesStore;
   task: TaskStore;
   plugin: PluginStore;
   plugin_settings: PluginSettingsStore;
@@ -121,6 +123,7 @@ export function create_app_stores(): AppStores {
     bases_counts: new BaseCountsStore(),
     types: new TypesStore(),
     recents: new RecentsStore(),
+    daily_notes: new DailyNotesStore(),
     task: new TaskStore(),
     plugin: new PluginStore(),
     plugin_settings: new PluginSettingsStore(),

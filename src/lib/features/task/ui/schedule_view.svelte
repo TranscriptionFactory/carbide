@@ -3,6 +3,10 @@
   import TaskListItem from "./task_list_item.svelte";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import CalendarIcon from "@lucide/svelte/icons/calendar";
+  import {
+    local_date_key,
+    parse_local_date_key,
+  } from "$lib/shared/utils/local_date";
   import { create_logger } from "$lib/shared/utils/logger";
 
   const log = create_logger("schedule_view");
@@ -34,30 +38,24 @@
 
   function formatDate(dateStr: string) {
     if (dateStr === "No Due Date") return dateStr;
-    try {
-      const date = new Date(dateStr);
-      return date.toLocaleDateString(undefined, {
-        weekday: "long",
-        year: "numeric",
-        month: "long",
-        day: "numeric",
-      });
-    } catch {
-      return dateStr;
-    }
+    const date = parse_local_date_key(dateStr);
+    if (!date) return dateStr;
+    return date.toLocaleDateString(undefined, {
+      weekday: "long",
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+    });
   }
 
   function isOverdue(dateStr: string) {
     if (dateStr === "No Due Date") return false;
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    return new Date(dateStr) < today;
+    return dateStr < local_date_key(new Date());
   }
 
   function isToday(dateStr: string) {
     if (dateStr === "No Due Date") return false;
-    const today = new Date().toISOString().split("T")[0];
-    return dateStr === today;
+    return dateStr === local_date_key(new Date());
   }
 
   function handleDragStart(event: DragEvent, task: Task) {

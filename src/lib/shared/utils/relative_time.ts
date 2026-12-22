@@ -1,3 +1,5 @@
+import { local_date_key } from "$lib/shared/utils/local_date";
+
 export function format_relative_time(
   timestamp_ms: number,
   now_ms: number,
@@ -28,9 +30,5 @@ export function format_relative_time(
     return `${String(days)}d ago`;
   }
 
-  const date = new Date(timestamp_ms);
-  const year = date.getUTCFullYear();
-  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
-  const day = String(date.getUTCDate()).padStart(2, "0");
-  return `${String(year)}-${month}-${day}`;
+  return local_date_key(new Date(timestamp_ms));
 }

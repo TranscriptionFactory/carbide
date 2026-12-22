@@ -6,7 +6,7 @@ describe("parse_task_due_date", () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
-    vi.setSystemTime(new Date(FIXED_TODAY));
+    vi.setSystemTime(new Date(`${FIXED_TODAY}T00:00:00`));
   });
 
   afterEach(() => {

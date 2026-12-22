@@ -1,6 +1,7 @@
 import type { Node as ProseNode } from "prosemirror-model";
 import { Plugin, PluginKey } from "prosemirror-state";
 import { Decoration, DecorationSet } from "prosemirror-view";
+import { local_date_key } from "$lib/shared/utils/local_date";
 import { changed_range, rescan_decorations } from "./incremental_scan";
 
 export const task_decoration_plugin_key = new PluginKey("task-decoration");
@@ -29,7 +30,7 @@ export function parse_task_due_date(text: string): ParsedDueDate | null {
     const match = pattern.exec(text);
     if (match && match[1]) {
       const date = match[1];
-      const today = new Date().toISOString().split("T")[0]!;
+      const today = local_date_key(new Date());
       const format = pattern.source.startsWith("\\u")
         ? ("\u{1F4C5}" as "\u{1F4C5}")
         : pattern.source.startsWith("due")

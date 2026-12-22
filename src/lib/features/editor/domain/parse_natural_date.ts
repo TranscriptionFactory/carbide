@@ -1,9 +1,6 @@
-export function format_date(d: Date): string {
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${String(y)}-${m}-${day}`;
-}
+import { local_date_key } from "$lib/shared/utils/local_date";
+
+export { local_date_key as format_date };
 
 const DAYS_OF_WEEK = [
   "sunday",
@@ -158,17 +155,17 @@ export function generate_date_presets(now: Date): DatePresetItem[] {
   const presets: DatePresetItem[] = [
     {
       label: "Today",
-      date_str: format_date(today),
+      date_str: local_date_key(today),
       description: "Today's date",
     },
     {
       label: "Tomorrow",
-      date_str: format_date(tomorrow),
+      date_str: local_date_key(tomorrow),
       description: "Tomorrow",
     },
     {
       label: "Yesterday",
-      date_str: format_date(yesterday),
+      date_str: local_date_key(yesterday),
       description: "Yesterday",
     },
   ];
@@ -179,7 +176,7 @@ export function generate_date_presets(now: Date): DatePresetItem[] {
     const cap = name[0]!.toUpperCase() + name.slice(1);
     presets.push({
       label: `Next ${cap}`,
-      date_str: format_date(d),
+      date_str: local_date_key(d),
       description: `Next ${cap}`,
     });
   }

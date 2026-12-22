@@ -1,4 +1,5 @@
 import type { BaseNoteRow } from "../ports";
+import { parse_local_date_key } from "$lib/shared/utils/local_date";
 
 export type TreeNode = {
   key: string;
@@ -15,7 +16,7 @@ function format_date_value(
   date_format: string | undefined,
 ): string {
   if (!date_format) return raw;
-  const parsed = new Date(raw);
+  const parsed = parse_local_date_key(raw) ?? new Date(raw);
   if (Number.isNaN(parsed.getTime())) return raw;
   const yyyy = String(parsed.getFullYear());
   const mm = String(parsed.getMonth() + 1).padStart(2, "0");
