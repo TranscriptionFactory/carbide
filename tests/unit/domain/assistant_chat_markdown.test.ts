@@ -49,13 +49,15 @@ describe("render_rag_markdown", () => {
   });
 
   it("escapes citation titles used in the button tooltip", () => {
-    const html = render_rag_markdown(
+    const title = '<img src=x onerror="pwn">';
+    const root = document.createElement("div");
+    root.innerHTML = render_rag_markdown(
       "See [1].",
-      citations({ ...q, title: '<img src=x onerror="pwn">' }),
+      citations({ ...q, title }),
     );
 
-    expect(html).not.toContain("<img");
-    expect(html).toContain("&lt;img");
+    expect(root.querySelector("img")).toBeNull();
+    expect(root.querySelector("button")?.getAttribute("title")).toBe(title);
   });
 
   it("leaves unmapped [n] markers as literal text", () => {
