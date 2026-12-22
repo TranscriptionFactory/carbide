@@ -21,6 +21,7 @@ import type {
   DateRange,
   HitSource,
   HybridSearchHit,
+  KeywordOnlyReason,
   ScopeFilter,
 } from "$lib/shared/types/search";
 
@@ -51,6 +52,11 @@ type RetrievalHit = {
   source: HitSource;
   matched_section?: LineRange | undefined;
   sections?: LineRange[];
+};
+
+type SearchResult = {
+  hits: RetrievalHit[];
+  keyword_only?: KeywordOnlyReason | undefined;
 };
 
 function note_to_hit(hit: HybridSearchHit): RetrievalHit {
@@ -130,6 +136,12 @@ function boost_cited_notes(
         : hit,
     )
     .sort((a, b) => b.score - a.score);
+}
+
+// Only Markdown is indexed as written. For every other file the index holds the
+// text that was extracted, and the section lines refer to that text.
+function is_markdown_file(path: string): boolean {
+  return !is_linked_note_path(path) && path.toLowerCase().endsWith(".md");
 }
 
 const PINNED_SOURCE = "pinned";
@@ -238,28 +250,29 @@ export class RetrievalService {
         retrieve_limit,
         scope_filter,
       );
-    let hits: RetrievalHit[];
+    let found: SearchResult;
     let window_applied = date_range !== null;
     try {
-      hits = empty_scope ? [] : await search_dates(date_range);
-      if (hits.length === 0 && date_range !== null && !empty_scope) {
+      found = empty_scope ? { hits: [] } : await search_dates(date_range);
+      if (found.hits.length === 0 && date_range !== null && !empty_scope) {
         window_applied = false;
-        hits = await search_dates(null);
+        found = await search_dates(null);
       }
     } catch (err) {
       log.warn("RAG retrieval failed", { error: error_message(err) });
       return { status: "search_failed" };
     }
 
-    const unscoped_hit_count = hits.length;
-    hits = this.apply_scope(hits, scope_filter);
+    const { keyword_only } = found;
+    const unscoped_hit_count = found.hits.length;
+    let hits = this.apply_scope(found.hits, scope_filter);
     hits = hits.filter((hit) => !pinned_paths.has(hit.note_path));
 
     if (hits.length === 0 && pinned.length === 0) {
       if (this.scope_is_active(request.scope) && unscoped_hit_count > 0) {
         return { status: "scope_filtered" };
       }
-      return { status: "empty" };
+      return { status: "empty", keyword_only };
     }
 
     const ranked = boost_cited_notes(hits, request.boost_paths);
@@ -279,6 +292,7 @@ export class RetrievalService {
       ...(date_range && !empty_scope
         ? { date_window: { ...date_range, applied: window_applied } }
         : {}),
+      keyword_only,
     };
   }
 
@@ -342,9 +356,9 @@ export class RetrievalService {
     date_range: DateRange | null,
     limit: number,
     scope: ScopeFilter | null,
-  ): Promise<RetrievalHit[]> {
+  ): Promise<SearchResult> {
     const include_linked = this.include_linked_sources();
-    const [notes, blocks] = await Promise.all([
+    const [{ hits: notes, keyword_only }, blocks] = await Promise.all([
       this.search_port.hybrid_search(
         vault_id,
         { raw: query, text: query, scope: "all" },
@@ -370,7 +384,13 @@ export class RetrievalService {
       ? blocks
       : blocks.filter((block) => !is_linked_note_path(block.note.path));
 
-    return fuse_block_ranking(notes.map(note_to_hit), ranked_blocks);
+    // Sections match by vector only, so one of them means the model took part
+    // even when it was not ready for the note leg.
+    return {
+      hits: fuse_block_ranking(notes.map(note_to_hit), ranked_blocks),
+      keyword_only:
+        ranked_blocks.length > 0 ? undefined : (keyword_only ?? undefined),
+    };
   }
 
   // Resolves notes/tags/bases to explicit paths, ANDing them together as
@@ -465,8 +485,12 @@ export class RetrievalService {
     vault_id: VaultId,
     hit: RetrievalHit,
   ): Promise<string | null> {
-    if (is_linked_note_path(hit.note_path)) {
-      return this.search_port.get_indexed_body(vault_id, hit.note_path);
+    if (!is_markdown_file(hit.note_path)) {
+      const body = await this.search_port.get_indexed_body(
+        vault_id,
+        hit.note_path,
+      );
+      return body?.trim() ? body : null;
     }
     const doc = await this.notes_port.read_note(vault_id, hit.note_id);
     return doc.markdown;

@@ -27,7 +27,7 @@ function make_search_port(
     resolve_note_link: vi.fn().mockResolvedValue(null),
     resolve_wiki_link: vi.fn().mockResolvedValue(null),
     semantic_search: vi.fn().mockResolvedValue([]),
-    hybrid_search: vi.fn().mockResolvedValue([]),
+    hybrid_search: vi.fn().mockResolvedValue({ hits: [], keyword_only: null }),
     search_blocks: vi.fn().mockResolvedValue([]),
     get_embedding_status: vi.fn().mockResolvedValue({
       total_notes: 0,

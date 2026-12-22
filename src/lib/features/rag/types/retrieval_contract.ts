@@ -1,3 +1,5 @@
+import type { KeywordOnlyReason } from "$lib/shared/types/search";
+
 // Rag's own copy of the retrieval contract. Declared structurally rather than
 // imported: the assistant slice declares the port, the DI root builds an object
 // literal over this service, and rag never names the assistant's types. Same
@@ -42,14 +44,16 @@ export type RetrievalDateWindow = {
   applied: boolean;
 };
 
+// `keyword_only` is absent when the embedding model took part in the search.
 export type RetrievalOutcome =
   | {
       status: "hits";
       pinned: RetrievedNote[];
       retrieved: RetrievedNote[];
       date_window?: RetrievalDateWindow;
+      keyword_only?: KeywordOnlyReason | undefined;
     }
-  | { status: "empty" }
+  | { status: "empty"; keyword_only?: KeywordOnlyReason | undefined }
   | { status: "scope_filtered" }
   | { status: "no_vault" }
   | { status: "search_failed" }

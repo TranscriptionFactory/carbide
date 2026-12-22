@@ -1,3 +1,4 @@
+use crate::features::search::text_extractor::{classify_file, FileCategory};
 use crate::shared::io_utils;
 use crate::shared::storage;
 use ropey::Rope;
@@ -18,6 +19,16 @@ pub struct BufferManager {
     access_order: Mutex<VecDeque<String>>,
 }
 
+pub(crate) fn read_note_text(path: &Path) -> Result<String, String> {
+    match classify_file(path) {
+        FileCategory::Pdf | FileCategory::Epub => Err(format!(
+            "cannot read \"{}\" as text: the file is a binary document",
+            path.display()
+        )),
+        _ => io_utils::read_file_to_string(path),
+    }
+}
+
 impl BufferManager {
     pub fn new() -> Self {
         Self {
@@ -36,7 +47,7 @@ impl BufferManager {
         let root = storage::vault_path(app, &vault_id)?;
         let abs = crate::features::notes::service::safe_vault_abs(&root, &relative_path)?;
 
-        let content = io_utils::read_file_to_string(&abs)?;
+        let content = read_note_text(&abs)?;
         Ok(self.create_buffer(id, &abs, &content))
     }
 

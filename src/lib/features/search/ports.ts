@@ -7,7 +7,7 @@ import type {
   WikiSuggestion,
   IndexProgressEvent,
   SemanticSearchHit,
-  HybridSearchHit,
+  HybridSearchResponse,
   BlockSectionHit,
   EmbeddingStatus,
   EmbeddingProgressEvent,
@@ -169,7 +169,7 @@ export interface SearchPort {
     include_linked?: boolean,
     scope?: ScopeFilter | null,
     rerank?: boolean,
-  ): Promise<HybridSearchHit[]>;
+  ): Promise<HybridSearchResponse>;
   search_blocks(
     vault_id: VaultId,
     query: string,

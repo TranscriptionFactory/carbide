@@ -1,0 +1,6 @@
+[
+  { "hits": [], "keyword_only": null },
+  { "hits": [], "keyword_only": "model_loading" },
+  { "hits": [], "keyword_only": "embeddings_disabled" },
+  { "hits": [], "keyword_only": "model_failed" }
+]

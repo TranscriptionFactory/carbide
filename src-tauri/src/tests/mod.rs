@@ -442,3 +442,6 @@ mod git_turn_diff_new_notes;
 
 #[path = "../../tests/native_agent_note_reads.rs"]
 mod native_agent_note_reads;
+
+#[path = "../../tests/context_inputs.rs"]
+mod context_inputs;

@@ -17,8 +17,8 @@ use crate::features::search::model_slot::ModelLoadNotify;
 use crate::features::search::rerank;
 use crate::features::search::model::{
     BatchSemanticEdge, BlockSearchHit, BlockSectionHit, DateRange, EmbeddingStatus,
-    HybridSearchHit, IndexNoteMeta, MissingLinkHit, ScopeFilter, SearchHit, SearchScope,
-    SemanticSearchHit,
+    HybridSearchResponse, IndexNoteMeta, KeywordOnlyReason, MissingLinkHit, ScopeFilter,
+    SearchHit, SearchScope, SemanticSearchHit,
 };
 use crate::features::search::tag_promotion::{
     is_promoted, promoted_set, promoted_setting_from_value,
@@ -3158,18 +3158,54 @@ fn send_write_blocking(
     send_write_reply(app, vault_id, make_cmd)
 }
 
+pub(crate) fn run_with_deadline<T: Send + 'static>(
+    wait: Duration,
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(work());
+    });
+    rx.recv_timeout(wait)
+        .map_err(|e| format!("no result after {} ms: {e}", wait.as_millis()))?
+}
+
+/// A model on disk loads well inside this. A first download does not, and it
+/// continues after the wait ends.
+const MODEL_LOAD_WAIT: Duration = Duration::from_secs(10);
+
+fn wait_for_model(app: &AppHandle) -> Result<Arc<EmbeddingService>, String> {
+    match query_model(app) {
+        Err(KeywordOnlyReason::ModelLoading) => {}
+        other => return other.map_err(|reason| reason.to_string()),
+    }
+    let app = app.clone();
+    run_with_deadline(MODEL_LOAD_WAIT, move || {
+        app.state::<EmbeddingServiceState>().get_or_init(
+            resolve_embedding_cache_dir(&app),
+            &resolve_embedding_model_id(&app),
+            &app,
+            ModelLoadNotify::Emit,
+        )
+    })
+}
+
 /// Query-path model access: never blocks on a synchronous HF download. On a
 /// cold cache the load is kicked off in the background and the query returns
 /// an error, letting callers degrade to keyword-only for this request.
-fn query_model(app: &AppHandle) -> Result<Arc<EmbeddingService>, String> {
+fn query_model(app: &AppHandle) -> Result<Arc<EmbeddingService>, KeywordOnlyReason> {
     let embedding_state = app.state::<EmbeddingServiceState>();
     let cache_dir = resolve_embedding_cache_dir(app);
     let short_id = resolve_embedding_model_id(app);
     if let Some(model) = embedding_state.try_get(&short_id) {
         return Ok(model);
     }
+    let (note_enabled, block_enabled) = resolve_embedding_flags(app);
+    if !embedding_work_enabled(note_enabled, block_enabled) {
+        return Err(KeywordOnlyReason::EmbeddingsDisabled);
+    }
     embedding_state.init_in_background(cache_dir, short_id, app);
-    Err("embedding model not ready; initializing in background".to_string())
+    Err(KeywordOnlyReason::ModelLoading)
 }
 
 fn get_worker_is_embedding(app: &AppHandle, vault_id: &str) -> Result<Arc<AtomicBool>, String> {
@@ -3994,7 +4030,7 @@ pub fn semantic_search_inner(
     query: String,
     limit: Option<usize>,
 ) -> Result<Vec<SemanticSearchHit>, String> {
-    let model = query_model(&app)?;
+    let model = query_model(&app).map_err(|reason| reason.to_string())?;
     let query_vec = model.embed_query(&query)?;
     let limit = limit.unwrap_or(20);
 
@@ -4361,12 +4397,7 @@ pub fn search_blocks_inner(
     }
     // An explicit passage request has no lexical fallback. Wait on its
     // blocking task without holding a graph or the shared SQLite reader.
-    let model = app.state::<EmbeddingServiceState>().get_or_init(
-        resolve_embedding_cache_dir(&app),
-        &resolve_embedding_model_id(&app),
-        &app,
-        ModelLoadNotify::Emit,
-    )?;
+    let model = wait_for_model(&app)?;
     let query_vec = model.embed_query(&query)?;
     let Some(query_vec) = usable_query_vector(query_vec, &query) else {
         return Ok(Vec::new());
@@ -4497,7 +4528,7 @@ pub async fn hybrid_search(
     include_linked: Option<bool>,
     scope: Option<ScopeFilter>,
     rerank: Option<bool>,
-) -> Result<Vec<HybridSearchHit>, String> {
+) -> Result<HybridSearchResponse, String> {
     let limit = limit.unwrap_or(20);
     let rerank = rerank.unwrap_or(false);
     let date_range = date_range.map(|d| (d.start_ms, d.end_ms));
@@ -4524,7 +4555,7 @@ pub(crate) fn context_search_sync(
     vault_id: &str,
     query: &str,
     limit: usize,
-) -> Result<Vec<HybridSearchHit>, String> {
+) -> Result<HybridSearchResponse, String> {
     let query_input = SearchQueryInput {
         raw: query.to_string(),
         text: query.to_string(),
@@ -4553,32 +4584,59 @@ fn run_hybrid_search(
     include_linked: bool,
     scope: Option<&ScopeFilter>,
     rerank: bool,
-) -> Result<Vec<HybridSearchHit>, String> {
-    let model = query_model(app)?;
+) -> Result<HybridSearchResponse, String> {
+    let model = match query_model(app) {
+        Err(reason) if !rerank => return Err(reason.to_string()),
+        model => model,
+    };
+    // Encoded before the locks are taken. The model memoizes the vector, so the
+    // searches below do not encode it again.
+    let keyword_only = match &model {
+        Err(reason) => Some(*reason),
+        Ok(model) if rerank && model.embed_query(&query.text).is_err() => {
+            Some(KeywordOnlyReason::ModelFailed)
+        }
+        Ok(_) => None,
+    };
     let reranker = rerank.then(|| query_reranker(app)).flatten();
     let (read_conn, graphs) = read_handles(app, vault_id)?;
     let note_index = graphs.acquire(GraphKind::Notes)?;
     let conn = read_conn.lock().map_err(|e| e.to_string())?;
     let notes = note_index.read().map_err(|e| e.to_string())?;
 
-    let Some(reranker) = reranker else {
-        let search = if rerank { hybrid::context_search } else { hybrid::hybrid_search };
-        return search(
+    let (Ok(model), None) = (&model, keyword_only) else {
+        let hits = hybrid::context_search_with_embedder(
             &conn,
             &notes,
-            &model,
+            || Err(keyword_only.map_or_else(String::new, |reason| reason.to_string())),
             query,
             limit,
             date_range,
             include_linked,
             scope,
-        );
+        )?;
+        return Ok(HybridSearchResponse { hits, keyword_only });
+    };
+
+    let Some(reranker) = reranker else {
+        let search = if rerank { hybrid::context_search } else { hybrid::hybrid_search };
+        let hits = search(
+            &conn,
+            &notes,
+            model,
+            query,
+            limit,
+            date_range,
+            include_linked,
+            scope,
+        )?;
+        return Ok(HybridSearchResponse { hits, keyword_only });
     };
 
     let candidates = rerank::rerank_candidates(
         &conn,
         &notes,
-        &model,
+        model,
         query,
         limit,
         date_range,
@@ -4586,12 +4644,13 @@ fn run_hybrid_search(
         scope,
     )?;
     drop((notes, conn));
-    Ok(candidates.rerank(
+    let hits = candidates.rerank(
         &query.text,
         reranker.as_ref(),
         |text| model.split_to_token_budget(text),
         limit,
-    ))
+    );
+    Ok(HybridSearchResponse { hits, keyword_only })
 }
 
 /// The resident reranker, or `None` — disabled, or still loading. A cold

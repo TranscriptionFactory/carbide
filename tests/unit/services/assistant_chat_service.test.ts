@@ -130,9 +130,10 @@ describe("AssistantChatService.query", () => {
   it("retrieves, answers, and cites the note that holds the answer", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/q.md", "Q", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/q.md", "Q", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockResolvedValue({ markdown: "The answer is 42." }),
@@ -169,9 +170,10 @@ describe("AssistantChatService.query", () => {
   it("forwards reasoning chunks without feeding them to the citation parser", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/q.md", "Q", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/q.md", "Q", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockResolvedValue({ markdown: "The answer is 42." }),
@@ -212,9 +214,10 @@ describe("AssistantChatService.query", () => {
     const linked_path = "@linked/papers/clustering.pdf";
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit(linked_path, "Clustering", "linked-1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit(linked_path, "Clustering", "linked-1", 0.9)],
+        keyword_only: null,
+      }),
       get_indexed_body: vi
         .fn()
         .mockResolvedValue("Clustering is significant for high dimensions."),
@@ -260,9 +263,10 @@ describe("AssistantChatService.query", () => {
     const markdown = lines.join("\n");
 
     const search = {
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/ops.md", "Ops", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/ops.md", "Ops", "1", 0.9)],
+        keyword_only: null,
+      }),
       search_blocks: vi
         .fn()
         .mockResolvedValue([
@@ -309,9 +313,10 @@ describe("AssistantChatService.query", () => {
       "irrelevant ending",
     ].join("\n");
     const search = {
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/a.md", "A", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/a.md", "A", "1", 0.9)],
+        keyword_only: null,
+      }),
       search_blocks: vi
         .fn()
         .mockResolvedValue([
@@ -345,9 +350,10 @@ describe("AssistantChatService.query", () => {
       "\n",
     );
     const search = {
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/a.md", "A", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/a.md", "A", "1", 0.9)],
+        keyword_only: null,
+      }),
       search_blocks: vi
         .fn()
         .mockResolvedValue([block_hit("notes/a.md", "A", "1", 1, 1, 0.1)]),
@@ -374,11 +380,10 @@ describe("AssistantChatService.query", () => {
 
   it("keeps hybrid keyword recall even when block search returns only unrelated sections", async () => {
     const search = {
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([
-          hit("notes/metaboloformer.md", "Metaboloformer", "1", 0.95),
-        ]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/metaboloformer.md", "Metaboloformer", "1", 0.95)],
+        keyword_only: null,
+      }),
       search_blocks: vi
         .fn()
         .mockResolvedValue([
@@ -427,9 +432,10 @@ describe("AssistantChatService.query", () => {
   it("pins an @mentioned note into context regardless of retrieval score", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/other.md", "Other", "2", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/other.md", "Other", "2", 0.9)],
+        keyword_only: null,
+      }),
       suggest_wiki_links: vi.fn().mockResolvedValue([
         {
           kind: "existing",
@@ -479,9 +485,10 @@ describe("AssistantChatService.query", () => {
   it("renders a citation split across two stream chunks once", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/q.md", "Q", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/q.md", "Q", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockResolvedValue({ markdown: "Body." }),
@@ -508,9 +515,10 @@ describe("AssistantChatService.query", () => {
   it("retrieves on the rewritten standalone query for a follow-up", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/q.md", "Q", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/q.md", "Q", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockResolvedValue({ markdown: "Body." }),
@@ -547,9 +555,10 @@ describe("AssistantChatService.query", () => {
   it("uses the configured history budget when building the prompt", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/q.md", "Q", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/q.md", "Q", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const stream = text_stream("Answer [1].");
     const service = create_chat_seam({
@@ -590,12 +599,13 @@ describe("AssistantChatService.query", () => {
   it("surfaces an error and refuses to search outside scope when a base view fails to load", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [
           hit("projects/a.md", "A", "1", 0.9),
           hit("archive/b.md", "B", "2", 0.8),
-        ]),
+        ],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockResolvedValue({ markdown: "Body." }),
@@ -627,12 +637,13 @@ describe("AssistantChatService.query", () => {
   it("surfaces an error rather than widening when a tag scope lookup throws", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [
           hit("projects/a.md", "A", "1", 0.9),
           hit("archive/b.md", "B", "2", 0.8),
-        ]),
+        ],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockResolvedValue({ markdown: "Body." }),
@@ -663,9 +674,10 @@ describe("AssistantChatService.query", () => {
   it("says the scope filtered everything when raw retrieval had hits", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("archive/b.md", "B", "2", 0.8)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("archive/b.md", "B", "2", 0.8)],
+        keyword_only: null,
+      }),
     };
     const notes = { read_note: vi.fn() };
     const service = create_chat_seam({
@@ -693,7 +705,9 @@ describe("AssistantChatService.query", () => {
   it("keeps the plain no-results reply when a scoped retrieval had no raw hits", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: [], keyword_only: null }),
       get_embedding_status: vi.fn().mockResolvedValue({
         total_notes: 5,
         embedded_notes: 5,
@@ -728,7 +742,9 @@ describe("AssistantChatService.query", () => {
   it("returns no_results without calling the model when retrieval is empty", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: [], keyword_only: null }),
     };
     const notes = { read_note: vi.fn() };
     const stream = text_stream("unused");
@@ -753,7 +769,9 @@ describe("AssistantChatService.query", () => {
   it("answers on the attachment alone when retrieval is empty (pin 5)", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: [], keyword_only: null }),
     };
     const notes = { read_note: vi.fn() };
     const stream = text_stream("It is a report.");
@@ -796,7 +814,9 @@ describe("AssistantChatService.query", () => {
   it("explains an in-progress index instead of the canned no-results reply", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: [], keyword_only: null }),
       get_embedding_status: vi.fn().mockResolvedValue({
         total_notes: 20,
         embedded_notes: 3,
@@ -832,12 +852,13 @@ describe("AssistantChatService.query", () => {
   it("reports how many retrieved sources were actually used", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [
           hit("notes/long.md", "Long", "1", 0.9),
           hit("notes/starved.md", "Starved", "2", 0.5),
-        ]),
+        ],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockResolvedValue({ markdown: "x".repeat(500) }),
@@ -889,9 +910,10 @@ describe("AssistantChatService.query", () => {
   it("marks pinned mentions in the sources event", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/other.md", "Other", "2", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/other.md", "Other", "2", 0.9)],
+        keyword_only: null,
+      }),
       suggest_wiki_links: vi.fn().mockResolvedValue([
         {
           kind: "existing",
@@ -943,9 +965,10 @@ describe("AssistantChatService.query", () => {
   it("drops citations that do not map to a retrieved source", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/q.md", "Q", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/q.md", "Q", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockResolvedValue({ markdown: "Body." }),
@@ -969,9 +992,10 @@ describe("AssistantChatService.query", () => {
   it("falls back to no_results when every retrieved note fails to read", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/q.md", "Q", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/q.md", "Q", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockRejectedValue(new Error("gone")),
@@ -1016,9 +1040,10 @@ describe("AssistantChatService.query", () => {
   it("fails when the stream errors before producing text", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/q.md", "Q", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/q.md", "Q", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockResolvedValue({ markdown: "Body." }),
@@ -1047,9 +1072,10 @@ describe("AssistantChatService.query", () => {
   it("aborts the backend stream when the consumer abandons the turn mid-stream", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/q.md", "Q", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/q.md", "Q", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockResolvedValue({ markdown: "Body." }),
@@ -1080,9 +1106,10 @@ describe("AssistantChatService.query", () => {
   it("does not abort the backend stream on natural completion", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/q.md", "Q", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/q.md", "Q", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockResolvedValue({ markdown: "Body." }),
@@ -1131,9 +1158,10 @@ describe("AssistantChatService.query", () => {
   it("keeps partial text but never reports done when the run is stopped", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/q.md", "Q", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/q.md", "Q", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockResolvedValue({ markdown: "The answer is 42." }),
@@ -1211,12 +1239,13 @@ describe("AssistantChatService.query context assembly", () => {
   it("protects a pinned note from being starved by retrieval", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [
           hit("notes/a.md", "A", "2", 0.9),
           hit("notes/b.md", "B", "3", 0.8),
-        ]),
+        ],
+        keyword_only: null,
+      }),
       suggest_wiki_links: pinning("notes/spec.md", "Spec", "1"),
     };
     const notes = {
@@ -1247,7 +1276,9 @@ describe("AssistantChatService.query context assembly", () => {
   it("truncates rather than drops a pinned note larger than the whole budget", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: [], keyword_only: null }),
       suggest_wiki_links: pinning("notes/spec.md", "Spec", "1"),
     };
     const notes = { read_note: markdown_by_id({ "1": "P".repeat(500) }) };
@@ -1378,9 +1409,10 @@ describe("AssistantChatService.query context assembly", () => {
   it("reports the retrieval budget spent and available in characters", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/a.md", "A", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/a.md", "A", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const notes = { read_note: markdown_by_id({ "1": "A".repeat(40) }) };
 
@@ -1397,7 +1429,9 @@ describe("AssistantChatService.query context assembly", () => {
   it("answers no-results rather than throwing when the budget cannot fit a pinned note", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: [], keyword_only: null }),
       suggest_wiki_links: pinning("notes/spec.md", "Spec", "1"),
       get_embedding_status: vi.fn().mockResolvedValue({
         total: 10,
@@ -1421,12 +1455,13 @@ describe("AssistantChatService.query context assembly", () => {
   it("keeps a note that is both pinned and retrieved to a single context", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [
           hit("notes/spec.md", "Spec", "1", 0.95),
           hit("notes/a.md", "A", "2", 0.9),
-        ]),
+        ],
+        keyword_only: null,
+      }),
       suggest_wiki_links: pinning("notes/spec.md", "Spec", "1"),
     };
     const notes = {
@@ -1463,7 +1498,9 @@ describe("AssistantChatService.query context assembly", () => {
 
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue(hits),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: hits, keyword_only: null }),
       suggest_wiki_links: pinning("notes/spec.md", "Spec", "1"),
     };
 
@@ -1493,7 +1530,9 @@ describe("AssistantChatService.query context assembly", () => {
     const read_note = markdown_by_id(bodies);
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue(hits),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: hits, keyword_only: null }),
       suggest_wiki_links: no_mentions,
     };
 
@@ -1522,7 +1561,9 @@ describe("AssistantChatService.query context assembly", () => {
     function run(assembler_options: Partial<typeof tight_budget>) {
       const search = {
         search_blocks: vi.fn().mockResolvedValue([]),
-        hybrid_search: vi.fn().mockResolvedValue(hits),
+        hybrid_search: vi
+          .fn()
+          .mockResolvedValue({ hits: hits, keyword_only: null }),
         suggest_wiki_links: no_mentions,
       };
       return sources_of(
@@ -1555,7 +1596,10 @@ describe("AssistantChatService.query context assembly", () => {
     function run(order: number[]) {
       const search = {
         search_blocks: vi.fn().mockResolvedValue([]),
-        hybrid_search: vi.fn().mockResolvedValue(order.map((i) => hits[i])),
+        hybrid_search: vi.fn().mockResolvedValue({
+          hits: order.map((i) => hits[i]),
+          keyword_only: null,
+        }),
         suggest_wiki_links: pinning("notes/spec.md", "Spec", "spec"),
       };
       return sources_of(
@@ -1579,13 +1623,14 @@ describe("AssistantChatService.query context assembly", () => {
   it("counts every note it read, including ones the budget dropped", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [
           hit("notes/a.md", "A", "a", 0.9),
           hit("notes/b.md", "B", "b", 0.8),
           hit("notes/c.md", "C", "c", 0.7),
-        ]),
+        ],
+        keyword_only: null,
+      }),
       suggest_wiki_links: no_mentions,
     };
     const notes = {
@@ -1615,9 +1660,10 @@ describe("AssistantChatService.query run origin", () => {
   function seam_with(starter: ReturnType<typeof text_stream>) {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/q.md", "Q", "1", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/q.md", "Q", "1", 0.9)],
+        keyword_only: null,
+      }),
     };
     const notes = {
       read_note: vi.fn().mockResolvedValue({ markdown: "The answer is 42." }),

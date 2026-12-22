@@ -719,7 +719,7 @@ export class SearchService {
     },
   ): Promise<SearchPipelineResult> {
     const parsed = parse_search_query(query);
-    const hits = await this.search_port.hybrid_search(
+    const { hits } = await this.search_port.hybrid_search(
       vault_id,
       parsed,
       options?.limit ?? 20,

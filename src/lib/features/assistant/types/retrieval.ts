@@ -1,3 +1,5 @@
+import type { KeywordOnlyReason } from "$lib/shared/types/search";
+
 // C3's retrieval contract. Declared here rather than in ports.ts because the
 // stores layer rule bans importing anything whose basename is `ports.ts`, and
 // the chat store carries readiness as view state. ports.ts imports these the
@@ -54,14 +56,16 @@ export type RetrievalDateWindow = {
 // Discriminated rather than thrown: RagScopeError is a rag class, and an
 // exception crossing the port would make `assistant` name it. Retrieval reports
 // facts; the assistant owns every user-facing string.
+// `keyword_only` is absent when the embedding model took part in the search.
 export type RetrievalOutcome =
   | {
       status: "hits";
       pinned: RetrievedNote[];
       retrieved: RetrievedNote[];
       date_window?: RetrievalDateWindow;
+      keyword_only?: KeywordOnlyReason | undefined;
     }
-  | { status: "empty" }
+  | { status: "empty"; keyword_only?: KeywordOnlyReason | undefined }
   | { status: "scope_filtered" }
   | { status: "no_vault" }
   | { status: "search_failed" }

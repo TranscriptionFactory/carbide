@@ -233,7 +233,7 @@ pub(crate) fn context_search_with_embedder(
     let mut hits = fuse_legs(
         conn,
         note_index,
-        embed_query,
+        || Ok(embed_query().inspect_err(|e| log::warn!("context search: keywords only: {e}")).ok()),
         query,
         limit,
         date_range,
@@ -276,7 +276,7 @@ pub(crate) fn search_with_embedder(
     fuse_legs(
         conn,
         note_index,
-        embed_query,
+        || embed_query().map(Some),
         query,
         limit,
         date_range,
@@ -293,7 +293,7 @@ type MergeNames =
 fn fuse_legs(
     conn: &Connection,
     note_index: &VectorIndex,
-    embed_query: impl FnOnce() -> Result<Vec<f32>, String>,
+    embed_query: impl FnOnce() -> Result<Option<Vec<f32>>, String>,
     query: &SearchQueryInput,
     limit: usize,
     date_range: Option<(i64, i64)>,
@@ -330,16 +330,18 @@ fn fuse_legs(
         .filter(|_| query.path_filter.is_some())
         .map(exact_paths_scope);
 
-    let mut vector_hits = vector_leg(
-        note_index,
-        query_vec,
-        &query.text,
-        vector_fetch,
-        over_fetch,
-        limit,
-        allowed.as_ref(),
-        include_linked,
-    );
+    let mut vector_hits = query_vec.map_or_else(Vec::new, |query_vec| {
+        vector_leg(
+            note_index,
+            query_vec,
+            &query.text,
+            vector_fetch,
+            over_fetch,
+            limit,
+            allowed.as_ref(),
+            include_linked,
+        )
+    });
 
     let fts_hits = search_db::search(
         conn,

@@ -1,3 +1,4 @@
+import type { KeywordOnlyReason as TauriKeywordOnlyReason } from "$lib/generated/bindings";
 import type {
   HeadingMatch,
   LocalNoteLinksSnapshot,
@@ -22,7 +23,7 @@ import type {
   SearchQuery,
   WikiSuggestion,
   SemanticSearchHit,
-  HybridSearchHit,
+  HybridSearchResponse,
   BlockSectionHit,
   EmbeddingStatus,
   HitSource,
@@ -84,6 +85,11 @@ type TauriLinksSnapshot = {
 type TauriSemanticSearchHit = {
   note: TauriNoteMeta;
   distance: number;
+};
+
+type TauriHybridSearchResponse = {
+  hits: TauriHybridSearchHit[];
+  keyword_only: TauriKeywordOnlyReason | null;
 };
 
 type TauriHybridSearchHit = {
@@ -372,8 +378,8 @@ export function create_search_tauri_adapter(): SearchPort {
       include_linked = true,
       scope: ScopeFilter | null = null,
       rerank = false,
-    ): Promise<HybridSearchHit[]> {
-      const hits = await invoke_search<TauriHybridSearchHit[]>(
+    ): Promise<HybridSearchResponse> {
+      const response = await invoke_search<TauriHybridSearchResponse>(
         "hybrid_search",
         {
           vaultId: vault_id,
@@ -385,14 +391,17 @@ export function create_search_tauri_adapter(): SearchPort {
           rerank,
         },
       );
-      return hits.map((hit) => ({
-        note: to_note_meta(hit.note),
-        score: hit.score,
-        snippet: hit.snippet ?? undefined,
-        snippet_page: hit.snippet_page ?? undefined,
-        source: hit.source,
-        matched_section: hit.matched_section ?? undefined,
-      }));
+      return {
+        hits: response.hits.map((hit) => ({
+          note: to_note_meta(hit.note),
+          score: hit.score,
+          snippet: hit.snippet ?? undefined,
+          snippet_page: hit.snippet_page ?? undefined,
+          source: hit.source,
+          matched_section: hit.matched_section ?? undefined,
+        })),
+        keyword_only: response.keyword_only,
+      };
     },
 
     async search_blocks(
