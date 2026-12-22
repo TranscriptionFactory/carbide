@@ -5,7 +5,7 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::features::ai::acp::session::spawn_acp_session;
+use crate::features::ai::acp::session::{spawn_acp_session, spawn_acp_session_on};
 use crate::features::ai::acp::{
     agent_def::AcpLaunch, AcpSessionConfig, AcpSessionManager, EventSink, SessionHandle,
     SessionLimits,
@@ -437,5 +437,100 @@ fn an_agent_that_never_answers_the_handshake_ends_the_turn_with_an_error() {
     let message = turn.end_error();
 
     assert!(message.contains("did not start"), "{message}");
+    eventually("the session closes", || !handle.is_alive());
+}
+
+// --- failure of the session thread ---------------------------------------
+
+/// A session whose runtime build runs `outcome` once a turn is waiting.
+fn session_with_failing_runtime(
+    agent: &FakeAgent,
+    outcome: impl FnOnce() -> std::io::Result<tokio::runtime::Runtime> + Send + 'static,
+) -> (SessionHandle, std::sync::mpsc::Sender<()>) {
+    let (release, released) = channel();
+    let handle = spawn_acp_session_on(agent.config(PATIENT), move || {
+        released.recv_timeout(WAIT).unwrap();
+        outcome()
+    })
+    .unwrap();
+    (handle, release)
+}
+
+#[test]
+fn a_runtime_that_does_not_start_ends_each_waiting_turn_with_its_cause() {
+    let agent = FakeAgent::new("silent");
+    let (handle, release) = session_with_failing_runtime(&agent, || {
+        Err(std::io::Error::other("too many open files"))
+    });
+    let mut first = start_turn(&handle, "turn-1");
+    let mut second = start_turn(&handle, "turn-2");
+
+    release.send(()).unwrap();
+
+    for turn in [&mut first, &mut second] {
+        assert_eq!(
+            turn.end_error(),
+            "Carbide could not start the ACP agent session: too many open files"
+        );
+    }
+    eventually("the session closes", || !handle.is_alive());
+}
+
+#[test]
+fn a_panic_before_the_first_turn_ends_the_waiting_turn_with_an_error() {
+    let agent = FakeAgent::new("silent");
+    let (handle, release) = session_with_failing_runtime(&agent, || {
+        std::panic::resume_unwind(Box::new("session thread failure"))
+    });
+    let mut turn = start_turn(&handle, "turn-1");
+
+    release.send(()).unwrap();
+
+    assert_eq!(turn.end_error(), "the ACP agent session has stopped");
+}
+
+#[test]
+fn a_prompt_that_the_session_refuses_sends_no_event() {
+    let agent = FakeAgent::new("silent");
+    let handle = agent.spawn(PATIENT);
+    handle.shutdown();
+    eventually("the session closes", || !handle.is_alive());
+    let (tx, events) = channel();
+    let tx = Mutex::new(tx);
+    let sink: EventSink = Arc::new(move |event| {
+        let _ = tx.lock().unwrap().send(event);
+    });
+
+    assert!(handle
+        .prompt("turn-1".to_string(), "hi".to_string(), sink)
+        .is_err());
+
+    assert_eq!(events.recv_timeout(QUIET), Err(RecvTimeoutError::Disconnected));
+}
+
+#[test]
+fn a_panic_of_the_session_thread_in_a_turn_ends_the_turn_with_an_error() {
+    let agent = FakeAgent::new("silent");
+    let handle = agent.spawn(PATIENT);
+    let (tx, events) = channel();
+    let tx = Mutex::new(tx);
+    let sink: EventSink = Arc::new(move |event| {
+        let is_init = matches!(event, AgentEvent::Init { .. });
+        let _ = tx.lock().unwrap().send(event);
+        if is_init {
+            std::panic::resume_unwind(Box::new("session thread failure"));
+        }
+    });
+    handle
+        .prompt("turn-1".to_string(), "hi".to_string(), sink)
+        .unwrap();
+    let mut turn = Turn {
+        events,
+        seen: Vec::new(),
+    };
+    let mut waiting = start_turn(&handle, "turn-2");
+
+    assert_eq!(turn.end_error(), "the ACP agent session has stopped");
+    assert_eq!(waiting.end_error(), "the ACP agent session has stopped");
     eventually("the session closes", || !handle.is_alive());
 }
