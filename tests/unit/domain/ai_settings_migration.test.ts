@@ -194,6 +194,165 @@ describe("upgrading a codex preset stored before its read-only sandbox", () => {
   });
 });
 
+function stored_cli(
+  id: string,
+  transport: Record<string, unknown>,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    ai_providers: [
+      {
+        id,
+        name: id,
+        transport: { kind: "cli", command: id, ...transport },
+        context_window_tokens: 200_000,
+        ...extra,
+      },
+    ],
+    ai_default_provider_id: id,
+  };
+}
+
+function migrated_transport(raw: Record<string, unknown>) {
+  return migrate_ai_settings(raw)?.ai_providers[0]?.transport;
+}
+
+function migrate_twice(raw: Record<string, unknown>) {
+  const first = migrate_ai_settings(raw);
+  expect(first).not.toBeNull();
+  return migrate_ai_settings({ ...first });
+}
+
+describe("upgrading a pi provider stored before its text runs lost their tools", () => {
+  const acp = { kind: "preset", id: "pi" };
+
+  it("disables tools in both invocations and keeps the custom command", () => {
+    const stored = stored_cli("pi", {
+      command: "/opt/pi",
+      args: ["-p"],
+      stream_args: ["-p"],
+      acp,
+    });
+
+    expect(migrated_transport(stored)).toEqual({
+      kind: "cli",
+      command: "/opt/pi",
+      args: ["-p", "--no-tools"],
+      stream_args: ["-p", "--no-tools"],
+      acp,
+    });
+  });
+
+  it("keeps every customised argument in order and adds the restriction last", () => {
+    const stored = stored_cli("pi", {
+      args: ["-p", "--model", "sonnet"],
+      stream_args: ["-p"],
+      acp,
+    });
+
+    expect(migrated_transport(stored)).toMatchObject({
+      args: ["-p", "--model", "sonnet", "--no-tools"],
+      stream_args: ["-p", "--no-tools"],
+    });
+  });
+
+  it("grants streaming with the restriction to a config that had no stream_args", () => {
+    const stored = stored_cli("pi", { args: ["-p"], acp });
+
+    expect(migrated_transport(stored)).toMatchObject({
+      args: ["-p", "--no-tools"],
+      stream_args: ["-p", "--no-tools"],
+    });
+  });
+
+  it.each([["--no-tools"], ["-nt"], ["--tools", "read"], ["-t", "read"]])(
+    "leaves a list where the user selected tools alone: %s",
+    (...selection) => {
+      const list = ["-p", ...selection];
+      const stored = stored_cli("pi", { args: list, stream_args: list, acp });
+
+      expect(migrate_ai_settings(stored)).toBeNull();
+    },
+  );
+
+  it.each([["--no-builtin-tools"], ["--exclude-tools", "bash"]])(
+    "restricts a list that only narrows the default tools: %s",
+    (...narrowing) => {
+      const list = ["-p", ...narrowing];
+      const stored = stored_cli("pi", { args: list, stream_args: list, acp });
+
+      expect(migrated_transport(stored)).toMatchObject({
+        args: [...list, "--no-tools"],
+        stream_args: [...list, "--no-tools"],
+      });
+    },
+  );
+
+  it("leaves an api provider that carries the pi id alone", () => {
+    expect(
+      migrate_ai_settings({
+        ai_providers: [
+          {
+            id: "pi",
+            name: "pi",
+            transport: { kind: "api", base_url: "http://localhost:1/v1" },
+          },
+        ],
+      }),
+    ).toBeNull();
+  });
+
+  it("changes nothing on a second run", () => {
+    expect(
+      migrate_twice(
+        stored_cli("pi", {
+          args: ["-p", "--model", "sonnet"],
+          stream_args: ["-p"],
+          acp,
+        }),
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("upgrading an ollama provider stored before reasoning was hidden", () => {
+  const retired = ["run", "{model}"];
+  const current = ["run", "--hidethinking", "{model}"];
+
+  it("hides reasoning in both uncustomised invocations and keeps the model", () => {
+    const result = migrate_ai_settings(
+      stored_cli(
+        "ollama",
+        { args: retired, stream_args: retired },
+        { model: "llama3:8b" },
+      ),
+    );
+
+    expect(result?.ai_providers[0]).toMatchObject({
+      model: "llama3:8b",
+      transport: { args: current, stream_args: current },
+    });
+  });
+
+  it("keeps customised args while the untouched streaming list moves", () => {
+    const customised = ["run", "{model}", "--think=high"];
+
+    expect(
+      migrated_transport(
+        stored_cli("ollama", { args: customised, stream_args: retired }),
+      ),
+    ).toMatchObject({ args: customised, stream_args: current });
+  });
+
+  it("changes nothing on a second run", () => {
+    expect(
+      migrate_twice(
+        stored_cli("ollama", { args: retired, stream_args: retired }),
+      ),
+    ).toBeNull();
+  });
+});
+
 describe("migrate_ai_settings", () => {
   it("converts agent descriptors on cli providers to acp specs and drops the agent key", () => {
     const result = migrate_ai_settings({
@@ -435,8 +594,8 @@ describe("migrate_ai_settings", () => {
     expect(ollama?.transport).toEqual({
       kind: "cli",
       command: "/opt/ollama",
-      args: ["run", "{model}"],
-      stream_args: ["run", "{model}"],
+      args: ["run", "--hidethinking", "{model}"],
+      stream_args: ["run", "--hidethinking", "{model}"],
     });
     expect(ollama?.model).toBe("llama3:8b");
   });
@@ -462,8 +621,8 @@ describe("migrate_ai_settings", () => {
     expect(ollama?.transport).toEqual({
       kind: "cli",
       command: "ollama",
-      args: ["run", "{model}"],
-      stream_args: ["run", "{model}"],
+      args: ["run", "--hidethinking", "{model}"],
+      stream_args: ["run", "--hidethinking", "{model}"],
     });
     expect(ollama?.model).toBe("qwen3:8b");
   });
@@ -524,8 +683,8 @@ describe("migrate_ai_settings", () => {
     expect(ollama?.transport).toEqual({
       kind: "cli",
       command: "/custom/ollama",
-      args: ["run", "{model}"],
-      stream_args: ["run", "{model}"],
+      args: ["run", "--hidethinking", "{model}"],
+      stream_args: ["run", "--hidethinking", "{model}"],
     });
     expect(ollama?.model).toBe("llama3:70b");
 

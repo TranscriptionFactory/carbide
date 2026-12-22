@@ -116,6 +116,17 @@ describe("builtin preset streaming declarations", () => {
     ]);
     expect(transport.stream_args?.at(-1)).toBe("");
   });
+
+  it.each([
+    ["pi", ["-p", "--no-tools"]],
+    ["ollama", ["run", "--hidethinking", "{model}"]],
+  ])("%s runs both text invocations with %j", (id, expected) => {
+    const transport = preset(id).transport;
+    if (transport.kind !== "cli") throw new Error("expected a cli transport");
+
+    expect(transport.args).toEqual(expected);
+    expect(transport.stream_args).toEqual(expected);
+  });
 });
 
 describe("agent_capability", () => {
