@@ -7,7 +7,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use crate::features::ai::permissions::SessionPolicy;
+use crate::features::ai::stream::AiMessage;
 
 pub use agent_def::{resolve_acp_launch, AcpAgentSpec, AcpPresetId};
 pub use session::{AcpSessionConfig, EventSink, SessionHandle, SessionLimits};
@@ -18,6 +21,55 @@ use session::spawn_acp_session;
 /// Sessions idle for longer than this are torn down by [`AcpSessionManager::reap_idle`]'s
 /// usual caller; the duration is passed in so tests can drive it directly.
 pub const DEFAULT_MAX_IDLE: Duration = Duration::from_secs(600);
+
+/// The session id that the frontend stores with a chat and sends back. It names
+/// the provider's own session, so a chat can be continued by a new process.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChatSessionRef {
+    pub chat_key: String,
+    pub agent_id: String,
+    pub provider_session_id: String,
+}
+
+impl ChatSessionRef {
+    pub fn encode(&self) -> String {
+        serde_json::json!(self).to_string()
+    }
+
+    fn decode(session_id: &str) -> Option<Self> {
+        serde_json::from_str(session_id).ok()
+    }
+}
+
+/// The key of the live process for a session id. An id that is not a
+/// [`ChatSessionRef`] is its own key.
+pub fn chat_key(session_id: &str) -> String {
+    ChatSessionRef::decode(session_id)
+        .map_or_else(|| session_id.to_string(), |found| found.chat_key)
+}
+
+/// What a new process needs to continue a chat.
+#[derive(Default)]
+pub struct EarlierContext {
+    /// Set only when the same agent made the session.
+    pub provider_session_id: Option<String>,
+    /// An agent already answered in this chat, so a new session loses context.
+    pub had_agent_session: bool,
+    pub history: Vec<AiMessage>,
+}
+
+impl EarlierContext {
+    pub fn new(session_id: Option<&str>, agent_id: &str, history: Vec<AiMessage>) -> Self {
+        Self {
+            provider_session_id: session_id
+                .and_then(ChatSessionRef::decode)
+                .filter(|found| found.agent_id == agent_id)
+                .map(|found| found.provider_session_id),
+            had_agent_session: session_id.is_some(),
+            history,
+        }
+    }
+}
 
 /// Runs when a session is retired on any path — this is where the scoped MCP
 /// token minted for the process gets revoked, so token lifetime is owned by
@@ -88,8 +140,8 @@ impl AcpSessionManager {
     }
 
     /// The cell a mid-conversation flip is addressed to.
-    pub fn policy(&self, chat_session_id: &str) -> Option<Arc<SessionPolicy>> {
-        Some(self.sessions.lock().unwrap().get(chat_session_id)?.policy.clone())
+    pub fn policy(&self, session_id: &str) -> Option<Arc<SessionPolicy>> {
+        Some(self.sessions.lock().unwrap().get(&chat_key(session_id))?.policy.clone())
     }
 
     /// Reuses the running agent for this chat only when it is the same agent
