@@ -1,14 +1,23 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::process::Stdio;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::sync::{mpsc, oneshot, watch, Mutex};
+use tokio::task::JoinSet;
 
 use super::types::{ExternalMcpConfig, ExternalMcpError};
 use crate::features::pipeline::service::get_expanded_path;
 
 const INIT_TIMEOUT_MS: u64 = 30_000;
 const REQUEST_TIMEOUT_MS: u64 = 120_000;
+const KILL_LIMIT: Duration = Duration::from_secs(1);
+const STOP_LIMIT: Duration = Duration::from_secs(3);
+
+type ToolsResult = Result<Vec<serde_json::Value>, ExternalMcpError>;
+type PendingCalls =
+    Arc<Mutex<HashMap<i64, oneshot::Sender<Result<serde_json::Value, ExternalMcpError>>>>>;
 
 enum McpOutgoing {
     Request {
@@ -24,42 +33,46 @@ enum McpOutgoing {
 
 pub struct ExternalMcpClient {
     request_tx: mpsc::Sender<McpOutgoing>,
-    stop_tx: Option<oneshot::Sender<()>>,
-    join_handle: Option<tokio::task::JoinHandle<()>>,
-    cached_tools: Vec<serde_json::Value>,
+    stop_tx: watch::Sender<bool>,
+    join_handle: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    tools: OnceLock<Vec<serde_json::Value>>,
     request_timeout_ms: u64,
 }
 
+/// Resolves when the server answered its first requests or failed to do so.
+pub struct Startup(oneshot::Receiver<ToolsResult>);
+
 impl ExternalMcpClient {
-    pub async fn start(config: ExternalMcpConfig) -> Result<Self, ExternalMcpError> {
+    pub fn spawn(config: ExternalMcpConfig) -> (Self, Startup) {
         let (request_tx, request_rx) = mpsc::channel::<McpOutgoing>(64);
-        let (stop_tx, stop_rx) = oneshot::channel::<()>();
-        let (ready_tx, ready_rx) =
-            oneshot::channel::<Result<Vec<serde_json::Value>, ExternalMcpError>>();
+        let (stop_tx, stop_rx) = watch::channel(false);
+        let (ready_tx, ready_rx) = oneshot::channel();
 
         let request_timeout_ms = config.request_timeout_ms;
+        let join_handle = tokio::spawn(run_server(config, request_rx, stop_rx, ready_tx));
 
-        let join_handle = tokio::spawn(mcp_run_loop(config, request_rx, stop_rx, ready_tx));
-
-        let cached_tools = ready_rx
-            .await
-            .map_err(|_| ExternalMcpError::ChannelClosed)??;
-
-        Ok(Self {
+        let client = Self {
             request_tx,
-            stop_tx: Some(stop_tx),
-            join_handle: Some(join_handle),
-            cached_tools,
+            stop_tx,
+            join_handle: Mutex::new(Some(join_handle)),
+            tools: OnceLock::new(),
             request_timeout_ms,
-        })
+        };
+        (client, Startup(ready_rx))
     }
 
-    pub fn tool_count(&self) -> usize {
-        self.cached_tools.len()
+    pub async fn finish_startup(&self, startup: Startup) -> Result<(), ExternalMcpError> {
+        let tools = startup
+            .0
+            .await
+            .map_err(|_| ExternalMcpError::ProcessExited)??;
+        self.tools.get_or_init(|| tools);
+        Ok(())
     }
 
-    pub fn cached_tools(&self) -> &[serde_json::Value] {
-        &self.cached_tools
+    /// `None` until the server is ready.
+    pub fn tool_count(&self) -> Option<usize> {
+        self.tools.get().map(Vec::len)
     }
 
     pub async fn call_tool(
@@ -90,12 +103,14 @@ impl ExternalMcpClient {
         !self.request_tx.is_closed()
     }
 
-    pub async fn stop(&mut self) {
-        if let Some(tx) = self.stop_tx.take() {
-            let _ = tx.send(());
-        }
-        if let Some(handle) = self.join_handle.take() {
-            let _ = handle.await;
+    pub async fn stop(&self) {
+        let _ = self.stop_tx.send(true);
+        let Some(mut handle) = self.join_handle.lock().await.take() else {
+            return;
+        };
+        if tokio::time::timeout(STOP_LIMIT, &mut handle).await.is_err() {
+            log::warn!("External MCP server did not stop in time");
+            handle.abort();
         }
     }
 
@@ -124,18 +139,50 @@ impl ExternalMcpClient {
     }
 }
 
-async fn mcp_run_loop(
+async fn run_server(
     config: ExternalMcpConfig,
     mut request_rx: mpsc::Receiver<McpOutgoing>,
-    mut stop_rx: oneshot::Receiver<()>,
-    ready_tx: oneshot::Sender<Result<Vec<serde_json::Value>, ExternalMcpError>>,
+    mut stop_rx: watch::Receiver<bool>,
+    ready_tx: oneshot::Sender<ToolsResult>,
 ) {
+    let mut child = match server_command(&config).spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = ready_tx.send(Err(ExternalMcpError::ProcessSpawnFailed(e.to_string())));
+            return;
+        }
+    };
+
+    let group = child.id();
+    let pending = PendingCalls::default();
+    let mut init_error = None;
+    tokio::select! {
+        _ = stop_rx.wait_for(|stopped| *stopped) => {}
+        result = serve(&mut child, config.init_timeout_ms, &mut request_rx, &pending, ready_tx) => {
+            init_error = result.err();
+        }
+    }
+
+    kill_process_tree(&mut child, group).await;
+
+    if let Some((ready_tx, error)) = init_error {
+        log::error!("External MCP initialization failed: {}", error);
+        let _ = ready_tx.send(Err(error));
+    }
+    for (_, tx) in pending.lock().await.drain() {
+        let _ = tx.send(Err(ExternalMcpError::ProcessExited));
+    }
+}
+
+fn server_command(config: &ExternalMcpConfig) -> Command {
     let mut cmd = Command::new(&config.binary);
     cmd.args(&config.args)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
 
     if !config.env_vars.iter().any(|(k, _)| k == "PATH") {
         cmd.env("PATH", get_expanded_path());
@@ -146,135 +193,141 @@ async fn mcp_run_loop(
     if let Some(dir) = &config.working_dir {
         cmd.current_dir(dir);
     }
+    cmd
+}
 
-    let mut child: Child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = ready_tx.send(Err(ExternalMcpError::ProcessSpawnFailed(e.to_string())));
-            return;
+/// A wrapper such as `npx` starts the real server as its child, so the kill goes
+/// to the process group and not to the wrapper alone.
+async fn kill_process_tree(child: &mut Child, group: Option<u32>) {
+    if let Some(group) = group {
+        let killed = tokio::time::timeout(KILL_LIMIT, tree_kill_command(group).status()).await;
+        if !matches!(killed, Ok(Ok(_))) {
+            log::warn!("External MCP process tree {} could not be killed", group);
         }
-    };
+    }
+    let _ = child.start_kill();
+    let _ = tokio::time::timeout(KILL_LIMIT, child.wait()).await;
+}
 
-    let stdin = child.stdin.take().expect("stdin piped");
-    let stdout = child.stdout.take().expect("stdout piped");
-    let stderr = child.stderr.take().expect("stderr piped");
+#[cfg(unix)]
+fn tree_kill_command(group: u32) -> Command {
+    let mut cmd = Command::new("/bin/kill");
+    cmd.arg("-KILL").arg(format!("-{group}"));
+    cmd.stderr(Stdio::null()).kill_on_drop(true);
+    cmd
+}
 
-    let stdin = Arc::new(Mutex::new(stdin));
-    let mut stdout_reader = BufReader::new(stdout);
+#[cfg(windows)]
+fn tree_kill_command(root: u32) -> Command {
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let mut cmd = Command::new("taskkill");
+    cmd.args(["/T", "/F", "/PID", &root.to_string()]);
+    cmd.stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .kill_on_drop(true);
+    cmd
+}
 
-    let stderr_handle = tokio::spawn(async move {
-        let mut reader = BufReader::new(stderr);
-        let mut line = String::new();
-        while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
-            log::warn!("[external_mcp stderr] {}", line.trim());
-            line.clear();
-        }
-    });
+async fn log_stderr(stderr: ChildStderr) {
+    let mut reader = BufReader::new(stderr);
+    let mut line = String::new();
+    while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+        log::warn!("[external_mcp stderr] {}", line.trim());
+        line.clear();
+    }
+}
 
-    let mut next_id: i64 = 1;
-
-    let init_timeout = config.init_timeout_ms;
-    let tools = match mcp_initialize(&stdin, &mut stdout_reader, &mut next_id, init_timeout).await
-    {
-        Ok(tools) => tools,
-        Err(e) => {
-            log::error!("External MCP initialization failed: {}", e);
-            let _ = ready_tx.send(Err(e));
-            let _ = child.kill().await;
-            return;
-        }
-    };
-    let _ = ready_tx.send(Ok(tools));
-
-    let pending: Arc<
-        Mutex<HashMap<i64, oneshot::Sender<Result<serde_json::Value, ExternalMcpError>>>>,
-    > = Arc::new(Mutex::new(HashMap::new()));
-
-    let pending_clone = pending.clone();
-    let (reader_stop_tx, mut reader_stop_rx) = oneshot::channel::<()>();
-
-    let reader_handle = tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = &mut reader_stop_rx => break,
-                line = read_json_line(&mut stdout_reader) => {
-                    match line {
-                        Ok(Some(message)) => {
-                            dispatch_response(message, &pending_clone).await;
-                        }
-                        Ok(None) => break,
-                        Err(e) => {
-                            log::error!("External MCP read error: {}", e);
-                            break;
-                        }
-                    }
-                }
+async fn read_responses(mut stdout: BufReader<ChildStdout>, pending: PendingCalls) {
+    loop {
+        match read_json_line(&mut stdout).await {
+            Ok(Some(message)) => dispatch_response(message, &pending).await,
+            Ok(None) => return,
+            Err(e) => {
+                log::error!("External MCP read error: {}", e);
+                return;
             }
         }
-    });
+    }
+}
+
+/// Runs until the process exits or each sender is gone. The caller can drop it at
+/// any await: the reader tasks end with it.
+async fn serve(
+    child: &mut Child,
+    init_timeout_ms: u64,
+    request_rx: &mut mpsc::Receiver<McpOutgoing>,
+    pending: &PendingCalls,
+    ready_tx: oneshot::Sender<ToolsResult>,
+) -> Result<(), (oneshot::Sender<ToolsResult>, ExternalMcpError)> {
+    let stdin = Arc::new(Mutex::new(child.stdin.take().expect("stdin piped")));
+    let mut stdout = BufReader::new(child.stdout.take().expect("stdout piped"));
+    let mut readers = JoinSet::new();
+    readers.spawn(log_stderr(child.stderr.take().expect("stderr piped")));
+
+    let mut next_id: i64 = 1;
+    match mcp_initialize(&stdin, &mut stdout, &mut next_id, init_timeout_ms).await {
+        Ok(tools) => {
+            let _ = ready_tx.send(Ok(tools));
+        }
+        Err(error) => return Err((ready_tx, error)),
+    }
+    readers.spawn(read_responses(stdout, pending.clone()));
 
     loop {
         tokio::select! {
-            _ = &mut stop_rx => {
-                let _ = write_json_line(&stdin, &serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "method": "notifications/cancelled",
-                    "params": {}
-                })).await;
-                let _ = child.kill().await;
-                break;
-            }
-            msg = request_rx.recv() => {
-                match msg {
-                    Some(McpOutgoing::Request { method, params, response_tx }) => {
-                        let id = next_id;
-                        next_id += 1;
-                        pending.lock().await.insert(id, response_tx);
-                        if let Err(e) = write_json_line(&stdin, &serde_json::json!({
-                            "jsonrpc": "2.0",
-                            "id": id,
-                            "method": method,
-                            "params": params
-                        })).await {
-                            log::error!("Failed to write MCP request: {}", e);
-                            if let Some(tx) = pending.lock().await.remove(&id) {
-                                let _ = tx.send(Err(ExternalMcpError::InvalidResponse(e.to_string())));
-                            }
-                        }
-                    }
-                    Some(McpOutgoing::Notification { method, params }) => {
-                        let _ = write_json_line(&stdin, &serde_json::json!({
-                            "jsonrpc": "2.0",
-                            "method": method,
-                            "params": params
-                        })).await;
-                    }
-                    None => break,
-                }
-            }
+            msg = request_rx.recv() => match msg {
+                Some(message) => send_message(&stdin, message, &mut next_id, pending).await,
+                None => return Ok(()),
+            },
             status = child.wait() => {
                 match status {
                     Ok(s) => log::warn!("External MCP process exited: {}", s),
                     Err(e) => log::error!("External MCP process error: {}", e),
                 }
-                break;
+                return Ok(());
             }
         }
     }
+}
 
-    let _ = reader_stop_tx.send(());
-    let _ = reader_handle.await;
-    let _ = stderr_handle.await;
-
-    let mut pending_guard = pending.lock().await;
-    for (_, tx) in pending_guard.drain() {
-        let _ = tx.send(Err(ExternalMcpError::ProcessExited));
+async fn send_message(
+    stdin: &Arc<Mutex<ChildStdin>>,
+    message: McpOutgoing,
+    next_id: &mut i64,
+    pending: &PendingCalls,
+) {
+    match message {
+        McpOutgoing::Request { method, params, response_tx } => {
+            let id = *next_id;
+            *next_id += 1;
+            pending.lock().await.insert(id, response_tx);
+            let request = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": method,
+                "params": params
+            });
+            if let Err(e) = write_json_line(stdin, &request).await {
+                log::error!("Failed to write MCP request: {}", e);
+                if let Some(tx) = pending.lock().await.remove(&id) {
+                    let _ = tx.send(Err(ExternalMcpError::InvalidResponse(e.to_string())));
+                }
+            }
+        }
+        McpOutgoing::Notification { method, params } => {
+            let _ = write_json_line(stdin, &serde_json::json!({
+                "jsonrpc": "2.0",
+                "method": method,
+                "params": params
+            })).await;
+        }
     }
 }
 
 async fn mcp_initialize(
-    stdin: &Arc<Mutex<tokio::process::ChildStdin>>,
-    stdout: &mut BufReader<tokio::process::ChildStdout>,
+    stdin: &Arc<Mutex<ChildStdin>>,
+    stdout: &mut BufReader<ChildStdout>,
     next_id: &mut i64,
     init_timeout_ms: u64,
 ) -> Result<Vec<serde_json::Value>, ExternalMcpError> {
@@ -365,9 +418,7 @@ async fn mcp_initialize(
 
 async fn dispatch_response(
     message: serde_json::Value,
-    pending: &Arc<
-        Mutex<HashMap<i64, oneshot::Sender<Result<serde_json::Value, ExternalMcpError>>>>,
-    >,
+    pending: &PendingCalls,
 ) {
     if let Some(id) = message.get("id").and_then(|v| v.as_i64()) {
         let mut pending = pending.lock().await;
@@ -390,7 +441,7 @@ async fn dispatch_response(
 }
 
 async fn write_json_line(
-    stdin: &Arc<Mutex<tokio::process::ChildStdin>>,
+    stdin: &Arc<Mutex<ChildStdin>>,
     message: &serde_json::Value,
 ) -> Result<(), anyhow::Error> {
     let mut line = serde_json::to_string(message)?;
@@ -402,7 +453,7 @@ async fn write_json_line(
 }
 
 async fn read_json_line(
-    reader: &mut BufReader<tokio::process::ChildStdout>,
+    reader: &mut BufReader<ChildStdout>,
 ) -> Result<Option<serde_json::Value>, anyhow::Error> {
     let mut line = String::new();
     loop {
