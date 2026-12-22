@@ -235,6 +235,7 @@ export const ACTION_IDS = {
   editor_turn_into_callout: "editor.turn_into.callout",
   editor_turn_into_details_block: "editor.turn_into.details_block",
   editor_duplicate_block: "editor.duplicate_block",
+  editor_edit_link: "editor.edit_link",
   editor_delete_block: "editor.delete_block",
   editor_insert_block_above: "editor.insert_block_above",
   editor_insert_block_below: "editor.insert_block_below",

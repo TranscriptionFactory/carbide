@@ -1661,6 +1661,12 @@ export function create_prosemirror_editor_port(args?: {
           if (!v) return;
           unwrap_callout_cmd(v.state, v.dispatch);
         },
+        edit_link() {
+          const v = view;
+          if (!v?.editable) return false;
+          normalize_source_in_place(v);
+          return assembled.edit_link(v);
+        },
         duplicate_block() {
           const v = view;
           if (!v) return;

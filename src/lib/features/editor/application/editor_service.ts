@@ -133,6 +133,7 @@ function note_name_from_path(path: string): string {
 }
 
 export type EditorServiceCallbacks = {
+  get_hotkey_label?: (action_id: string) => string | null;
   resolve_session_link?: (
     target: string,
   ) => { id: string; title: string } | null;
@@ -981,6 +982,10 @@ export class EditorService {
     this.session?.unwrap_callout?.();
   }
 
+  edit_link(): boolean {
+    return this.session?.edit_link?.() ?? false;
+  }
+
   duplicate_block() {
     this.session?.duplicate_block?.();
   }
@@ -1566,6 +1571,8 @@ export class EditorService {
           this.editor_store.set_selection(id, selection);
         });
       },
+      get_hotkey_label: (action_id) =>
+        this.callbacks.get_hotkey_label?.(action_id) ?? null,
       resolve_session_link: (target) =>
         this.callbacks.resolve_session_link?.(target) ?? null,
       on_internal_link_click: (

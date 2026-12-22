@@ -8,9 +8,30 @@ describe("DEFAULT_HOTKEYS", () => {
     expect(DEFAULT_HOTKEYS.length).toBeGreaterThanOrEqual(15);
   });
 
+  it("leaves only these actions without a key", () => {
+    const unbound = DEFAULT_HOTKEYS.filter((b) => b.key === null).map(
+      (b) => b.action_id,
+    );
+    expect(unbound.sort()).toEqual([
+      "editor.duplicate_block",
+      "editor.turn_into.code_block",
+      "ui.toggle_bottom_panel",
+    ]);
+  });
+
+  it("gives Mod+K to Link in the editor and Mod+Alt+K to Previous Tab", () => {
+    const binding = (id: string) =>
+      DEFAULT_HOTKEYS.find((b) => b.action_id === id);
+    expect(binding("editor.edit_link")).toMatchObject({
+      key: "CmdOrCtrl+K",
+      when: "editor_focused",
+    });
+    expect(binding("tab.prev")?.key).toBe("CmdOrCtrl+Alt+K");
+    expect(binding("tab.prev")?.when).toBeUndefined();
+  });
+
   it("all default hotkeys are valid", () => {
     for (const binding of DEFAULT_HOTKEYS) {
-      expect(binding.key).not.toBeNull();
       if (binding.key === null) continue;
       const result = is_valid_hotkey(binding.key);
       expect(result.valid, `${binding.label} (${binding.key})`).toBe(true);
@@ -20,7 +41,7 @@ describe("DEFAULT_HOTKEYS", () => {
   it("all bindings have required fields", () => {
     for (const binding of DEFAULT_HOTKEYS) {
       expect(binding.action_id).toBeTruthy();
-      expect(binding.key).toBeTruthy();
+      expect(binding.key).not.toBe("");
       expect(binding.label).toBeTruthy();
       expect(binding.description).toBeTruthy();
       expect(binding.phase).toMatch(/^(capture|bubble)$/);

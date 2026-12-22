@@ -16,7 +16,7 @@ export type HotkeyBinding = {
   label: string;
   description: string;
   category: HotkeyCategory;
-  when?: string;
+  when?: "editor_focused";
 };
 
 export type HotkeyConfig = {

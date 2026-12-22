@@ -1,6 +1,7 @@
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import type { OpenNoteState } from "$lib/shared/types/editor";
+import type { EditorService } from "$lib/features/editor";
 import {
   DEFAULT_EDITOR_SETTINGS,
   type EditorWidthMode,
@@ -375,6 +376,20 @@ async function execute_app_check_for_updates(restart: () => void) {
   }
 }
 
+function active_visual_editor(
+  input: ActionRegistrationInput,
+): EditorService | null {
+  const { stores, services } = input;
+  if (stores.tab.active_pane === "secondary") {
+    return input.secondary_editor?.() ?? null;
+  }
+  if (stores.editor.editor_mode !== "visual") {
+    toast.info("Switch to the visual editor to use this command");
+    return null;
+  }
+  return services.editor;
+}
+
 export function register_app_actions(input: ActionRegistrationInput) {
   const { registry, services } = input;
 
@@ -734,7 +749,7 @@ export function register_app_actions(input: ActionRegistrationInput) {
   registry.register({
     id: ACTION_IDS.editor_turn_into_code_block,
     label: "Turn Into Code Block",
-    execute: () => services.editor.turn_into("code_block"),
+    execute: () => active_visual_editor(input)?.turn_into("code_block"),
   });
   registry.register({
     id: ACTION_IDS.editor_turn_into_callout,
@@ -749,7 +764,17 @@ export function register_app_actions(input: ActionRegistrationInput) {
   registry.register({
     id: ACTION_IDS.editor_duplicate_block,
     label: "Duplicate Block",
-    execute: () => services.editor.duplicate_block(),
+    execute: () => active_visual_editor(input)?.duplicate_block(),
+  });
+  registry.register({
+    id: ACTION_IDS.editor_edit_link,
+    label: "Link",
+    execute: () => {
+      const editor = active_visual_editor(input);
+      if (editor && !editor.edit_link()) {
+        toast.info("Select the text to link first");
+      }
+    },
   });
   registry.register({
     id: ACTION_IDS.editor_delete_block,

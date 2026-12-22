@@ -3,6 +3,7 @@ import { vi } from "vitest";
 import { flushSync, mount, unmount } from "./svelte_client_runtime";
 import { set_mock_app_context } from "./mock_app_context";
 import type { RichClipboardPayload } from "$lib/features/clipboard";
+import { DEFAULT_HOTKEYS, type HotkeyBinding } from "$lib/features/hotkey";
 import EditorContextMenu from "$lib/features/editor/ui/editor_context_menu.svelte";
 
 export type EditorContextMenuState = {
@@ -11,6 +12,7 @@ export type EditorContextMenuState = {
   payload: RichClipboardPayload | null;
   supports_block_id: boolean;
   editor_mode: "visual" | "read_only";
+  hotkeys: HotkeyBinding[];
 };
 
 export function render_editor_context_menu(
@@ -22,6 +24,7 @@ export function render_editor_context_menu(
     payload: null,
     supports_block_id: true,
     editor_mode: "visual",
+    hotkeys: DEFAULT_HOTKEYS,
     ...initial,
   };
 
@@ -44,7 +47,10 @@ export function render_editor_context_menu(
 
   set_mock_app_context({
     stores: {
-      ui: { editor_settings: { markdown_lsp_provider: "none" } },
+      ui: {
+        editor_settings: { markdown_lsp_provider: "none" },
+        hotkeys_config: { bindings: state.hotkeys },
+      },
       editor: { editor_mode: state.editor_mode },
       markdown_lsp: { status: "idle", transform_actions: [] },
     },

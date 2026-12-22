@@ -139,6 +139,7 @@ export type EditorSession = {
   ) => void;
   unwrap_callout?: () => void;
   duplicate_block?: () => void;
+  edit_link?: () => boolean;
   delete_block?: () => void;
   duplicate_block_at?: (pos: number) => void;
   delete_block_at?: (pos: number) => void;
@@ -165,6 +166,7 @@ export type EditorSession = {
 };
 
 export type EditorEventHandlers = {
+  get_hotkey_label?: (action_id: string) => string | null;
   resolve_session_link?: (
     target: string,
   ) => { id: string; title: string } | null;

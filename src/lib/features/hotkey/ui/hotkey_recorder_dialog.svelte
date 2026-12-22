@@ -38,6 +38,7 @@
 
   let is_recording = $state(false);
   let local_error = $state<string | null>(null);
+  let capture_el = $state<HTMLDivElement | null>(null);
 
   const display_key = $derived(pending_key ?? current_key);
   const has_change = $derived(
@@ -87,6 +88,7 @@
   function start_recording() {
     is_recording = true;
     local_error = null;
+    capture_el?.focus();
   }
 
   function handle_open_change(v: boolean) {
@@ -111,6 +113,7 @@
     <div class="HotkeyRecorder__body">
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div
+        bind:this={capture_el}
         class="HotkeyRecorder__capture"
         class:HotkeyRecorder__capture--recording={is_recording}
         class:HotkeyRecorder__capture--error={effective_error !== null}

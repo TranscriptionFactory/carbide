@@ -1,4 +1,5 @@
 import type { Plugin } from "prosemirror-state";
+import type { EditorView } from "prosemirror-view";
 import type { PluginContext, EditorExtension } from "./types";
 import { create_core_extension } from "./core_extension";
 import { create_math_extension } from "./math_extension";
@@ -43,6 +44,7 @@ import { create_comment_decoration_plugin } from "../adapters/comment_decoration
 export type AssembledExtensions = {
   plugins: Plugin[];
   on_note_path_change: (path: string) => void;
+  edit_link: (view: EditorView) => boolean;
 };
 
 export function assemble_extensions(
@@ -51,6 +53,11 @@ export function assemble_extensions(
   slash_config?: SlashCommandConfig,
   ai_inline_config?: AiMenuPluginConfig,
 ): AssembledExtensions {
+  const toolbar = create_toolbar_extension(
+    toolbar_config,
+    ctx.events.on_image_paste_requested,
+    ctx.events.get_hotkey_label,
+  );
   const extensions: EditorExtension[] = [
     // Must precede core_extension so its Backspace handling runs before
     // undoInputRule/baseKeymap.
@@ -95,10 +102,7 @@ export function assemble_extensions(
     create_embed_extension(ctx),
     create_paste_extension(ctx),
     create_lsp_extension(ctx),
-    create_toolbar_extension(
-      toolbar_config,
-      ctx.events.on_image_paste_requested,
-    ),
+    toolbar,
     create_image_context_menu_extension(),
     create_block_drag_handle_extension({
       on_image_payload: ctx.events.on_image_paste_requested,
@@ -125,6 +129,7 @@ export function assemble_extensions(
 
   return {
     plugins,
+    edit_link: toolbar.edit_link,
     on_note_path_change(path: string) {
       for (const cb of note_path_callbacks) cb(path);
     },
