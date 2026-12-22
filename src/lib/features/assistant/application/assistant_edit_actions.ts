@@ -150,21 +150,19 @@ export function register_assistant_edit_actions(
         return;
       }
 
-      chat_store.add_user_message(instructions);
-      const session_id = chat_store.active_id;
-      if (!session_id) {
-        claim.release();
-        return;
-      }
-      const { vault_id } = claim;
-      const op_key = claim.assign(session_id);
-      const turn_id = chat_store.begin_turn(session_id);
+      const turn = claim.begin(instructions);
+      if (!turn) return;
+      const { session_id, op_key } = turn;
       // The target and its text belong to the vault the edit started in.
       const is_live = () =>
-        chat_store.is_turn_live(session_id, turn_id) &&
-        stores.vault.active_vault_id === vault_id;
-      chat_store.start_loading(session_id);
+        turn.is_live() && stores.vault.active_vault_id === claim.vault_id;
       chat_store.set_loading_stage("generating", session_id);
+
+      const complete = (reply?: string) => {
+        if (reply) chat_store.add_assistant_message(reply, [], session_id);
+        chat_store.finish_streaming(session_id);
+        stores.op.succeed(op_key);
+      };
 
       let run_id: string | null = null;
       try {
@@ -184,28 +182,19 @@ export function register_assistant_edit_actions(
           return;
         }
         if (result.status === "stopped") {
-          chat_store.finish_streaming(session_id);
-          stores.op.succeed(op_key);
+          complete();
           return;
         }
         if (result.status === "no_edits") {
-          chat_store.add_assistant_message(
+          complete(
             `No changes to ${target.title} were proposed.\n\n${result.reply}`,
-            [],
-            session_id,
           );
-          chat_store.finish_streaming(session_id);
-          stores.op.succeed(op_key);
           return;
         }
         if (result.status === "empty") {
-          chat_store.add_assistant_message(
+          complete(
             "The provider returned nothing to apply, so no changes were proposed.",
-            [],
-            session_id,
           );
-          chat_store.finish_streaming(session_id);
-          stores.op.succeed(op_key);
           return;
         }
 
@@ -227,21 +216,13 @@ export function register_assistant_edit_actions(
 
         const changes = changed_hunk_count(proposal);
         if (changes === 0) {
-          chat_store.add_assistant_message(
-            `No changes to ${target.title} were proposed.`,
-            [],
-            session_id,
-          );
-        } else {
-          assistant_proposals.add(proposal);
-          chat_store.add_assistant_message(
-            `Proposed ${String(changes)} change${changes === 1 ? "" : "s"} to ${target.title}. Open the review centre to apply them.`,
-            [],
-            session_id,
-          );
+          complete(`No changes to ${target.title} were proposed.`);
+          return;
         }
-        chat_store.finish_streaming(session_id);
-        stores.op.succeed(op_key);
+        assistant_proposals.add(proposal);
+        complete(
+          `Proposed ${String(changes)} change${changes === 1 ? "" : "s"} to ${target.title}. Open the review centre to apply them.`,
+        );
       } catch (err) {
         if (!is_live()) return;
         const message = err instanceof Error ? err.message : String(err);

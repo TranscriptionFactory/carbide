@@ -39,14 +39,21 @@ export function chat_op_key(session_id: string | null): string {
   return session_id ? `rag.ask:${session_id}` : "rag.ask";
 }
 
+type ChatTurn = {
+  readonly session_id: string;
+  readonly op_key: string;
+  readonly is_live: () => boolean;
+};
+
 export type ChatTurnClaim = {
   readonly asked_in: string | null;
   readonly vault_id: string | null;
   is_current(): boolean;
   // Gives the slot back when no turn starts, with any prompt that waited for it.
   release(): void;
-  // Moves the slot to the session that holds the turn, which can be new.
-  assign(session_id: string): string;
+  // Starts the turn and moves the slot to the session that holds it, which the
+  // prompt can create. A null prompt answers the last question again.
+  begin(prompt: string | null): ChatTurn | null;
 };
 
 // Takes the chat's slot before the first await of a turn. A turn that takes it
@@ -63,6 +70,11 @@ export function claim_chat_turn(
   if (stores.op.is_pending(claimed_key)) return null;
   stores.op.start(claimed_key, Date.now());
 
+  const release = () => {
+    stores.op.reset(claimed_key);
+    chat_store.restore_queued_prompt(asked_in);
+  };
+
   return {
     asked_in,
     vault_id,
@@ -71,17 +83,26 @@ export function claim_chat_turn(
     is_current: () =>
       revision === chat_store.revision &&
       vault_id === stores.vault.active_vault_id,
-    release: () => {
-      stores.op.reset(claimed_key);
-      chat_store.restore_queued_prompt(asked_in);
-    },
-    assign: (session_id) => {
+    release,
+    begin: (prompt) => {
+      if (prompt !== null) chat_store.add_user_message(prompt);
+      const session_id = chat_store.active_id;
+      if (!session_id) {
+        release();
+        return null;
+      }
       const op_key = chat_op_key(session_id);
       if (op_key !== claimed_key) {
         stores.op.reset(claimed_key);
         stores.op.start(op_key, Date.now());
       }
-      return op_key;
+      const turn_id = chat_store.begin_turn(session_id);
+      chat_store.start_loading(session_id);
+      return {
+        session_id,
+        op_key,
+        is_live: () => chat_store.is_turn_live(session_id, turn_id),
+      };
     },
   };
 }
@@ -329,18 +350,11 @@ export function register_chat_actions(
           messages.findLastIndex((m) => m.role === "user"),
         )
       : messages;
-    if (!reuse_last_user) chat_store.add_user_message(question);
-    const session_id = chat_store.active_id;
-    if (!session_id) {
-      claim.release();
-      return null;
-    }
+    const turn = claim.begin(reuse_last_user ? null : question);
+    if (!turn) return null;
+    const { session_id, op_key, is_live } = turn;
     const { vault_id } = claim;
-    const op_key = claim.assign(session_id);
-    const turn_id = chat_store.begin_turn(session_id);
-    const is_live = () => chat_store.is_turn_live(session_id, turn_id);
     const { scope, attached_document: attached } = chat_store;
-    chat_store.start_loading(session_id);
 
     const open_note = stores.editor.open_note;
     let image_parts: AiImagePart[] = [];
@@ -471,16 +485,10 @@ export function register_chat_actions(
     }
     const { provider, backend } = run;
 
-    if (!reuse_last_user) chat_store.add_user_message(prompt);
-    const session_id = chat_store.active_id;
-    if (!session_id) {
-      claim.release();
-      return null;
-    }
+    const turn = claim.begin(reuse_last_user ? null : prompt);
+    if (!turn) return null;
+    const { session_id, op_key, is_live } = turn;
     const { vault_id } = claim;
-    const op_key = claim.assign(session_id);
-    const turn_id = chat_store.begin_turn(session_id);
-    chat_store.start_loading(session_id);
     chat_store.set_loading_stage("generating", session_id);
 
     const result = await agent_runner
@@ -490,7 +498,7 @@ export function register_chat_actions(
         chat_store.fail_streaming(message, undefined, session_id);
         return { status: "error" as const, message };
       });
-    if (!chat_store.is_turn_live(session_id, turn_id)) {
+    if (!is_live()) {
       stores.op.reset(op_key);
       return null;
     }
