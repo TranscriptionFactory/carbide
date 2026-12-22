@@ -48,8 +48,10 @@ function render(tool_events: ToolEvents) {
     } as unknown as Partial<AppContext>,
     props: props as never,
   });
-  cleanups.push(rendered.cleanup);
-  const { target } = rendered;
+  cleanups.push(() => {
+    rendered.cleanup();
+  });
+  const target = rendered.target;
   return {
     execute,
     show(next: ToolEvents) {
@@ -144,7 +146,8 @@ describe("an answer that does not reach the agent", () => {
     for (const button of primaries()) button.click();
     flushSync();
 
-    (view.execute.mock.calls[1]?.[3] as () => void)();
+    const on_failed = view.execute.mock.calls[1]?.[3] as () => void;
+    on_failed();
     flushSync();
 
     expect(primaries().map((button) => button.disabled)).toEqual([true, false]);

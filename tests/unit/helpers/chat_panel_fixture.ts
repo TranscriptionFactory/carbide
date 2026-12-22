@@ -69,7 +69,9 @@ export function render_chat_panel(
     chat,
     execute,
     target: rendered.target,
-    cleanup: rendered.cleanup,
+    cleanup: () => {
+      rendered.cleanup();
+    },
     find,
     get(testid: string): HTMLElement {
       const element = find(testid);
