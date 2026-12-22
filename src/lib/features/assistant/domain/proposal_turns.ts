@@ -167,7 +167,49 @@ function plan_from(
   };
 }
 
-export function describe_turn_revert(plan: ReadyTurnRevertPlan): string {
+export type NoteRevertState = {
+  path: string;
+  disk: string | null;
+  anchor: string | null;
+};
+
+// A note holds only recorded text when its disk content, and the content each
+// recorded write started from, is the checkpoint or the result of another
+// recorded write. Anything else holds text that a revert would discard and that
+// no proposal can bring back. A note with no recorded write counts as edited:
+// asking is the safe answer when the origin of its text is not known.
+export function user_edited_note_paths(
+  plan: ReadyTurnRevertPlan,
+  states: readonly NoteRevertState[],
+): string[] {
+  const mutations = plan.proposals.flatMap(
+    (proposal) => proposal.mutations ?? [],
+  );
+  return states
+    .filter(({ path, disk, anchor }) => {
+      if (disk === null) return false;
+      const writes = mutations.filter((mutation) => mutation.path === path);
+      const recorded = new Set([
+        null,
+        anchor,
+        ...writes.map((write) => write.after),
+      ]);
+      return (
+        !recorded.has(disk) ||
+        writes.some((write) => !recorded.has(write.before))
+      );
+    })
+    .map((state) => state.path);
+}
+
+export function describe_turn_revert(
+  plan: ReadyTurnRevertPlan,
+  edited_note_paths: readonly string[] = [],
+): string {
+  const edited =
+    edited_note_paths.length > 0
+      ? `You edited ${join(edited_note_paths)} since that checkpoint. `
+      : "";
   const turn = `turn ${String(plan.target.ordinal)}`;
   const later = plan.later_turns.map((t) => `turn ${String(t.ordinal)}`);
   const also =
@@ -176,7 +218,7 @@ export function describe_turn_revert(plan: ReadyTurnRevertPlan): string {
     plan.note_paths.length === 1
       ? `${plan.note_paths[0] ?? ""} goes`
       : `${join(plan.note_paths)} go`;
-  return `${also}${notes} back to the checkpoint before ${turn}; any edits you made after applying are discarded.`;
+  return `${edited}${also}${notes} back to the checkpoint before ${turn}; any edits you made after applying are discarded.`;
 }
 
 function join(items: readonly string[]): string {

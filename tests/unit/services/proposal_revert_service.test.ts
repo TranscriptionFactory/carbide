@@ -184,10 +184,20 @@ describe("ProposalRevertService.revert_turn", () => {
     expect(h.status_of("run-3")).toEqual(["applied"]);
   });
 
-  it("needs no confirmation for the newest applied turn", async () => {
+  it("needs no confirmation for later turns on the newest applied turn, but asks about text with no recorded origin", async () => {
     const h = make_harness();
 
-    const outcome = await h.service.revert_turn("run-3", { confirmed: false });
+    const asked = await h.service.revert_turn("run-3", { confirmed: false });
+
+    expect(asked).toMatchObject({
+      status: "needs_confirmation",
+      plan: { later_turns: [] },
+      edited_note_paths: ["c.md"],
+    });
+    expect(h.disk.get("c.md")).toBe("c after turn 3");
+    h.git.get_file_at_commit.mockClear();
+
+    const outcome = await h.service.revert_turn("run-3", { confirmed: true });
 
     expect(outcome.status).toBe("reverted");
     expect(h.git.get_file_at_commit.mock.calls).toEqual([
