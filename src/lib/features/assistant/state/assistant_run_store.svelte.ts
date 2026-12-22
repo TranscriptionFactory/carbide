@@ -1,14 +1,13 @@
 import { SvelteMap } from "svelte/reactivity";
-import type {
-  AssistantUserError,
-  RunEvent,
-  RunId,
-  RunRecord,
-  RunSpec,
-  RunStatus,
+import {
+  is_live_run,
+  type AssistantUserError,
+  type RunEvent,
+  type RunId,
+  type RunRecord,
+  type RunSpec,
+  type RunStatus,
 } from "$lib/features/assistant/types/run";
-
-const TERMINAL_STATUSES = new Set<RunStatus>(["done", "error", "aborted"]);
 
 // I2: run lifetime is independent of surface lifetime. Records live here until
 // they terminate or are explicitly stopped; closing a menu, tab, or panel must
@@ -22,9 +21,7 @@ export class AssistantRunStore {
   }
 
   get active(): RunRecord[] {
-    return this.all.filter(
-      (run) => run.status === "starting" || run.status === "streaming",
-    );
+    return this.all.filter((run) => is_live_run(run.status));
   }
 
   get active_count(): number {
@@ -55,6 +52,7 @@ export class AssistantRunStore {
       origin: spec.origin ?? {},
       error: null,
       stats: null,
+      open_permissions: [],
     });
     this.text_by_run.set(id, "");
   }
@@ -71,22 +69,23 @@ export class AssistantRunStore {
         return;
       case "text":
         this.text_by_run.set(id, this.text_of(id) + event.text);
-        this.amend(record, { status: "streaming" });
+        this.resume(record);
         return;
       case "reasoning":
-        this.amend(record, { status: "streaming" });
+        this.resume(record);
         return;
       case "tool_start":
       case "tool_update":
       case "tool_end":
         return;
       case "permission_request":
-        this.amend(record, { status: "awaiting_permission" });
+        this.amend(record, {
+          status: "awaiting_permission",
+          open_permissions: [...record.open_permissions, event.request_id],
+        });
         return;
       case "permission_resolved":
-        if (record.status === "awaiting_permission") {
-          this.amend(record, { status: "streaming" });
-        }
+        this.close_permission(record, event.request_id);
         return;
       case "error":
         this.set_error(id, { message: event.message, detail: event.message });
@@ -121,10 +120,28 @@ export class AssistantRunStore {
 
   clear_terminated(): void {
     for (const record of [...this.runs.values()]) {
-      if (!TERMINAL_STATUSES.has(record.status)) continue;
+      if (is_live_run(record.status)) continue;
       this.runs.delete(record.id);
       this.text_by_run.delete(record.id);
     }
+  }
+
+  // A parallel call can produce output while another waits for the user.
+  private resume(record: RunRecord): void {
+    if (record.open_permissions.length > 0) return;
+    this.amend(record, { status: "streaming" });
+  }
+
+  private close_permission(record: RunRecord, request_id: string): void {
+    const open_permissions = record.open_permissions.filter(
+      (open) => open !== request_id,
+    );
+    const resumes =
+      record.status === "awaiting_permission" && open_permissions.length === 0;
+    this.amend(record, {
+      open_permissions,
+      ...(resumes ? { status: "streaming" } : {}),
+    });
   }
 
   // Records are plain objects inside a SvelteMap, so only a set() is reactive.

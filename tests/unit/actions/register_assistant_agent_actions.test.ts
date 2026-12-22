@@ -76,6 +76,9 @@ function create_harness(
   const assistant_kernel = {
     start: run_starter.start,
     specs: run_starter.specs,
+    check_provider: vi.fn(() =>
+      Promise.resolve({ status: "missing", reason: "Nothing is installed." }),
+    ),
     resolve_provider: vi.fn((requested_id?: string) =>
       Promise.resolve(
         stores.ui.editor_settings.ai_providers.find(
@@ -243,7 +246,7 @@ describe("rag agent actions", () => {
     await registry.execute(ACTION_IDS.rag_ask, "organize my notes");
 
     expect(assistant_kernel.specs).toHaveLength(0);
-    expect(toast.error).toHaveBeenCalledWith("No AI provider configured");
+    expect(toast.error).toHaveBeenCalledWith("Nothing is installed.");
   });
 
   it("set_mode: switches the session mode to agent", async () => {

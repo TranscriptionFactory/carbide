@@ -33,6 +33,23 @@ export type RunStatus =
   | "error"
   | "aborted";
 
+// A run is live until it terminates, and a prompt that waits for the user does
+// not end it.
+export function is_live_run(status: RunStatus): boolean {
+  return (
+    status === "starting" ||
+    status === "streaming" ||
+    status === "awaiting_permission" ||
+    status === "stopping"
+  );
+}
+
+export type ProviderAvailability =
+  | { status: "ready"; provider_name: string }
+  | { status: "missing"; reason: string };
+
+export type ProviderCheck = { status: "checking" } | ProviderAvailability;
+
 export type AssistantUserError = { message: string; detail: string };
 
 export type RunStats = {
@@ -156,6 +173,8 @@ export type RunRecord = {
   origin: RunOrigin;
   error: AssistantUserError | null;
   stats: RunStats | null;
+  // The prompts nobody has answered yet. Parallel tool calls can open several.
+  open_permissions: string[];
 };
 
 export type RunOutcome =

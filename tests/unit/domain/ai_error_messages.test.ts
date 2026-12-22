@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  ai_error_remedy,
   humanize_ai_error,
   recognise_ai_error,
 } from "$lib/features/ai/domain/ai_error_messages";
@@ -125,5 +126,50 @@ describe("recognise_ai_error", () => {
     expect(humanize_ai_error(raw, cli_provider).message).toBe(
       "Claude Code request failed — see logs for details.",
     );
+  });
+});
+
+describe("a reply that was cut off", () => {
+  it.each([
+    [
+      "The reply was cut off because the model reached its output limit",
+      "LM Studio reached its output limit before the reply was complete. Ask for a shorter reply, or raise the limit of the model.",
+    ],
+    [
+      "The reply was cut off by the content filter of the AI server",
+      "The content filter of LM Studio cut off the reply. Change the question, or choose another provider.",
+    ],
+    [
+      "The AI server closed the stream before the reply was complete",
+      "LM Studio closed the connection before the reply was complete. Try again.",
+    ],
+    [
+      "The AI server stopped the reply because of an error",
+      "LM Studio stopped the reply because of an error on its side. Try again.",
+    ],
+    [
+      "Stream error: error decoding response body",
+      "The connection to LM Studio was lost before the reply was complete. Try again.",
+    ],
+  ])("names the cause of: %s", (raw, message) => {
+    expect(humanize_ai_error(raw, api_provider)).toEqual({
+      message,
+      detail: raw,
+    });
+  });
+});
+
+describe("ai_error_remedy", () => {
+  it.each([
+    ["Failed to spawn claude: No such file", cli_provider, "settings"],
+    ["claude found but not executable", cli_provider, "terminal"],
+    ["Please run /login", cli_provider, "terminal"],
+    ["AI server returned 401 Unauthorized", api_provider, "settings"],
+    ["Connection refused (os error 111)", api_provider, "settings"],
+    ["Connection error", cli_provider, "terminal"],
+    ["Pipeline timed out", cli_provider, "settings"],
+    ["segfault", cli_provider, null],
+  ])("for %s", (raw, provider, remedy) => {
+    expect(ai_error_remedy(raw, provider)).toBe(remedy);
   });
 });

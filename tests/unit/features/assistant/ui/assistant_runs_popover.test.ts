@@ -95,6 +95,42 @@ describe("assistant_runs_popover.svelte", () => {
     view.cleanup();
   });
 
+  it("lists a run that waits for approval, with Stop and a way to its chat", () => {
+    const on_stop = vi.fn();
+    const on_open_session = vi.fn();
+    const view = render_popover({
+      runs: [
+        make_run_record({
+          id: "waits",
+          kind: "agent",
+          status: "awaiting_permission",
+          origin: { session_id: "chat-1" },
+        }),
+      ],
+      on_stop,
+      on_open_session,
+      on_clear: vi.fn(),
+    });
+
+    const row = get_row("waits");
+    expect(text_of(row, "assistant-run-sub")).toBe(
+      "waiting for approval · agent",
+    );
+    row
+      .querySelector<HTMLButtonElement>('[data-testid="assistant-stop-waits"]')
+      ?.click();
+    row
+      .querySelector<HTMLButtonElement>('[data-testid="assistant-run-open"]')
+      ?.click();
+    expect(on_stop).toHaveBeenCalledWith("waits");
+    expect(on_open_session).toHaveBeenCalledWith("chat-1");
+    expect(
+      document.body.querySelector('[data-testid="assistant-runs-clear"]'),
+    ).toBeNull();
+
+    view.cleanup();
+  });
+
   it("shows kind glyph, label and elapsed time derived from started_at", () => {
     const view = render_popover({
       runs: [

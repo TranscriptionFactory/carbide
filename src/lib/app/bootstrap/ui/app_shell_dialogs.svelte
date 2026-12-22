@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import {
     VaultDialog,
     VaultDashboardDialog,
@@ -94,8 +95,14 @@
 
   const ai_configured = $derived(
     stores.ui.settings_dialog.current_settings.ai_enabled &&
-      stores.ui.settings_dialog.current_settings.ai_providers.length > 0,
+      stores.assistant_chat.provider_check?.status === "ready",
   );
+
+  $effect(() => {
+    if (!stores.ui.welcome_dialog.open) return;
+    void stores.ui.editor_settings.ai_providers;
+    untrack(() => void action_registry.execute(ACTION_IDS.rag_check_provider));
+  });
 
   const vault_dashboard_open = $derived(
     is_vault_mode && stores.ui.vault_dashboard.open,

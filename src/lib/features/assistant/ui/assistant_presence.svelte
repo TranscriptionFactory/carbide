@@ -1,7 +1,11 @@
 <script lang="ts">
   import * as Popover from "$lib/components/ui/popover";
   import AssistantRunsPopover from "./assistant_runs_popover.svelte";
-  import type { RunId, RunRecord } from "$lib/features/assistant/types/run";
+  import {
+    is_live_run,
+    type RunId,
+    type RunRecord,
+  } from "$lib/features/assistant/types/run";
 
   interface Props {
     runs: RunRecord[];
@@ -23,14 +27,7 @@
     on_clear = undefined,
   }: Props = $props();
 
-  const active_runs = $derived(
-    runs.filter(
-      (run) =>
-        run.status === "starting" ||
-        run.status === "streaming" ||
-        run.status === "awaiting_permission",
-    ),
-  );
+  const active_runs = $derived(runs.filter((run) => is_live_run(run.status)));
   const active_count = $derived(active_runs.length);
   const newest_active = $derived(
     active_runs.reduce<RunRecord | null>(
@@ -40,16 +37,20 @@
     ),
   );
   const errors = $derived(runs.filter((run) => run.status === "error"));
-  const has_errors = $derived(errors.length > 0);
-  const first_error_message = $derived(errors[0]?.error?.message ?? null);
+  const is_waiting = $derived(
+    active_runs.some((run) => run.status === "awaiting_permission"),
+  );
+  // A run that waits needs the user now. A failed one stays in the list.
+  const has_errors = $derived(errors.length > 0 && !is_waiting);
+  const first_error_message = $derived(
+    has_errors ? (errors[0]?.error?.message ?? null) : null,
+  );
 
   const label = $derived.by(() => {
+    if (is_waiting) return "Waiting for approval";
     if (has_errors)
       return `${errors.length} error${errors.length > 1 ? "s" : ""}`;
     if (active_count === 0) return "Ready";
-    if (newest_active?.status === "awaiting_permission") {
-      return "Waiting for approval";
-    }
     const count_label = `${active_count} run${active_count > 1 ? "s" : ""}`;
     const provider_id = newest_active?.provider_id;
     return provider_id ? `${provider_id} · ${count_label}` : count_label;

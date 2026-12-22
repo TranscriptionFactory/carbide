@@ -93,3 +93,4 @@ export {
   diff_lines,
   split_lines,
 } from "$lib/features/ai/domain/ai_diff";
+export { ai_error_remedy } from "$lib/features/ai/domain/ai_error_messages";
