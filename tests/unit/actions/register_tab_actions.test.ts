@@ -115,7 +115,13 @@ function create_tab_actions_harness() {
       reset_asset_write_operation: vi.fn(),
       reset_rename_operation: vi.fn(),
     },
-    folder: {},
+    folder: {
+      load_folder: vi.fn().mockResolvedValue({
+        status: "loaded",
+        total_count: 0,
+        has_more: false,
+      }),
+    },
     settings: {},
     search: {},
     editor: {

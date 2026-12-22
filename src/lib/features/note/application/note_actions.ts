@@ -25,6 +25,7 @@ import {
   save_and_insert_file,
   save_and_insert_image,
 } from "$lib/features/note/application/note_action_helpers";
+import type { OpenNoteState } from "$lib/shared/types/editor";
 import { is_draft_note_path } from "$lib/features/note/domain/ensure_open_note";
 import type { NoteRenameResult } from "$lib/features/note/types/note_service_result";
 import { is_linked_note_path, type NoteMeta } from "$lib/shared/types/note";
@@ -254,12 +255,20 @@ export function register_note_actions(input: ActionRegistrationInput) {
     }
   }
 
+  function suggested_save_folder({ draft_folder }: OpenNoteState): string {
+    const is_available =
+      draft_folder === "" ||
+      (draft_folder !== undefined &&
+        stores.notes.folder_paths.includes(draft_folder));
+    return is_available ? draft_folder : stores.ui.selected_folder_path;
+  }
+
   function open_save_note_dialog(source: "manual" | "tab_close") {
     const open_note = stores.editor.open_note;
     if (!open_note) {
       return;
     }
-    const folder_path = stores.ui.selected_folder_path;
+    const folder_path = suggested_save_folder(open_note);
     const filename = is_draft_note_path(open_note.meta.path)
       ? `${open_note.meta.title || "Untitled"}.md`
       : filename_from_path(open_note.meta.path) || "Untitled";
@@ -449,7 +458,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
       label: "Create Note",
       shortcut: "CmdOrCtrl+N",
       when: when_vault_open,
-      execute: async () => {
+      execute: async (folder: unknown) => {
         if (!can_open_more_tabs()) {
           return;
         }
@@ -458,7 +467,11 @@ export function register_note_actions(input: ActionRegistrationInput) {
 
         const open_titles = stores.tab.tabs.map((tab) => tab.title);
         const template = stores.ui.editor_settings.default_note_name_template;
-        services.note.create_new_note(open_titles, template || undefined);
+        services.note.create_new_note(
+          open_titles,
+          template || undefined,
+          typeof folder === "string" ? folder : undefined,
+        );
 
         const open_note = stores.editor.open_note;
         if (!open_note) {

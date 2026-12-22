@@ -638,3 +638,267 @@ describe("move into a folder that the tree did not load", () => {
     ]);
   });
 });
+
+describe("replace when the dialog does not list each conflict", () => {
+  const PDF_ITEM: MoveItem = { path: "docs/paper.pdf", is_folder: false };
+  const PDF_TARGET = "archive/paper.pdf";
+
+  beforeEach(() => {
+    vi.mocked(toast).mockClear();
+    vi.mocked(toast.error).mockClear();
+  });
+
+  async function drop_both(ctx: Ctx) {
+    await ctx.registry.execute(ACTION_IDS.filetree_move_items, {
+      items: [NOTE_ITEM, PDF_ITEM],
+      target_folder: "archive",
+      overwrite: false,
+    });
+    expect(
+      ctx.stores.ui.filetree_move_conflict_dialog.conflicts.map(
+        (entry) => entry.path,
+      ),
+    ).toEqual([SOURCE]);
+  }
+
+  it("asks again before it replaces a target that the dialog did not list", async () => {
+    const ctx = note_ctx();
+    ctx.move_items.mockResolvedValueOnce([blocked(PDF_ITEM, PDF_TARGET)]);
+
+    await drop_both(ctx);
+    await ctx.registry.execute(ACTION_IDS.filetree_confirm_move_overwrite);
+
+    expect(ctx.move_items.mock.calls.map((call) => call.slice(1))).toEqual([
+      [[PDF_ITEM], "archive", "fail"],
+    ]);
+    const dialog = ctx.stores.ui.filetree_move_conflict_dialog;
+    expect(dialog.open).toBe(true);
+    expect(dialog.items).toEqual([NOTE_ITEM, PDF_ITEM]);
+    expect(dialog.conflicts.map((entry) => entry.new_path)).toEqual([
+      TARGET,
+      PDF_TARGET,
+    ]);
+
+    ctx.move_items.mockResolvedValueOnce([
+      moved(NOTE_ITEM, TARGET, "trash-1"),
+      moved(PDF_ITEM, PDF_TARGET, "trash-2"),
+    ]);
+    await ctx.registry.execute(ACTION_IDS.filetree_confirm_move_overwrite);
+
+    expect(ctx.move_items.mock.calls[1]?.slice(1)).toEqual([
+      [NOTE_ITEM, PDF_ITEM],
+      "archive",
+      "replace",
+    ]);
+    expect(ctx.stores.ui.filetree_move_conflict_dialog.open).toBe(false);
+  });
+
+  it("moves the unlisted items and replaces only the listed target", async () => {
+    const ctx = note_ctx();
+    ctx.move_items.mockResolvedValueOnce([moved(PDF_ITEM, PDF_TARGET)]);
+    ctx.move_items.mockResolvedValueOnce([moved(NOTE_ITEM, TARGET, "trash-1")]);
+
+    await drop_both(ctx);
+    await ctx.registry.execute(ACTION_IDS.filetree_confirm_move_overwrite);
+
+    expect(ctx.move_items.mock.calls.map((call) => call.slice(1))).toEqual([
+      [[PDF_ITEM], "archive", "fail"],
+      [[NOTE_ITEM], "archive", "replace"],
+    ]);
+    expect(ctx.stores.ui.filetree_move_conflict_dialog.open).toBe(false);
+  });
+
+  it("replaces nothing when an unlisted item fails for another cause", async () => {
+    const ctx = note_ctx();
+    ctx.move_items.mockResolvedValueOnce([refused(PDF_ITEM, PDF_TARGET)]);
+
+    await drop_both(ctx);
+    await ctx.registry.execute(ACTION_IDS.filetree_confirm_move_overwrite);
+
+    expect(ctx.move_items).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    const dialog = ctx.stores.ui.filetree_move_conflict_dialog;
+    expect(dialog.open).toBe(true);
+    expect(dialog.items).toEqual([NOTE_ITEM]);
+  });
+
+  it("replaces nothing when the move of the unlisted items fails as a whole", async () => {
+    const ctx = note_ctx();
+    ctx.move_items.mockRejectedValueOnce(new Error("vault not found"));
+
+    await drop_both(ctx);
+    await ctx.registry.execute(ACTION_IDS.filetree_confirm_move_overwrite);
+
+    expect(ctx.move_items).toHaveBeenCalledTimes(1);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(ctx.stores.ui.filetree_move_conflict_dialog.items).toEqual([
+      NOTE_ITEM,
+      PDF_ITEM,
+    ]);
+  });
+});
+
+describe("undo of a move", () => {
+  const OTHER_ITEM: MoveItem = { path: "other.md", is_folder: false };
+
+  beforeEach(() => {
+    vi.mocked(toast).mockClear();
+    vi.mocked(toast.error).mockClear();
+    vi.mocked(toast.success).mockClear();
+  });
+
+  function plain_ctx() {
+    return setup([SOURCE, "other.md"], ["docs", "archive"]);
+  }
+
+  async function move(ctx: Ctx, items: MoveItem[], target_folder = "archive") {
+    await ctx.registry.execute(ACTION_IDS.filetree_move_items, {
+      items,
+      target_folder,
+      overwrite: false,
+    });
+  }
+
+  const messages = () => vi.mocked(toast).mock.calls.map(([title]) => title);
+  const calls = (ctx: Ctx) =>
+    ctx.move_items.mock.calls.map((call) => call.slice(1));
+
+  it("names the item and the folder, and moves the note back with its tab", async () => {
+    const ctx = plain_ctx();
+    ctx.stores.tab.open_tab(SOURCE, "a");
+    ctx.move_items.mockResolvedValueOnce([moved(NOTE_ITEM, TARGET)]);
+
+    await move(ctx, [NOTE_ITEM]);
+
+    expect(messages()).toEqual(["Moved a to archive"]);
+    expect(undo_action().label).toBe("Undo");
+    expect(ctx.tab_paths()).toEqual([TARGET]);
+
+    ctx.move_items.mockResolvedValueOnce([
+      moved({ path: TARGET, is_folder: false }, SOURCE),
+    ]);
+    undo_action().onClick();
+    await vi.waitFor(() => {
+      expect(toast.success).toHaveBeenCalledWith("Moved a back");
+    });
+
+    expect(calls(ctx)[1]).toEqual([
+      [{ path: TARGET, is_folder: false }],
+      "docs",
+      "fail",
+    ]);
+    expect(ctx.note_paths().toSorted()).toEqual([SOURCE, "other.md"]);
+    expect(ctx.tab_paths()).toEqual([SOURCE]);
+    expect(messages()).toHaveLength(1);
+  });
+
+  it("returns each item to its own folder", async () => {
+    const ctx = plain_ctx();
+    ctx.move_items.mockResolvedValueOnce([
+      moved(NOTE_ITEM, TARGET),
+      moved(OTHER_ITEM, "archive/other.md"),
+    ]);
+
+    await move(ctx, [NOTE_ITEM, OTHER_ITEM]);
+    expect(messages()).toEqual(["Moved 2 items to archive"]);
+
+    ctx.move_items.mockResolvedValueOnce([
+      moved({ path: TARGET, is_folder: false }, SOURCE),
+    ]);
+    ctx.move_items.mockResolvedValueOnce([
+      moved({ path: "archive/other.md", is_folder: false }, "other.md"),
+    ]);
+    undo_action().onClick();
+    await vi.waitFor(() => {
+      expect(toast.success).toHaveBeenCalledWith("Moved 2 items back");
+    });
+
+    expect(calls(ctx).slice(1)).toEqual([
+      [[{ path: TARGET, is_folder: false }], "docs", "fail"],
+      [[{ path: "archive/other.md", is_folder: false }], "", "fail"],
+    ]);
+  });
+
+  it("moves a folder to the vault root and back", async () => {
+    const ctx = setup(["archive/old/a.md"], ["archive", "archive/old"]);
+    const folder: MoveItem = { path: "archive/old", is_folder: true };
+    ctx.move_items.mockResolvedValueOnce([moved(folder, "old")]);
+
+    await move(ctx, [folder], "");
+    expect(messages()).toEqual(["Moved old to the vault root"]);
+    expect(ctx.note_paths()).toEqual(["old/a.md"]);
+
+    ctx.move_items.mockResolvedValueOnce([
+      moved({ path: "old", is_folder: true }, "archive/old"),
+    ]);
+    undo_action().onClick();
+    await vi.waitFor(() => {
+      expect(ctx.note_paths()).toEqual(["archive/old/a.md"]);
+    });
+  });
+
+  it("writes unsaved edits before it moves the note back", async () => {
+    const ctx = plain_ctx();
+    ctx.move_items.mockResolvedValueOnce([moved(NOTE_ITEM, TARGET)]);
+    await move(ctx, [NOTE_ITEM]);
+    open_dirty_note(ctx, TARGET);
+    ctx.events.length = 0;
+
+    ctx.move_items.mockResolvedValueOnce([
+      moved({ path: TARGET, is_folder: false }, SOURCE),
+    ]);
+    undo_action().onClick();
+    await vi.waitFor(() => {
+      expect(toast.success).toHaveBeenCalled();
+    });
+
+    expect(ctx.events.slice(0, 2)).toEqual([`write ${TARGET}`, "move"]);
+  });
+
+  it("shows an error and no dialog when the old place is occupied", async () => {
+    const ctx = plain_ctx();
+    ctx.move_items.mockResolvedValueOnce([moved(NOTE_ITEM, TARGET)]);
+    await move(ctx, [NOTE_ITEM]);
+
+    ctx.move_items.mockResolvedValueOnce([
+      blocked({ path: TARGET, is_folder: false }, SOURCE),
+    ]);
+    undo_action().onClick();
+    await vi.waitFor(() => {
+      expect(toast.error).toHaveBeenCalledTimes(1);
+    });
+
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(ctx.stores.ui.filetree_move_conflict_dialog.open).toBe(false);
+    expect(ctx.note_paths()).toContain(TARGET);
+  });
+
+  it("moves nothing after a change of vault", async () => {
+    const ctx = plain_ctx();
+    ctx.move_items.mockResolvedValueOnce([moved(NOTE_ITEM, TARGET)]);
+    await move(ctx, [NOTE_ITEM]);
+    const vault = ctx.stores.vault.vault;
+    if (!vault) throw new Error("fixture has no vault");
+    ctx.stores.vault.set_vault({ ...vault, id: "vault-other" as never });
+
+    undo_action().onClick();
+    await vi.waitFor(() => {
+      expect(toast.error).toHaveBeenCalledTimes(1);
+    });
+
+    expect(ctx.move_items).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Undo only for the items that moved", async () => {
+    const ctx = plain_ctx();
+    ctx.move_items.mockResolvedValueOnce([
+      refused(NOTE_ITEM, TARGET),
+      moved(OTHER_ITEM, "archive/other.md"),
+    ]);
+
+    await move(ctx, [NOTE_ITEM, OTHER_ITEM]);
+
+    expect(messages()).toEqual(["Moved other to archive"]);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+});

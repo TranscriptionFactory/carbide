@@ -55,6 +55,7 @@ export function create_untitled_open_note(args: {
   open_titles: string[];
   now_ms: number;
   template?: string;
+  folder?: string;
 }): OpenNoteState {
   const formatted = args.template
     ? format_note_name(args.template, new Date(args.now_ms))
@@ -80,5 +81,6 @@ export function create_untitled_open_note(args: {
     markdown: as_markdown_text(frontmatter),
     buffer_id: `untitled:${String(args.now_ms)}:${title}`,
     is_dirty: true,
+    ...(args.folder !== undefined && { draft_folder: args.folder }),
   };
 }

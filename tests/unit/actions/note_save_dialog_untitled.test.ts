@@ -71,6 +71,8 @@ function setup() {
     flush: vi.fn().mockReturnValue(null),
     mark_clean: vi.fn(),
     rename_buffer: vi.fn(),
+    get_scroll_fraction: vi.fn().mockReturnValue(0),
+    get_cursor_markdown_offset: vi.fn().mockReturnValue(0),
   } as unknown as EditorService;
   const on_file_written =
     vi.fn<(path: string, detail?: { mtime_ms?: number }) => void>();
@@ -92,7 +94,7 @@ function setup() {
   register_note_actions({
     registry,
     stores,
-    services: { note: note_service } as never,
+    services: { note: note_service, editor: editor_service } as never,
     default_mount_config: {
       reset_app_state: false,
       bootstrap_default_vault_path: null,
@@ -205,5 +207,87 @@ describe("saving an untitled note from the save dialog", () => {
 
     const result = await note_service.save_note(TARGET_PATH, false);
     expect(result).toEqual({ status: "failed", error: "disk full" });
+  });
+});
+
+describe("a new note for a folder", () => {
+  function setup_new_note() {
+    const ctx = setup();
+    ctx.stores.editor.clear_open_note();
+    ctx.stores.ui.save_note_dialog = {
+      ...ctx.stores.ui.save_note_dialog,
+      open: false,
+      folder_path: "",
+      new_path: null,
+    };
+    const folders = ["docs", "archive"];
+    ctx.notes_port._mock_folders.set(create_test_vault().id, folders);
+    ctx.stores.notes.set_folder_paths(folders);
+    ctx.stores.ui.set_selected_folder_path("docs");
+    return ctx;
+  }
+
+  async function save_dialog_folder(ctx: ReturnType<typeof setup>) {
+    await ctx.registry.execute(ACTION_IDS.note_request_save);
+    const { open, folder_path, new_path } = ctx.stores.ui.save_note_dialog;
+    expect(open).toBe(true);
+    return { folder_path, new_path };
+  }
+
+  it("suggests that folder, also after the selected folder changes", async () => {
+    const ctx = setup_new_note();
+
+    await ctx.registry.execute(ACTION_IDS.note_create, "archive");
+    ctx.stores.ui.set_selected_folder_path("docs");
+
+    expect(await save_dialog_folder(ctx)).toEqual({
+      folder_path: "archive",
+      new_path: "archive/Untitled-1.md",
+    });
+  });
+
+  it("keeps the folder of each draft", async () => {
+    const ctx = setup_new_note();
+
+    await ctx.registry.execute(ACTION_IDS.note_create, "archive");
+    const archive_draft = ctx.stores.editor.open_note;
+    await ctx.registry.execute(ACTION_IDS.note_create);
+    expect((await save_dialog_folder(ctx)).folder_path).toBe("docs");
+
+    const cached = ctx.stores.tab.get_cached_note(
+      String(archive_draft?.meta.path),
+    );
+    if (!cached) throw new Error("the first draft is not cached");
+    ctx.stores.editor.set_open_note(cached);
+    expect((await save_dialog_folder(ctx)).folder_path).toBe("archive");
+  });
+
+  it("saves the note in that folder", async () => {
+    const ctx = setup_new_note();
+
+    await ctx.registry.execute(ACTION_IDS.note_create, "archive");
+    await ctx.registry.execute(ACTION_IDS.note_request_save);
+    await ctx.registry.execute(ACTION_IDS.note_confirm_save);
+
+    expect(ctx.stores.editor.open_note?.meta.path).toBe(
+      "archive/Untitled-1.md",
+    );
+  });
+
+  it("uses the selected folder when the folder of the draft is gone", async () => {
+    const ctx = setup_new_note();
+
+    await ctx.registry.execute(ACTION_IDS.note_create, "archive");
+    ctx.stores.notes.remove_folder("archive");
+
+    expect((await save_dialog_folder(ctx)).folder_path).toBe("docs");
+  });
+
+  it("uses the selected folder when the command gives no folder", async () => {
+    const ctx = setup_new_note();
+
+    await ctx.registry.execute(ACTION_IDS.note_create);
+
+    expect((await save_dialog_folder(ctx)).folder_path).toBe("docs");
   });
 });

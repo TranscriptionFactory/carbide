@@ -589,6 +589,44 @@ describe("FolderService", () => {
     );
   });
 
+  it("move_items reports the moved items when the link repair fails", async () => {
+    const vault_store = new VaultStore();
+    const notes_store = new NotesStore();
+    const op_store = new OpStore();
+    const notes_port = create_mock_notes_port();
+    const vault = create_test_vault();
+    vault_store.set_vault(vault);
+    const note = { ...create_note(1), path: as_note_path("docs/a.md") };
+    notes_store.set_notes([note]);
+    notes_port._mock_notes.set(vault.id, [note]);
+    const link_repair = {
+      repair_links: vi.fn().mockRejectedValue(new Error("index locked")),
+    } as unknown as LinkRepairService;
+    const service = new FolderService(
+      notes_port,
+      create_mock_index_port(),
+      vault_store,
+      notes_store,
+      new EditorStore(),
+      new TabStore(),
+      op_store,
+      () => 1,
+      link_repair,
+    );
+
+    const result = await service.move_items(
+      [{ path: "docs/a.md", is_folder: false }],
+      "archive",
+      "fail",
+    );
+
+    expect(result.status).toBe("success");
+    expect(op_store.get("links.repair").status).toBe("error");
+    expect(notes_store.notes.map((entry) => entry.path)).toEqual([
+      "archive/a.md",
+    ]);
+  });
+
   it("rename_folder repairs all indexed folder notes beyond loaded PAGE_SIZE", async () => {
     const vault_store = new VaultStore();
     const notes_store = new NotesStore();
