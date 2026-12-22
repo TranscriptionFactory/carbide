@@ -1,5 +1,6 @@
 import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
 import type { EditorState, Transaction } from "prosemirror-state";
+import type { Node as ProseNode } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
 import {
   create_cursor_anchor,
@@ -79,6 +80,19 @@ function render_items(
   }
 }
 
+function first_code_block_pos(
+  doc: ProseNode,
+  from: number,
+  to: number,
+): number | null {
+  let found: number | null = null;
+  doc.nodesBetween(from, to, (node, pos) => {
+    if (found === null && node.type === schema.nodes.code_block) found = pos;
+    return found === null;
+  });
+  return found;
+}
+
 export function replace_block_with_code_block(
   state: EditorState,
   language: string,
@@ -94,7 +108,12 @@ export function replace_block_with_code_block(
     rest ? schema.text(rest) : null,
   );
   const tr = state.tr.replaceWith(block_start, block_end, code_block_node);
-  tr.setSelection(TextSelection.near(tr.doc.resolve(block_start + 1)));
+  // A list item must start with a paragraph, so ProseMirror can add an empty
+  // paragraph before the block.
+  const code_block_pos =
+    first_code_block_pos(tr.doc, block_start, tr.mapping.map(block_end)) ??
+    block_start;
+  tr.setSelection(TextSelection.near(tr.doc.resolve(code_block_pos + 1)));
   tr.setMeta(code_fence_language_plugin_key, EMPTY_STATE);
   return tr;
 }
