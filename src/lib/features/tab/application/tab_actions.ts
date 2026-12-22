@@ -580,7 +580,7 @@ export function register_tab_actions(input: ActionRegistrationInput) {
 
   registry.register({
     id: ACTION_IDS.tab_toggle_split,
-    label: "Toggle Split View",
+    label: "Split Editor",
     shortcut: "CmdOrCtrl+\\",
     execute: async () => {
       if (stores.tab.is_split) {

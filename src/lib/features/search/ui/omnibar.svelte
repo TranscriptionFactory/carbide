@@ -49,7 +49,6 @@
   } from "$lib/shared/types/search";
   import {
     mru_comparator,
-    dedupe_commands_by_id,
     sort_omnibar_items,
   } from "$lib/features/search/domain/omnibar_view";
   import OmnibarLegend from "$lib/features/search/ui/omnibar_legend.svelte";
@@ -66,11 +65,9 @@
   import XIcon from "@lucide/svelte/icons/x";
   import type { NoteMeta } from "$lib/shared/types/note";
   import type { CommandIcon as CommandIconType } from "$lib/features/search/types/command_palette";
-  import { COMMANDS_REGISTRY } from "$lib/features/search/domain/search_commands";
   import { COMMAND_TO_ACTION_ID } from "$lib/features/search/application/omnibar_actions";
   import { HotkeyKey, format_hotkey_for_display } from "$lib/features/hotkey";
   import type { HotkeyConfig } from "$lib/features/hotkey";
-  import type { CommandDefinition } from "$lib/features/search/types/command_palette";
   import type { Component } from "svelte";
   import OmnibarAsk from "$lib/features/search/ui/omnibar_ask.svelte";
   import OmnibarModeSegment from "$lib/features/search/ui/omnibar_mode_segment.svelte";
@@ -144,7 +141,6 @@
     recent_command_ids: string[];
     hotkeys_config: HotkeyConfig;
     has_multiple_vaults: boolean;
-    plugin_commands: CommandDefinition[];
     on_open_change: (open: boolean) => void;
     on_query_change: (query: string) => void;
     on_selected_index_change: (index: number) => void;
@@ -176,7 +172,6 @@
     recent_command_ids,
     hotkeys_config,
     has_multiple_vaults,
-    plugin_commands,
     on_open_change,
     on_query_change,
     on_selected_index_change,
@@ -364,12 +359,12 @@
     }
   });
 
-  const all_commands = $derived(
-    dedupe_commands_by_id([...COMMANDS_REGISTRY, ...plugin_commands]),
-  );
+  // Without a query, `items` holds the commands that are available now.
   const sorted_commands = $derived.by(() => {
     const by_mru = mru_comparator(recent_command_ids);
-    return [...all_commands].sort((a, b) => by_mru(a.id, b.id));
+    return items
+      .filter((item) => item.kind === "command")
+      .sort((a, b) => by_mru(a.command.id, b.command.id));
   });
 
   const mru_notes_visible = $derived(
@@ -382,13 +377,7 @@
   const display_items: OmnibarItem[] = $derived.by(() => {
     if (has_query) return items;
 
-    if (is_command_mode) {
-      return sorted_commands.map((command) => ({
-        kind: "command" as const,
-        command,
-        score: 0,
-      }));
-    }
+    if (is_command_mode) return sorted_commands;
 
     if (is_all_vaults) return [];
 
@@ -398,13 +387,7 @@
           note,
         }))
       : [];
-    const commands: OmnibarItem[] = mru_commands_visible
-      ? sorted_commands.map((command) => ({
-          kind: "command" as const,
-          command,
-          score: 0,
-        }))
-      : [];
+    const commands: OmnibarItem[] = mru_commands_visible ? sorted_commands : [];
     if (kind_filters.includes("folders")) return items;
     return sort_omnibar_items(
       [...recent, ...commands],
@@ -454,7 +437,7 @@
   const show_commands_header = $derived.by(() => {
     if (has_query || is_command_mode || is_all_vaults) return false;
     if (!mru_commands_visible) return false;
-    return COMMANDS_REGISTRY.length > 0 || plugin_commands.length > 0;
+    return sorted_commands.length > 0;
   });
   const commands_start_index = $derived(
     !has_query && !is_command_mode && !is_all_vaults
@@ -543,6 +526,10 @@
     );
   }
 
+  function confirm_without_row() {
+    on_confirm(null as unknown as OmnibarItem);
+  }
+
   function handle_keydown(event: KeyboardEvent) {
     if (!open) return;
 
@@ -626,6 +613,10 @@
       case "Enter": {
         if (activates_focused_button(event)) break;
         event.preventDefault();
+        if (is_searching) {
+          if (!is_all_vaults) confirm_without_row();
+          break;
+        }
         const row = visible_items[selected_index];
         if (row && row.kind === "vault_group_header") {
           toggle_vault_group(row.group.vault_id);
@@ -634,7 +625,7 @@
         if (row) {
           on_confirm(row);
         } else if (query.trim().startsWith("?")) {
-          on_confirm(null as unknown as OmnibarItem);
+          confirm_without_row();
         }
         break;
       }
@@ -653,8 +644,8 @@
     setTimeout(() => {
       ref.focus();
       if (should_select) {
-        const len = ref.value.length;
-        ref.setSelectionRange(len, len);
+        const end = ref.value.length;
+        ref.setSelectionRange(ref.value === ">" ? end : 0, end);
       }
     }, 0);
   });

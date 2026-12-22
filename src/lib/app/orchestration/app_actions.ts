@@ -460,7 +460,7 @@ export function register_app_actions(input: ActionRegistrationInput) {
 
   registry.register({
     id: ACTION_IDS.editor_toggle_split_view,
-    label: "Toggle Split View",
+    label: "Toggle Source Split",
     execute: () => {
       const editor_store = input.stores.editor;
       const entering_split = !editor_store.split_view;

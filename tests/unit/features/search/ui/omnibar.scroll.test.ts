@@ -17,6 +17,7 @@ vi.mock(
 );
 
 import Omnibar from "$lib/features/search/ui/omnibar.svelte";
+import { COMMANDS_REGISTRY } from "$lib/features/search/domain/search_commands";
 import type { OmnibarItem } from "$lib/shared/types/search";
 
 type OmnibarProps = ComponentProps<typeof Omnibar>;
@@ -51,7 +52,6 @@ function render_omnibar(overrides: Partial<OmnibarProps>) {
     recent_command_ids: [],
     hotkeys_config: { bindings: [] },
     has_multiple_vaults: false,
-    plugin_commands: [],
     on_open_change: vi.fn(),
     on_query_change: vi.fn(),
     on_selected_index_change: vi.fn(),
@@ -124,7 +124,14 @@ describe("omnibar keeps the selection in view", () => {
   });
 
   it("scrolls the newly selected command into view in command mode", () => {
-    const { target, replace } = render_omnibar({ query: ">" });
+    const { target, replace } = render_omnibar({
+      query: ">",
+      items: COMMANDS_REGISTRY.map((command) => ({
+        kind: "command" as const,
+        command,
+        score: 0,
+      })),
+    });
     const commands = target.querySelectorAll(".Omnibar__item");
     expect(commands.length).toBeGreaterThan(5);
     scroll_calls = [];

@@ -29,6 +29,10 @@ export function build_command_context(stores: ContextStores): CommandContext {
     has_git_repo: stores.git.enabled,
     has_git_remote: stores.git.has_remote,
     is_split_view: stores.editor.split_view,
+    is_read_only: stores.editor.editor_mode === "read_only",
+    is_pane_split: stores.tab.is_split,
+    pane_tab_count: stores.tab.pane_tabs(stores.tab.active_pane).length,
+    has_closed_tabs: stores.tab.closed_tab_history.length > 0,
     has_selection:
       stores.editor.selection !== null &&
       stores.editor.selection.text.trim().length > 0,

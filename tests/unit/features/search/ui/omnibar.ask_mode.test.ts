@@ -54,7 +54,6 @@ function render_omnibar(overrides: Partial<OmnibarProps> = {}) {
     recent_command_ids: [],
     hotkeys_config: { bindings: [] },
     has_multiple_vaults: false,
-    plugin_commands: [],
     on_open_change: vi.fn(),
     on_query_change: vi.fn(),
     on_selected_index_change: vi.fn(),

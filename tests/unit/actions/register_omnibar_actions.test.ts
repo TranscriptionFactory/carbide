@@ -75,6 +75,7 @@ function create_omnibar_actions_harness() {
     folder: {},
     settings: {},
     search: {
+      search_commands: vi.fn(() => []),
       search_omnibar: vi.fn().mockResolvedValue({ domain: "notes", items: [] }),
       search_notes_all_vaults: vi.fn().mockResolvedValue({
         status: "success",
