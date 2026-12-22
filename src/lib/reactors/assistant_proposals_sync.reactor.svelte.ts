@@ -11,7 +11,7 @@ const PROPOSALS_PERSIST_DELAY_MS = 400;
 
 type ProposalsSnapshot = {
   vault_id: string;
-  pending: Proposal[];
+  reviewable: Proposal[];
 };
 
 // ONE reactor owns both load and save: the save effect is gated on
@@ -19,7 +19,7 @@ type ProposalsSnapshot = {
 // a save racing an unfinished load would clobber the file with an empty
 // store.
 //
-// Two save tiers: a NEW pending id persists immediately (agent-turn rollback
+// Two save tiers: a NEW reviewable id persists immediately (agent-turn rollback
 // makes the proposal the only copy of the turn's work, so a crash inside a
 // debounce window would lose it); status flips and hunk toggles are review
 // churn and debounce.
@@ -30,20 +30,26 @@ export function create_assistant_proposals_sync_reactor(
 ): () => void {
   let loading_vault_id: string | null = null;
   let hydrated_vault_id: string | null = null;
-  let known_pending_ids = new Set<string>();
+  let known_ids = new Set<string>();
 
   const persist = create_persisted_snapshot_controller<ProposalsSnapshot>({
     delay_ms: PROPOSALS_PERSIST_DELAY_MS,
-    // Dedup key, not the payload: everything on a proposal except status and
-    // hunk selection is immutable per id (the store only ever flips those),
-    // so ids + selection bits identify the persisted content without
+    // Dedup key, not the payload: everything on a proposal except its
+    // review state and hunk selection is immutable per id (the store only ever
+    // flips those), so these fields identify the persisted content without
     // serializing every diff line on each store change.
-    serialize: ({ pending }) =>
+    serialize: ({ reviewable }) =>
       JSON.stringify(
-        pending.map((p) => [p.id, p.hunks.map((h) => h.selected)]),
+        reviewable.map((p) => [
+          p.id,
+          p.status,
+          p.stale_reason,
+          p.conflict,
+          p.hunks.map((h) => h.selected),
+        ]),
       ),
-    save: ({ vault_id, pending }) =>
-      persistence.save_pending(vault_id, pending),
+    save: ({ vault_id, reviewable }) =>
+      persistence.save_pending(vault_id, reviewable),
   });
 
   return $effect.root(() => {
@@ -56,7 +62,7 @@ export function create_assistant_proposals_sync_reactor(
       persist.reset_saved();
       loading_vault_id = vault_id;
       hydrated_vault_id = null;
-      known_pending_ids = new Set();
+      known_ids = new Set();
       proposals.hydrate([]);
       if (!vault_id) return;
       void load_assistant_proposals(
@@ -67,12 +73,12 @@ export function create_assistant_proposals_sync_reactor(
       ).then(() => {
         if (vault_store.active_vault_id !== vault_id) return;
         hydrated_vault_id = vault_id;
-        known_pending_ids = new Set(proposals.pending.map((p) => p.id));
+        known_ids = new Set(proposals.reviewable.map((p) => p.id));
       });
     });
 
     $effect(() => {
-      const list = proposals.proposals;
+      const reviewable = proposals.reviewable;
       const vault_id = vault_store.active_vault_id;
       const is_vault_mode = vault_store.is_vault_mode;
       // hydrated gate = the empty-store-clobber guard: before the load
@@ -81,12 +87,11 @@ export function create_assistant_proposals_sync_reactor(
       // Browse mode rejects `.carbide/` writes; don't queue what cannot land.
       if (!is_vault_mode) return;
 
-      const pending = list.filter((p) => p.status === "pending");
-      const has_new_pending = pending.some((p) => !known_pending_ids.has(p.id));
-      known_pending_ids = new Set(pending.map((p) => p.id));
+      const has_new = reviewable.some((p) => !known_ids.has(p.id));
+      known_ids = new Set(reviewable.map((p) => p.id));
 
-      const snapshot: ProposalsSnapshot = { vault_id, pending };
-      if (has_new_pending) {
+      const snapshot: ProposalsSnapshot = { vault_id, reviewable };
+      if (has_new) {
         persist.persist_now(snapshot);
       } else {
         persist.schedule(snapshot);

@@ -1131,6 +1131,35 @@ describe("register_ai_actions", () => {
         );
       });
 
+      it.each(["applied", "stale"] as const)(
+        "leaves no review card when the accepted proposal ends %s",
+        async (status) => {
+          const harness = setup_inline();
+          harness.stores.vault.set_vault(create_test_vault());
+          harness.services.editor.get_ai_context = vi.fn().mockReturnValue({
+            note_path: as_note_path("docs/demo.md"),
+            note_title: "demo",
+            markdown: as_markdown_text("# Demo\nNew line"),
+            selection: null,
+          });
+          harness.ai_service.stream_inline = vi.fn(function* () {
+            yield { type: "text", text: "New line" };
+          });
+          harness.accept_proposal.mockImplementation((id: unknown) => {
+            harness.assistant_proposals.set_status(String(id), status);
+          });
+
+          await harness.registry.execute(ACTION_IDS.ai_open_inline_menu);
+          await harness.registry.execute(ACTION_IDS.ai_execute_inline, {
+            prompt: "go",
+          });
+          await harness.registry.execute(ACTION_IDS.ai_accept_inline);
+
+          expect(harness.accept_proposal).toHaveBeenCalledTimes(1);
+          expect(harness.assistant_proposals.reviewable).toEqual([]);
+        },
+      );
+
       // No further chunk arrives to hit the in-loop guard, and the rewrite and
       // stream_done that follow both no-op on a closed menu.
       it("settles the session when the menu closes on the final chunk", async () => {

@@ -804,3 +804,49 @@ describe("assistant_proposals_tab_view turn history", () => {
     reverted.cleanup();
   });
 });
+
+describe("assistant_proposals_tab_view stale proposals", () => {
+  const by_id = (target: HTMLElement, id: string) =>
+    target.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+
+  it("shows why a stale card is out of date and lets the user retry or reject it", () => {
+    const on_accept_proposal = vi.fn();
+    const on_reject_proposal = vi.fn();
+    const view = render({
+      proposals: [
+        make_proposal({ id: "p1", status: "stale", stale_reason: "missing" }),
+      ],
+      on_accept_proposal,
+      on_reject_proposal,
+    });
+
+    expect(by_id(view.target, "assistant-proposal-stale")?.textContent).toBe(
+      "Out of date",
+    );
+    expect(
+      by_id(view.target, "assistant-proposal-stale-reason")?.textContent,
+    ).toContain("missing or was moved");
+    expect(
+      by_id(view.target, "assistant-proposals-accept-all-pending"),
+    ).toBeNull();
+
+    const retry = by_id(view.target, "assistant-proposal-accept-all");
+    expect(retry?.textContent).toContain("Try again");
+    retry?.click();
+    expect(on_accept_proposal).toHaveBeenCalledExactlyOnceWith("p1");
+
+    by_id(view.target, "assistant-proposal-reject")?.click();
+    expect(on_reject_proposal).toHaveBeenCalledExactlyOnceWith("p1");
+    view.cleanup();
+  });
+
+  it("shows no stale mark on a pending card", () => {
+    const view = render({ proposals: [make_proposal()] });
+
+    expect(by_id(view.target, "assistant-proposal-stale")).toBeNull();
+    expect(
+      by_id(view.target, "assistant-proposal-accept-all")?.textContent,
+    ).toContain("Accept all");
+    view.cleanup();
+  });
+});

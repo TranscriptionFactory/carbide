@@ -16,8 +16,10 @@ import type {
 } from "$lib/features/assistant/ports";
 import type { OpStore } from "$lib/app/orchestration/op_store.svelte";
 import {
+  is_reviewable,
   PROPOSAL_MUTATION_OP,
   type ProposalId,
+  type ProposalStaleReason,
 } from "$lib/features/assistant/types/proposal";
 
 // Every id lands in exactly one bucket, so a caller can report honestly
@@ -96,6 +98,11 @@ export class ProposalApplyService {
     const vault = this.deps.mutations?.current_vault();
     const applied: ProposalId[] = [];
     const stale: ProposalId[] = [];
+    const stale_reasons = new Map<ProposalId, ProposalStaleReason>();
+    const mark_stale = (id: ProposalId, reason: ProposalStaleReason) => {
+      stale.push(id);
+      stale_reasons.set(id, reason);
+    };
     const failed: { id: ProposalId; error: string }[] = [];
     const written_note_paths: string[] = [];
     const operation_writes: {
@@ -120,7 +127,7 @@ export class ProposalApplyService {
 
     for (const id of ids) {
       const proposal = this.deps.proposals.get(id);
-      if (!proposal || proposal.status !== "pending") {
+      if (!proposal || !is_reviewable(proposal)) {
         failed.push({
           id,
           error: proposal
@@ -151,7 +158,7 @@ export class ProposalApplyService {
                 : await this.deps.notes.read_note(path)
               : (this.deps.documents.read_document(path)?.content ?? null);
           if (current === null) {
-            stale.push(id);
+            mark_stale(id, "missing");
             continue;
           }
           const result = apply_edit_operations(proposal, current);
@@ -234,14 +241,22 @@ export class ProposalApplyService {
         proposal.target.kind === "note"
           ? proposal.target.note_path
           : proposal.target.file_path;
-      // Two legacy proposals may name the same path in one batch: both are
-      // computed against the same content and written in the order given,
-      // which is what their apply history records. Only a collision with a
-      // typed mutation is refused.
       if (typed_paths.has(legacy_path)) {
         failed.push({
           id,
           error: "Proposal overlaps another pending mutation in this batch",
+        });
+        continue;
+      }
+      // Legacy hunks are computed against the bytes on disk, not against the
+      // batch's planned state, so a second one would overwrite the first.
+      if (
+        to_write.some((write) => write.note_path === legacy_path) ||
+        to_stage.some((stage) => stage.file_path === legacy_path)
+      ) {
+        failed.push({
+          id,
+          error: `Another edit to ${legacy_path} comes first in this batch. This one stays pending.`,
         });
         continue;
       }
@@ -256,7 +271,7 @@ export class ProposalApplyService {
           document === null ||
           is_stale(proposal.base_revision, document.content)
         ) {
-          stale.push(id);
+          mark_stale(id, document === null ? "missing" : "changed");
           continue;
         }
         const next = apply_proposal_hunks(document.content, proposal.hunks);
@@ -279,7 +294,7 @@ export class ProposalApplyService {
         current_content === null ||
         is_stale(proposal.base_revision, current_content)
       ) {
-        stale.push(id);
+        mark_stale(id, current_content === null ? "missing" : "changed");
         continue;
       }
 
@@ -311,7 +326,8 @@ export class ProposalApplyService {
         written_note_paths: [],
       };
 
-    for (const id of stale) this.deps.proposals.set_status(id, "stale");
+    for (const [id, reason] of stale_reasons)
+      this.deps.proposals.set_stale(id, reason);
     for (const id of applied) this.deps.proposals.set_status(id, "applied");
 
     let checkpoint: ProposalApplyOutcome["checkpoint"] = null;
@@ -404,9 +420,7 @@ export class ProposalApplyService {
     for (const id of ids) {
       const proposal = this.deps.proposals.get(id);
       if (!proposal) continue;
-      if (proposal.status !== "pending" && proposal.status !== "stale") {
-        continue;
-      }
+      if (!is_reviewable(proposal)) continue;
       this.deps.proposals.set_status(id, "rejected");
     }
     return Promise.resolve();

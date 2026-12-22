@@ -21,18 +21,19 @@ describe("ProposalPersistenceService", () => {
     expect(await service.load_pending("v1")).toEqual([proposal]);
   });
 
-  it("saves only the pending subset", async () => {
+  it("saves only the proposals still in review", async () => {
     const port = create_test_assistant_proposal_persistence_adapter();
     const service = make_service(port);
     const pending = make_proposal({ status: "pending" });
+    const stale = make_proposal({ status: "stale" });
 
     await service.save_pending("v1", [
       pending,
       make_proposal({ status: "applied" }),
-      make_proposal({ status: "stale" }),
+      stale,
     ]);
 
-    expect(await service.load_pending("v1")).toEqual([pending]);
+    expect(await service.load_pending("v1")).toEqual([pending, stale]);
   });
 
   it("returns an empty queue for a vault that has never saved", async () => {

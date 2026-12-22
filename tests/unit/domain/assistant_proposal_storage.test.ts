@@ -10,21 +10,35 @@ import { make_proposal } from "../helpers/assistant_proposal_fixtures";
 const SAVED_AT = 1_700_000_100_000;
 
 describe("to_stored", () => {
-  it("writes only pending proposals with the current version", () => {
+  it("writes only pending and stale proposals with the current version", () => {
     const pending = make_proposal({ status: "pending" });
+    const stale = make_proposal({ status: "stale", stale_reason: "changed" });
     const stored = to_stored(
       [
         pending,
         make_proposal({ status: "applied" }),
         make_proposal({ status: "rejected" }),
-        make_proposal({ status: "stale" }),
+        stale,
+        make_proposal({ status: "reverted" }),
       ],
       SAVED_AT,
     );
 
     expect(stored.version).toBe(PROPOSAL_STORAGE_VERSION);
     expect(stored.saved_at).toBe(SAVED_AT);
-    expect(stored.proposals).toEqual([pending]);
+    expect(stored.proposals).toEqual([pending, stale]);
+  });
+
+  it("gives up stale proposals before pending ones at the cap", () => {
+    const stale = Array.from({ length: PROPOSAL_STORAGE_CAP }, (_, i) =>
+      make_proposal({ status: "stale", created_at: 100 + i }),
+    );
+    const old_pending = make_proposal({ created_at: 1 });
+
+    const stored = to_stored([...stale, old_pending], SAVED_AT);
+
+    expect(stored.proposals).toHaveLength(PROPOSAL_STORAGE_CAP);
+    expect(stored.proposals).toContain(old_pending);
   });
 
   it("caps at the storage limit, keeping the newest first", () => {
@@ -50,6 +64,27 @@ describe("parse_stored", () => {
     );
 
     expect(parsed).toEqual([proposal]);
+  });
+
+  it.each([
+    { stale_reason: "missing" as const },
+    { conflict: { hunk_id: "h", start: 0, end: 1, reason: "moved" } },
+    {},
+  ])("round-trips a stale proposal with its cause %j", (cause) => {
+    const proposal = make_proposal({ status: "stale", ...cause });
+
+    const parsed = parse_stored(
+      JSON.parse(JSON.stringify(to_stored([proposal], SAVED_AT))),
+    );
+
+    expect(parsed).toEqual([proposal]);
+  });
+
+  it("drops a stale entry whose conflict is malformed", () => {
+    const stored = to_stored([make_proposal({ status: "stale" })], SAVED_AT);
+    const broken = { ...(stored.proposals[0] as object), conflict: "x" };
+
+    expect(parse_stored({ ...stored, proposals: [broken] })).toEqual([]);
   });
 
   it("preserves unknown fields written by a newer version", () => {
@@ -87,7 +122,7 @@ describe("parse_stored", () => {
     expect(parsed).toEqual([good]);
   });
 
-  it("drops non-pending entries on read — terminal statuses never resurrect", () => {
+  it("drops applied entries on read — terminal statuses never resurrect", () => {
     const stored = to_stored([make_proposal()], SAVED_AT);
     const applied = { ...(stored.proposals[0] as object), status: "applied" };
 

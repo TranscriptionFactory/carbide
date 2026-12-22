@@ -416,15 +416,81 @@ describe("register_assistant_actions — accept surfaces its outcome", () => {
   });
 
   it("warns that a stale proposal applied nothing", async () => {
-    const { registry } = create_harness({
+    const { registry, proposals } = create_harness({
       outcome: make_outcome({ stale: ["p1"] }),
     });
+    proposals.add(make_proposal({ id: "p1", status: "stale" }));
 
     await registry.execute(ACTION_IDS.assistant_accept_proposal, "p1");
 
     expect(toast.warning).toHaveBeenCalledWith("Proposal is out of date", {
       description:
         "The note changed after the draft was made, so nothing was applied.",
+    });
+  });
+
+  it.each([
+    [
+      "unsaved text",
+      "note.md",
+      true,
+      "changed" as const,
+      "The note has unsaved text, so nothing was applied. Save the note, then try again.",
+    ],
+    [
+      "a missing note",
+      "note.md",
+      true,
+      "missing" as const,
+      "The note is missing or was moved, so nothing was applied.",
+    ],
+    [
+      "a change while another note has unsaved text",
+      "other.md",
+      true,
+      "changed" as const,
+      "The note changed after the draft was made, so nothing was applied.",
+    ],
+  ])(
+    "names the cause for %s",
+    async (_, open_path, is_dirty, stale_reason, description) => {
+      const { registry, proposals } = create_harness({
+        outcome: make_outcome({ stale: ["p1"] }),
+        open_note: { path: open_path, is_dirty },
+      });
+      proposals.add(
+        make_proposal({
+          id: "p1",
+          status: "stale",
+          stale_reason,
+          target: { kind: "note", note_path: "note.md" },
+        }),
+      );
+
+      await registry.execute(ACTION_IDS.assistant_accept_proposal, "p1");
+
+      expect(toast.warning).toHaveBeenCalledWith("Proposal is out of date", {
+        description,
+      });
+    },
+  );
+
+  it("names the conflict of a typed edit", async () => {
+    const { registry, proposals } = create_harness({
+      outcome: make_outcome({ stale: ["p1"] }),
+    });
+    proposals.add(
+      make_proposal({
+        id: "p1",
+        status: "stale",
+        conflict: { hunk_id: "h", start: 0, end: 1, reason: "It moved." },
+      }),
+    );
+
+    await registry.execute(ACTION_IDS.assistant_accept_proposal, "p1");
+
+    expect(toast.warning).toHaveBeenCalledWith("Proposal is out of date", {
+      description: "It moved.",
     });
   });
 
