@@ -11,6 +11,7 @@ import type {
   RunEvent,
   RunHandle,
   RunId,
+  RunOutcome,
   RunSink,
   RunStarter,
 } from "$lib/features/assistant";
@@ -172,6 +173,7 @@ export class AgentRunner {
 
       this.chat_store.set_turn_run(session.id, handle.id);
       const outcome = await handle.outcome;
+      this.report_step_cap(turn, outcome);
       await this.finish_turn(turn, handle.id);
       if (outcome.status === "error") {
         return { status: "error", message: outcome.error.message };
@@ -266,6 +268,18 @@ export class AgentRunner {
     // switch during proposal production takes the refresh with it.
     if (!this.is_run_vault_active(turn.vault_id)) return;
     await this.record_file_changes(turn);
+  }
+
+  private report_step_cap(turn: AgentTurn, outcome: RunOutcome): void {
+    if (outcome.status !== "done" || !outcome.stats?.stopped_at_cap) return;
+    if (!this.is_run_vault_active(turn.vault_id)) return;
+    const { num_turns } = outcome.stats;
+    const steps = num_turns ? `${String(num_turns)} steps` : "the step limit";
+    this.chat_store.add_assistant_message(
+      `Stopped after ${steps}. The task may not be complete. Send "continue" to go on.`,
+      [],
+      turn.session_id,
+    );
   }
 
   private is_run_vault_active(vault_id: string): boolean {
