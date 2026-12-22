@@ -26,6 +26,7 @@ import {
 import { merge_paths as merge_tool_paths } from "$lib/features/assistant/types/tool_event_fold";
 import { session_messages_to_history } from "$lib/features/assistant";
 import type { AgentTurnProposalProducer } from "$lib/features/assistant/application/agent_proposal_service";
+import { note_moves_from_tools } from "$lib/features/assistant/domain/agent_turn_proposals";
 import { create_session_run_sink } from "$lib/features/assistant/application/session_run_sink";
 import { build_turn_report_notice } from "$lib/features/assistant/application/agent_turn_report_notice";
 
@@ -228,7 +229,7 @@ export class AgentRunner {
 
   private collect_tool_call(
     event: RunEvent,
-    { tool_calls, mtimes }: AgentTurn,
+    { session_id, tool_calls, mtimes }: AgentTurn,
   ): void {
     if (event.type === "tool_start") {
       tool_calls.push({
@@ -250,6 +251,8 @@ export class AgentRunner {
     call.paths = merge_tool_paths(call.paths, event.paths);
     call.mutating = (call.mutating ?? false) || event.mutating;
     call.ok = event.ok;
+    call.approved =
+      event.ok && this.chat_store.store.get(session_id)?.auto_approve === false;
     call.edit_operations = event.edit_operations ?? [];
     call.proposals = event.proposals ?? [];
     if (call.proposals.length > 0 && call.edit_operations.length === 0)
@@ -351,6 +354,7 @@ export class AgentRunner {
         anchor,
         origin: { session_id, run_id, anchor, anchor_applied_ids },
         touched_paths,
+        note_moves: note_moves_from_tools(tool_calls, vault_path),
         expected_mtimes,
         native_proposals,
         vault_id,

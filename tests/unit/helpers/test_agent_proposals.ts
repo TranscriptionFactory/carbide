@@ -9,6 +9,8 @@ export function empty_proposal_report(): AgentTurnProposalReport {
     status: "produced",
     proposed: [],
     reverted_deletions: [],
+    renamed: [],
+    approved_deletions: [],
     kept_creations: [],
     skipped_non_note: [],
     skipped_binary: [],

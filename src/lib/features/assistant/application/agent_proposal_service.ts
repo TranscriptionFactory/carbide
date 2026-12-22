@@ -8,7 +8,9 @@ import type { Proposal, ProposalOrigin } from "$lib/features/assistant";
 import {
   build_turn_proposals,
   triage_turn_diff,
+  type AgentNoteMoves,
   type AgentTurnProposalInput,
+  type NoteRename,
 } from "$lib/features/assistant/domain/agent_turn_proposals";
 
 const log = create_logger("agent_proposal_service");
@@ -58,6 +60,9 @@ export type AgentTurnProposalRequest = {
   native_proposals?: NativeProposal[];
   origin: ProposalOrigin;
   touched_paths: readonly string[];
+  // The renames and approved deletes of the turn, which stand. Absent means
+  // none, so every deletion in the diff is restored.
+  note_moves?: AgentNoteMoves;
   // Whether that vault is still the active one, re-asked after every await
   // below. The git reads and restores are slow enough for the user to switch
   // vaults underneath them, and neither a write nor a queue publication may
@@ -75,6 +80,8 @@ export type AgentTurnProposalReport = {
   status: "produced" | "no_anchor" | "vault_changed";
   proposed: string[];
   reverted_deletions: string[];
+  renamed: NoteRename[];
+  approved_deletions: string[];
   kept_creations: string[];
   skipped_non_note: string[];
   skipped_binary: string[];
@@ -115,6 +122,8 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       status: "produced",
       proposed: [],
       reverted_deletions: [],
+      renamed: [],
+      approved_deletions: [],
       kept_creations: [],
       skipped_non_note: [],
       skipped_binary: [],
@@ -165,13 +174,19 @@ export class AgentProposalService implements AgentTurnProposalProducer {
 
     const diff = await this.git.get_working_diff(null, request.anchor);
     if (this.vault_changed(request)) return this.abandon(report);
-    const triage = triage_turn_diff(diff.hunks, request.touched_paths);
+    const triage = triage_turn_diff(
+      diff.hunks,
+      request.touched_paths,
+      request.note_moves,
+    );
+    report.renamed = request.note_moves?.renames ?? [];
+    report.approved_deletions = triage.approved_deletions;
     report.skipped_non_note = triage.skipped_non_note;
     report.skipped_binary = triage.skipped_binary;
 
     // R-4: the contract carries note content at a revision and cannot express
     // a file ceasing to exist, so a deletion is restored from the checkpoint
-    // and never enters the queue. Restoring rather than keeping is the
+    // and never enters the queue, unless the user approved it. Restoring rather than keeping is the
     // loss-free direction — a restored note is trivially re-deleted, whereas a
     // deletion the user never approved is git archaeology.
     for (const note_path of triage.deleted_paths) {

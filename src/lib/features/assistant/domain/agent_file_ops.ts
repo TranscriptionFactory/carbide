@@ -13,6 +13,9 @@ export type AgentToolCall = {
   // "the agent touched this file" and "the agent wrote this file" are not the
   // same set.
   ok?: boolean;
+  // Whether the user consented to this call: it succeeded while auto-approve was
+  // off, and then a write runs only after a prompt or a standing grant.
+  approved?: boolean;
   edit_operations?: NativeEditOperation[];
   proposals?: NativeProposal[];
 };
