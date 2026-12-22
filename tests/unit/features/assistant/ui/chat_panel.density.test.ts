@@ -58,7 +58,7 @@ function render_panel(messages: AssistantMessage[]): HTMLElement {
         },
         assistant_sessions: { summaries: [] },
         assistant_runs: { all: [] },
-        assistant_proposals: { pending: [] },
+        assistant_proposals: { reviewable: [] },
         editor: { open_note: null },
         vault: { vault: { id: "vault-1", path: "/vault/root" } },
         tab: { active_tab: null, tabs: [] },

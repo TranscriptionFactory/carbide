@@ -222,7 +222,7 @@
   }
 
   const pending_proposal_count = $derived(
-    stores.assistant_proposals.pending.length,
+    stores.assistant_proposals.reviewable.length,
   );
 
   function open_proposals() {

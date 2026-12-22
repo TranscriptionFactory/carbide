@@ -3,6 +3,7 @@ import { vi } from "vitest";
 import ChatPanel from "$lib/features/assistant/ui/chat_panel.svelte";
 import {
   AssistantChatStore,
+  AssistantProposalStore,
   AssistantRunStore,
   AssistantSessionStore,
 } from "$lib/features/assistant";
@@ -27,6 +28,7 @@ export function create_chat() {
 export function render_chat_panel(
   chat: AssistantChatStore = create_chat(),
   settings: Record<string, unknown> = {},
+  proposals: AssistantProposalStore = new AssistantProposalStore(),
 ) {
   const execute = vi.fn((..._args: unknown[]) => Promise.resolve());
   const rendered = render_with_app_context(ChatPanel, {
@@ -35,7 +37,7 @@ export function render_chat_panel(
         assistant_chat: chat,
         assistant_sessions: chat.store,
         assistant_runs: new AssistantRunStore(),
-        assistant_proposals: { pending: [] },
+        assistant_proposals: proposals,
         editor: { open_note: null },
         vault: { vault: { id: "vault-a", path: "/vault/root" } },
         tab: { active_tab: null, tabs: [] },
