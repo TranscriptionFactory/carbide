@@ -116,6 +116,47 @@ describe("the draft of a chat", () => {
     expect(panel.composer().value).toBe("about vault a");
   });
 
+  it("survives the load of the vault's chats when it was typed before it", async () => {
+    const chat = create_chat();
+    chat.store.hydrate_summaries([]);
+    const panel = open_panel(chat);
+    panel.type("typed at startup");
+
+    chat.store.hydrate_summaries([], "vault-a");
+    chat.reset_view_state();
+    await settle_panel();
+
+    expect(panel.composer().value).toBe("typed at startup");
+  });
+
+  it("joins the draft that the vault already has when it was typed early", () => {
+    const chat = create_chat();
+    chat.set_draft("kept from before");
+    chat.store.hydrate_summaries([]);
+    chat.set_draft("typed early");
+
+    chat.store.hydrate_summaries([], "vault-a");
+    chat.reset_view_state();
+
+    expect(chat.draft).toBe("kept from before\ntyped early");
+  });
+
+  it("stays with the original chat when the user forks it", async () => {
+    const chat = create_chat();
+    const asked = chat.add_user_message("q");
+    const original = chat.active_id ?? "";
+    const panel = open_panel(chat);
+    panel.type("for the original");
+
+    chat.fork_session(asked.id);
+    await settle_panel();
+    expect(panel.composer().value).toBe("");
+
+    chat.switch_session(original);
+    await settle_panel();
+    expect(panel.composer().value).toBe("for the original");
+  });
+
   it("stays below the text that a stopped turn gives back", async () => {
     const chat = create_chat();
     chat.switch_session(add_chat(chat, "first"));

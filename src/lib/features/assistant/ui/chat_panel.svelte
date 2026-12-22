@@ -336,11 +336,9 @@
     void action_registry.execute(ACTION_IDS.terminal_open);
   }
 
-  // An agent run keeps the raw error with the reply that failed.
   const error_remedy = $derived.by(() => {
     const provider = providers.find((p) => p.id === provider_id);
-    const raw =
-      rag.error_detail ?? rag.messages.at(-1)?.error_detail ?? rag.error;
+    const raw = rag.error_detail ?? rag.error;
     return provider && raw ? ai_error_remedy(raw, provider) : null;
   });
 

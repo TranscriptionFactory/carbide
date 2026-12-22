@@ -24,6 +24,7 @@ import type { DocumentAttachment } from "$lib/features/assistant/types/attachmen
 import { dismiss_open_permissions } from "$lib/features/assistant/types/tool_event_fold";
 
 const CHAT_KIND = "chat";
+const NO_VAULT_DRAFT_KEY = "new:";
 
 type TurnView = {
   // Set from the start of a turn until its caller ends it, which is later than
@@ -498,7 +499,17 @@ export class AssistantChatStore {
     this.active_id = null;
     this.attached_document = null;
     this.turns.clear();
+    this.adopt_early_draft();
     this.revision += 1;
+  }
+
+  // The composer accepts text before the vault's chats load, when the store
+  // does not know the vault yet.
+  private adopt_early_draft() {
+    const early = this.drafts.get(NO_VAULT_DRAFT_KEY);
+    if (early === undefined || this.store.vault_id === null) return;
+    this.drafts.delete(NO_VAULT_DRAFT_KEY);
+    this.set_draft(join_prompts(this.draft || null, early));
   }
 
   begin_turn(session_id: string | null = this.active_id): number {
@@ -579,7 +590,9 @@ export class AssistantChatStore {
 
   // A chat with no session has no id, and each vault has its own.
   private draft_key(): string {
-    return this.active_id ?? `new:${this.store.vault_id ?? ""}`;
+    return (
+      this.active_id ?? `${NO_VAULT_DRAFT_KEY}${this.store.vault_id ?? ""}`
+    );
   }
 
   private turn_view(session_id: string | null = this.active_id): TurnView {

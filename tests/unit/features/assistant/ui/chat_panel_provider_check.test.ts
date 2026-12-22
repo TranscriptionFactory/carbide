@@ -9,6 +9,7 @@ vi.mock(
 );
 
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
+import { create_assistant_run_harness } from "../../../helpers/assistant_run_harness";
 import {
   create_chat,
   render_chat_panel,
@@ -123,6 +124,20 @@ describe("a failure with a known cause", () => {
         ? [ACTION_IDS.terminal_open]
         : [ACTION_IDS.settings_open, "ai"],
     ]);
+  });
+
+  it("offers the terminal and the details for an agent that is not signed in", async () => {
+    const h = create_assistant_run_harness();
+    const { ended } = await h.start_turn("tidy up", "agent");
+    await h.channel(0).emit({ type: "error", message: "Please run /login" });
+    await ended;
+    const panel = open_panel(h.chat);
+    await settle_panel();
+
+    expect(panel.button("Open terminal")).toBeDefined();
+    expect(
+      panel.get("chat-error-detail").querySelector("pre")?.textContent,
+    ).toBe("Please run /login");
   });
 
   it("offers nothing for a cause it does not know", async () => {
