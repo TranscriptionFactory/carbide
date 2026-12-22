@@ -9,6 +9,7 @@ import {
   type AiMessage,
   type AiStreamChunk,
 } from "$lib/features/ai";
+import { outlives_stop } from "$lib/features/assistant/domain/stopped_run_event";
 import type { AgentEvent } from "$lib/features/assistant/types/agent_events";
 import type {
   AssistantPermissionPort,
@@ -162,7 +163,7 @@ function drive<Request extends RunRequest, Payload>(
         const run_event = descriptor.to_run_event(event.payload);
         // The run is over only when the backend says so: until then a
         // cancelled agent can still write, and the caller must not settle.
-        if (!signal?.aborted) queue.push(run_event);
+        if (!signal?.aborted || outlives_stop(run_event)) queue.push(run_event);
         if (run_event.type === "done" || run_event.type === "error") {
           teardown();
         }
