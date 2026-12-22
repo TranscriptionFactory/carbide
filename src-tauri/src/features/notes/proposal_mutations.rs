@@ -67,6 +67,29 @@ pub fn apply_mutations(root: &Path, mutations: &[ProposalMutation]) -> Result<()
     apply_mutations_with(root, mutations, |path, content| io_utils::atomic_write(path, content))
 }
 
+// The backup of a replaced note is a copy: a rename would take the note off its
+// path, and the vault watcher reports that as a removal, which closes its tab.
+fn back_up(path: &Path, backup: &Path, mutation: &ProposalMutation) -> Result<(), String> {
+    if mutation.before.is_none() { return Ok(()); }
+    if mutation.after.is_none() { return std::fs::rename(path, backup).map_err(|error| error.to_string()); }
+    std::fs::copy(path, backup).map_err(|error| error.to_string())?;
+    if read_optional(backup)? != mutation.before { return Err(format!("conflict: {} changed during apply", mutation.path)); }
+    Ok(())
+}
+
+fn roll_back(path: &Path, backup: &Path, rejected: &Path, mutation: &ProposalMutation) -> Result<(), String> {
+    match (&mutation.before, &mutation.after) {
+        (Some(before), Some(_)) => {
+            if read_optional(path)?.as_ref() == Some(before) { return Ok(()); }
+            if path.exists() { std::fs::copy(path, rejected).map_err(|error| error.to_string())?; }
+            io_utils::atomic_write(path, before)
+        }
+        (Some(_), None) => std::fs::rename(backup, path).map_err(|error| error.to_string()),
+        (None, _) if path.exists() => std::fs::rename(path, rejected).map_err(|error| error.to_string()),
+        (None, _) => Ok(()),
+    }
+}
+
 pub(crate) fn apply_mutations_with(root: &Path, mutations: &[ProposalMutation], mut write: impl FnMut(&Path, &[u8]) -> Result<(), String>) -> Result<(), String> {
     let _guard = MUTATIONS.lock().map_err(|error| error.to_string())?;
     let mut seen = HashSet::new();
@@ -89,7 +112,7 @@ pub(crate) fn apply_mutations_with(root: &Path, mutations: &[ProposalMutation], 
         let result = (|| {
             if read_optional(path)? != mutation.before { return Err(format!("conflict: {} changed during apply", mutation.path)); }
             if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(|error| error.to_string())?; }
-            if mutation.before.is_some() { std::fs::rename(path, &backup).map_err(|error| error.to_string())?; }
+            back_up(path, &backup, mutation)?;
             completed.push(index);
             if let Some(content) = &mutation.after { write(path, content.as_bytes())?; }
             Ok::<(), String>(())
@@ -97,11 +120,7 @@ pub(crate) fn apply_mutations_with(root: &Path, mutations: &[ProposalMutation], 
         if let Err(error) = result {
             let mut failures = Vec::new();
             for done in completed.into_iter().rev() {
-                let restore = (|| {
-                    if paths[done].exists() { std::fs::rename(&paths[done], archive.join(format!("{done}_failed"))).map_err(|error| error.to_string())?; }
-                    if mutations[done].before.is_some() { std::fs::rename(archive.join(done.to_string()), &paths[done]).map_err(|error| error.to_string())?; }
-                    Ok::<(), String>(())
-                })();
+                let restore = roll_back(&paths[done], &archive.join(done.to_string()), &archive.join(format!("{done}_failed")), &mutations[done]);
                 if let Err(error) = restore { failures.push(error); }
             }
             return Err(if failures.is_empty() { error } else { format!("{error}; rollback failed: {}; recovery archive: {}", failures.join("; "), archive.display()) });

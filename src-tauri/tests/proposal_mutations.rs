@@ -55,6 +55,56 @@ fn failed_multi_file_apply_restores_every_already_touched_path() {
     assert_eq!(std::fs::read_to_string(dir.path().join("b.md")).unwrap(), "b");
 }
 
+fn read_backup(root: &std::path::Path, name: &str) -> Option<String> {
+    let archive = std::fs::read_dir(root.join(".carbide/archive")).unwrap().next().unwrap().unwrap().path();
+    std::fs::read_to_string(archive.join(name)).ok()
+}
+
+#[test]
+fn replacing_a_note_never_removes_it_from_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.md"), "old").unwrap();
+    let mutations = vec![ProposalMutation { path: "a.md".into(), before: Some("old".into()), after: Some("new".into()) }];
+    let mut at_write = None;
+    apply_mutations_with(dir.path(), &mutations, |path, content| {
+        at_write = std::fs::read_to_string(path).ok();
+        std::fs::write(path, content).map_err(|error| error.to_string())
+    }).unwrap();
+    assert_eq!(at_write.as_deref(), Some("old"));
+    assert_eq!(std::fs::read_to_string(dir.path().join("a.md")).unwrap(), "new");
+    assert_eq!(read_backup(dir.path(), "0").as_deref(), Some("old"));
+}
+
+#[test]
+fn removing_a_note_moves_it_into_the_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.md"), "old").unwrap();
+    apply_mutations(dir.path(), &[ProposalMutation { path: "a.md".into(), before: Some("old".into()), after: None }]).unwrap();
+    assert!(!dir.path().join("a.md").exists());
+    assert_eq!(read_backup(dir.path(), "0").as_deref(), Some("old"));
+}
+
+#[test]
+fn rollback_restores_a_replaced_note_in_place_and_keeps_both_versions_archived() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.md"), "a").unwrap();
+    std::fs::write(dir.path().join("b.md"), "b").unwrap();
+    let mutations = vec![
+        ProposalMutation { path: "a.md".into(), before: Some("a".into()), after: Some("A".into()) },
+        ProposalMutation { path: "created.md".into(), before: None, after: Some("new".into()) },
+        ProposalMutation { path: "b.md".into(), before: Some("b".into()), after: Some("B".into()) },
+    ];
+    let result = apply_mutations_with(dir.path(), &mutations, |path, content| {
+        if path.ends_with("b.md") { Err("injected write failure".into()) } else { std::fs::write(path, content).map_err(|error| error.to_string()) }
+    });
+    assert_eq!(result, Err("injected write failure".into()));
+    assert_eq!(std::fs::read_to_string(dir.path().join("a.md")).unwrap(), "a");
+    assert_eq!(std::fs::read_to_string(dir.path().join("b.md")).unwrap(), "b");
+    assert!(!dir.path().join("created.md").exists());
+    assert_eq!(read_backup(dir.path(), "0").as_deref(), Some("a"));
+    assert_eq!(read_backup(dir.path(), "0_failed").as_deref(), Some("A"));
+}
+
 #[test]
 fn anchor_restore_archives_absent_destination_and_preserves_other_notes() {
     let dir = tempfile::tempdir().unwrap();
