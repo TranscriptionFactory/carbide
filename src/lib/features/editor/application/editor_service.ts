@@ -154,6 +154,7 @@ export type EditorServiceCallbacks = {
   on_external_link_click: (url: string) => void;
   on_anchor_link_click?: (fragment: string) => void;
   on_tag_accepted?: (tag: string) => void;
+  on_image_menu_action?: (action_id: string, src: string) => void;
   on_image_paste_requested: (
     note_id: NoteId,
     note_path: NotePath,
@@ -1034,6 +1035,18 @@ export class EditorService {
     return this.session?.copy_blocks_payload?.(positions) ?? null;
   }
 
+  selection_at_coords(x: number, y: number): boolean {
+    return this.session?.selection_at_coords?.(x, y) ?? false;
+  }
+
+  copy_selection_payload(): RichClipboardPayload | null {
+    return this.session?.copy_selection_payload?.() ?? null;
+  }
+
+  delete_selection() {
+    this.session?.delete_selection?.();
+  }
+
   batch_duplicate(positions: Set<number>) {
     this.session?.batch_duplicate?.(positions);
   }
@@ -1609,6 +1622,8 @@ export class EditorService {
             this.callbacks.on_anchor_link_click?.(fragment);
           }
         : undefined,
+      on_image_menu_action: (action_id, src) =>
+        this.callbacks.on_image_menu_action?.(action_id, src),
       on_image_paste_requested: (image: PastedImagePayload) => {
         this.with_active_note_identity(generation, (id, path) => {
           this.callbacks.on_image_paste_requested(id, path, image);

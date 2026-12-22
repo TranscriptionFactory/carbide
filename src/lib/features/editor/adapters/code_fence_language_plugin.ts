@@ -1,4 +1,4 @@
-import { Plugin, PluginKey } from "prosemirror-state";
+import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
 import type { EditorState, Transaction } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import {
@@ -14,6 +14,7 @@ import {
   POPULAR_LANGUAGES,
   type LanguageEntry,
 } from "./language_registry";
+import { inline_source_text } from "./inline_source_text";
 import { schema } from "./schema";
 
 export const code_fence_language_plugin_key = new PluginKey<CodeFenceLangState>(
@@ -37,7 +38,7 @@ const EMPTY_STATE: CodeFenceLangState = {
 export function extract_code_fence_query(
   text: string,
 ): { query: string } | null {
-  const match = /^(`{3})(\w*)$/.exec(text);
+  const match = /^(`{3})([\w+#-]*)$/.exec(text);
   if (!match) return null;
   return { query: match[2] ?? "" };
 }
@@ -87,8 +88,13 @@ export function replace_block_with_code_block(
 
   const block_start = $from.before();
   const block_end = $from.after();
-  const code_block_node = schema.nodes.code_block.create({ language });
+  const rest = inline_source_text($from.parent.content.cut($from.parentOffset));
+  const code_block_node = schema.nodes.code_block.create(
+    { language },
+    rest ? schema.text(rest) : null,
+  );
   const tr = state.tr.replaceWith(block_start, block_end, code_block_node);
+  tr.setSelection(TextSelection.near(tr.doc.resolve(block_start + 1)));
   tr.setMeta(code_fence_language_plugin_key, EMPTY_STATE);
   return tr;
 }

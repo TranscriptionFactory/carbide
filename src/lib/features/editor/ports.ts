@@ -157,6 +157,9 @@ export type EditorSession = {
     positions: Set<number>,
   ) => void;
   copy_blocks_payload?: (positions: Set<number>) => RichClipboardPayload | null;
+  selection_at_coords?: (x: number, y: number) => boolean;
+  copy_selection_payload?: () => RichClipboardPayload | null;
+  delete_selection?: () => void;
   batch_duplicate?: (positions: Set<number>) => void;
   batch_delete?: (positions: Set<number>) => void;
   get_block_selection?: () => Set<number>;
@@ -191,6 +194,7 @@ export type EditorEventHandlers = {
   on_external_link_click?: (url: string) => void;
   on_anchor_link_click?: ((fragment: string) => void) | undefined;
   on_image_paste_requested?: (payload: PastedImagePayload) => void;
+  on_image_menu_action?: (action_id: string, src: string) => void;
   on_file_drop_requested?: (payload: PastedImagePayload) => void;
   on_wiki_suggest_query?: (event: WikiQueryEvent) => void;
   on_block_suggest_accept?: (item: BlockSuggestion) => Promise<string | null>;

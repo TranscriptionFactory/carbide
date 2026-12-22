@@ -14,7 +14,17 @@ export function build_copy_blocks_payload(
   }
   if (nodes.length === 0) return null;
 
-  const slice = new Slice(Fragment.from(nodes), 0, 0);
+  return slice_payload(view, new Slice(Fragment.from(nodes), 0, 0));
+}
+
+export function build_copy_selection_payload(
+  view: EditorView,
+): RichClipboardPayload | null {
+  const { selection } = view.state;
+  return selection.empty ? null : slice_payload(view, selection.content());
+}
+
+function slice_payload(view: EditorView, slice: Slice): RichClipboardPayload {
   const { dom, text } = view.serializeForClipboard(slice);
   return { html: dom.innerHTML, text };
 }

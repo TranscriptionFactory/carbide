@@ -1,6 +1,7 @@
 import { vi } from "vitest";
 import { TextSelection } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
+import type { EditorEventHandlers } from "$lib/features/editor/ports";
 import { create_prosemirror_editor_port } from "$lib/features/editor/adapters/prosemirror_adapter";
 
 function stub_layout(): void {
@@ -28,7 +29,10 @@ function type_char(view: EditorView, char: string): void {
   if (!handled) view.dispatch(insert());
 }
 
-export async function start_typed_session(markdown: string) {
+export async function start_typed_session(
+  markdown: string,
+  events: Partial<EditorEventHandlers> = {},
+) {
   stub_layout();
   const root = document.createElement("div");
   document.body.appendChild(root);
@@ -43,6 +47,7 @@ export async function start_typed_session(markdown: string) {
       on_dirty_state_change: vi.fn(),
       on_cursor_change: vi.fn(),
       on_selection_change: vi.fn(),
+      ...events,
     },
   });
   const view = session.get_view?.();
@@ -58,6 +63,7 @@ export async function start_typed_session(markdown: string) {
 
   return {
     view,
+    session,
     markdown: () => session.get_markdown(),
     cursor_at_start: () => {
       select(1);

@@ -1,5 +1,5 @@
-import type { ResolvedPos } from "prosemirror-model";
-import { Plugin, PluginKey } from "prosemirror-state";
+import type { Node as ProseNode, ResolvedPos } from "prosemirror-model";
+import { Plugin, PluginKey, type Transaction } from "prosemirror-state";
 
 export type ImageContextMenuState = {
   open: boolean;
@@ -38,6 +38,34 @@ export function image_pos_from_resolved(resolved: ResolvedPos): number {
   return image_pos;
 }
 
+function is_image(node: ProseNode | null): node is ProseNode {
+  return node?.type.name === "image-block" || node?.type.name === "image";
+}
+
+// `pos` is the position after the image for a click on its right half, and
+// `inside` is the image itself.
+function image_pos_at(
+  doc: ProseNode,
+  coords: { pos: number; inside: number },
+): number | null {
+  if (coords.inside >= 0 && is_image(doc.nodeAt(coords.inside))) {
+    return coords.inside;
+  }
+  const pos = image_pos_from_resolved(doc.resolve(coords.pos));
+  return is_image(doc.nodeAt(pos)) ? pos : null;
+}
+
+function follow_image(
+  prev: ImageContextMenuState,
+  tr: Transaction,
+): ImageContextMenuState {
+  if (!prev.open || !tr.docChanged) return prev;
+  const pos = tr.mapping.map(prev.pos);
+  const node = tr.doc.nodeAt(pos);
+  const is_same_image = is_image(node) && node.attrs["src"] === prev.src;
+  return is_same_image ? { ...prev, pos } : { ...INITIAL_STATE };
+}
+
 export function create_image_context_menu_prose_plugin(): Plugin {
   return new Plugin({
     key: image_context_menu_plugin_key,
@@ -47,7 +75,7 @@ export function create_image_context_menu_prose_plugin(): Plugin {
       },
       apply(tr, prev): ImageContextMenuState {
         const meta = tr.getMeta(image_context_menu_plugin_key);
-        if (!meta) return prev;
+        if (!meta) return follow_image(prev, tr);
         if (meta.type === "open") {
           return {
             open: true,
@@ -86,16 +114,10 @@ export function create_image_context_menu_prose_plugin(): Plugin {
           });
           if (!posAtCoords) return false;
 
-          const resolved = view.state.doc.resolve(posAtCoords.pos);
-          const image_pos = image_pos_from_resolved(resolved);
-
+          const image_pos = image_pos_at(view.state.doc, posAtCoords);
+          if (image_pos === null) return false;
           const node = view.state.doc.nodeAt(image_pos);
-          if (
-            !node ||
-            (node.type.name !== "image-block" && node.type.name !== "image")
-          ) {
-            return false;
-          }
+          if (!node) return false;
 
           const src = String(node.attrs["src"] || "");
           const alt = String(node.attrs["alt"] || node.attrs["caption"] || "");

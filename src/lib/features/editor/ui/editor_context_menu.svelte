@@ -32,6 +32,8 @@
   let block_selection = $state(new Set<number>());
   let target_block_pos = $state<number | null>(null);
 
+  let has_text_selection_target = $state(false);
+
   const selection_count = $derived(block_selection.size);
   const has_multi_selection = $derived(selection_count > 1);
 
@@ -42,7 +44,14 @@
       event.target instanceof Element ? event.target : null,
     );
     block_selection = services.editor.get_block_selection();
+    has_text_selection_target =
+      block_selection.size <= 1 &&
+      services.editor.selection_at_coords(event.clientX, event.clientY);
   }
+
+  const can_cut = $derived(
+    has_text_selection_target && stores.editor.editor_mode !== "read_only",
+  );
 
   const turn_into_items = [
     { id: ACTION_IDS.editor_turn_into_paragraph, label: "Paragraph" },
@@ -173,7 +182,20 @@
     if (pos != null) op.single(pos);
   }
 
+  async function handle_cut() {
+    const payload = services.editor.copy_selection_payload();
+    if (!payload) return;
+    await services.clipboard.copy_rich(payload);
+    if (stores.op.get("clipboard.write").status === "error") return;
+    services.editor.delete_selection();
+  }
+
   function handle_copy() {
+    if (has_text_selection_target) {
+      const selected = services.editor.copy_selection_payload();
+      if (selected) void services.clipboard.copy_rich(selected);
+      return;
+    }
     const positions = resolve_target_blocks();
     if (!positions) {
       warn_unresolved("copy");
@@ -246,6 +268,11 @@
           {/each}
         </ContextMenu.SubContent>
       </ContextMenu.Sub>
+      {#if can_cut}
+        <ContextMenu.Item onSelect={() => void handle_cut()}
+          >Cut</ContextMenu.Item
+        >
+      {/if}
       <ContextMenu.Item onSelect={handle_copy}>
         Copy
         <span class="ml-auto text-xs text-muted-foreground">{copy_key}</span>

@@ -103,7 +103,7 @@ export function assemble_extensions(
     create_paste_extension(ctx),
     create_lsp_extension(ctx),
     toolbar,
-    create_image_context_menu_extension(),
+    create_image_context_menu_extension(ctx.events.on_image_menu_action),
     create_block_drag_handle_extension({
       on_image_payload: ctx.events.on_image_paste_requested,
     }),

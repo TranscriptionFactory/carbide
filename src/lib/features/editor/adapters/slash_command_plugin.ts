@@ -25,6 +25,7 @@ import {
   type SmartBlockScaffoldType,
 } from "$lib/features/smart_blocks";
 import { PREVIEW_BUILDERS, build_preview } from "./slash_command_previews";
+import { inline_source_text } from "./inline_source_text";
 import { pick_image_payload } from "./formatting_toolbar_commands";
 import type { PastedImagePayload } from "$lib/shared/types/editor";
 import {
@@ -194,10 +195,19 @@ function make_code_block_insert() {
     const code_type = state.schema.nodes["code_block"];
     if (!code_type) return;
     const language = find_last_code_block_language(state.doc);
-    const cursor = state.selection.from;
-    const tr = state.tr
-      .delete(from, cursor)
-      .setBlockType(from, from, code_type, { language });
+    const $from = state.doc.resolve(from);
+    const index = $from.index(-1);
+    if (!$from.node(-1).canReplaceWith(index, index + 1, code_type)) {
+      view.dispatch(state.tr.delete(from, state.selection.from));
+      return;
+    }
+    const text = inline_source_text(content_after_cursor(state));
+    const code = code_type.create(
+      { language },
+      text ? state.schema.text(text) : null,
+    );
+    const { tr, start } = replace_line(state, from, code);
+    tr.setSelection(TextSelection.create(tr.doc, start + 1));
     view.dispatch(tr.scrollIntoView());
   };
 }
