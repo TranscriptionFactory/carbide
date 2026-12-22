@@ -1,6 +1,7 @@
 import { Decoration, DecorationSet } from "prosemirror-view";
 import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
-import type { MarkType, Node as ProseNode, Mark } from "prosemirror-model";
+import type { MarkType, Node as ProseNode } from "prosemirror-model";
+import { inline_text } from "./inline_text";
 import { changed_range, rescan_decorations } from "./incremental_scan";
 import {
   build_wiki_href,
@@ -11,7 +12,7 @@ import { is_session_link } from "$lib/features/assistant";
 import { editor_context_plugin_key } from "./editor_context_plugin";
 
 const ZERO_WIDTH_SPACE = "\u200B";
-const WIKI_LINK_REGEX = /\[\[([^\]\n]+?)(?:\|([^\]\n]+?))?\]\]/;
+const WIKI_LINK_REGEX = /\[\[([^\]\n\ufffc]+?)(?:\|([^\]\n\ufffc]+?))?\]\]/;
 
 type WikiLinkMeta = { action: "full_scan" } | { action: "refresh_sessions" };
 
@@ -61,71 +62,26 @@ function session_link_decorations(
   ];
 }
 
-type Segment = {
-  text: string;
-  start_index: number;
-  start_pos: number;
-  has_link_mark: boolean;
-  has_code_mark: boolean;
-};
-
-function build_segments(input: {
-  text_block: ProseNode;
-  block_start: number;
-  link_type: MarkType;
-}): { segments: Segment[]; combined: string; has_non_text_inline: boolean } {
-  const segments: Segment[] = [];
-  let combined = "";
-  let current_index = 0;
-  let has_non_text_inline = false;
-
-  input.text_block.descendants((node: ProseNode, pos: number) => {
-    if (node.isText && node.text) {
-      segments.push({
-        text: node.text,
-        start_index: current_index,
-        start_pos: input.block_start + pos,
-        has_link_mark: node.marks.some((m: Mark) => m.type === input.link_type),
-        has_code_mark: node.marks.some(
-          (m: Mark) => m.type.name === "code_inline" || m.type.name === "code",
-        ),
-      });
-      combined += node.text;
-      current_index += node.text.length;
-      return true;
-    }
-
-    if (node.isInline) {
-      has_non_text_inline = true;
-      return false;
-    }
-
-    return true;
-  });
-
-  return { segments, combined, has_non_text_inline };
-}
-
-function pos_from_index(segments: Segment[], index: number): number | null {
-  for (const seg of segments) {
-    const end = seg.start_index + seg.text.length;
-    if (index >= seg.start_index && index < end) {
-      return seg.start_pos + (index - seg.start_index);
-    }
-  }
-  return null;
-}
-
 function contains_protected_mark(
-  segments: Segment[],
-  match_start_index: number,
-  match_end_index: number,
+  text_block: ProseNode,
+  from: number,
+  to: number,
+  link_type: MarkType,
 ): boolean {
-  return segments.some((seg) => {
-    if (!seg.has_link_mark && !seg.has_code_mark) return false;
-    const seg_end = seg.start_index + seg.text.length;
-    return seg.start_index < match_end_index && seg_end > match_start_index;
+  let found = false;
+  text_block.nodesBetween(from, to, (node) => {
+    if (
+      node.marks.some(
+        ({ type }) =>
+          type === link_type ||
+          type.name === "code_inline" ||
+          type.name === "code",
+      )
+    )
+      found = true;
+    return false;
   });
+  return found;
 }
 
 function build_replacement(input: {
@@ -210,12 +166,7 @@ export function create_wiki_link_converter_prose_plugin(input: {
         if (text_block.type.name === "code_block") return;
         if (text_block.type.name === "math_block") return;
 
-        const { segments, combined, has_non_text_inline } = build_segments({
-          text_block,
-          block_start,
-          link_type: input.link_type,
-        });
-        if (has_non_text_inline) return;
+        const combined = inline_text(text_block);
         if (combined === "") return;
 
         if (selection_anchor === null) {
@@ -236,7 +187,10 @@ export function create_wiki_link_converter_prose_plugin(input: {
             const start = match.index;
             const end = start + full_match.length;
             if (start > 0 && combined[start - 1] === "!") continue;
-            if (contains_protected_mark(segments, start, end)) continue;
+            if (
+              contains_protected_mark(text_block, start, end, input.link_type)
+            )
+              continue;
             matches.push({
               full_match,
               raw_target,
@@ -249,8 +203,7 @@ export function create_wiki_link_converter_prose_plugin(input: {
           for (let i = matches.length - 1; i >= 0; i--) {
             const m = matches[i];
             if (!m) continue;
-            const start_pos = pos_from_index(segments, m.start);
-            if (start_pos === null) continue;
+            const start_pos = block_start + m.start;
             const replacement = build_replacement({
               raw_target: m.raw_target,
               raw_label: m.raw_label,
@@ -290,12 +243,16 @@ export function create_wiki_link_converter_prose_plugin(input: {
         if (match_start_index > 0 && combined[match_start_index - 1] === "!")
           return;
         if (
-          contains_protected_mark(segments, match_start_index, match_end_index)
+          contains_protected_mark(
+            text_block,
+            match_start_index,
+            match_end_index,
+            input.link_type,
+          )
         )
           return;
 
-        const start = pos_from_index(segments, match_start_index);
-        if (start === null) return;
+        const start = block_start + match_start_index;
 
         const replacement = build_replacement({
           raw_target,

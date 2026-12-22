@@ -4,7 +4,13 @@ import type { MarkType } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
 import { schema } from "./schema";
 
-const paired_delimiter_plugin_key = new PluginKey("paired-delimiter");
+type BracketedSelection = { from: number; to: number };
+
+const paired_delimiter_plugin_key = new PluginKey<BracketedSelection | null>(
+  "paired-delimiter",
+);
+
+export const CLOSING_DELIMITER_TYPED_META = "closing-delimiter-typed";
 
 const OPENING_DELIMITERS = new Map<string, string>([
   ["[", "]"],
@@ -70,10 +76,10 @@ function surrounding_text(view: EditorView, from: number) {
   };
 }
 
-function move_cursor(view: EditorView, pos: number): boolean {
-  const tr = view.state.tr.setSelection(
-    TextSelection.create(view.state.doc, pos),
-  );
+function move_past_closing(view: EditorView, pos: number): boolean {
+  const tr = view.state.tr
+    .setSelection(TextSelection.create(view.state.doc, pos))
+    .setMeta(CLOSING_DELIMITER_TYPED_META, true);
   view.dispatch(tr);
   return true;
 }
@@ -119,9 +125,10 @@ function insert_delimiters(
     from,
     to,
   );
-  tr.setSelection(
-    TextSelection.create(tr.doc, from + open.length + selected_text.length),
-  );
+  const caret = from + open.length + selected_text.length;
+  tr.setSelection(TextSelection.create(tr.doc, caret));
+  if (open === "[" && from !== to)
+    tr.setMeta(paired_delimiter_plugin_key, { from, to: caret });
   view.dispatch(tr.scrollIntoView());
   return true;
 }
@@ -135,6 +142,16 @@ function insert_wiki_delimiters(
   const replace_to = after.startsWith("]") ? from + 1 : from;
   const tr = view.state.tr.insertText("[[]]", replace_from, replace_to);
   tr.setSelection(TextSelection.create(tr.doc, replace_from + 2));
+  view.dispatch(tr.scrollIntoView());
+  return true;
+}
+
+function double_brackets(
+  view: EditorView,
+  { from, to }: BracketedSelection,
+): boolean {
+  const tr = view.state.tr.insertText("]", to).insertText("[", from);
+  tr.setSelection(TextSelection.create(tr.doc, to + 1));
   view.dispatch(tr.scrollIntoView());
   return true;
 }
@@ -171,8 +188,23 @@ function wrap_selection_in_code_block(
 }
 
 export function create_paired_delimiter_prose_plugin(): Plugin {
-  return new Plugin({
+  return new Plugin<BracketedSelection | null>({
     key: paired_delimiter_plugin_key,
+    // The range that the last `[` wrapped, kept while the caret stays at its end.
+    state: {
+      init: () => null,
+      apply(tr, bracketed) {
+        const meta = tr.getMeta(paired_delimiter_plugin_key) as
+          | BracketedSelection
+          | undefined;
+        if (meta) return meta;
+        if (!bracketed) return null;
+        const from = tr.mapping.map(bracketed.from);
+        const to = tr.mapping.map(bracketed.to, -1);
+        const { empty, head } = tr.selection;
+        return empty && head === to ? { from, to } : null;
+      },
+    },
     props: {
       handleTextInput(view, from, to, text) {
         if (text === "`" && from !== to) {
@@ -201,7 +233,7 @@ export function create_paired_delimiter_prose_plugin(): Plugin {
         if (CLOSING_DELIMITERS.has(text) && from === to) {
           const { after } = surrounding_text(view, from);
           if (after.startsWith(text)) {
-            return move_cursor(view, from + text.length);
+            return move_past_closing(view, from + text.length);
           }
           return false;
         }
@@ -210,6 +242,8 @@ export function create_paired_delimiter_prose_plugin(): Plugin {
         if (!close) return false;
 
         if (text === "[" && from === to) {
+          const bracketed = paired_delimiter_plugin_key.getState(view.state);
+          if (bracketed?.to === from) return double_brackets(view, bracketed);
           const { before, after } = surrounding_text(view, from);
           if (before === "[") {
             return insert_wiki_delimiters(view, from, after);
