@@ -834,10 +834,11 @@ export class VaultService {
   private async load_browse_editor_settings(): Promise<EditorSettings> {
     const get_global = (k: string) =>
       this.settings_port.get_setting<unknown>(k);
-    return apply_global_only_overrides(
+    const settings = await apply_global_only_overrides(
       { ...DEFAULT_EDITOR_SETTINGS },
       get_global,
     );
+    return this.apply_settings_migrations(settings);
   }
 
   async save_recent_notes(
