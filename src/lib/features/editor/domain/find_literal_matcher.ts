@@ -8,6 +8,7 @@ interface TextMatchRange {
 }
 
 const ASCII_WORD_RE = /[A-Za-z0-9_]/;
+const PATTERN_SYNTAX_RE = /[\\^$.*+?()[\]{}|/]/g;
 
 function is_ascii_word_char(char: string | undefined): boolean {
   return char !== undefined && ASCII_WORD_RE.test(char);
@@ -21,6 +22,15 @@ function is_whole_word_match(
   return !is_ascii_word_char(text[start - 1]) && !is_ascii_word_char(text[end]);
 }
 
+// A lower-cased copy of the text can differ from it in length ("İ" becomes two
+// code units), so the pattern folds case and the offsets stay in the original.
+function literal_pattern(query: string, case_sensitive: boolean): RegExp {
+  return new RegExp(
+    query.replace(PATTERN_SYNTAX_RE, "\\$&"),
+    case_sensitive ? "gu" : "giu",
+  );
+}
+
 export function find_literal_matches_in_text(
   text: string,
   query: string,
@@ -28,20 +38,14 @@ export function find_literal_matches_in_text(
 ): TextMatchRange[] {
   if (query.length === 0) return [];
 
-  const haystack = options.case_sensitive ? text : text.toLocaleLowerCase();
-  const needle = options.case_sensitive ? query : query.toLocaleLowerCase();
   const matches: TextMatchRange[] = [];
-
-  let search_from = 0;
-  while (search_from <= haystack.length - needle.length) {
-    const index = haystack.indexOf(needle, search_from);
-    if (index === -1) break;
-
-    const end = index + needle.length;
+  for (const { index, 0: matched } of text.matchAll(
+    literal_pattern(query, options.case_sensitive),
+  )) {
+    const end = index + matched.length;
     if (!options.whole_word || is_whole_word_match(text, index, end)) {
-      matches.push({ start: index, end, text: text.slice(index, end) });
+      matches.push({ start: index, end, text: matched });
     }
-    search_from = end;
   }
 
   return matches;

@@ -78,6 +78,55 @@ describe("find_literal_matches_in_text", () => {
       }).map((match) => match.start),
     ).toEqual([0, 20]);
   });
+
+  const ignore_case = { case_sensitive: false, whole_word: false };
+
+  it.each([
+    ["no special character", "Alpha foo bar", "FOO", 6, "foo"],
+    ["İ before the match", "İstanbul foo bar", "foo", 9, "foo"],
+    ["İ before a match at the end", "İİİ foo", "foo", 4, "foo"],
+    ["ß before the match", "Straße Foo", "foo", 7, "Foo"],
+    ["ß in the match", "eine STRAßE", "straße", 5, "STRAßE"],
+    ["an astral character before the match", "😀𐐀 Foo", "foo", 5, "Foo"],
+    ["an astral letter with case", "İ 𐐀 x", "𐐨", 2, "𐐀"],
+    ["a final sigma", "İ ΟΔΟΣ x", "οδος", 2, "ΟΔΟΣ"],
+    ["İ as the query", "x İstanbul", "İ", 2, "İ"],
+  ])(
+    "gives offsets in the original text with %s",
+    (_name, text, query, start, matched) => {
+      expect(find_literal_matches_in_text(text, query, ignore_case)).toEqual([
+        { start, end: start + matched.length, text: matched },
+      ]);
+    },
+  );
+
+  it("does not match ss for ß", () => {
+    expect(find_literal_matches_in_text("Straße", "ss", ignore_case)).toEqual(
+      [],
+    );
+  });
+
+  it("applies whole-word boundaries to the original text after İ", () => {
+    expect(
+      find_literal_matches_in_text("İ cat catalog", "cat", {
+        case_sensitive: false,
+        whole_word: true,
+      }),
+    ).toEqual([{ start: 2, end: 5, text: "cat" }]);
+  });
+
+  it.each([true, false])(
+    "reads pattern characters as text when case_sensitive is %s",
+    (case_sensitive) => {
+      const query = "\\^$.*+?()[]{}|/-";
+      expect(
+        find_literal_matches_in_text(`a ${query} b`, query, {
+          case_sensitive,
+          whole_word: false,
+        }),
+      ).toEqual([{ start: 2, end: 2 + query.length, text: query }]);
+    },
+  );
 });
 
 describe("find_literal_matches_in_doc", () => {
@@ -105,6 +154,18 @@ describe("find_literal_matches_in_doc", () => {
         whole_word: false,
       }),
     ).toEqual([]);
+  });
+});
+
+describe("find_literal_matches_in_doc after İ", () => {
+  it("gives the position of the real match", () => {
+    const doc = paragraph_doc([{ text: "İstanbul foo bar" }]);
+    expect(
+      find_literal_matches_in_doc(doc, "foo", {
+        case_sensitive: false,
+        whole_word: false,
+      }),
+    ).toEqual([{ from: 10, to: 13, text: "foo" }]);
   });
 });
 
