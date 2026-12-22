@@ -6,6 +6,7 @@ export type EditorMode = "visual" | "source" | "read_only";
 export type OpenNoteState = NoteDoc & {
   buffer_id: string;
   is_dirty: boolean;
+  draft_folder?: string;
 };
 
 export type CursorInfo = {
