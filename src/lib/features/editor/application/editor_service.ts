@@ -1029,6 +1029,18 @@ export class EditorService {
     return this.session?.copy_blocks_payload?.(positions) ?? null;
   }
 
+  selection_at_coords(x: number, y: number): boolean {
+    return this.session?.selection_at_coords?.(x, y) ?? false;
+  }
+
+  copy_selection_payload(): RichClipboardPayload | null {
+    return this.session?.copy_selection_payload?.() ?? null;
+  }
+
+  delete_selection() {
+    this.session?.delete_selection?.();
+  }
+
   batch_duplicate(positions: Set<number>) {
     this.session?.batch_duplicate?.(positions);
   }

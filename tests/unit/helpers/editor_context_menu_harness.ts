@@ -2,7 +2,12 @@ import { createRawSnippet } from "svelte";
 import { vi } from "vitest";
 import { flushSync, mount, unmount } from "./svelte_client_runtime";
 import { set_mock_app_context } from "./mock_app_context";
-import type { RichClipboardPayload } from "$lib/features/clipboard";
+import {
+  ClipboardService,
+  type RichClipboardPayload,
+} from "$lib/features/clipboard";
+import type { EditorSession } from "$lib/features/editor/ports";
+import { OpStore } from "$lib/app";
 import EditorContextMenu from "$lib/features/editor/ui/editor_context_menu.svelte";
 
 export type EditorContextMenuState = {
@@ -13,8 +18,14 @@ export type EditorContextMenuState = {
   editor_mode: "visual" | "read_only";
 };
 
+type HarnessServices = {
+  session?: Partial<EditorSession>;
+  write_rich?: (payload: RichClipboardPayload) => Promise<void>;
+};
+
 export function render_editor_context_menu(
   initial: Partial<EditorContextMenuState> = {},
+  services: HarnessServices = {},
 ) {
   const state: EditorContextMenuState = {
     block_selection: new Set<number>(),
@@ -38,12 +49,31 @@ export function render_editor_context_menu(
     batch_turn_into: vi.fn(),
     turn_into_at: vi.fn(),
     clear_block_selection: vi.fn(),
+    selection_at_coords: vi.fn(() => false),
+    copy_selection_payload: vi.fn(() => null),
+    delete_selection: vi.fn(),
+    ...services.session,
   };
-  const clipboard = { copy_rich: vi.fn(async () => {}) };
+  const op = new OpStore();
+  const clipboard_service = new ClipboardService(
+    {
+      write_text: async () => {},
+      write_rich: services.write_rich ?? (async () => {}),
+    },
+    {} as never,
+    op,
+    () => 0,
+  );
+  const clipboard = {
+    copy_rich: vi.fn((payload: RichClipboardPayload) =>
+      clipboard_service.copy_rich(payload),
+    ),
+  };
   const execute = vi.fn(async () => {});
 
   set_mock_app_context({
     stores: {
+      op,
       ui: { editor_settings: { markdown_lsp_provider: "none" } },
       editor: { editor_mode: state.editor_mode },
       markdown_lsp: { status: "idle", transform_actions: [] },
@@ -77,10 +107,14 @@ export function render_editor_context_menu(
     flushSync();
   }
 
-  function click_item(label: string) {
-    const item = Array.from(
+  function find_item(label: string): HTMLButtonElement | undefined {
+    return Array.from(
       target.querySelectorAll<HTMLButtonElement>("button"),
     ).find((button) => button.textContent?.trim().startsWith(label));
+  }
+
+  function click_item(label: string) {
+    const item = find_item(label);
     if (!item) throw new Error(`context menu item not found: ${label}`);
     item.click();
     flushSync();
@@ -93,6 +127,7 @@ export function render_editor_context_menu(
     execute,
     right_click,
     click_item,
+    has_item: (label: string) => find_item(label) !== undefined,
     cleanup: () => {
       void unmount(app);
     },

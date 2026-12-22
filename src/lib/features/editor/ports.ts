@@ -156,6 +156,9 @@ export type EditorSession = {
     positions: Set<number>,
   ) => void;
   copy_blocks_payload?: (positions: Set<number>) => RichClipboardPayload | null;
+  selection_at_coords?: (x: number, y: number) => boolean;
+  copy_selection_payload?: () => RichClipboardPayload | null;
+  delete_selection?: () => void;
   batch_duplicate?: (positions: Set<number>) => void;
   batch_delete?: (positions: Set<number>) => void;
   get_block_selection?: () => Set<number>;

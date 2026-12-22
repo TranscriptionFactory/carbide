@@ -107,7 +107,10 @@ import {
 } from "$lib/features/editor/adapters/block_drag_handle_plugin";
 import { block_pos_at_coords as block_pos_at_coords_impl } from "$lib/features/editor/adapters/block_pos_at_coords";
 import { SKIP_FRONTMATTER_GUARD } from "$lib/features/editor/adapters/frontmatter_guard_plugin";
-import { build_copy_blocks_payload } from "$lib/features/editor/adapters/copy_blocks_payload";
+import {
+  build_copy_blocks_payload,
+  build_copy_selection_payload,
+} from "$lib/features/editor/adapters/copy_blocks_payload";
 import type {
   ResolveAssetUrlForVault,
   ResolveVaultFilePath,
@@ -1737,6 +1740,27 @@ export function create_prosemirror_editor_port(args?: {
           const v = view;
           if (!v) return null;
           return build_copy_blocks_payload(v, positions);
+        },
+        selection_at_coords(x: number, y: number) {
+          const v = view;
+          if (!v || v.state.selection.empty) return false;
+          const pos = v.posAtCoords({ left: x, top: y })?.pos;
+          return (
+            pos !== undefined &&
+            v.state.selection.ranges.some(
+              ({ $from, $to }) => pos >= $from.pos && pos <= $to.pos,
+            )
+          );
+        },
+        copy_selection_payload() {
+          const v = view;
+          if (!v) return null;
+          return build_copy_selection_payload(v);
+        },
+        delete_selection() {
+          const v = view;
+          if (!v?.editable) return;
+          v.dispatch(v.state.tr.deleteSelection().scrollIntoView());
         },
         batch_duplicate(positions: Set<number>) {
           const v = view;
