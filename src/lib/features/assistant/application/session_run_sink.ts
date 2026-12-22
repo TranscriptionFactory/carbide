@@ -1,8 +1,5 @@
 import type { AssistantSessionStore } from "$lib/features/assistant/state/assistant_session_store.svelte";
-import {
-  has_turn_evidence,
-  type AssistantMessage,
-} from "$lib/features/assistant/types/session";
+import type { AssistantMessage } from "$lib/features/assistant/types/session";
 import type {
   RunId,
   RunOrigin,
@@ -207,23 +204,13 @@ export function create_session_run_sink(deps: {
 
       if (outcome.status === "done") return;
 
-      if (!has_turn_evidence(message)) {
-        const session = deps.sessions.get(session_id);
-        if (!session) return;
-        deps.sessions.replace_messages(
-          session_id,
-          session.messages.filter((entry) => entry.id !== message_id),
-        );
-        return;
-      }
-
-      if (outcome.status === "aborted") {
-        deps.sessions.update_message(session_id, message_id, { stopped: true });
-        return;
-      }
-      deps.sessions.update_message(session_id, message_id, {
-        error: outcome.error.message,
-      });
+      deps.sessions.close_partial_message(
+        session_id,
+        message_id,
+        outcome.status === "aborted"
+          ? { stopped: true }
+          : { error: outcome.error.message },
+      );
     },
   };
 }

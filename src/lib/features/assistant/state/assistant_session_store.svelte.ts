@@ -1,6 +1,7 @@
 import { SvelteSet } from "svelte/reactivity";
 import { stub_session_from_summary } from "$lib/features/assistant/types/assistant_session_model";
 import {
+  has_turn_evidence,
   to_assistant_session_summary,
   type AssistantChatMode,
   type AssistantMessage,
@@ -122,6 +123,26 @@ export class AssistantSessionStore {
 
   replace_messages(id: string, messages: AssistantMessage[]): void {
     this.patch(id, (session) => ({ ...session, messages }));
+  }
+
+  // Ends a message whose turn did not complete: one that shows something keeps
+  // it with the outcome recorded, and an empty one is dropped.
+  close_partial_message(
+    id: string,
+    message_id: string,
+    outcome: Partial<AssistantMessage>,
+  ): void {
+    const messages = this.get(id)?.messages ?? [];
+    const partial = messages.find((message) => message.id === message_id);
+    if (!partial) return;
+    if (has_turn_evidence(partial)) {
+      this.update_message(id, message_id, outcome);
+      return;
+    }
+    this.replace_messages(
+      id,
+      messages.filter((message) => message.id !== message_id),
+    );
   }
 
   patch_session(id: string, changes: AssistantSessionPatch): void {

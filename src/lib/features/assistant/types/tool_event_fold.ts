@@ -88,7 +88,7 @@ export function is_placeholder_summary(
   return trimmed === "" || trimmed === "{}";
 }
 
-export type ToolUpdatePatch = {
+type ToolUpdatePatch = {
   id: string;
   content?: ToolContent[];
   paths?: string[];
@@ -138,11 +138,11 @@ export function merge_paths(
 
 // Nullish members are stripped before merging, so wire-level "no value"
 // (null or undefined) never lands on the stored event as an explicit null.
-export type ToolEventPatch = {
+type ToolEventPatch = {
   [K in keyof AssistantToolEvent]?: AssistantToolEvent[K] | null | undefined;
 };
 
-export type ToolEventRef = { id?: string | null; name: string };
+type ToolEventRef = { id?: string | null; name: string };
 
 function find_open_event(
   events: AssistantToolEvent[],
@@ -164,7 +164,7 @@ function find_open_event(
   return -1;
 }
 
-export type PermissionRequestPatch = {
+type PermissionRequestPatch = {
   request_id: string;
   tool_call_id?: string | null | undefined;
   name: string;
