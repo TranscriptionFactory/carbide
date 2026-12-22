@@ -19,6 +19,11 @@ import {
   measure_source_line_tops,
   scroll_source_to_line,
 } from "$lib/features/editor/adapters/heading_geometry";
+import {
+  get_source_selection,
+  SourceFind,
+  type SourceFindRequest,
+} from "$lib/features/editor/adapters/source_find";
 import type { CiteSuggestionItem } from "$lib/features/editor/adapters/cite_suggest_plugin";
 import type { AtPaletteItem } from "$lib/features/editor/adapters/at_palette_types";
 import { rank_note_suggestions } from "./rank_note_suggestions";
@@ -263,6 +268,8 @@ type EditorSessionEvents = Parameters<EditorPort["start_session"]>[0]["events"];
 
 export class EditorService {
   private session: EditorSession | null = null;
+  private source_find: SourceFind | null = null;
+  private source_find_request: SourceFindRequest | null = null;
   private host_root: HTMLDivElement | null = null;
   private active_note: OpenNoteState | null = null;
   private session_generation = 0;
@@ -679,6 +686,10 @@ export class EditorService {
   }
 
   get_selection_range(): FindSelection | null {
+    if (this.is_source_only()) {
+      const source_view = this.source_only_view();
+      return source_view ? get_source_selection(source_view) : null;
+    }
     return this.session?.get_selection_range?.() ?? null;
   }
 
@@ -688,6 +699,15 @@ export class EditorService {
     options: FindOptions,
     on_matches_change?: FindMatchesListener,
   ): number {
+    if (this.is_source_only()) {
+      return this.update_source_find({
+        query,
+        selected_index,
+        options,
+        on_matches_change,
+      });
+    }
+    this.clear_source_find();
     return (
       this.session?.update_find_state?.(
         query,
@@ -698,25 +718,68 @@ export class EditorService {
     );
   }
 
+  // The source editor mounts and changes without a new find request; this
+  // brings the matches up to its current text.
+  refresh_source_find() {
+    const request = this.source_find_request;
+    const source_view = this.source_only_view();
+    if (!request || !source_view) return;
+    if (this.source_find?.view === source_view) {
+      this.source_find.refresh();
+      return;
+    }
+    this.source_find = new SourceFind(source_view, request);
+    this.source_find.publish();
+  }
+
+  private update_source_find(request: SourceFindRequest): number {
+    // The hidden visual session would otherwise keep reporting its own
+    // matches to the listener it was last given.
+    if (!this.source_find_request) this.clear_visual_find(request.options);
+    if (!request.query) {
+      this.clear_source_find();
+      return 0;
+    }
+
+    this.source_find_request = request;
+    const source_view = this.source_only_view();
+    if (!source_view) return 0;
+    if (this.source_find?.view === source_view) {
+      return this.source_find.update(request);
+    }
+    this.source_find = new SourceFind(source_view, request);
+    return this.source_find.match_count;
+  }
+
+  private clear_visual_find(options: FindOptions) {
+    this.session?.update_find_state?.("", 0, options, () => undefined);
+  }
+
+  private clear_source_find() {
+    this.source_find = null;
+    this.source_find_request = null;
+  }
+
+  private active_source_find(): SourceFind | null {
+    this.refresh_source_find();
+    return this.source_only_view() ? this.source_find : null;
+  }
+
   replace_at_match(
     match_index: number,
     replacement: string,
   ): FindReplaceResult {
-    return (
-      this.session?.replace_at_match?.(match_index, replacement) ?? {
-        match_count: 0,
-        selected_index: 0,
-      }
-    );
+    const target = this.is_source_only()
+      ? this.active_source_find()?.replace_at(match_index, replacement)
+      : this.session?.replace_at_match?.(match_index, replacement);
+    return target ?? { match_count: 0, selected_index: 0 };
   }
 
   replace_all_matches(replacement: string): FindReplaceResult {
-    return (
-      this.session?.replace_all_matches?.(replacement) ?? {
-        match_count: 0,
-        selected_index: 0,
-      }
-    );
+    const target = this.is_source_only()
+      ? this.active_source_find()?.replace_all(replacement)
+      : this.session?.replace_all_matches?.(replacement);
+    return target ?? { match_count: 0, selected_index: 0 };
   }
 
   get_markdown(): string {
