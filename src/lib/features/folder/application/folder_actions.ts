@@ -193,6 +193,24 @@ export function register_folder_actions(input: ActionRegistrationInput) {
     };
   }
 
+  function open_refused_moves_dialog(
+    items: MoveItem[],
+    target_folder: string,
+    refused: MoveItemResult[],
+  ) {
+    const refused_paths = new Set(refused.map((result) => result.path));
+    stores.ui.filetree_move_conflict_dialog = {
+      open: true,
+      target_folder,
+      items: items.filter((item) => refused_paths.has(item.path)),
+      conflicts: refused.map(({ path, new_path, error }) => ({
+        path,
+        new_path,
+        error: error ?? "target already exists",
+      })),
+    };
+  }
+
   async function execute_move_items(
     items: MoveItem[],
     target_folder: string,
@@ -269,7 +287,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
     );
     if (result.status !== "success") {
       await settle_replace_targets(input, replace_targets, []);
-      if (result.status === "failed" && on_conflict !== "fail") {
+      if (result.status === "failed") {
         toast_error("Couldn't move the items", result.error);
       }
       return;
@@ -306,9 +324,12 @@ export function register_folder_actions(input: ActionRegistrationInput) {
 
     stores.ui.clear_selected_items();
     await settle_replace_targets(input, replace_targets, result.results);
-    if (on_conflict !== "fail") {
-      report_failed_moves(result.results);
+
+    const conflicts = result.results.filter((entry) => entry.target_exists);
+    if (conflicts.length > 0) {
+      open_refused_moves_dialog(items, target_folder, conflicts);
     }
+    report_failed_moves(result.results.filter((entry) => !entry.target_exists));
   }
 
   function report_failed_moves(results: MoveItemResult[]) {

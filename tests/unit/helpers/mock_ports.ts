@@ -498,6 +498,7 @@ export function create_mock_notes_port(): NotesPort & {
             new_path,
             success: false,
             error: "item already in target folder",
+            target_exists: false,
             replaced_trash_id: null,
           });
           continue;
@@ -531,6 +532,7 @@ export function create_mock_notes_port(): NotesPort & {
             new_path,
             success: true,
             error: null,
+            target_exists: false,
             replaced_trash_id: null,
           });
           continue;
@@ -545,6 +547,7 @@ export function create_mock_notes_port(): NotesPort & {
             new_path,
             success: false,
             error: "source not found",
+            target_exists: false,
             replaced_trash_id: null,
           });
           continue;
@@ -561,6 +564,7 @@ export function create_mock_notes_port(): NotesPort & {
           new_path,
           success: true,
           error: null,
+          target_exists: false,
           replaced_trash_id: null,
         });
       }
