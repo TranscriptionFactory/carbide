@@ -461,7 +461,13 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
       context.lint_service,
       context.ui_store,
     ),
-    create_update_check_reactor(),
+    create_update_check_reactor(
+      () =>
+        void context.action_registry.execute(
+          ACTION_IDS.app_close_requested,
+          "relaunch",
+        ),
+    ),
     create_metadata_sync_reactor(
       context.editor_store,
       context.ui_store,

@@ -298,13 +298,9 @@ async function check_for_update_silently() {
   }
 }
 
-async function relaunch_app() {
-  const { relaunch } = await import("@tauri-apps/plugin-process");
-  await relaunch();
-}
-
 async function download_and_install(
   update: NonNullable<Awaited<ReturnType<typeof check_for_update_silently>>>,
+  restart: () => void,
 ) {
   const loading_id = toast.loading(`Downloading update v${update.version}...`);
   try {
@@ -314,7 +310,7 @@ async function download_and_install(
       duration: Number.POSITIVE_INFINITY,
       action: {
         label: "Restart",
-        onClick: () => void relaunch_app(),
+        onClick: restart,
       },
     });
   } catch (error) {
@@ -327,6 +323,7 @@ async function download_and_install(
 export async function run_auto_update_check(
   is_version_skipped: (version: string) => boolean,
   skip_version: (version: string) => void,
+  restart: () => void,
 ) {
   const update = await check_for_update_silently();
   if (!update) return;
@@ -336,7 +333,7 @@ export async function run_auto_update_check(
     duration: 30_000,
     action: {
       label: "Update",
-      onClick: () => void download_and_install(update),
+      onClick: () => void download_and_install(update, restart),
     },
     cancel: {
       label: "Skip",
@@ -345,7 +342,7 @@ export async function run_auto_update_check(
   });
 }
 
-async function execute_app_check_for_updates() {
+async function execute_app_check_for_updates(restart: () => void) {
   if (!is_tauri) {
     toast.info("Updates are only available in the desktop app");
     return;
@@ -364,7 +361,7 @@ async function execute_app_check_for_updates() {
       duration: 30_000,
       action: {
         label: "Update",
-        onClick: () => void download_and_install(update),
+        onClick: () => void download_and_install(update, restart),
       },
       cancel: {
         label: "Later",
@@ -640,7 +637,10 @@ export function register_app_actions(input: ActionRegistrationInput) {
   registry.register({
     id: ACTION_IDS.app_check_for_updates,
     label: "Check for Updates",
-    execute: async () => execute_app_check_for_updates(),
+    execute: async () =>
+      execute_app_check_for_updates(
+        () => void registry.execute(ACTION_IDS.app_close_requested, "relaunch"),
+      ),
   });
 
   registry.register({
