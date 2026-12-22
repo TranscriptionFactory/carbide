@@ -20,6 +20,8 @@ import { create_logger } from "$lib/shared/utils/logger";
 const log = create_logger("settings_service");
 
 const RECENT_COMMAND_IDS_KEY = "recent_command_ids";
+const SETTINGS_NOT_LOADED =
+  "The settings did not load, so nothing was saved. Close Settings, then open it again.";
 const WELCOME_STATE_KEY = "welcome_state_v1";
 export const WELCOME_STATE_VERSION = 1;
 
@@ -75,6 +77,7 @@ function serialize_setting(value: unknown): string {
 
 export class SettingsService {
   private readonly saved_global_values = new Map<string, string>();
+  private last_load: "none" | "loaded" | "failed" = "none";
 
   constructor(
     private readonly vault_settings_port: VaultSettingsPort,
@@ -137,12 +140,14 @@ export class SettingsService {
         );
       }
       this.remember_global_values(settings);
+      this.last_load = "loaded";
       this.succeed_operation("settings.load");
       return {
         status: "success",
         settings,
       };
     } catch (error) {
+      this.last_load = "failed";
       const message = this.fail_operation(
         "settings.load",
         "Load settings failed",
@@ -205,9 +210,16 @@ export class SettingsService {
   async save_settings(settings: EditorSettings): Promise<SettingsSaveResult> {
     const vault_id = this.get_active_vault_id();
 
+    // With no vault, only `load_settings` reads the app-wide values. Until it
+    // succeeds, `settings` holds defaults that would replace the stored ones.
+    if (!vault_id && this.last_load === "none") return { status: "skipped" };
+
     this.start_operation("settings.save");
 
     try {
+      if (!vault_id && this.last_load === "failed") {
+        throw new Error(SETTINGS_NOT_LOADED);
+      }
       if (vault_id && this.vault_store.is_vault_mode) {
         const vault_scoped = omit_global_only_keys(
           settings as unknown as Record<string, unknown>,
