@@ -13,6 +13,7 @@ import type {
   ToolKind,
   ToolLocation,
 } from "$lib/features/assistant/types/agent_events";
+import type { KeywordOnlyReason } from "$lib/shared/types/search";
 
 // The prompt that gated a tool call, persisted with the transcript so reloads
 // show settled outcomes and an orphaned prompt can render "no longer active".
@@ -68,6 +69,8 @@ export type AssistantContextStats = {
   chars_used?: number;
   chars_available?: number;
   dropped_mentions?: string[];
+  // Set when keywords alone found the retrieved notes.
+  keyword_only?: KeywordOnlyReason;
 };
 
 // id/kind/locations/content are optional so sessions persisted before the

@@ -21,7 +21,10 @@ import type {
 } from "$lib/features/assistant";
 
 const tag = { get_notes_for_tag: vi.fn().mockResolvedValue([]) };
-const bases = { load_view: vi.fn(), query: vi.fn() };
+const bases = {
+  load_view: vi.fn(),
+  query: vi.fn().mockResolvedValue({ rows: [], total: 0 }),
+};
 
 const provider: AiProviderConfig = {
   id: "ollama",
@@ -1369,6 +1372,122 @@ describe("AssistantChatService.query context assembly", () => {
 
     expect(sources.sources.map((s) => s.title)).toEqual(["one"]);
     expect(sources.stats.dropped_mentions).toEqual(["two"]);
+  });
+
+  function mention_search(
+    path: string,
+    hits: HybridSearchHit[],
+    keyword_only: string | null = null,
+  ) {
+    return {
+      search_blocks: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi.fn().mockResolvedValue({ hits, keyword_only }),
+      suggest_wiki_links: pinning(path, "scan", "1"),
+      get_indexed_body: vi.fn().mockResolvedValue(""),
+      get_embedding_status: vi.fn().mockResolvedValue({
+        total: 10,
+        embedded: 10,
+        is_embedding: false,
+      }),
+    };
+  }
+
+  it.each([
+    ["an image with no text", "img/scan.png", {}],
+    ["a blank note", "notes/scan.md", { "1": "  \n" }],
+  ])("names %s that was mentioned", async (_name, path, bodies) => {
+    const search = mention_search(path, [hit("notes/a.md", "A", "2", 0.9)]);
+    const notes = { read_note: markdown_by_id({ "2": "Costs.", ...bodies }) };
+
+    const sources = await sources_of(make_service(search, notes), {
+      question: "What does @scan say about cost?",
+      provider_config: provider,
+    });
+
+    expect(sources.sources.map((s) => s.title)).toEqual(["A"]);
+    expect(sources.stats.dropped_mentions).toEqual(["scan"]);
+  });
+
+  it("names a mentioned note that cannot be read", async () => {
+    const search = mention_search("notes/scan.md", [
+      hit("notes/a.md", "A", "2", 0.9),
+    ]);
+    const notes = {
+      read_note: vi.fn((_vault: unknown, id: string) =>
+        id === "1"
+          ? Promise.reject(new Error("gone"))
+          : Promise.resolve({ markdown: "Costs." }),
+      ),
+    };
+
+    const sources = await sources_of(make_service(search, notes), {
+      question: "What does @scan say about cost?",
+      provider_config: provider,
+    });
+
+    expect(sources.stats.dropped_mentions).toEqual(["scan"]);
+  });
+
+  it("names the mentioned file when nothing else was found", async () => {
+    const service = make_service(mention_search("img/scan.png", []), {
+      read_note: markdown_by_id({}),
+    });
+
+    const { content } = await collect(
+      service.query({
+        question: "What does @scan say about cost?",
+        provider_config: provider,
+      }),
+    );
+
+    expect(content).toContain("I couldn't find anything in your vault");
+    expect(content).toContain("Mentioned but not sent: scan");
+  });
+
+  it.each(["model_loading", "embeddings_disabled", "model_failed"])(
+    "passes on why the search used keywords only: %s",
+    async (reason) => {
+      const search = mention_search(
+        "notes/scan.md",
+        [hit("notes/a.md", "A", "2", 0.9)],
+        reason,
+      );
+      const notes = { read_note: markdown_by_id({ "2": "Costs." }) };
+
+      const sources = await sources_of(make_service(search, notes), {
+        question: "What are the costs?",
+        provider_config: provider,
+      });
+
+      expect(sources.stats.keyword_only).toBe(reason);
+    },
+  );
+
+  it("gives no keyword reason when the model took part", async () => {
+    const search = mention_search("notes/scan.md", [
+      hit("notes/a.md", "A", "2", 0.9),
+    ]);
+    const notes = { read_note: markdown_by_id({ "2": "Costs." }) };
+
+    const sources = await sources_of(make_service(search, notes), {
+      question: "What are the costs?",
+      provider_config: provider,
+    });
+
+    expect(sources.stats).not.toHaveProperty("keyword_only");
+  });
+
+  it("gives no keyword reason when only a mentioned note was sent", async () => {
+    const search = mention_search("notes/scan.md", [], "embeddings_disabled");
+    const notes = { read_note: markdown_by_id({ "1": "Plan text." }) };
+
+    const sources = await sources_of(make_service(search, notes), {
+      question: "Summarize @scan",
+      provider_config: provider,
+    });
+
+    expect(sources.stats.used).toBe(1);
+    expect(sources.stats).not.toHaveProperty("keyword_only");
   });
 
   it.each([

@@ -145,12 +145,75 @@ describe("AssistantMessage dropped mentions", () => {
     expect(text(target)).toContain("Mentioned but not sent: Budget, Plan");
   });
 
+  it("names it when every note that was read was sent whole", () => {
+    const target = render_message(
+      make_message({
+        context_stats: {
+          retrieved: 1,
+          used: 1,
+          truncated: 0,
+          dropped_mentions: ["scan"],
+        },
+      }),
+    );
+
+    expect(text(target)).toContain("Mentioned but not sent: scan");
+    expect(text(target)).not.toContain("retrieved notes");
+  });
+
   it("says nothing when every mentioned note was sent", () => {
     const target = render_message(
       make_message({ context_stats: { retrieved: 3, used: 1, truncated: 1 } }),
     );
 
     expect(text(target)).not.toContain("Mentioned but not sent");
+  });
+});
+
+describe("AssistantMessage keyword-only search", () => {
+  const stats = { retrieved: 1, used: 1, truncated: 0 };
+  const citations = [{ index: 1, note_path: "notes/a.md", title: "Note A" }];
+
+  it.each([
+    [
+      "model_loading",
+      "Answered from keyword matches. The search model is still loading.",
+    ],
+    [
+      "embeddings_disabled",
+      "Answered from keyword matches. Embeddings are off.",
+    ],
+    [
+      "model_failed",
+      "Answered from keyword matches. The search model did not load.",
+    ],
+  ] as const)("says why below the sources: %s", (keyword_only, line) => {
+    const target = render_message(
+      make_message({ citations, context_stats: { ...stats, keyword_only } }),
+    );
+
+    expect(text(target)).toContain(line);
+    expect(text(target).indexOf(line)).toBeGreaterThan(
+      text(target).indexOf("notes/a.md"),
+    );
+  });
+
+  it("shows the line when the answer cites nothing", () => {
+    const target = render_message(
+      make_message({
+        context_stats: { ...stats, keyword_only: "embeddings_disabled" },
+      }),
+    );
+
+    expect(text(target)).toContain("Answered from keyword matches.");
+  });
+
+  it("shows no line for a chat stored without the reason", () => {
+    const target = render_message(
+      make_message({ citations, context_stats: stats }),
+    );
+
+    expect(text(target)).not.toContain("keyword matches");
   });
 });
 

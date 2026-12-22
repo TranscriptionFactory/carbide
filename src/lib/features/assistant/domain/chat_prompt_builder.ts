@@ -41,11 +41,21 @@ function format_day(ms: number): string {
 }
 
 // `end_ms` is exclusive: "yesterday" ends at the midnight that starts today.
-function date_window_line(window: RetrievalDateWindow): string {
+function date_window_line(
+  window: RetrievalDateWindow,
+  has_retrieved_note: boolean,
+): string {
   const days = `from ${format_day(window.start_ms)} to ${format_day(window.end_ms - 1)}`;
-  return window.applied
-    ? `The vault search was limited to notes last modified ${days}. Mentioned notes and memories can be from other dates.`
-    : `The vault search found no matching note last modified ${days}. That date limit was removed, so the retrieved notes are from other dates. Say this in your answer.`;
+  if (window.applied) {
+    return `The vault search was limited to notes last modified ${days}. Mentioned notes and memories can be from other dates.`;
+  }
+  if (!has_retrieved_note) {
+    return `The question asks for notes last modified ${days}. The vault search added no note to the context. Mentioned notes and memories can be from any date.`;
+  }
+  if (window.keyword_only) {
+    return `Only a keyword search ran for notes last modified ${days}, and it matched none. Notes from those dates can still exist. That date limit was removed, so the retrieved notes can be from any date. Say this in your answer.`;
+  }
+  return `The vault search found no matching note last modified ${days}. That date limit was removed, so the retrieved notes are from other dates. Say this in your answer. Mentioned notes and memories can be from any date.`;
 }
 
 function format_source(context: AssistantRetrievedContext): string {
@@ -95,6 +105,7 @@ export function build_chat_prompt(input: {
   history_token_budget?: number;
   attachment?: ResolvedAttachment;
   date_window?: RetrievalDateWindow;
+  has_retrieved_note?: boolean;
 }): { system_prompt: string; history: AiMessage[]; user_prompt: string } {
   const parts: string[] = [];
   if (input.attachment) {
@@ -116,7 +127,14 @@ export function build_chat_prompt(input: {
     system_prompt: [
       SYSTEM_PROMPT,
       ...(input.attachment ? [ATTACHMENT_SYSTEM_LINE] : []),
-      ...(input.date_window ? [date_window_line(input.date_window)] : []),
+      ...(input.date_window
+        ? [
+            date_window_line(
+              input.date_window,
+              input.has_retrieved_note ?? false,
+            ),
+          ]
+        : []),
     ].join("\n"),
     history: build_history(
       input.history ?? [],
