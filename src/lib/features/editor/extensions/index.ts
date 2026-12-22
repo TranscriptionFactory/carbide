@@ -4,7 +4,10 @@ import { create_core_extension } from "./core_extension";
 import { create_math_extension } from "./math_extension";
 import { create_code_block_extension } from "./code_block_extension";
 import { create_image_extension } from "./image_extension";
-import { create_table_extension } from "./table_extension";
+import {
+  create_table_enter_plugin,
+  create_table_extension,
+} from "./table_extension";
 import { create_task_list_extension } from "./task_list_extension";
 import { create_details_extension } from "./details_extension";
 import { create_callout_extension } from "./callout_extension";
@@ -70,6 +73,9 @@ export function assemble_extensions(
     { plugins: [create_code_fence_language_prose_plugin()] },
     create_suggest_extension(ctx, slash_config),
     create_wiki_link_extension(ctx),
+    // Precedes core_extension because baseKeymap's Enter splits the cell
+    // paragraph, and follows the menus so Enter still accepts a suggestion.
+    { plugins: [create_table_enter_plugin()] },
     create_core_extension(ctx),
     create_frontmatter_extension(ctx),
     create_code_block_extension({

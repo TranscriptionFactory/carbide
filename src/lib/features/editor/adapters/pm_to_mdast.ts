@@ -11,6 +11,7 @@ import { set_fence_height_token, set_meta_token } from "./code_preview";
 import { format_wiki_source } from "$lib/features/editor/domain/wiki_link";
 import { format_footnote_ref } from "$lib/features/editor/domain/footnotes";
 import { is_inline_html_break } from "$lib/shared/html";
+import { schema } from "./schema";
 
 type MdastNode = Record<string, unknown> & { type: string };
 
@@ -609,6 +610,33 @@ function convert_list_items(node: PmNode): MdastNode[] {
   return items;
 }
 
+export function create_cell_line_break(): PmNode {
+  return schema.nodes.raw_inline.create({ value: "<br>" });
+}
+
+function with_cell_line_break(item: InlineItem): InlineItem {
+  return item.kind === "node" && item.pm_node.type.name === "hardbreak"
+    ? { ...item, pm_node: create_cell_line_break() }
+    : item;
+}
+
+// A table row is one line of Markdown, so each line ending in a cell is `<br>`.
+function convert_table_cell(cell: PmNode): PhrasingContent[] {
+  const items: InlineItem[] = [];
+  cell.forEach((paragraph, _offset, index) => {
+    if (index > 0) {
+      items.push({
+        kind: "node",
+        pm_node: create_cell_line_break(),
+        marks: [],
+      });
+    }
+    const line = drop_trailing_hard_breaks(collect_inline_items(paragraph));
+    items.push(...line.map(with_cell_line_break));
+  });
+  return build_mdast_inline(items);
+}
+
 function convert_table(node: PmNode): MdastNode {
   const rows: MdastNode[] = [];
   const align: Array<string | null> = [];
@@ -626,9 +654,7 @@ function convert_table(node: PmNode): MdastNode {
         }
       }
 
-      const cell_inline = cell_node.firstChild
-        ? convert_pm_inline(cell_node.firstChild)
-        : [];
+      const cell_inline = convert_table_cell(cell_node);
       cells.push({
         type: "tableCell",
         children:

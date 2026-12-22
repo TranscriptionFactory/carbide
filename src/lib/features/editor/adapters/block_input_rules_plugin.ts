@@ -4,7 +4,7 @@ import {
   textblockTypeInputRule,
   wrappingInputRule,
 } from "prosemirror-inputrules";
-import type { Plugin } from "prosemirror-state";
+import { TextSelection, type Plugin } from "prosemirror-state";
 import { schema } from "./schema";
 
 const heading_rule = textblockTypeInputRule(
@@ -26,9 +26,9 @@ const ordered_list_rule = wrappingInputRule(
 
 const blockquote_rule = wrappingInputRule(/^>\s$/, schema.nodes.blockquote);
 
-const hr_rule = new InputRule(/^---$/, (state, _match, start, _end) => {
+const hr_rule = new InputRule(/^---$/, (state, _match, start, end) => {
   const $start = state.doc.resolve(start);
-  if (!$start.parent.isTextblock) return null;
+  if (!$start.parent.isTextblock || end !== $start.end()) return null;
 
   const block_start = $start.before();
   const block_end = $start.after();
@@ -38,21 +38,48 @@ const hr_rule = new InputRule(/^---$/, (state, _match, start, _end) => {
   return state.tr.replaceWith(block_start, block_end, [hr_node, para_node]);
 });
 
+function task_attrs(mark: string | undefined) {
+  const checked = mark !== " ";
+  return { checked, task_status: checked ? "done" : "todo" };
+}
+
 const task_list_rule = new InputRule(
   /^\s*-\s\[([ xX])\]\s$/,
-  (state, match, start, _end) => {
-    const $start = state.doc.resolve(start);
-    if (!$start.parent.isTextblock) return null;
+  (state, match, _start, end) => {
+    const $end = state.doc.resolve(end);
+    if (!$end.parent.isTextblock) return null;
 
-    const block_start = $start.before();
-    const block_end = $start.after();
-    const checked = match[1] !== " ";
-
-    const para = schema.nodes.paragraph.create();
-    const item = schema.nodes.list_item.create({ checked }, para);
+    const rest = $end.parent.content.cut($end.parentOffset);
+    const para = schema.nodes.paragraph.create(null, rest);
+    const item = schema.nodes.list_item.create(task_attrs(match[1]), para);
     const list = schema.nodes.bullet_list.create(null, item);
+    const block_start = $end.before();
+    const tr = state.tr.replaceWith(block_start, $end.after(), list);
 
-    return state.tr.replaceWith(block_start, block_end, list);
+    return tr.setSelection(TextSelection.near(tr.doc.resolve(block_start + 1)));
+  },
+);
+
+// `- ` becomes a list item before the brackets are typed, so the marker that
+// follows is matched inside the item.
+const task_item_rule = new InputRule(
+  /^\s*\[([ xX])\]\s$/,
+  (state, match, start, end) => {
+    const $start = state.doc.resolve(start);
+    const item = $start.node(-1);
+    if (item?.type !== schema.nodes.list_item || $start.index(-1) !== 0) {
+      return null;
+    }
+    if (item.attrs["checked"] !== null || item.attrs["task_status"] !== null) {
+      return null;
+    }
+
+    return state.tr
+      .delete(start, end)
+      .setNodeMarkup($start.before(-1), undefined, {
+        ...item.attrs,
+        ...task_attrs(match[1]),
+      });
   },
 );
 
@@ -65,6 +92,7 @@ export function create_block_input_rules_prose_plugin(): Plugin {
       blockquote_rule,
       hr_rule,
       task_list_rule,
+      task_item_rule,
     ],
   });
 }

@@ -1,9 +1,11 @@
 import {
   TextSelection,
   Plugin,
+  type Command,
   type EditorState,
   type Transaction,
 } from "prosemirror-state";
+import type { NodeType } from "prosemirror-model";
 import { history, undo, redo } from "prosemirror-history";
 import { keymap } from "prosemirror-keymap";
 import { baseKeymap, chainCommands, toggleMark } from "prosemirror-commands";
@@ -113,6 +115,29 @@ export function selection_in_table(state: EditorState): boolean {
   return false;
 }
 
+function reset_task_at_selection(tr: Transaction): Transaction {
+  const { $from } = tr.selection;
+  const { attrs } = $from.node(-1);
+  if (attrs["checked"] === null && attrs["task_status"] === null) return tr;
+  return tr.setNodeMarkup($from.before(-1), undefined, {
+    ...attrs,
+    checked: false,
+    task_status: "todo",
+  });
+}
+
+function split_list_item(item_type: NodeType): Command {
+  const split = splitListItem(item_type);
+  return (state, dispatch) =>
+    split(
+      state,
+      dispatch &&
+        ((tr) => {
+          dispatch(reset_task_at_selection(tr));
+        }),
+    );
+}
+
 export function create_core_extension(ctx: PluginContext): EditorExtension {
   const plugins: Plugin[] = [];
 
@@ -213,7 +238,7 @@ export function create_core_extension(ctx: PluginContext): EditorExtension {
     plugins.push(
       keymap({
         Enter: chainCommands(
-          splitListItem(list_item_type),
+          split_list_item(list_item_type),
           liftListItem(list_item_type),
         ),
         Tab: chainCommands(
