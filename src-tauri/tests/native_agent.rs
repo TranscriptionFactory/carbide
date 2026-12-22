@@ -12,9 +12,10 @@ use crate::features::ai::agent_stream::PermissionOptionKind;
 use crate::features::ai::native_agent::{
     allowed_tools, build_system_prompt, evict_history, proposal_only_refusal,
     resolve_max_iterations, run_native_turn,
-    truncate_tool_result, ModelClient, NativeGate, HISTORY_MAX_CHARS, HISTORY_MAX_MESSAGES,
+    truncate_tool_result, ModelClient, NativeGate, TransportModelClient, HISTORY_MAX_CHARS, HISTORY_MAX_MESSAGES,
     MAX_ITERATIONS, MAX_ITERATIONS_HARD_CAP, TOOL_RESULT_MAX_CHARS, UNATTENDED_MAX_ITERATIONS,
 };
+use crate::features::ai::service::{AiProviderConfig, AiTransport};
 use crate::features::ai::stream::{AiMessage, AiMessageContent, AiStreamEvent, AiToolCall};
 use crate::features::mcp::shared_ops::{apply_edit, OpError};
 use crate::features::mcp::types::{InputSchema, ToolDefinition, ToolResult};
@@ -722,12 +723,24 @@ fn spawn_sse_fixture_server(response: String) -> std::net::SocketAddr {
     addr
 }
 
+fn fixture_provider(addr: std::net::SocketAddr) -> AiProviderConfig {
+    AiProviderConfig {
+        id: "native-agent-fixture-test".into(),
+        name: "Fixture".into(),
+        transport: AiTransport::Api {
+            base_url: format!("http://{addr}/v1"),
+            api_key_env: None,
+        },
+        model: Some("m".into()),
+        context_window_tokens: None,
+        install_url: None,
+        is_preset: None,
+    }
+}
+
 #[tokio::test]
 async fn wire_format_real_client_assembles_recorded_sse_fixture() {
     use futures_util::StreamExt;
-
-    use crate::features::ai::native_agent::TransportModelClient;
-    use crate::features::ai::service::{AiProviderConfig, AiTransport};
 
     let body = concat!(
         "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n",
@@ -742,20 +755,7 @@ async fn wire_format_real_client_assembles_recorded_sse_fixture() {
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
     ));
 
-    let config = AiProviderConfig {
-        id: "native-agent-fixture-test".into(),
-        name: "Fixture".into(),
-        transport: AiTransport::Api {
-            base_url: format!("http://{addr}/v1"),
-            api_key_env: None,
-        },
-        model: Some("m".into()),
-        context_window_tokens: None,
-        install_url: None,
-        is_preset: None,
-    };
-
-    let client = TransportModelClient::new(config);
+    let client = TransportModelClient::new(fixture_provider(addr));
     let messages = vec![AiMessage {
         role: "user".into(),
         content: "find foo".into(),
@@ -787,6 +787,114 @@ async fn wire_format_real_client_assembles_recorded_sse_fixture() {
     let parsed: Value = serde_json::from_str(&tool_call.2).unwrap();
     assert_eq!(parsed["query"], "foo");
     assert!(matches!(events.last(), Some(AiStreamEvent::Done)));
+}
+
+struct HangingClient;
+
+impl ModelClient for HangingClient {
+    fn stream_turn(
+        &self,
+        _messages: Vec<AiMessage>,
+        _tools: Vec<ToolDefinition>,
+    ) -> impl Stream<Item = AiStreamEvent> + Send {
+        use futures_util::StreamExt;
+        stream::iter(text_turn("first words")).chain(stream::pending())
+    }
+}
+
+#[tokio::test]
+async fn stopping_the_run_ends_a_model_answer_in_progress() {
+    let (abort_tx, abort_rx) = oneshot::channel();
+    let turn = drive(HangingClient, Vec::new(), ToolSelector::Full, ok_dispatch(), abort_rx);
+    let stop = async {
+        tokio::task::yield_now().await;
+        abort_tx.send(()).unwrap();
+    };
+
+    let (events, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(turn, stop)
+    })
+    .await
+    .expect("a stopped run must not wait for the model");
+
+    let tags: Vec<&str> = events.iter().map(tag).collect();
+    assert_eq!(tags, ["init", "text", "error"]);
+    assert!(matches!(
+        events.last(),
+        Some(AgentEvent::Error { message }) if message == "aborted"
+    ));
+}
+
+#[tokio::test]
+async fn a_dropped_abort_sender_does_not_end_the_run() {
+    let (client, _seen) = scripted(vec![call_turn("c1", "search", "{}"), text_turn("answer")]);
+    let (abort_tx, abort_rx) = oneshot::channel();
+    drop(abort_tx);
+
+    let events = drive(
+        client,
+        vec![tool_def("search", false)],
+        ToolSelector::Full,
+        ok_dispatch(),
+        abort_rx,
+    )
+    .await;
+
+    let tags: Vec<&str> = events.iter().map(tag).collect();
+    assert_eq!(tags, ["init", "tool_start", "tool_end", "text", "done"]);
+}
+
+/// Sends the start of an answer and then nothing. The first signal reports that
+/// the answer began, the second that the client closed the connection.
+fn spawn_stalling_sse_server() -> (
+    std::net::SocketAddr,
+    oneshot::Receiver<()>,
+    oneshot::Receiver<()>,
+) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (started_tx, started_rx) = oneshot::channel();
+    let (closed_tx, closed_rx) = oneshot::channel();
+    std::thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = conn.read(&mut buf);
+        conn.write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+              data: {\"choices\":[{\"delta\":{\"content\":\"first words\"}}]}\n\n",
+        )
+        .unwrap();
+        conn.flush().unwrap();
+        let _ = started_tx.send(());
+        while matches!(conn.read(&mut buf), Ok(n) if n > 0) {}
+        let _ = closed_tx.send(());
+    });
+    (addr, started_rx, closed_rx)
+}
+
+#[tokio::test]
+async fn stopping_the_run_closes_the_request_to_the_model() {
+    let (addr, started, closed) = spawn_stalling_sse_server();
+    let client = TransportModelClient::new(fixture_provider(addr));
+    let (abort_tx, abort_rx) = oneshot::channel();
+    let turn = drive(client, Vec::new(), ToolSelector::Full, ok_dispatch(), abort_rx);
+    let stop = async {
+        started.await.unwrap();
+        abort_tx.send(()).unwrap();
+    };
+
+    let limit = std::time::Duration::from_secs(5);
+    let (events, ()) = tokio::time::timeout(limit, async { tokio::join!(turn, stop) })
+        .await
+        .expect("a stopped run must not wait for the model");
+    tokio::time::timeout(limit, closed)
+        .await
+        .expect("a stopped run must close its request")
+        .unwrap();
+
+    assert_eq!(events.iter().filter(|e| tag(e) == "error").count(), 1);
+    assert_eq!(events.iter().filter(|e| tag(e) == "done").count(), 0);
 }
 
 struct RecordingClient {
