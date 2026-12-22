@@ -205,13 +205,23 @@ function map_cli_args(
   };
 }
 
+// npm installs pi as `pi.cmd` on Windows.
+const PI_COMMAND = /(^|[\\/])pi(\.exe|\.cmd)?$/i;
+
+function runs_pi({ id, transport }: AiProviderConfig): boolean {
+  return (
+    transport?.kind === "cli" &&
+    (id === "pi" || PI_COMMAND.test(transport.command.trim()))
+  );
+}
+
 const PI_TOOL_SELECTION_FLAGS = ["--no-tools", "-nt", "--tools", "-t"];
 
 // Applies to customised lists too: without the flag a text run can edit the
 // vault and run shell commands unasked. An explicit tool list is the user's
 // decision and stays.
 function restrict_pi_tools(provider: AiProviderConfig): AiProviderConfig {
-  if (provider.id !== "pi") return provider;
+  if (!runs_pi(provider)) return provider;
   return map_cli_args(provider, (args) =>
     args.some((arg) => PI_TOOL_SELECTION_FLAGS.includes(arg))
       ? args

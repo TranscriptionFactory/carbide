@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { migrate_ai_settings } from "$lib/features/ai/domain/ai_settings_migration";
+import { BUILTIN_PROVIDER_PRESETS } from "$lib/shared/types/ai_provider_config";
 import { provider_supports_streaming } from "$lib/features/ai/domain/ai_provider_capabilities";
 
 // A migrated preset carries the preset's whole transport, streaming
@@ -287,6 +288,35 @@ describe("upgrading a pi provider stored before its text runs lost their tools",
       });
     },
   );
+
+  it.each(["pi", "/usr/local/bin/pi", "C:\\tools\\pi.exe", "C:\\npm\\pi.cmd"])(
+    "restricts a custom provider that runs %s",
+    (command) => {
+      const stored = stored_cli("my-agent", { command, args: ["-p"] });
+
+      expect(migrated_transport(stored)).toEqual({
+        kind: "cli",
+        command,
+        args: ["-p", "--no-tools"],
+      });
+      expect(migrate_twice(stored)).toBeNull();
+    },
+  );
+
+  it.each(["mine", "/opt/pi/bin/mine", "/usr/bin/rasppi", "pi-hole"])(
+    "leaves a custom provider that runs %s alone",
+    (command) => {
+      expect(
+        migrate_ai_settings(stored_cli("my-agent", { command, args: ["-p"] })),
+      ).toBeNull();
+    },
+  );
+
+  it("has nothing to add to the builtin presets", () => {
+    expect(
+      migrate_ai_settings({ ai_providers: BUILTIN_PROVIDER_PRESETS }),
+    ).toBeNull();
+  });
 
   it("leaves an api provider that carries the pi id alone", () => {
     expect(
