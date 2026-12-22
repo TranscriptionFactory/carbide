@@ -1,6 +1,11 @@
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
-import type { GitDiff } from "$lib/features/git/types/git";
+import { SIDEBAR_VIEWS } from "$lib/app";
+import type {
+  GitConflictVersion,
+  GitDiff,
+  GitRemoteResult,
+} from "$lib/features/git/types/git";
 import { toast } from "$lib/shared/ui/toast";
 import { toast_error } from "$lib/shared/ui/error_toast";
 import { as_note_path } from "$lib/shared/types/ids";
@@ -37,6 +42,11 @@ function parse_commit_restore_payload(payload: unknown): CommitRestorePayload {
 function parse_file_path_payload(payload: unknown): string | null {
   const record = (payload ?? {}) as Record<string, unknown>;
   return typeof record.file_path === "string" ? record.file_path : null;
+}
+
+function parse_conflict_version(payload: unknown): GitConflictVersion | null {
+  const { version } = (payload ?? {}) as Record<string, unknown>;
+  return version === "mine" || version === "theirs" ? version : null;
 }
 
 function describe_discard(paths: string[]): string {
@@ -183,6 +193,54 @@ export function register_git_actions(
       services.note.clear_open_note();
       services.tab.remove_tab(note_path);
     }
+  }
+
+  function report_failed_pull(
+    title: string,
+    result: GitRemoteResult,
+    toast_id: string | number,
+  ) {
+    if (!stores.git.needs_resolution) {
+      toast_error(title, result.error, { id: toast_id });
+      return;
+    }
+    const has_conflicts = stores.git.conflict_count > 0;
+    toast.error(
+      has_conflicts
+        ? "The pull has conflicts"
+        : "The last pull is not finished",
+      {
+        id: toast_id,
+        description: result.error ?? "",
+        action: {
+          label: has_conflicts ? "Show conflicts" : "Open Source Control",
+          onClick: () => {
+            void registry.execute(ACTION_IDS.git_show_conflicts);
+          },
+        },
+      },
+    );
+  }
+
+  function has_unsaved_edits(path: string): boolean {
+    const note_path = as_note_path(path);
+    const open_note = stores.editor.open_note;
+    return (
+      (open_note?.meta.path === note_path && open_note.is_dirty) ||
+      stores.tab.find_tab_by_path(note_path)?.is_dirty === true
+    );
+  }
+
+  // The visual editor can rewrite marker lines on save. A clean conflicted note
+  // that is open in it changes mode with no flush, because a flush serializes it.
+  async function show_source_mode(path: string) {
+    if (stores.editor.editor_mode !== "visual") return;
+    const open_note = stores.editor.open_note;
+    if (open_note && (open_note.meta.path !== path || open_note.is_dirty)) {
+      await registry.execute(ACTION_IDS.editor_toggle_mode);
+      return;
+    }
+    stores.editor.set_editor_mode("source");
   }
 
   async function load_file_content_at_commit(
@@ -519,7 +577,7 @@ export function register_git_actions(
           id: toast_id,
         });
       } else {
-        toast_error("Couldn't pull", result.error, { id: toast_id });
+        report_failed_pull("Couldn't pull", result, toast_id);
       }
     },
   });
@@ -535,8 +593,88 @@ export function register_git_actions(
       if (result.success) {
         toast.success("Synced successfully", { id: toast_id });
       } else {
-        toast_error("Couldn't sync", result.error, { id: toast_id });
+        report_failed_pull("Couldn't sync", result, toast_id);
       }
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.git_show_conflicts,
+    label: "Show Git Conflicts",
+    execute: () => {
+      stores.ui.show_view(SIDEBAR_VIEWS.source_control);
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.git_open_conflict,
+    label: "Open Conflicted File",
+    execute: async (payload: unknown) => {
+      const path = parse_file_path_payload(payload);
+      if (!path) return;
+      if (path.endsWith(".md")) await show_source_mode(path);
+      await registry.execute(ACTION_IDS.note_open, { note_path: path });
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.git_resolve_conflict,
+    label: "Keep One Version of a Conflicted File",
+    execute: async (payload: unknown) => {
+      const path = parse_file_path_payload(payload);
+      const version = parse_conflict_version(payload);
+      if (!path || !version) return;
+      const result = await services.git.resolve_conflict(path, version);
+      if (result.status === "failed") {
+        toast_error("Couldn't resolve the conflict", result.error);
+        return;
+      }
+      await resync_open_note(path);
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.git_mark_resolved,
+    label: "Mark Conflicted File as Resolved",
+    execute: async (payload: unknown) => {
+      const path = parse_file_path_payload(payload);
+      if (!path) return;
+      if (has_unsaved_edits(path)) {
+        toast.error("Save the file before you mark it as resolved");
+        return;
+      }
+      const result = await services.git.mark_resolved(path);
+      if (result.status === "failed") {
+        toast_error("Couldn't mark the file as resolved", result.error);
+      }
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.git_finish_pull,
+    label: "Finish Git Pull",
+    execute: async () => {
+      const toast_id = toast.loading("Finishing the pull...");
+      const result = await services.git.finish_pull();
+      if (result.status === "failed") {
+        toast_error("Couldn't finish the pull", result.error, { id: toast_id });
+        return;
+      }
+      toast.success("Pull finished", { id: toast_id });
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.git_cancel_pull,
+    label: "Cancel Git Pull",
+    execute: async () => {
+      const toast_id = toast.loading("Canceling the pull...");
+      const result = await services.git.cancel_pull();
+      if (result.status === "failed") {
+        toast_error("Couldn't cancel the pull", result.error, { id: toast_id });
+        return;
+      }
+      toast.success("Pull canceled", { id: toast_id });
     },
   });
 

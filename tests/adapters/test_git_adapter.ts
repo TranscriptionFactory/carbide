@@ -17,6 +17,7 @@ export function create_test_git_adapter(): GitPort {
         has_remote: false,
         has_upstream: false,
         remote_url: null,
+        pull_in_progress: null,
         files: [],
       });
     },
@@ -74,6 +75,18 @@ export function create_test_git_adapter(): GitPort {
     },
     pull() {
       return Promise.resolve({ success: true, message: null, error: null });
+    },
+    resolve_conflict() {
+      return Promise.resolve();
+    },
+    mark_resolved() {
+      return Promise.resolve();
+    },
+    finish_pull() {
+      return Promise.resolve();
+    },
+    cancel_pull() {
+      return Promise.resolve();
     },
     add_remote() {
       return Promise.resolve({ success: true, message: null, error: null });

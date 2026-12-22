@@ -3,6 +3,7 @@ import type {
   GitCommit,
   GitDiff,
   GitFileStatus,
+  GitPullKind,
 } from "$lib/features/git/types/git";
 import { SvelteSet } from "svelte/reactivity";
 import { LruCache } from "$lib/shared/utils/lru_cache";
@@ -17,6 +18,7 @@ export class GitStore {
   remote_url = $state<string | null>(null);
   ahead = $state(0);
   behind = $state(0);
+  pull_in_progress = $state<GitPullKind | null>(null);
   sync_status = $state<GitSyncStatus>("idle");
   last_commit_time = $state<number | null>(null);
   error = $state<string | null>(null);
@@ -43,15 +45,31 @@ export class GitStore {
   is_loading_working_diff = $state(false);
 
   get staged_files() {
-    return this.changed_files.filter((f) => this.staged_paths.has(f.path));
+    return this.changed_files.filter(
+      (f) => f.status !== "conflicted" && this.staged_paths.has(f.path),
+    );
   }
 
   get unstaged_files() {
-    return this.changed_files.filter((f) => !this.staged_paths.has(f.path));
+    return this.changed_files.filter(
+      (f) => f.status !== "conflicted" && !this.staged_paths.has(f.path),
+    );
+  }
+
+  get conflicted_files() {
+    return this.changed_files.filter((f) => f.status === "conflicted");
   }
 
   get conflict_count() {
-    return this.changed_files.filter((f) => f.status === "conflicted").length;
+    return this.conflicted_files.length;
+  }
+
+  get needs_resolution() {
+    return this.pull_in_progress !== null || this.conflict_count > 0;
+  }
+
+  set_pull_in_progress(kind: GitPullKind | null) {
+    this.pull_in_progress = kind;
   }
 
   set_working_diff(diff: GitDiff | null) {
@@ -282,6 +300,7 @@ export class GitStore {
     this.remote_url = null;
     this.ahead = 0;
     this.behind = 0;
+    this.pull_in_progress = null;
     this.sync_status = "idle";
     this.last_commit_time = null;
     this.error = null;

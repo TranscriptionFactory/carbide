@@ -214,7 +214,7 @@ mod specta_export {
                 crate::features::search::service::search_linked_notes,
                 crate::features::search::service::update_linked_note_metadata,
                 crate::features::search::service::index_note_links_snapshot,
-                // Git commands (17)
+                // Git commands (22)
                 crate::features::git::service::git_has_repo,
                 crate::features::git::service::git_init_repo,
                 crate::features::git::service::git_status,
@@ -230,6 +230,10 @@ mod specta_export {
                 crate::features::git::service::git_push,
                 crate::features::git::service::git_fetch,
                 crate::features::git::service::git_pull,
+                crate::features::git::service::git_resolve_conflict,
+                crate::features::git::service::git_mark_resolved,
+                crate::features::git::service::git_finish_pull,
+                crate::features::git::service::git_cancel_pull,
                 crate::features::git::service::git_add_remote,
                 crate::features::git::service::git_set_remote_url,
                 crate::features::git::service::git_push_with_upstream,
@@ -445,3 +449,6 @@ mod native_agent_note_reads;
 
 #[path = "../../tests/context_inputs.rs"]
 mod context_inputs;
+
+#[path = "../../tests/git_pull_conflict.rs"]
+mod git_pull_conflict;

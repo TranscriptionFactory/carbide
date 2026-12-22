@@ -3,6 +3,10 @@
   import { ACTION_IDS } from "$lib/app";
   import ChangeCard from "./change_card.svelte";
   import CheckpointHistory from "./checkpoint_history.svelte";
+  import ConflictCard from "./conflict_card.svelte";
+  import ConfirmDialog from "$lib/components/ui/confirm_dialog.svelte";
+  import { Button } from "$lib/components/ui/button";
+  import type { GitConflictVersion } from "$lib/features/git/types/git";
   import CommitComposer from "./commit_composer.svelte";
   import CollapsibleSection from "$lib/components/ui/collapsible_section.svelte";
   import { GitBranch, ArrowDown, ArrowUp } from "@lucide/svelte";
@@ -13,10 +17,33 @@
   let staged_open = $state(true);
   let changes_open = $state(true);
   let history_open = $state(false);
+  let conflicts_open = $state(true);
+  let confirm_cancel_open = $state(false);
 
   const staged_files = $derived(stores.git.staged_files);
   const unstaged_files = $derived(stores.git.unstaged_files);
   const changed_files = $derived(stores.git.changed_files);
+
+  const conflicted_files = $derived(stores.git.conflicted_files);
+  const pull_in_progress = $derived(stores.git.pull_in_progress !== null);
+  const needs_resolution = $derived(stores.git.needs_resolution);
+  const can_stage = $derived(unstaged_files.length > 0 && !needs_resolution);
+  const is_resolving = $derived(
+    stores.op.is_pending("git.resolve_conflict") ||
+      stores.op.is_pending("git.finish_pull") ||
+      stores.op.is_pending("git.cancel_pull"),
+  );
+  const notice = $derived.by(() => {
+    const count = conflicted_files.length;
+    const files = count === 1 ? "1 file" : `${String(count)} files`;
+    if (!pull_in_progress) {
+      return `${files} with conflicts. Open each file, remove the conflict markers, then mark it as resolved.`;
+    }
+    if (count === 0) {
+      return "All conflicts are resolved. Finish the pull to keep the result.";
+    }
+    return `This pull is not finished. ${files} changed both here and on the remote. Choose a version for each file.`;
+  });
 
   const stats = $derived.by(() => {
     let additions = 0;
@@ -62,6 +89,34 @@
     void action_registry.execute(ACTION_IDS.git_commit_staged, { message });
   }
 
+  function open_conflict(path: string) {
+    void action_registry.execute(ACTION_IDS.git_open_conflict, {
+      file_path: path,
+    });
+  }
+
+  function resolve_conflict(path: string, version: GitConflictVersion) {
+    void action_registry.execute(ACTION_IDS.git_resolve_conflict, {
+      file_path: path,
+      version,
+    });
+  }
+
+  function mark_resolved(path: string) {
+    void action_registry.execute(ACTION_IDS.git_mark_resolved, {
+      file_path: path,
+    });
+  }
+
+  function finish_pull() {
+    void action_registry.execute(ACTION_IDS.git_finish_pull);
+  }
+
+  function cancel_pull() {
+    confirm_cancel_open = false;
+    void action_registry.execute(ACTION_IDS.git_cancel_pull);
+  }
+
   function load_more_history() {
     void action_registry.execute(ACTION_IDS.git_load_more_history);
   }
@@ -104,7 +159,7 @@
         <button
           type="button"
           class="SourceControlPanel__sync-btn"
-          disabled={stores.git.sync_status !== "idle"}
+          disabled={stores.git.sync_status !== "idle" || needs_resolution}
           onclick={() => action_registry.execute(ACTION_IDS.git_pull)}
           aria-label="Pull"
         >
@@ -113,7 +168,7 @@
         <button
           type="button"
           class="SourceControlPanel__sync-btn"
-          disabled={stores.git.sync_status !== "idle"}
+          disabled={stores.git.sync_status !== "idle" || needs_resolution}
           onclick={() => action_registry.execute(ACTION_IDS.git_push)}
           aria-label="Push"
         >
@@ -142,13 +197,60 @@
     {/if}
   </div>
 
+  {#if needs_resolution}
+    <div class="SourceControlPanel__notice" role="status">
+      <p>{notice}</p>
+      {#if pull_in_progress}
+        <div class="SourceControlPanel__notice-actions">
+          <Button
+            size="sm"
+            disabled={conflicted_files.length > 0 || is_resolving}
+            onclick={finish_pull}
+          >
+            Finish pull
+          </Button>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={is_resolving}
+            onclick={() => (confirm_cancel_open = true)}
+          >
+            Cancel this pull
+          </Button>
+        </div>
+      {/if}
+    </div>
+  {/if}
+
   <div class="SourceControlPanel__scroll">
+    {#if conflicted_files.length > 0}
+      <CollapsibleSection
+        title="Conflicts"
+        count={conflicted_files.length}
+        open={conflicts_open}
+        on_toggle={() => (conflicts_open = !conflicts_open)}
+      >
+        <div class="SourceControlPanel__file-list">
+          {#each conflicted_files as file (file.path)}
+            <ConflictCard
+              path={file.path}
+              can_choose_version={pull_in_progress}
+              disabled={is_resolving}
+              on_keep={resolve_conflict}
+              on_open={open_conflict}
+              on_mark_resolved={mark_resolved}
+            />
+          {/each}
+        </div>
+      </CollapsibleSection>
+    {/if}
+
     {#if staged_files.length > 0}
       <CollapsibleSection
         title="Staged"
         count={staged_files.length}
         open={staged_open}
-        action_label="Unstage All"
+        action_label={needs_resolution ? undefined : "Unstage All"}
         on_toggle={() => (staged_open = !staged_open)}
         on_action={unstage_all}
       >
@@ -157,6 +259,7 @@
             <ChangeCard
               {file}
               is_staged={true}
+              read_only={needs_resolution}
               on_toggle_stage={toggle_stage}
               on_view_diff={view_diff}
               on_discard={request_discard}
@@ -170,21 +273,18 @@
       title="Changes"
       count={unstaged_files.length}
       open={changes_open}
-      action_label={unstaged_files.length > 0 ? "Stage All" : undefined}
-      destructive_action_label={unstaged_files.length > 0
-        ? "Discard All"
-        : undefined}
+      action_label={can_stage ? "Stage All" : undefined}
+      destructive_action_label={can_stage ? "Discard All" : undefined}
       on_toggle={() => (changes_open = !changes_open)}
-      on_action={unstaged_files.length > 0 ? stage_all : undefined}
-      on_destructive_action={unstaged_files.length > 0
-        ? request_discard_all
-        : undefined}
+      on_action={can_stage ? stage_all : undefined}
+      on_destructive_action={can_stage ? request_discard_all : undefined}
     >
       <div class="SourceControlPanel__file-list">
         {#each unstaged_files as file (file.path)}
           <ChangeCard
             {file}
             is_staged={false}
+            read_only={needs_resolution}
             on_toggle_stage={toggle_stage}
             on_view_diff={view_diff}
             on_discard={request_discard}
@@ -210,11 +310,31 @@
     </CollapsibleSection>
   </div>
 
-  <CommitComposer
-    staged_count={staged_files.length}
-    on_commit={handle_commit}
-  />
+  {#if !needs_resolution}
+    <CommitComposer
+      staged_count={staged_files.length}
+      on_commit={handle_commit}
+    />
+  {/if}
 </div>
+
+<ConfirmDialog
+  open={confirm_cancel_open}
+  title="Cancel This Pull"
+  actions={[
+    {
+      label: "Cancel pull",
+      variant: "destructive",
+      on_select: cancel_pull,
+    },
+  ]}
+  on_cancel={() => (confirm_cancel_open = false)}
+>
+  {#snippet description()}
+    Your choices and edits to the conflicted files will be lost. Your commits
+    stay.
+  {/snippet}
+</ConfirmDialog>
 
 <style>
   .SourceControlPanel {
@@ -323,6 +443,23 @@
 
   .SourceControlPanel__stat--del {
     color: var(--destructive);
+  }
+
+  .SourceControlPanel__notice {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    font-size: var(--text-xs);
+    color: var(--foreground);
+    background-color: var(--muted);
+    border-block-end: 1px solid var(--border);
+  }
+
+  .SourceControlPanel__notice-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
   }
 
   .SourceControlPanel__scroll {

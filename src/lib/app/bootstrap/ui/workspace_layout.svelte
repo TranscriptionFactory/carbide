@@ -497,7 +497,7 @@
         git_behind={is_vault_mode ? stores.git.behind : 0}
         git_conflicts={is_vault_mode ? stores.git.conflict_count : 0}
         on_conflicts_click={() =>
-          void action_registry.execute(ACTION_IDS.git_open_history)}
+          void action_registry.execute(ACTION_IDS.git_show_conflicts)}
         assistant_runs={stores.assistant_runs.all}
         on_assistant_stop={(run_id) =>
           void action_registry.execute(ACTION_IDS.assistant_stop_run, run_id)}

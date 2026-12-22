@@ -12,6 +12,10 @@ export type GitFileStatus = {
   status: "modified" | "added" | "deleted" | "untracked" | "conflicted";
 };
 
+export type GitPullKind = "merge" | "rebase";
+
+export type GitConflictVersion = "mine" | "theirs";
+
 export type GitStatus = {
   branch: string;
   is_dirty: boolean;
@@ -20,6 +24,7 @@ export type GitStatus = {
   has_remote: boolean;
   has_upstream: boolean;
   remote_url: string | null;
+  pull_in_progress: GitPullKind | null;
   files: GitFileStatus[];
 };
 

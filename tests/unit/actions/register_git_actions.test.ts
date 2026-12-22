@@ -110,6 +110,10 @@ function create_harness() {
       sync: vi
         .fn()
         .mockResolvedValue({ success: true, message: null, error: null }),
+      resolve_conflict: vi.fn().mockResolvedValue({ status: "done" }),
+      mark_resolved: vi.fn().mockResolvedValue({ status: "done" }),
+      finish_pull: vi.fn().mockResolvedValue({ status: "done" }),
+      cancel_pull: vi.fn().mockResolvedValue({ status: "done" }),
       add_remote: vi
         .fn()
         .mockResolvedValue({ success: true, message: null, error: null }),
@@ -773,5 +777,150 @@ describe("register_git_actions", () => {
     const { registry, stores } = create_harness();
     await registry.execute(ACTION_IDS.git_open_history_at_commit, {});
     expect(stores.ui.version_history_dialog.open).toBe(false);
+  });
+
+  it.each([
+    [ACTION_IDS.git_pull, "pull"],
+    [ACTION_IDS.git_sync, "sync"],
+  ] as const)(
+    "%s that conflicts offers to show the conflicts",
+    async (action_id, method) => {
+      const { registry, stores, services } = create_harness();
+      services.git[method].mockImplementation(() => {
+        stores.git.changed_files = [{ path: "a.md", status: "conflicted" }];
+        return Promise.resolve({
+          success: false,
+          message: null,
+          error: "cause",
+        });
+      });
+      const show_view = vi.spyOn(stores.ui, "show_view");
+
+      await registry.execute(action_id);
+
+      const [title, options] = vi.mocked(toast.error).mock.lastCall ?? [];
+      expect(title).toBe("The pull has conflicts");
+      const action = options?.action as { label: string; onClick: () => void };
+      expect(action.label).toBe("Show conflicts");
+      action.onClick();
+      await vi.waitFor(() => {
+        expect(show_view).toHaveBeenCalledWith("source_control");
+      });
+    },
+  );
+
+  it("git_resolve_conflict reloads the note that it rewrote", async () => {
+    const { registry, stores, services } = create_harness();
+    const note = create_test_note("a", "A");
+    stores.editor.set_open_note(create_open_note_state(note));
+
+    await registry.execute(ACTION_IDS.git_resolve_conflict, {
+      file_path: note.path,
+      version: "theirs",
+    });
+
+    expect(services.git.resolve_conflict).toHaveBeenCalledWith(
+      note.path,
+      "theirs",
+    );
+    expect(services.note.open_note).toHaveBeenCalledWith(note.path, false, {
+      force_reload: true,
+      cleanup_if_missing: true,
+    });
+  });
+
+  it("git_resolve_conflict ignores an unknown version", async () => {
+    const { registry, services } = create_harness();
+    await registry.execute(ACTION_IDS.git_resolve_conflict, {
+      file_path: "a.md",
+      version: "ours",
+    });
+    expect(services.git.resolve_conflict).not.toHaveBeenCalled();
+  });
+
+  it("git_mark_resolved refuses a note with unsaved edits", async () => {
+    const { registry, stores, services } = create_harness();
+    const note = create_test_note("a", "A");
+    stores.editor.set_open_note({
+      ...create_open_note_state(note),
+      is_dirty: true,
+    });
+
+    await registry.execute(ACTION_IDS.git_mark_resolved, {
+      file_path: note.path,
+    });
+
+    expect(services.git.mark_resolved).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(
+      "Save the file before you mark it as resolved",
+    );
+  });
+
+  it("git_open_conflict opens a clean note in source mode without a flush", async () => {
+    const { registry, stores } = create_harness();
+    const note = create_test_note("a", "A");
+    stores.editor.set_open_note(create_open_note_state(note));
+    const toggle = vi.fn();
+    const modes_at_open: string[] = [];
+    registry.register({
+      id: ACTION_IDS.editor_toggle_mode,
+      label: "stub",
+      execute: toggle,
+    });
+    registry.register({
+      id: ACTION_IDS.note_open,
+      label: "stub",
+      execute: () => {
+        modes_at_open.push(stores.editor.editor_mode);
+      },
+    });
+
+    await registry.execute(ACTION_IDS.git_open_conflict, {
+      file_path: note.path,
+    });
+
+    expect(modes_at_open).toEqual(["source"]);
+    expect(toggle).not.toHaveBeenCalled();
+  });
+
+  it("git_open_conflict flushes another open note before it changes the mode", async () => {
+    const { registry, stores } = create_harness();
+    stores.editor.set_open_note(
+      create_open_note_state(create_test_note("other", "Other")),
+    );
+    const order: string[] = [];
+    registry.register({
+      id: ACTION_IDS.editor_toggle_mode,
+      label: "stub",
+      execute: () => {
+        order.push("toggle");
+      },
+    });
+    registry.register({
+      id: ACTION_IDS.note_open,
+      label: "stub",
+      execute: () => {
+        order.push("open");
+      },
+    });
+
+    await registry.execute(ACTION_IDS.git_open_conflict, { file_path: "a.md" });
+
+    expect(order).toEqual(["toggle", "open"]);
+  });
+
+  it.each([
+    [ACTION_IDS.git_finish_pull, "finish_pull", "Couldn't finish the pull"],
+    [ACTION_IDS.git_cancel_pull, "cancel_pull", "Couldn't cancel the pull"],
+  ] as const)("%s shows why it failed", async (action_id, method, title) => {
+    const { registry, services } = create_harness();
+    services.git[method].mockResolvedValue({ status: "failed", error: "why" });
+
+    await registry.execute(action_id);
+
+    expect(toast.error).toHaveBeenCalledWith(
+      title,
+      expect.objectContaining({ id: "toast-id", description: "why" }),
+    );
   });
 });

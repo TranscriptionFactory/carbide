@@ -4,6 +4,7 @@ import type { GitPullStrategy } from "$lib/shared/types/editor_settings";
 import type { VaultPath } from "$lib/shared/types/ids";
 import type {
   GitCommit,
+  GitConflictVersion,
   GitDiff,
   GitRemoteResult,
   GitStatus,
@@ -141,6 +142,33 @@ export function create_git_tauri_adapter(): GitPort {
       return await invoke_git<GitRemoteResult>("git_pull", {
         vaultPath: vault_path,
         strategy,
+      });
+    },
+    async resolve_conflict(
+      vault_path: VaultPath,
+      file_path: string,
+      version: GitConflictVersion,
+    ) {
+      await invoke_git<undefined>("git_resolve_conflict", {
+        vaultPath: vault_path,
+        filePath: file_path,
+        version,
+      });
+    },
+    async mark_resolved(vault_path: VaultPath, file_path: string) {
+      await invoke_git<undefined>("git_mark_resolved", {
+        vaultPath: vault_path,
+        filePath: file_path,
+      });
+    },
+    async finish_pull(vault_path: VaultPath) {
+      await invoke_git<undefined>("git_finish_pull", {
+        vaultPath: vault_path,
+      });
+    },
+    async cancel_pull(vault_path: VaultPath) {
+      await invoke_git<undefined>("git_cancel_pull", {
+        vaultPath: vault_path,
       });
     },
     async add_remote(vault_path: VaultPath, url: string) {

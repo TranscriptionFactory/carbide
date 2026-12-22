@@ -350,7 +350,7 @@
     onclick={on_conflicts_click}
     aria-label="{git_conflicts} merge {git_conflicts === 1
       ? 'conflict'
-      : 'conflicts'} — open git history"
+      : 'conflicts'} — open Source Control"
   >
     <TriangleAlert />
     <span
