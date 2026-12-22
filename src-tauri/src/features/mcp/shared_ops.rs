@@ -22,20 +22,21 @@
 
 use crate::shared::storage::format_epoch_ms_as_date;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use walkdir::WalkDir;
 
 use crate::features::notes::service::{
-    self as notes_service, safe_vault_abs, safe_vault_abs_for_write, MoveItem, MoveItemsArgs,
+    self as notes_service, safe_vault_abs, MoveItem, MoveItemsArgs,
     NoteCreateArgs, NoteDeleteArgs, NoteMeta, NoteRenameArgs,
 };
 use crate::features::search::db as search_db;
 use crate::features::search::model::SearchScope;
 use crate::features::search::service as search_service;
 use crate::features::search::service::SearchQueryInput;
+use crate::features::search::text_extractor::{classify_file, FileCategory};
 use crate::features::vault::service as vault_service;
 use crate::shared::{io_utils, storage};
 
@@ -68,24 +69,51 @@ pub fn resolve_vault_id(app: &AppHandle, vault_id: Option<String>) -> Result<Str
     }
 }
 
-fn resolve_read_path(
-    app: &AppHandle,
-    vault_id: &str,
-    path: &str,
-) -> Result<(PathBuf, PathBuf), OpError> {
-    let root = storage::vault_path(app, vault_id).map_err(OpError::Internal)?;
-    let abs = safe_vault_abs(&root, path).map_err(OpError::BadRequest)?;
-    Ok((root, abs))
+pub(crate) fn ensure_visible_path(path: &str) -> Result<(), OpError> {
+    let hidden = Path::new(path).components().find_map(|component| match component {
+        Component::Normal(name) => name.to_str().filter(|name| name.starts_with('.')),
+        _ => None,
+    });
+    match hidden {
+        Some(segment) => Err(OpError::BadRequest(format!(
+            "cannot use \"{path}\": the segment \"{segment}\" starts with a dot. Note tools do not open hidden files or folders."
+        ))),
+        None => Ok(()),
+    }
 }
 
-fn resolve_write_path(
-    app: &AppHandle,
-    vault_id: &str,
-    path: &str,
-) -> Result<(PathBuf, PathBuf), OpError> {
+pub(crate) fn ensure_note_path(path: &str) -> Result<(), OpError> {
+    ensure_visible_path(path)?;
+    if classify_file(Path::new(path)) != FileCategory::Markdown {
+        return Err(OpError::BadRequest(format!(
+            "cannot use \"{path}\": the file is not a note. A note path ends in .md."
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn resolve_note_abs(root: &Path, path: &str) -> Result<PathBuf, OpError> {
+    ensure_note_path(path)?;
+    safe_vault_abs(root, path).map_err(OpError::BadRequest)
+}
+
+pub(crate) fn ensure_move_paths(path: &str, to: &str, is_folder: bool) -> Result<(), OpError> {
+    ensure_visible_path(to)?;
+    if is_folder {
+        ensure_visible_path(path)
+    } else {
+        ensure_note_path(path)
+    }
+}
+
+pub(crate) fn note_meta_in(root: &Path, path: &str) -> Result<NoteMeta, OpError> {
+    resolve_note_abs(root, path)?;
+    notes_service::build_note_meta(root, path, None).map_err(OpError::Internal)
+}
+
+fn resolve_note_path(app: &AppHandle, vault_id: &str, path: &str) -> Result<PathBuf, OpError> {
     let root = storage::vault_path(app, vault_id).map_err(OpError::Internal)?;
-    let abs = safe_vault_abs_for_write(&root, path).map_err(OpError::BadRequest)?;
-    Ok((root, abs))
+    resolve_note_abs(&root, path)
 }
 
 // --- Shared arg structs ---
@@ -170,7 +198,7 @@ pub struct NotesForTagArgs {
 // --- Service wrappers ---
 
 pub fn read_note(app: &AppHandle, vault_id: &str, path: &str) -> Result<(String, String), OpError> {
-    let (_, abs) = resolve_read_path(app, vault_id, path)?;
+    let abs = resolve_note_path(app, vault_id, path)?;
     let content = std::fs::read_to_string(&abs)
         .map_err(|e| OpError::NotFound(format!("Failed to read note: {}", e)))?;
     Ok((path.to_string(), content))
@@ -182,7 +210,7 @@ pub fn write_note(
     path: &str,
     content: &str,
 ) -> Result<String, OpError> {
-    let (_, abs) = resolve_write_path(app, vault_id, path)?;
+    let abs = resolve_note_path(app, vault_id, path)?;
     if !abs.exists() {
         return Err(OpError::NotFound("note not found".into()));
     }
@@ -196,7 +224,7 @@ pub fn append_to_note(
     path: &str,
     content: &str,
 ) -> Result<String, OpError> {
-    let (_, abs) = resolve_read_path(app, vault_id, path)?;
+    let abs = resolve_note_path(app, vault_id, path)?;
     let existing = std::fs::read_to_string(&abs)
         .map_err(|e| OpError::NotFound(format!("Failed to read note: {}", e)))?;
 
@@ -210,37 +238,32 @@ pub fn append_to_note(
     Ok(path.to_string())
 }
 
+pub(crate) fn prepend_after_frontmatter(existing: &str, content: &str) -> String {
+    let (head, body) = existing.split_at(find_frontmatter_end(existing).unwrap_or(0));
+    let mut result = String::with_capacity(existing.len() + content.len() + 2);
+    result.push_str(head);
+    if !head.is_empty() && !head.ends_with('\n') {
+        result.push('\n');
+    }
+    result.push_str(content);
+    if !content.ends_with('\n') {
+        result.push('\n');
+    }
+    result.push_str(body);
+    result
+}
+
 pub fn prepend_to_note(
     app: &AppHandle,
     vault_id: &str,
     path: &str,
     content: &str,
 ) -> Result<String, OpError> {
-    let (_, abs) = resolve_read_path(app, vault_id, path)?;
+    let abs = resolve_note_path(app, vault_id, path)?;
     let existing = std::fs::read_to_string(&abs)
         .map_err(|e| OpError::NotFound(format!("Failed to read note: {}", e)))?;
 
-    let new_content = match find_frontmatter_end(&existing) {
-        Some(pos) => {
-            let mut result = String::with_capacity(existing.len() + content.len() + 1);
-            result.push_str(&existing[..pos]);
-            result.push_str(content);
-            if !content.ends_with('\n') {
-                result.push('\n');
-            }
-            result.push_str(&existing[pos..]);
-            result
-        }
-        None => {
-            let mut result = String::with_capacity(existing.len() + content.len() + 1);
-            result.push_str(content);
-            if !content.ends_with('\n') {
-                result.push('\n');
-            }
-            result.push_str(&existing);
-            result
-        }
-    };
+    let new_content = prepend_after_frontmatter(&existing, content);
 
     io_utils::atomic_write(&abs, new_content.as_bytes()).map_err(OpError::Internal)?;
     Ok(path.to_string())
@@ -252,7 +275,7 @@ pub enum CreateResult {
 }
 
 pub fn create_note(app: &AppHandle, args: &CreateNoteArgs) -> Result<CreateResult, OpError> {
-    let (_, abs) = resolve_write_path(app, &args.vault_id, &args.path)?;
+    let abs = resolve_note_path(app, &args.vault_id, &args.path)?;
 
     if abs.exists() && !args.overwrite {
         return Err(OpError::Conflict("note already exists".into()));
@@ -536,7 +559,7 @@ pub fn edit_note(
     new_string: &str,
     replace_all: bool,
 ) -> Result<(String, usize, Vec<crate::features::notes::edit_operation::NativeEditOperation>), OpError> {
-    let (_, abs) = resolve_read_path(app, vault_id, path)?;
+    let abs = resolve_note_path(app, vault_id, path)?;
     let existing = std::fs::read_to_string(&abs)
         .map_err(|e| OpError::NotFound(format!("Failed to read note: {}", e)))?;
 
@@ -564,6 +587,7 @@ pub fn move_note(
         .metadata()
         .map_err(|e| OpError::NotFound(format!("source not found: {}", e)))?
         .is_dir();
+    ensure_move_paths(path, to, is_folder)?;
 
     let results = notes_service::move_items_inner(
         MoveItemsArgs {
@@ -640,6 +664,7 @@ fn build_folder_move_path_map(
 }
 
 pub fn delete_note(app: &AppHandle, vault_id: &str, path: &str) -> Result<(), OpError> {
+    ensure_note_path(path)?;
     notes_service::delete_note_inner(
         NoteDeleteArgs {
             vault_id: vault_id.to_string(),
@@ -819,7 +844,7 @@ pub fn note_metadata(
     path: &str,
 ) -> Result<NoteMetadataResult, OpError> {
     let root = storage::vault_path(app, vault_id).map_err(OpError::Internal)?;
-    let meta = notes_service::build_note_meta(&root, path, None).map_err(OpError::Internal)?;
+    let meta = note_meta_in(&root, path)?;
 
     let stats =
         search_service::get_note_stats_inner(app.clone(), vault_id.to_string(), path.to_string()).ok();
@@ -852,24 +877,23 @@ fn find_frontmatter_end(content: &str) -> Option<usize> {
     if !content.starts_with("---") {
         return None;
     }
-    let after_open = &content[3..];
-    let newline_pos = after_open.find('\n')?;
-    let search_start = 3 + newline_pos + 1;
-    let rest = &content[search_start..];
-    for (i, line) in rest.lines().enumerate() {
+    let mut lines = content.split_inclusive('\n');
+    let mut end = lines.next()?.len();
+    for line in lines {
+        end += line.len();
         if line.trim() == "---" {
-            let offset = if i == 0 {
-                0
-            } else {
-                rest.match_indices('\n')
-                    .nth(i - 1)
-                    .map(|(pos, _)| pos + 1)
-                    .unwrap_or(0)
-            };
-            return Some(search_start + offset + line.len() + 1);
+            return Some(end);
         }
     }
     None
+}
+
+pub(crate) fn yaml_quote(value: &str) -> String {
+    serde_json::to_string(value).expect("strings serialize to JSON")
+}
+
+pub(crate) fn render_frontmatter(title: &str, date: &str) -> String {
+    format!("---\ntitle: {}\ndate_created: {}\n---\n\n", yaml_quote(title), date)
 }
 
 pub fn ensure_frontmatter(
@@ -877,7 +901,7 @@ pub fn ensure_frontmatter(
     vault_id: &str,
     path: &str,
 ) -> Result<String, OpError> {
-    let (_, abs) = resolve_read_path(app, vault_id, path)?;
+    let abs = resolve_note_path(app, vault_id, path)?;
     let existing = std::fs::read_to_string(&abs)
         .map_err(|e| OpError::NotFound(format!("Failed to read note: {}", e)))?;
 
@@ -895,8 +919,7 @@ pub fn ensure_frontmatter(
         .unwrap_or(0);
     let date = format_epoch_ms_as_date(mtime_ms);
 
-    let frontmatter = format!("---\ntitle: \"{}\"\ndate_created: {}\n---\n\n", title, date);
-    let new_content = format!("{}{}", frontmatter, existing);
+    let new_content = format!("{}{}", render_frontmatter(title, &date), existing);
 
     io_utils::atomic_write(&abs, new_content.as_bytes()).map_err(OpError::Internal)?;
     Ok(path.to_string())
@@ -908,6 +931,8 @@ pub fn rename_note_and_update_links(
     old_path: &str,
     new_path: &str,
 ) -> Result<(String, usize), OpError> {
+    ensure_note_path(old_path)?;
+    ensure_note_path(new_path)?;
     notes_service::rename_note_inner(
         NoteRenameArgs {
             vault_id: vault_id.to_string(),

@@ -397,3 +397,9 @@ mod ai_text_run_lockdown;
 
 #[path = "../../tests/acp_session.rs"]
 mod acp_session;
+
+#[path = "../../tests/mcp_note_path_guard.rs"]
+mod mcp_note_path_guard;
+
+#[path = "../../tests/mcp_note_frontmatter.rs"]
+mod mcp_note_frontmatter;
