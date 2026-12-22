@@ -453,6 +453,12 @@ pub fn resolve_carriage_returns(input: &str) -> String {
         .join("\n")
 }
 
+/// Cleans one line of a stream. The whitespace at its ends is part of the text:
+/// it holds list nesting, code indentation and hard line breaks.
+pub fn clean_cli_line(line: &str) -> String {
+    resolve_carriage_returns(&strip_ansi(line))
+}
+
 pub fn clean_cli_output(input: &str) -> String {
     let cleaned = strip_ansi(input);
     resolve_carriage_returns(&cleaned).trim().to_string()

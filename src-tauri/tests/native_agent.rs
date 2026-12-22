@@ -789,6 +789,44 @@ async fn wire_format_real_client_assembles_recorded_sse_fixture() {
     assert!(matches!(events.last(), Some(AiStreamEvent::Done)));
 }
 
+async fn native_turn_over_http(body: &str) -> Vec<AgentEvent> {
+    let addr = spawn_sse_fixture_server(format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
+    ));
+    let (_abort_tx, abort_rx) = oneshot::channel();
+    drive(
+        TransportModelClient::new(fixture_provider(addr)),
+        vec![tool_def("search_notes", false)],
+        ToolSelector::Full,
+        ok_dispatch(),
+        abort_rx,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_failed_or_cut_model_answer_ends_the_run_with_an_error() {
+    let text = "data: {\"choices\":[{\"delta\":{\"content\":\"Half\"}}]}\n\n";
+    let call = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"search_notes\",\"arguments\":\"{}\"}}]}}]}\n\n";
+    let length = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n";
+    let failure = "data: {\"error\":{\"code\":500,\"message\":\"slot lost\"}}\n\n";
+
+    for (ending, expected) in [
+        (failure, "slot lost"),
+        (length, "output limit"),
+        ("", "before the reply was complete"),
+    ] {
+        let events = native_turn_over_http(&format!("{text}{call}{ending}")).await;
+
+        let tags: Vec<&str> = events.iter().map(tag).collect();
+        assert_eq!(tags, ["init", "text", "error"], "{expected}");
+        assert!(
+            matches!(events.last(), Some(AgentEvent::Error { message }) if message.contains(expected)),
+            "{events:?}"
+        );
+    }
+}
+
 struct HangingClient;
 
 impl ModelClient for HangingClient {

@@ -9,6 +9,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
+use super::cli_model::with_model_flag;
 use super::service::{AiProviderConfig, AiTransport};
 use super::text_run_lockdown::{restrict_text_run_args, restrict_text_run_env};
 use crate::features::mcp::types::ToolDefinition;
@@ -200,7 +201,10 @@ pub(crate) fn build_chat_request_body(
 
 #[derive(Deserialize)]
 struct ChatChunk {
+    #[serde(default)]
     choices: Vec<ChatChoice>,
+    #[serde(default)]
+    error: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -236,6 +240,7 @@ struct ToolCallFunctionDelta {
 enum SseEvent {
     Delta(ChatDelta),
     Finish(String),
+    Error(String),
     Done,
 }
 
@@ -301,6 +306,10 @@ impl SseDecoder {
         }
         events
     }
+
+    fn finish(self) -> Vec<SseEvent> {
+        parse_sse_line(&String::from_utf8_lossy(&self.buf))
+    }
 }
 
 fn parse_sse_line(line: &str) -> Vec<SseEvent> {
@@ -317,6 +326,9 @@ fn parse_sse_line(line: &str) -> Vec<SseEvent> {
     let Ok(chunk) = serde_json::from_str::<ChatChunk>(data) else {
         return Vec::new();
     };
+    if let Some(error) = chunk.error {
+        return vec![SseEvent::Error(stream_error_text(&error))];
+    }
     let Some(choice) = chunk.choices.into_iter().next() else {
         return Vec::new();
     };
@@ -325,10 +337,19 @@ fn parse_sse_line(line: &str) -> Vec<SseEvent> {
     if delta.content.is_some() || delta.reasoning_content.is_some() || delta.tool_calls.is_some() {
         events.push(SseEvent::Delta(delta));
     }
-    if let Some(reason) = choice.finish_reason {
+    if let Some(reason) = choice.finish_reason.filter(|r| !r.is_empty()) {
         events.push(SseEvent::Finish(reason));
     }
     events
+}
+
+fn stream_error_text(error: &serde_json::Value) -> String {
+    let detail = error
+        .get("message")
+        .unwrap_or(error)
+        .as_str()
+        .map_or_else(|| error.to_string(), str::to_string);
+    format!("AI server reported an error: {}", clamp_stderr(&detail))
 }
 
 #[tauri::command]
@@ -358,13 +379,13 @@ pub async fn ai_stream_start(
             let prompt_text = build_prompt_text(&system_prompt, &messages);
             let prompt_via_stdin = !args.iter().any(|a| a.contains("{prompt}"));
 
-            let final_args: Vec<String> = args
-                .iter()
-                .map(|a| {
-                    a.replace("{model}", &resolved_model)
-                        .replace("{prompt}", &prompt_text)
-                })
-                .collect();
+            let final_args = streamed_text_args(
+                &provider_config.id,
+                command,
+                args,
+                &resolved_model,
+                &prompt_text,
+            );
 
             let path = pipeline::get_expanded_path();
 
@@ -531,56 +552,101 @@ pub(crate) async fn consume_sse_response<F: FnMut(AiStreamEvent)>(
 
     let mut stream = response.bytes_stream();
     let mut decoder = SseDecoder::new();
-    let mut assembler = ToolCallAssembler::default();
+    let mut reply = ChatReply::default();
 
     while let Some(chunk) = stream.next().await {
         let bytes = chunk.map_err(|e| format!("Stream error: {e}"))?;
         for event in decoder.push(&bytes) {
-            if handle_sse_event(event, &mut assembler, emit) {
+            if reply.handle(event, emit) {
                 return Ok(());
             }
         }
     }
-
-    for event in assembler.flush() {
-        emit(event);
+    for event in decoder.finish() {
+        if reply.handle(event, emit) {
+            return Ok(());
+        }
     }
-    emit(AiStreamEvent::Done);
+    reply.close(emit);
     Ok(())
 }
 
-fn handle_sse_event<F: FnMut(AiStreamEvent)>(
-    event: SseEvent,
-    assembler: &mut ToolCallAssembler,
-    emit: &mut F,
-) -> bool {
-    match event {
-        SseEvent::Delta(delta) => {
-            if let Some(calls) = delta.tool_calls {
-                assembler.push(calls);
-            }
-            if let Some(text) = delta.reasoning_content.filter(|t| !t.is_empty()) {
-                emit(AiStreamEvent::Reasoning { text });
-            }
-            if let Some(text) = delta.content.filter(|t| !t.is_empty()) {
-                emit(AiStreamEvent::Text { text });
-            }
-            false
-        }
-        SseEvent::Finish(reason) => {
-            if reason == "tool_calls" {
-                for event in assembler.flush() {
-                    emit(event);
+const CLOSED_EARLY_ERROR: &str =
+    "The AI server closed the stream before the reply was complete";
+
+fn cut_reply_error(finish_reason: &str) -> Option<&'static str> {
+    match finish_reason {
+        "length" => Some("The reply was cut off because the model reached its output limit"),
+        "content_filter" => Some("The reply was cut off by the content filter of the AI server"),
+        "error" => Some("The AI server stopped the reply because of an error"),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct ChatReply {
+    assembler: ToolCallAssembler,
+    finished: bool,
+}
+
+impl ChatReply {
+    /// Returns true when the reply has ended and no later event counts.
+    fn handle<F: FnMut(AiStreamEvent)>(&mut self, event: SseEvent, emit: &mut F) -> bool {
+        match event {
+            SseEvent::Delta(delta) => {
+                if let Some(calls) = delta.tool_calls {
+                    self.assembler.push(calls);
                 }
+                if let Some(text) = delta.reasoning_content.filter(|t| !t.is_empty()) {
+                    emit(AiStreamEvent::Reasoning { text });
+                }
+                if let Some(text) = delta.content.filter(|t| !t.is_empty()) {
+                    emit(AiStreamEvent::Text { text });
+                }
+                false
             }
-            false
+            SseEvent::Finish(reason) => {
+                if let Some(error) = cut_reply_error(&reason) {
+                    emit(AiStreamEvent::Error {
+                        error: error.to_string(),
+                    });
+                    return true;
+                }
+                if reason == "tool_calls" {
+                    self.flush_tool_calls(emit);
+                }
+                self.finished = true;
+                false
+            }
+            SseEvent::Error(error) => {
+                emit(AiStreamEvent::Error { error });
+                true
+            }
+            SseEvent::Done => {
+                self.complete(emit);
+                true
+            }
         }
-        SseEvent::Done => {
-            for event in assembler.flush() {
-                emit(event);
-            }
-            emit(AiStreamEvent::Done);
-            true
+    }
+
+    fn close<F: FnMut(AiStreamEvent)>(&mut self, emit: &mut F) {
+        if self.finished {
+            self.complete(emit);
+        } else {
+            emit(AiStreamEvent::Error {
+                error: CLOSED_EARLY_ERROR.to_string(),
+            });
+        }
+    }
+
+    fn complete<F: FnMut(AiStreamEvent)>(&mut self, emit: &mut F) {
+        self.flush_tool_calls(emit);
+        emit(AiStreamEvent::Done);
+    }
+
+    fn flush_tool_calls<F: FnMut(AiStreamEvent)>(&mut self, emit: &mut F) {
+        for event in self.assembler.flush() {
+            emit(event);
         }
     }
 }
@@ -701,7 +767,7 @@ fn line_events(scanner: &mut ThinkScanner, line: &str, stream_json: bool) -> Vec
     if stream_json {
         return parse_stream_json_line(line).into_iter().collect();
     }
-    let cleaned = pipeline::clean_cli_output(line);
+    let cleaned = pipeline::clean_cli_line(line);
     // scan_line re-appends the newline next_line() strips so multi-line CLI
     // replies keep their paragraph structure
     scanner
@@ -735,6 +801,19 @@ struct CliStream<'a> {
     cwd: Option<&'a str>,
     stream_json: bool,
     timeout: Option<Duration>,
+}
+
+pub(crate) fn streamed_text_args(
+    provider_id: &str,
+    command: &str,
+    args: &[String],
+    model: &str,
+    prompt: &str,
+) -> Vec<String> {
+    with_model_flag(provider_id, command, args, model)
+        .iter()
+        .map(|a| a.replace("{model}", model).replace("{prompt}", prompt))
+        .collect()
 }
 
 pub(crate) fn streamed_text_command(
@@ -974,9 +1053,9 @@ pub async fn ai_test_provider(provider_config: AiProviderConfig) -> Result<Strin
 mod tests {
     use super::{
         build_chat_request_body, build_prompt_text, chat_completions_url, clamp_stderr,
-        handle_sse_event, line_events, parse_stream_json_line, stderr_detail, uses_stream_json,
+        line_events, parse_stream_json_line, stderr_detail, uses_stream_json,
         AiContentPart, AiMessage, AiMessageContent, AiStreamEvent, AiToolCall,
-        SseDecoder, SseEvent, ThinkScanner, ThinkSegment, ToolCallAssembler, ToolDefinition,
+        ChatReply, SseDecoder, SseEvent, ThinkScanner, ThinkSegment, ToolDefinition,
     };
     use crate::features::mcp::types::InputSchema;
     use std::time::Duration;
@@ -1009,7 +1088,7 @@ mod tests {
             .into_iter()
             .filter_map(|e| match e {
                 SseEvent::Delta(d) => d.content,
-                SseEvent::Finish(_) | SseEvent::Done => None,
+                SseEvent::Finish(_) | SseEvent::Error(_) | SseEvent::Done => None,
             })
             .collect()
     }
@@ -1487,15 +1566,15 @@ mod tests {
     fn tool_call_line_split_across_byte_chunks_assembles() {
         let line = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"read_note\",\"arguments\":\"{}\"}}]}}]}\n";
         let mut d = SseDecoder::new();
-        let mut assembler = ToolCallAssembler::default();
+        let mut reply = ChatReply::default();
         let mut events = Vec::new();
         for piece in line.as_bytes().chunks(7) {
             for event in d.push(piece) {
-                handle_sse_event(event, &mut assembler, &mut |e| events.push(e));
+                reply.handle(event, &mut |e| events.push(e));
             }
         }
         assert!(events.is_empty());
-        let calls = collect_tool_calls(&assembler.flush());
+        let calls = collect_tool_calls(&reply.assembler.flush());
         assert_eq!(
             calls,
             vec![(
@@ -1554,11 +1633,11 @@ mod tests {
             "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n",
         ];
         let mut d = SseDecoder::new();
-        let mut assembler = ToolCallAssembler::default();
+        let mut reply = ChatReply::default();
         let mut events = Vec::new();
         for chunk in chunks {
             for event in d.push(chunk.as_bytes()) {
-                handle_sse_event(event, &mut assembler, &mut |e| events.push(e));
+                reply.handle(event, &mut |e| events.push(e));
             }
         }
         let calls = collect_tool_calls(&events);
@@ -1577,7 +1656,7 @@ mod tests {
                 ),
             ]
         );
-        assert!(collect_tool_calls(&assembler.flush()).is_empty());
+        assert!(collect_tool_calls(&reply.assembler.flush()).is_empty());
     }
 
     #[test]
@@ -1671,6 +1750,43 @@ mod tests {
             true
         ))
         .contains(&"x".to_string()));
+    }
+
+    #[test]
+    fn plain_text_lines_keep_their_whitespace() {
+        let mut scanner = ThinkScanner::new();
+        let reply = [
+            "- parent",
+            "  - child",
+            "",
+            "\tindented code",
+            "hard break  ",
+            "    <think>why</think>    x = 1",
+        ];
+
+        let text: String = reply
+            .iter()
+            .flat_map(|line| text_of(line_events(&mut scanner, line, false)))
+            .collect();
+
+        assert_eq!(
+            text,
+            "- parent\n  - child\n\n\tindented code\nhard break  \n        x = 1\n"
+        );
+    }
+
+    #[test]
+    fn plain_text_lines_drop_terminal_codes_and_keep_indentation() {
+        let mut scanner = ThinkScanner::new();
+
+        assert_eq!(
+            text_of(line_events(
+                &mut scanner,
+                "Loading \u{2819}\rLoading \u{2838}\r\u{1b}[32m    return 1\u{1b}[0m",
+                false
+            )),
+            vec!["    return 1\n".to_string()]
+        );
     }
 
     #[test]

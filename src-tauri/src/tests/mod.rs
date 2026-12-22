@@ -418,3 +418,9 @@ mod buffer_for_missing_note;
 
 #[path = "../../tests/context_search.rs"]
 mod context_search;
+
+#[path = "../../tests/ai_stream_endings.rs"]
+mod ai_stream_endings;
+
+#[path = "../../tests/ai_cli_model.rs"]
+mod ai_cli_model;

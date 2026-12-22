@@ -1,0 +1,18 @@
+{
+  "id": "claude",
+  "name": "Claude Code",
+  "transport": {
+    "kind": "cli",
+    "command": "claude",
+    "args": ["-p", "--effort", "low"],
+    "stream_args": ["-p", "--effort", "high", "--tools", ""],
+    "acp": {
+      "kind": "preset",
+      "id": "claude"
+    }
+  },
+  "install_url": "https://code.claude.com/docs/en/quickstart",
+  "context_window_tokens": 200000,
+  "is_preset": true,
+  "model": "opus"
+}
