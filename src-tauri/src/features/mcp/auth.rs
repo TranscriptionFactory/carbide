@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use subtle::ConstantTimeEq;
 
 use crate::features::ai::agent_stream::ToolSelector;
@@ -23,8 +23,49 @@ pub fn read_or_create_token() -> Result<String, String> {
     read_or_create_token_in(&dirs_config_path())
 }
 
-pub fn generate_and_save_token() -> Result<String, String> {
-    generate_and_save_token_in(&dirs_config_path())
+/// The one owner of the global token while the server runs. Every request reads
+/// `current`, so a regenerated token takes effect on the next request without a
+/// server restart.
+pub struct GlobalToken {
+    config_dir: PathBuf,
+    current: RwLock<String>,
+}
+
+impl GlobalToken {
+    /// Starts with a random value that no client knows, so a check made before
+    /// `load` refuses every token.
+    pub fn new(config_dir: PathBuf) -> Self {
+        Self {
+            config_dir,
+            current: RwLock::new(random_token()),
+        }
+    }
+
+    pub fn load(&self) -> Result<String, String> {
+        self.replace_with(read_or_create_token_in)
+    }
+
+    pub fn regenerate(&self) -> Result<String, String> {
+        self.replace_with(generate_and_save_token_in)
+    }
+
+    pub fn current(&self) -> String {
+        self.current
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Holds the lock across the file access: two concurrent calls must not
+    /// leave one token in the file and the other in memory.
+    fn replace_with(
+        &self,
+        source: fn(&Path) -> Result<String, String>,
+    ) -> Result<String, String> {
+        let mut current = self.current.write().unwrap_or_else(PoisonError::into_inner);
+        *current = source(&self.config_dir)?;
+        Ok(current.clone())
+    }
 }
 
 /// Takes the config directory explicitly so tests can point it at a temporary
@@ -187,6 +228,61 @@ mod tests {
         let token = read_or_create_token_in(dir.path()).unwrap();
 
         assert_eq!(token.len(), TOKEN_BYTES * 2);
+    }
+
+    fn token_file(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join("mcp-token")).unwrap()
+    }
+
+    #[test]
+    fn global_token_follows_the_file_through_load_and_regenerate() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = GlobalToken::new(dir.path().to_path_buf());
+
+        let loaded = token.load().unwrap();
+        assert_eq!(token.current(), loaded);
+        assert_eq!(token_file(dir.path()), loaded);
+
+        let regenerated = token.regenerate().unwrap();
+        assert_ne!(regenerated, loaded);
+        assert_eq!(token.current(), regenerated);
+        assert_eq!(token_file(dir.path()), regenerated);
+    }
+
+    #[test]
+    fn global_token_is_never_empty_before_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = GlobalToken::new(dir.path().to_path_buf());
+
+        assert!(!verify_token("", &token.current()));
+        assert!(!dir.path().join("mcp-token").exists());
+    }
+
+    #[test]
+    fn failed_regenerate_keeps_the_token_in_force() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_dir = dir.path().join("config");
+        let token = GlobalToken::new(config_dir.clone());
+        let loaded = token.load().unwrap();
+        std::fs::remove_dir_all(&config_dir).unwrap();
+        std::fs::write(&config_dir, "not a directory").unwrap();
+
+        assert!(token.regenerate().is_err());
+        assert_eq!(token.current(), loaded);
+    }
+
+    #[test]
+    fn concurrent_regenerates_leave_file_and_memory_equal() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = GlobalToken::new(dir.path().to_path_buf());
+
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| token.regenerate().unwrap());
+            }
+        });
+
+        assert_eq!(token.current(), token_file(dir.path()));
     }
 
     #[cfg(unix)]

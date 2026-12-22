@@ -19,7 +19,7 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::features::ai::agent_stream::ToolSelector;
 use crate::features::ai::permissions::SessionPolicy;
-use crate::features::mcp::auth::{self, ScopedTokenTable, TokenScope};
+use crate::features::mcp::auth::{self, GlobalToken, ScopedTokenTable, TokenScope};
 use crate::features::canvas::watched_board::WatchedBoard;
 use crate::features::mcp::{cli_routes, tools::canvas};
 use crate::features::mcp::router::McpRouter;
@@ -40,15 +40,19 @@ pub struct HttpServerInfo {
 #[allow(dead_code)]
 pub struct HttpAppState {
     app: AppHandle,
-    token: String,
+    global_token: Arc<GlobalToken>,
     scoped_tokens: Arc<ScopedTokenTable>,
 }
 
 impl HttpAppState {
-    pub fn new(app: AppHandle, token: String, scoped_tokens: Arc<ScopedTokenTable>) -> Self {
+    pub fn new(
+        app: AppHandle,
+        global_token: Arc<GlobalToken>,
+        scoped_tokens: Arc<ScopedTokenTable>,
+    ) -> Self {
         Self {
             app,
-            token,
+            global_token,
             scoped_tokens,
         }
     }
@@ -58,18 +62,21 @@ impl HttpAppState {
     }
 }
 
+fn is_local_origin(origin: &str) -> bool {
+    let Ok(url) = url::Url::parse(origin) else {
+        return false;
+    };
+    match url.scheme() {
+        "tauri" => true,
+        "http" | "https" => matches!(url.host_str(), Some("localhost" | "127.0.0.1")),
+        _ => false,
+    }
+}
+
 fn cors_layer() -> CorsLayer {
     CorsLayer::new()
         .allow_origin(AllowOrigin::predicate(|origin, _| {
-            if let Ok(s) = origin.to_str() {
-                s.starts_with("http://localhost")
-                    || s.starts_with("http://127.0.0.1")
-                    || s.starts_with("https://localhost")
-                    || s.starts_with("https://127.0.0.1")
-                    || s.starts_with("tauri://")
-            } else {
-                false
-            }
+            origin.to_str().is_ok_and(is_local_origin)
         }))
         .allow_methods([
             axum::http::Method::GET,
@@ -114,12 +121,12 @@ enum McpAccess {
 }
 
 async fn auth_middleware(
-    State((global, scoped, board)): State<(String, Arc<ScopedTokenTable>, WatchedBoard)>,
+    State((global, scoped, board)): State<(Arc<GlobalToken>, Arc<ScopedTokenTable>, WatchedBoard)>,
     mut request: Request,
     next: Next,
 ) -> axum::response::Response {
     let token = extract_bearer_token(request.headers());
-    let access = resolve_request_scope(token, &global, &scoped)
+    let access = resolve_request_scope(token, &global.current(), &scoped)
         .map(McpAccess::Session)
         .or_else(|| {
             let token = token?;
@@ -147,23 +154,23 @@ fn new_session_id() -> String {
 }
 
 fn protected_routes(
-    token: String,
+    global_token: Arc<GlobalToken>,
     scoped_tokens: Arc<ScopedTokenTable>,
     board: WatchedBoard,
     mcp: Router,
     cli: Router,
 ) -> Router {
     let cli = cli.layer(middleware::from_fn_with_state(
-        token.clone(),
-        |State(token): State<String>, request: Request, next: Next| async move {
-            match check_auth(request.headers(), &token) {
+        global_token.clone(),
+        |State(token): State<Arc<GlobalToken>>, request: Request, next: Next| async move {
+            match check_auth(request.headers(), &token.current()) {
                 Ok(()) => next.run(request).await,
                 Err(status) => status.into_response(),
             }
         },
     ));
     mcp.layer(middleware::from_fn_with_state(
-        (token, scoped_tokens, board),
+        (global_token, scoped_tokens, board),
         auth_middleware,
     ))
     .nest("/cli", cli)
@@ -172,7 +179,7 @@ fn protected_routes(
 pub fn build_router(state: HttpAppState) -> Router {
     let state = Arc::new(state);
     let routes = protected_routes(
-        state.token.clone(),
+        state.global_token.clone(),
         state.scoped_tokens.clone(),
         state.app().state::<WatchedBoard>().inner().clone(),
         mcp_routes(Some(state.app().clone())),
@@ -445,6 +452,7 @@ struct ServerInner {
 pub struct HttpServerState {
     inner: Arc<tokio::sync::Mutex<ServerInner>>,
     port: u16,
+    global_token: Arc<GlobalToken>,
     scoped_tokens: Arc<ScopedTokenTable>,
 }
 
@@ -457,6 +465,7 @@ impl Default for HttpServerState {
                 running: false,
             })),
             port: DEFAULT_PORT,
+            global_token: Arc::new(GlobalToken::new(auth::dirs_config_path())),
             scoped_tokens: Arc::new(ScopedTokenTable::default()),
         }
     }
@@ -478,6 +487,10 @@ impl HttpServerState {
         self.scoped_tokens.revoke(token);
     }
 
+    pub fn regenerate_global_token(&self) -> Result<String, String> {
+        self.global_token.regenerate()
+    }
+
     pub async fn start(&self, app: AppHandle) -> Result<HttpServerInfo, String> {
         let mut inner = self.inner.lock().await;
         if inner.running {
@@ -489,8 +502,8 @@ impl HttpServerState {
 
         super::setup::ensure_cli_current(&app);
 
-        let token = auth::read_or_create_token()?;
-        let state = HttpAppState::new(app, token, self.scoped_tokens.clone());
+        self.global_token.load()?;
+        let state = HttpAppState::new(app, self.global_token.clone(), self.scoped_tokens.clone());
         let port = self.port;
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
@@ -596,6 +609,154 @@ mod tests {
         )
     }
 
+    fn test_token(value: &str) -> Arc<GlobalToken> {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("mcp-token"), value).unwrap();
+        let token = GlobalToken::new(dir.path().to_path_buf());
+        token.load().unwrap();
+        Arc::new(token)
+    }
+
+    async fn status_with_token(routes: &Router, path: &str, token: &str) -> StatusCode {
+        let request = Request::builder()
+            .uri(path)
+            .header("Authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap();
+        routes.clone().oneshot(request).await.unwrap().status()
+    }
+
+    struct RotationFixture {
+        global: Arc<GlobalToken>,
+        scoped: String,
+        routes: Router,
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+        _config_dir: tempfile::TempDir,
+    }
+
+    /// `/slow` signals `entered` after it passed authentication, then stays open
+    /// until `release`.
+    fn rotation_fixture() -> RotationFixture {
+        let config_dir = tempfile::tempdir().unwrap();
+        let global = Arc::new(GlobalToken::new(config_dir.path().to_path_buf()));
+        let tokens = Arc::new(ScopedTokenTable::default());
+        let scoped = tokens.mint_scoped_token(ToolSelector::Full, GLOBAL_TOKEN_POLICY.clone());
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let (on_enter, on_release) = (entered.clone(), release.clone());
+        let mcp = Router::new()
+            .route("/mcp", get(|| async { "mcp" }))
+            .route(
+                "/slow",
+                get(move || async move {
+                    on_enter.notify_one();
+                    on_release.notified().await;
+                    "done"
+                }),
+            );
+        let cli = Router::new().route("/write", get(|| async { "ran" }));
+        let routes = protected_routes(global.clone(), tokens, test_board(), mcp, cli);
+        RotationFixture {
+            global,
+            scoped,
+            routes,
+            entered,
+            release,
+            _config_dir: config_dir,
+        }
+    }
+
+    #[tokio::test]
+    async fn each_regenerate_kills_the_earlier_tokens_on_a_running_server() {
+        let fixture = rotation_fixture();
+        let first = fixture.global.load().unwrap();
+        for path in ["/mcp", "/cli/write"] {
+            assert_eq!(
+                status_with_token(&fixture.routes, path, &first).await,
+                StatusCode::OK
+            );
+        }
+
+        let mut dead = vec![first];
+        for _ in 0..2 {
+            let live = fixture.global.regenerate().unwrap();
+            for path in ["/mcp", "/cli/write"] {
+                assert_eq!(
+                    status_with_token(&fixture.routes, path, &live).await,
+                    StatusCode::OK,
+                    "{path} must accept the new token"
+                );
+                for old in &dead {
+                    assert_eq!(
+                        status_with_token(&fixture.routes, path, old).await,
+                        StatusCode::UNAUTHORIZED,
+                        "{path} must refuse a replaced token"
+                    );
+                }
+            }
+            dead.push(live);
+        }
+        assert_eq!(
+            status_with_token(&fixture.routes, "/mcp", &fixture.scoped).await,
+            StatusCode::OK,
+            "an agent session keeps its own token"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_request_open_during_regenerate_completes_and_its_token_is_dead_after() {
+        let fixture = rotation_fixture();
+        let old = fixture.global.load().unwrap();
+        let open = {
+            let (routes, old) = (fixture.routes.clone(), old.clone());
+            tokio::spawn(async move { status_with_token(&routes, "/slow", &old).await })
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), fixture.entered.notified())
+            .await
+            .expect("the open request must pass authentication");
+
+        let new = fixture.global.regenerate().unwrap();
+
+        assert_eq!(
+            status_with_token(&fixture.routes, "/mcp", &old).await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            status_with_token(&fixture.routes, "/mcp", &new).await,
+            StatusCode::OK
+        );
+        fixture.release.notify_one();
+        assert_eq!(open.await.unwrap(), StatusCode::OK);
+    }
+
+    #[test]
+    fn cors_accepts_only_the_exact_local_hosts() {
+        for origin in [
+            "http://localhost",
+            "http://localhost:5173",
+            "https://localhost:5173",
+            "http://127.0.0.1:3457",
+            "https://127.0.0.1",
+            "tauri://localhost",
+        ] {
+            assert!(is_local_origin(origin), "{origin} must be accepted");
+        }
+        for origin in [
+            "http://localhost.attacker.example",
+            "https://localhost.attacker.example:5173",
+            "http://127.0.0.1.attacker.example",
+            "http://localhost@attacker.example",
+            "http://localhost:80.attacker.example",
+            "http://localhostile.example",
+            "http://attacker.example",
+            "null",
+            "",
+        ] {
+            assert!(!is_local_origin(origin), "{origin} must be refused");
+        }
+    }
+
     #[tokio::test]
     async fn board_bearer_can_only_call_its_canvas_tools() {
         use serde_json::json;
@@ -607,7 +768,7 @@ mod tests {
             .issue(dir.path(), "vault".into(), "remote.canvas".into())
             .unwrap();
         let routes = protected_routes(
-            "global".into(),
+            test_token("global"),
             Arc::default(),
             board.clone(),
             mcp_routes(None),
@@ -736,7 +897,7 @@ mod tests {
 
     fn test_mcp_router(token: &str) -> Router {
         protected_routes(
-            token.into(),
+            test_token(token),
             Arc::default(),
             test_board(),
             mcp_routes(None),
@@ -749,7 +910,7 @@ mod tests {
         let tokens = Arc::new(ScopedTokenTable::default());
         let scoped = tokens.mint_scoped_token(ToolSelector::Full, GLOBAL_TOKEN_POLICY.clone());
         let routes = protected_routes(
-            "global".into(),
+            test_token("global"),
             tokens,
             test_board(),
             Router::new().route("/mcp", get(|| async { "mcp" })),
