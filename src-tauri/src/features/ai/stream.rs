@@ -701,7 +701,7 @@ fn line_events(scanner: &mut ThinkScanner, line: &str, stream_json: bool) -> Vec
     if stream_json {
         return parse_stream_json_line(line).into_iter().collect();
     }
-    let cleaned = pipeline::clean_cli_output(line);
+    let cleaned = pipeline::clean_cli_line(line);
     // scan_line re-appends the newline next_line() strips so multi-line CLI
     // replies keep their paragraph structure
     scanner
@@ -1671,6 +1671,43 @@ mod tests {
             true
         ))
         .contains(&"x".to_string()));
+    }
+
+    #[test]
+    fn plain_text_lines_keep_their_whitespace() {
+        let mut scanner = ThinkScanner::new();
+        let reply = [
+            "- parent",
+            "  - child",
+            "",
+            "\tindented code",
+            "hard break  ",
+            "    <think>why</think>    x = 1",
+        ];
+
+        let text: String = reply
+            .iter()
+            .flat_map(|line| text_of(line_events(&mut scanner, line, false)))
+            .collect();
+
+        assert_eq!(
+            text,
+            "- parent\n  - child\n\n\tindented code\nhard break  \n        x = 1\n"
+        );
+    }
+
+    #[test]
+    fn plain_text_lines_drop_terminal_codes_and_keep_indentation() {
+        let mut scanner = ThinkScanner::new();
+
+        assert_eq!(
+            text_of(line_events(
+                &mut scanner,
+                "Loading \u{2819}\rLoading \u{2838}\r\u{1b}[32m    return 1\u{1b}[0m",
+                false
+            )),
+            vec!["    return 1\n".to_string()]
+        );
     }
 
     #[test]
