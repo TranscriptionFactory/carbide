@@ -85,6 +85,65 @@ export function find_language_label(language_id: string): string {
   return entry?.label ?? language_id;
 }
 
+const LANGUAGE_ALIASES: Record<string, string[]> = {
+  "": ["text", "txt", "plain", "plaintext"],
+  bash: ["sh", "shell", "zsh"],
+  c: ["h"],
+  clojure: ["clj"],
+  coffeescript: ["coffee"],
+  cpp: ["c++", "cc", "cxx", "hpp"],
+  csharp: ["c#", "cs"],
+  diff: ["patch"],
+  docker: ["dockerfile"],
+  elixir: ["ex", "exs"],
+  erlang: ["erl"],
+  fortran: ["f90"],
+  fsharp: ["f#", "fs"],
+  go: ["golang"],
+  graphql: ["gql"],
+  haskell: ["hs"],
+  html: ["htm"],
+  javascript: ["js", "mjs", "cjs", "node"],
+  julia: ["jl"],
+  kotlin: ["kt", "kts"],
+  latex: ["tex"],
+  makefile: ["make", "mk"],
+  markdown: ["md"],
+  objectivec: ["objc", "objective-c"],
+  ocaml: ["ml"],
+  perl: ["pl"],
+  powershell: ["ps1", "pwsh"],
+  protobuf: ["proto"],
+  python: ["py", "python3"],
+  ruby: ["rb"],
+  rust: ["rs"],
+  solidity: ["sol"],
+  typescript: ["ts", "mts", "cts"],
+  vim: ["viml", "vimscript"],
+  yaml: ["yml"],
+};
+
+function match_rank(language: LanguageEntry, query: string): number {
+  const names = [language.id, language.label.toLowerCase()];
+  const aliases = LANGUAGE_ALIASES[language.id] ?? [];
+  if (names.includes(query) || aliases.includes(query)) return 0;
+  if (names.some((name) => name.startsWith(query))) return 1;
+  if (aliases.some((alias) => alias.startsWith(query))) return 2;
+  if (names.some((name) => name.includes(query))) return 3;
+  return Number.POSITIVE_INFINITY;
+}
+
+function rank_languages(
+  languages: LanguageEntry[],
+  query: string,
+): LanguageEntry[] {
+  return languages
+    .map((language) => ({ language, rank: match_rank(language, query) }))
+    .filter(({ rank }) => Number.isFinite(rank))
+    .sort((a, b) => a.rank - b.rank)
+    .map(({ language }) => language);
+}
+
 export function search_languages(query: string): {
   popular: LanguageEntry[];
   all: LanguageEntry[];
@@ -92,11 +151,7 @@ export function search_languages(query: string): {
   const lower = query.toLowerCase();
   if (!lower) return { popular: POPULAR_LANGUAGES, all: ALL_LANGUAGES };
   return {
-    popular: POPULAR_LANGUAGES.filter(
-      (l) => l.id.includes(lower) || l.label.toLowerCase().includes(lower),
-    ),
-    all: ALL_LANGUAGES.filter(
-      (l) => l.id.includes(lower) || l.label.toLowerCase().includes(lower),
-    ),
+    popular: rank_languages(POPULAR_LANGUAGES, lower),
+    all: rank_languages(ALL_LANGUAGES, lower),
   };
 }
