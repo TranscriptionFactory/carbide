@@ -1,4 +1,5 @@
 use super::stream::stderr_detail;
+use super::text_run_lockdown::restrict_text_run;
 use crate::features::pipeline::service as pipeline;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -255,6 +256,7 @@ pub async fn execute_cli(
                 timeout_seconds,
                 output_path,
                 abort_rx,
+                Some(restrict_text_run),
             )
             .await;
 

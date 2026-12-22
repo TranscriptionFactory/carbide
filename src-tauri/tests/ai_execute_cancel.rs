@@ -287,6 +287,7 @@ async fn timeout_is_still_reported_as_a_timeout_and_kills_the_child() {
         Some(1),
         None,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -328,6 +329,7 @@ async fn pipeline_without_abort_channel_still_succeeds() {
         Some(30),
         None,
         None,
+        None,
     )
     .await
     .unwrap();
@@ -351,6 +353,7 @@ async fn child_that_ignores_stdin_is_judged_by_its_exit_status() {
         Some("x".repeat(512 * 1024)),
         dir.path().to_string_lossy().to_string(),
         Some(30),
+        None,
         None,
         None,
     )

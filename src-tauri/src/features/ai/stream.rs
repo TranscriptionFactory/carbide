@@ -10,6 +10,7 @@ use tokio::process::Command;
 use tokio::sync::Mutex;
 
 use super::service::{AiProviderConfig, AiTransport};
+use super::text_run_lockdown::restrict_text_run;
 use crate::features::mcp::types::ToolDefinition;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -736,6 +737,25 @@ struct CliStream<'a> {
     timeout: Option<Duration>,
 }
 
+pub(crate) fn streamed_text_command(
+    command: &str,
+    args: &[String],
+    path: &str,
+    cwd: Option<&str>,
+) -> Command {
+    let mut cmd = Command::new(command);
+    cmd.args(args)
+        .env("PATH", path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    if let Some(dir) = cwd.filter(|d| !d.is_empty()) {
+        cmd.current_dir(dir);
+    }
+    restrict_text_run(cmd.as_std_mut());
+    cmd
+}
+
 async fn run_streaming_cli(
     app: &AppHandle,
     event_name: &str,
@@ -743,15 +763,7 @@ async fn run_streaming_cli(
     abort_rx: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<(), String> {
     let command = run.command;
-    let mut cmd = Command::new(command);
-    cmd.args(run.args)
-        .env("PATH", run.path)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-
-    if let Some(dir) = run.cwd.filter(|d| !d.is_empty()) {
-        cmd.current_dir(dir);
-    }
+    let mut cmd = streamed_text_command(command, run.args, run.path, run.cwd);
 
     let stdin_input = run.prompt_via_stdin.then_some(run.prompt);
     if stdin_input.is_some() {

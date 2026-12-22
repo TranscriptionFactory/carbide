@@ -391,3 +391,6 @@ mod tag_grammar_fixture;
 
 #[path = "../../tests/section_multi_vector.rs"]
 mod section_multi_vector;
+
+#[path = "../../tests/ai_text_run_lockdown.rs"]
+mod ai_text_run_lockdown;
