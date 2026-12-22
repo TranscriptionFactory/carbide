@@ -38,7 +38,13 @@ export function apply_proposal_hunks(
     lines.splice(span.start - 1, span.end - span.start + 1, ...new_side);
   }
 
-  return lines.join("\n");
+  return without_lone_cr(content, lines.join("\n"));
+}
+
+// A line keeps its "\r" when it is split from its "\n". If it becomes the last
+// line of a note that has no last terminator, no "\n" follows it.
+function without_lone_cr(content: string, next: string): string {
+  return /[\r\n]$/.test(content) ? next : next.replace(/\r$/, "");
 }
 
 function old_line_span(
