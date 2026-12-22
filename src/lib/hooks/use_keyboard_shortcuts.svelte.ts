@@ -1,4 +1,4 @@
-import type { HotkeyConfig } from "$lib/features/hotkey";
+import type { HotkeyBinding, HotkeyConfig } from "$lib/features/hotkey";
 import type { ActionRegistry } from "$lib/app";
 import { normalize_event_to_key } from "$lib/features/hotkey";
 import type { VimNavStore } from "$lib/features/vim_nav";
@@ -50,13 +50,13 @@ export function use_keyboard_shortcuts(input: {
 
   const build_key_maps = () => {
     const config = hotkeys_config();
-    const capture_map = new Map<string, string>();
-    const bubble_map = new Map<string, string>();
+    const capture_map = new Map<string, HotkeyBinding>();
+    const bubble_map = new Map<string, HotkeyBinding>();
 
     for (const binding of config.bindings) {
       if (binding.key === null) continue;
       const target_map = binding.phase === "capture" ? capture_map : bubble_map;
-      target_map.set(binding.key, binding.action_id);
+      target_map.set(binding.key, binding);
     }
 
     return { capture_map, bubble_map };
@@ -82,6 +82,23 @@ export function use_keyboard_shortcuts(input: {
     const tag = target.tagName;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
     return target.isContentEditable;
+  };
+
+  const is_visual_editor = (target: EventTarget | null): boolean =>
+    target instanceof HTMLElement &&
+    target.classList.contains("ProseMirror") &&
+    target.getAttribute("contenteditable") === "true";
+
+  const action_for_event = (
+    bindings: Map<string, HotkeyBinding>,
+    event: KeyboardEvent,
+  ): string | null => {
+    const binding = bindings.get(normalize_event_to_key(event));
+    if (!binding) return null;
+    if (binding.when === "editor_focused" && !is_visual_editor(event.target)) {
+      return null;
+    }
+    return binding.action_id;
   };
 
   // Cmd/Ctrl+Z outside any text field restores the last delete; inside one it
@@ -185,8 +202,7 @@ export function use_keyboard_shortcuts(input: {
       return;
 
     const { capture_map } = build_key_maps();
-    const key = normalize_event_to_key(event);
-    const action_id = capture_map.get(key);
+    const action_id = action_for_event(capture_map, event);
 
     if (action_id) {
       event.preventDefault();
@@ -219,8 +235,7 @@ export function use_keyboard_shortcuts(input: {
     }
 
     const { bubble_map } = build_key_maps();
-    const key = normalize_event_to_key(event);
-    const action_id = bubble_map.get(key);
+    const action_id = action_for_event(bubble_map, event);
 
     if (action_id) {
       event.preventDefault();

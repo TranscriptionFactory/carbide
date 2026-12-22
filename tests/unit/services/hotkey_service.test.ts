@@ -307,7 +307,49 @@ describe("HotkeyService", () => {
       );
 
       expect(open_notes?.key).toBe("CmdOrCtrl+Shift+O");
-      expect(search_all?.key).toBe("CmdOrCtrl+Shift+O");
+      expect(search_all?.key).toBeNull();
+    });
+
+    it.each(["help.open", "note.create"])(
+      "a stored Mod+K of %s wins over the default of Link",
+      (action_id) => {
+        const config = service.merge_config(DEFAULT_HOTKEYS, [
+          { action_id, key: "CmdOrCtrl+K" },
+        ]);
+        const with_key = config.bindings
+          .filter((b) => b.key === "CmdOrCtrl+K")
+          .map((b) => b.action_id);
+        expect(with_key).toEqual([action_id]);
+      },
+    );
+
+    it("a stored key of Previous Tab stays, and Link keeps Mod+K", () => {
+      const config = service.merge_config(DEFAULT_HOTKEYS, [
+        { action_id: "tab.prev", key: "CmdOrCtrl+Shift+Y" },
+      ]);
+      const key = (id: string) =>
+        config.bindings.find((b) => b.action_id === id)?.key;
+      expect(key("tab.prev")).toBe("CmdOrCtrl+Shift+Y");
+      expect(key("editor.edit_link")).toBe("CmdOrCtrl+K");
+    });
+
+    it("a stored Mod+K of Previous Tab stays, and Link has no key", () => {
+      const config = service.merge_config(DEFAULT_HOTKEYS, [
+        { action_id: "tab.prev", key: "CmdOrCtrl+K" },
+      ]);
+      const key = (id: string) =>
+        config.bindings.find((b) => b.action_id === id)?.key;
+      expect(key("tab.prev")).toBe("CmdOrCtrl+K");
+      expect(key("editor.edit_link")).toBeNull();
+    });
+
+    it("an override of an unknown action takes no key", () => {
+      const config = service.merge_config(DEFAULT_HOTKEYS, [
+        { action_id: "gone.action", key: "CmdOrCtrl+K" },
+      ]);
+      expect(
+        config.bindings.find((b) => b.action_id === "editor.edit_link")?.key,
+      ).toBe("CmdOrCtrl+K");
     });
 
     it("each binding has a unique action_id in merged config", () => {

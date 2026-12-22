@@ -2121,6 +2121,7 @@ Then target in CSS:
 | Search in file           | `Ctrl+F`                    | `Cmd+F`                    |
 | Back (navigate)          | `Ctrl+Alt+←`                | `Cmd+Alt+←`                |
 | Forward (navigate)       | `Ctrl+Alt+→`                | `Cmd+Alt+→`                |
+| Previous tab             | `Ctrl+Alt+K`                | `Cmd+Alt+K`                |
 | Close current tab        | `Ctrl+W`                    | `Cmd+W`                    |
 | New note                 | `Ctrl+N`                    | `Cmd+N`                    |
 | Open settings            | `Ctrl+,`                    | `Cmd+,`                    |

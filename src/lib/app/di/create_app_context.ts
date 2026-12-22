@@ -24,7 +24,7 @@ import { ClipboardService } from "$lib/features/clipboard";
 import { ShellService } from "$lib/features/shell";
 import { TabService } from "$lib/features/tab";
 import { GitService, register_git_actions } from "$lib/features/git";
-import { HotkeyService } from "$lib/features/hotkey";
+import { HotkeyService, hotkey_label_for_action } from "$lib/features/hotkey";
 import { ThemeService } from "$lib/features/theme";
 import {
   LinkRepairService,
@@ -289,6 +289,8 @@ export function create_app_context(input: {
   let note_service: NoteService | null = null;
 
   const editor_callbacks: EditorServiceCallbacks = {
+    get_hotkey_label: (action_id) =>
+      hotkey_label_for_action(stores.ui.hotkeys_config, action_id),
     on_tag_accepted: (tag) =>
       void action_registry.execute(ACTION_IDS.tags_promote, tag),
     resolve_session_link: (target) =>
@@ -1031,6 +1033,7 @@ export function create_app_context(input: {
   const base_action_input = {
     registry: action_registry,
     workspace_reconcile,
+    secondary_editor: () => secondary_editor_manager.get_editor(),
     stores: {
       ui: stores.ui,
       vault: stores.vault,

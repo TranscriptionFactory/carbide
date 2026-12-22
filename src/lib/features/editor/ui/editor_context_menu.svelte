@@ -1,6 +1,10 @@
 <script lang="ts">
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import { ACTION_IDS } from "$lib/app";
+  import {
+    format_hotkey_for_display,
+    hotkey_label_for_action,
+  } from "$lib/features/hotkey";
   import { to_transform_action_id } from "$lib/features/markdown_lsp";
   import { create_logger } from "$lib/shared/utils/logger";
   import * as ContextMenu from "$lib/components/ui/context-menu";
@@ -15,6 +19,14 @@
   const is_iwe = $derived(
     stores.ui.editor_settings.markdown_lsp_provider === "iwes" &&
       stores.markdown_lsp.status === "running",
+  );
+
+  const copy_key = format_hotkey_for_display("CmdOrCtrl+C");
+  const duplicate_key = $derived(
+    hotkey_label_for_action(
+      stores.ui.hotkeys_config,
+      ACTION_IDS.editor_duplicate_block,
+    ),
   );
 
   let block_selection = $state(new Set<number>());
@@ -236,11 +248,15 @@
       </ContextMenu.Sub>
       <ContextMenu.Item onSelect={handle_copy}>
         Copy
-        <span class="ml-auto text-xs text-muted-foreground">⌘C</span>
+        <span class="ml-auto text-xs text-muted-foreground">{copy_key}</span>
       </ContextMenu.Item>
       <ContextMenu.Item onSelect={handle_duplicate}>
         Duplicate
-        <span class="ml-auto text-xs text-muted-foreground">⇧⌘D</span>
+        {#if duplicate_key}
+          <span class="ml-auto text-xs text-muted-foreground"
+            >{duplicate_key}</span
+          >
+        {/if}
       </ContextMenu.Item>
       {#if can_copy_block_link}
         <ContextMenu.Item

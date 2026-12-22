@@ -69,5 +69,6 @@ export type ActionRegistrationInput = {
     document: DocumentService;
     clip: ClipService;
   };
+  secondary_editor?: () => EditorService | null;
   default_mount_config: AppMountConfig;
 };

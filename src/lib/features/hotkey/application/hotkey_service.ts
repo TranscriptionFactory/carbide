@@ -85,9 +85,16 @@ export class HotkeyService {
     const overrides_by_action_id = new Map(
       overrides.map((override) => [override.action_id, override] as const),
     );
+    const known_ids = new Set(defaults.map((binding) => binding.action_id));
+    const user_keys = new Set(
+      overrides
+        .filter((override) => known_ids.has(override.action_id))
+        .map((override) => override.key),
+    );
     const bindings = defaults.map((binding) => {
       const override = overrides_by_action_id.get(binding.action_id);
-      return override ? { ...binding, key: override.key } : binding;
+      if (override) return { ...binding, key: override.key };
+      return user_keys.has(binding.key) ? { ...binding, key: null } : binding;
     });
 
     return { bindings };

@@ -26,10 +26,7 @@ import { create_frontmatter_guard_plugin } from "../adapters/frontmatter_guard_p
 import { create_typography_prose_plugin } from "../adapters/typography_plugin";
 import { create_outline_prose_plugin } from "../adapters/outline_plugin";
 import { create_block_input_rules_prose_plugin } from "../adapters/block_input_rules_plugin";
-import {
-  create_turn_into_command,
-  duplicate_block,
-} from "../adapters/block_transforms";
+import { create_turn_into_command } from "../adapters/block_transforms";
 import type { EditorExtension, PluginContext } from "./types";
 
 function extend_selection_down(
@@ -157,56 +154,6 @@ export function create_core_extension(ctx: PluginContext): EditorExtension {
       ...(code_inline_mark_type
         ? { "Mod-e": toggleMark(code_inline_mark_type) }
         : {}),
-      "Mod-Shift-e": (pm_state, dispatch) => {
-        const { $from, $to } = pm_state.selection;
-        const code_block_type = schema.nodes.code_block;
-
-        if ($from.parent.type.name === "code_block") {
-          if (!dispatch) return true;
-          const pos = $from.before($from.depth);
-          const node = pm_state.doc.nodeAt(pos);
-          if (!node) return false;
-          const text = node.textContent;
-          const lines = text.split("\n");
-          const paragraphs = lines.map((line) =>
-            schema.nodes.paragraph.create(
-              null,
-              line ? schema.text(line) : undefined,
-            ),
-          );
-          const tr = pm_state.tr.replaceWith(
-            pos,
-            pos + node.nodeSize,
-            paragraphs,
-          );
-          dispatch(tr.scrollIntoView());
-          return true;
-        }
-
-        if (!dispatch) return true;
-        const range_start = $from.before($from.depth);
-        const range_end = $to.after($to.depth);
-        const text = pm_state.doc.textBetween(
-          range_start,
-          range_end,
-          "\n",
-          "\n",
-        );
-        const code_block = code_block_type.create(
-          { language: "" },
-          text ? schema.text(text) : undefined,
-        );
-        const tr = pm_state.tr.replaceWith(range_start, range_end, code_block);
-        tr.setSelection(
-          TextSelection.create(
-            tr.doc,
-            range_start + 1,
-            range_start + 1 + text.length,
-          ),
-        );
-        dispatch(tr.scrollIntoView());
-        return true;
-      },
       ...(strikethrough_mark_type
         ? { "Mod-Shift-x": toggleMark(strikethrough_mark_type) }
         : {}),
@@ -222,7 +169,6 @@ export function create_core_extension(ctx: PluginContext): EditorExtension {
       "Mod-Shift-1": create_turn_into_command("heading", { level: 1 }),
       "Mod-Shift-2": create_turn_into_command("heading", { level: 2 }),
       "Mod-Shift-3": create_turn_into_command("heading", { level: 3 }),
-      "Mod-Shift-d": duplicate_block,
     }),
   );
 
