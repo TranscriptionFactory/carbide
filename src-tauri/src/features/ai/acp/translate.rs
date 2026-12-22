@@ -262,7 +262,7 @@ fn matches_mutating(set: &MutatingToolSet, name: &str) -> bool {
     set.contains(name) || set.contains(strip_mcp_prefix(name))
 }
 
-fn is_mutating_kind(kind: ToolKind) -> bool {
+pub(crate) fn is_mutating_kind(kind: ToolKind) -> bool {
     matches!(kind, ToolKind::Edit | ToolKind::Delete | ToolKind::Move)
 }
 

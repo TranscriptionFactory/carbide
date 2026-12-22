@@ -10,7 +10,7 @@ use crate::features::ai::harness::{MutatingToolSet, MCP_TOOL_PREFIX};
 use crate::features::ai::permissions::PermissionRequestSpec;
 use crate::features::ai::tool_paths::{extract_tool_target, is_shell_command, VaultRoot};
 
-use super::translate::{collect_paths, stated_kind};
+use super::translate::{collect_paths, is_mutating_kind, stated_kind};
 
 // Pure ACP-request → engine-spec mapping. The decision itself lives in
 // PermissionEngine; this module only translates wire shapes.
@@ -44,8 +44,7 @@ pub fn build_request_spec(
         fields.content.as_deref(),
         raw_input,
     );
-    let mutating = mutating_tools.contains(&name)
-        || matches!(labelled_kind, ToolKind::Edit | ToolKind::Delete | ToolKind::Move);
+    let mutating = mutating_tools.contains(&name) || is_mutating_kind(labelled_kind);
 
     PermissionRequestSpec {
         agent_id: agent_id.to_string(),
