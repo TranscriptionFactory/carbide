@@ -130,13 +130,27 @@ impl Default for AiStreamState {
     }
 }
 
+fn speaker_name(role: &str) -> &'static str {
+    match role {
+        "assistant" => "Assistant",
+        "system" => "System",
+        _ => "User",
+    }
+}
+
 fn build_prompt_text(system_prompt: &str, messages: &[AiMessage]) -> String {
     let mut parts = Vec::new();
     if !system_prompt.is_empty() {
         parts.push(system_prompt.to_string());
     }
+    let is_conversation = messages.len() > 1;
     for msg in messages {
-        parts.push(msg.content.as_prompt_text());
+        let text = msg.content.as_prompt_text();
+        parts.push(if is_conversation {
+            format!("{}: {text}", speaker_name(&msg.role))
+        } else {
+            text
+        });
     }
     parts.join("\n\n")
 }
@@ -1473,6 +1487,26 @@ mod tests {
         for tag in ["<system>", "</system>", "<user>", "</user>"] {
             assert!(!prompt.contains(tag), "prompt must not inject {tag}");
         }
+    }
+
+    #[test]
+    fn cli_prompt_names_the_speaker_of_each_turn_in_a_conversation() {
+        let text = |role: &str, text: &str| msg(role, AiMessageContent::Text(text.to_string()));
+        let messages = vec![
+            text("user", "first question"),
+            text("assistant", "first answer"),
+            text("user", "second question"),
+        ];
+        assert_eq!(
+            build_prompt_text("Rules.", &messages),
+            "Rules.\n\nUser: first question\n\nAssistant: first answer\n\nUser: second question"
+        );
+    }
+
+    #[test]
+    fn cli_prompt_with_one_message_has_no_speaker_name() {
+        let messages = vec![msg("user", AiMessageContent::Text("the question".to_string()))];
+        assert_eq!(build_prompt_text("Rules.", &messages), "Rules.\n\nthe question");
     }
 
     fn tool_def(name: &str) -> ToolDefinition {

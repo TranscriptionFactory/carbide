@@ -1,4 +1,8 @@
-import type { AssistantMessage } from "$lib/features/assistant/types/session";
+import type {
+  AssistantMessage,
+  AssistantToolEvent,
+} from "$lib/features/assistant/types/session";
+import { tool_event_status } from "$lib/features/assistant/types/tool_event_fold";
 
 export type AgentHistoryToolCall = {
   id: string;
@@ -19,11 +23,65 @@ export type AgentHistoryMessage = {
 };
 
 const MAX_REPLAY_MESSAGES = 40;
+const MAX_REPLAY_TOOLS = 50;
+const MAX_REPLAY_TOOL_TEXT = 200;
+
+// Turn edits become proposals, so a note can hold its old text after an "ok".
+const TOOL_RECORD_HEADER =
+  "Tools that ran in this turn (an edit can still wait for the user's review):";
+
+function one_line(text: string): string {
+  return text.replace(/\s+/g, " ").trim().slice(0, MAX_REPLAY_TOOL_TEXT);
+}
+
+function tool_result_label(event: AssistantToolEvent): string {
+  const status = tool_event_status(event);
+  if (status === "completed") return "ok";
+  if (status === "running") return "not finished";
+  return event.result_summary
+    ? `failed (${one_line(event.result_summary)})`
+    : "failed";
+}
+
+function tool_record_line(event: AssistantToolEvent): string {
+  const target = event.paths?.length
+    ? event.paths.join(", ")
+    : one_line(event.input_summary);
+  return `- ${`${event.name} ${target}`.trim()}: ${tool_result_label(event)}`;
+}
+
+// Text and not tool-call pairs: a stored event has no full arguments and no
+// full result, and a provider rejects a call that has no matching result.
+function tool_record(events: AssistantToolEvent[]): string {
+  if (events.length === 0) return "";
+  const earlier = events.length - MAX_REPLAY_TOOLS;
+  return [
+    TOOL_RECORD_HEADER,
+    ...(earlier > 0 ? [`- ${String(earlier)} earlier calls, not listed`] : []),
+    ...events.slice(-MAX_REPLAY_TOOLS).map(tool_record_line),
+  ].join("\n");
+}
+
+function reply_content(message: AssistantMessage): string {
+  return [message.content, tool_record(message.tool_events ?? [])]
+    .filter((part) => part !== "")
+    .join("\n\n");
+}
+
+// A provider can reject an assistant message that has no content.
+function is_empty_reply(message: AgentHistoryMessage): boolean {
+  return (
+    message.role === "assistant" &&
+    message.content.trim() === "" &&
+    !message.tool_calls
+  );
+}
 
 function to_history_message(message: AssistantMessage): AgentHistoryMessage {
   const mapped: AgentHistoryMessage = {
     role: message.role,
-    content: message.content,
+    content:
+      message.role === "assistant" ? reply_content(message) : message.content,
   };
   if (message.role === "assistant" && message.tool_calls?.length) {
     mapped.tool_calls = message.tool_calls.map((call) => ({
@@ -49,6 +107,8 @@ function drop_orphan_tool_prefix(
 export function session_messages_to_history(
   messages: AssistantMessage[],
 ): AgentHistoryMessage[] {
-  const mapped = messages.map(to_history_message);
+  const mapped = messages
+    .map(to_history_message)
+    .filter((message) => !is_empty_reply(message));
   return drop_orphan_tool_prefix(mapped.slice(-MAX_REPLAY_MESSAGES));
 }

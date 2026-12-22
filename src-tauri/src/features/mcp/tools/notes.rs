@@ -31,6 +31,16 @@ pub(crate) struct NoteContentArgs {
 }
 
 #[derive(Default, Serialize, Deserialize)]
+pub(crate) struct ReadNoteArgs {
+    pub vault_id: String,
+    pub path: String,
+    #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
 pub(crate) struct EditNoteArgs {
     #[serde(default)]
     pub vault_id: Option<String>,
@@ -128,11 +138,25 @@ fn read_note_def() -> ToolDefinition {
             "Vault-relative path to the note (e.g. 'folder/note.md')",
         ),
     );
+    properties.insert(
+        "offset".into(),
+        PropertySchema {
+            schema: Default::default(),
+            prop_type: "integer".into(),
+            description: Some("Optional. Number of characters to skip from the start of the note (default: 0)".into()),
+            enum_values: None,
+            default: Some(Value::Number(0.into())),
+        },
+    );
+    properties.insert(
+        "limit".into(),
+        prop("integer", "Optional. Maximum number of characters to return. Omit to read to the end of the note."),
+    );
 
     ToolDefinition {
         name: "read_note".into(),
         mutating: false,
-        description: "Read the full markdown content of a note, including frontmatter. Returns raw markdown as a single text block. Use get_note_metadata instead if you only need title, tags, properties, or stats.".into(),
+        description: "Read the markdown content of a note, including frontmatter. Returns raw markdown as a single text block. If the result stops before the end of the note, its last line gives the offset for the next call. Use get_note_metadata instead if you only need title, tags, properties, or stats.".into(),
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
@@ -316,15 +340,51 @@ fn handle_list_notes(app: &AppHandle, arguments: Option<&Value>) -> ToolResult {
 }
 
 fn handle_read_note(app: &AppHandle, arguments: Option<&Value>) -> ToolResult {
-    let args: shared_ops::VaultPathArgs = match parse_args(arguments) {
+    let args: ReadNoteArgs = match parse_args(arguments) {
         Ok(a) => a,
         Err(e) => return e,
     };
 
     match shared_ops::read_note(app, &args.vault_id, &args.path) {
-        Ok((_, content)) => ToolResult::text(content),
+        Ok((_, content)) => note_page_result(&content, args.offset.unwrap_or(0), args.limit),
         Err(e) => op_err_to_tool_result(e),
     }
+}
+
+pub(crate) fn note_page_result(content: &str, offset: usize, limit: Option<usize>) -> ToolResult {
+    let total = content.chars().count();
+    if offset > 0 && offset >= total {
+        return ToolResult::error(format!(
+            "offset {offset} is not in the note. The note has {total} characters."
+        ));
+    }
+    let start = content
+        .char_indices()
+        .nth(offset)
+        .map_or(content.len(), |(index, _)| index);
+    ToolResult::text(page_note(&content[start..], offset, limit).text)
+}
+
+pub(crate) struct NotePage {
+    pub text: String,
+    /// The offset after the last character of the page.
+    pub end: usize,
+    pub total: usize,
+}
+
+/// `rest` is the note from `offset` to its end. A limit of 0 is no limit.
+pub(crate) fn page_note(rest: &str, offset: usize, limit: Option<usize>) -> NotePage {
+    let length = rest.chars().count();
+    let total = offset + length;
+    let taken = limit.filter(|limit| *limit > 0).unwrap_or(length).min(length);
+    let end = offset + taken;
+    let mut text: String = rest.chars().take(taken).collect();
+    if end < total {
+        text.push_str(&format!(
+            "\n…[characters {offset}-{end} of {total}. Call read_note with offset {end} to read on.]"
+        ));
+    }
+    NotePage { text, end, total }
 }
 
 fn handle_create_note(app: &AppHandle, arguments: Option<&Value>) -> ToolResult {

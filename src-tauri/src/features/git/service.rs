@@ -968,6 +968,12 @@ pub(crate) fn git_diff_working(
         diff_opts.pathspec(path);
     }
     diff_opts.include_untracked(true);
+    // The patch of an untracked file is empty without these. A checkpoint
+    // commits every file, so what is untracked against one is new.
+    if base_ref.is_some() {
+        diff_opts.show_untracked_content(true);
+        diff_opts.recurse_untracked_dirs(true);
+    }
 
     let diff = repo
         .diff_tree_to_workdir_with_index(base_tree.as_ref(), Some(&mut diff_opts))

@@ -220,8 +220,21 @@ function message_text(message: AiMessage): string {
     .join("\n");
 }
 
+const SPEAKER: Record<AiMessage["role"], string> = {
+  system: "System",
+  user: "User",
+  assistant: "Assistant",
+};
+
+// Matches `build_prompt_text` in `stream.rs`, the same prompt for a CLI that
+// streams.
 function blocking_prompt(request: TextRequest): string {
-  return [request.system_prompt, ...request.messages.map(message_text)]
+  const is_conversation = request.messages.length > 1;
+  const turns = request.messages.map((message) => {
+    const text = message_text(message);
+    return is_conversation ? `${SPEAKER[message.role]}: ${text}` : text;
+  });
+  return [request.system_prompt, ...turns]
     .filter((part) => part.trim() !== "")
     .join("\n\n");
 }

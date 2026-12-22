@@ -436,3 +436,9 @@ mod mcp_property_existence;
 
 #[path = "../../tests/mcp_edit_note_clients.rs"]
 mod mcp_edit_note_clients;
+
+#[path = "../../tests/git_turn_diff_new_notes.rs"]
+mod git_turn_diff_new_notes;
+
+#[path = "../../tests/native_agent_note_reads.rs"]
+mod native_agent_note_reads;
