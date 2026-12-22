@@ -203,16 +203,13 @@ function map_cross_vault_items(
 }
 
 function apply_omnibar_view(input: ActionRegistrationInput) {
-  const {
-    file_type_filters,
-    kind_filters,
-    sort_mode,
-    sort_ascending,
-    query,
-    scope,
-  } = input.stores.ui.omnibar;
+  const { file_type_filters, sort_mode, sort_ascending, query, scope } =
+    input.stores.ui.omnibar;
   const raw = input.stores.search.omnibar_items_raw;
   const trimmed_query = query.trim();
+  const kind_filters = trimmed_query.startsWith(">")
+    ? []
+    : input.stores.ui.omnibar.kind_filters;
   // Folders fuzzy-match into every current-vault query (`prior` surfaces
   // `4_PROJ/prior`); structured syntax (`>`, `#`, quotes) cannot match a path
   // and self-excludes. Kind filters narrow to folders-only below.

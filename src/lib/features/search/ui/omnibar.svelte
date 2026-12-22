@@ -708,7 +708,7 @@
         {/each}
         {#each kind_filters as kf}
           {@const def = KIND_FILTERS.find((k) => k.filter === kf)}
-          {#if def}
+          {#if def && !is_command_mode}
             <button
               class="Omnibar__active-chip"
               onclick={() => on_toggle_kind_filter(kf)}

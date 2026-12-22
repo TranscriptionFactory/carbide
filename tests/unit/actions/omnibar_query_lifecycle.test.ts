@@ -164,6 +164,38 @@ describe("opening the omnibar", () => {
   });
 });
 
+describe("the command palette with a kind filter", () => {
+  it.each(["notes", "folders", "settings"])(
+    "lists the commands when the filter %s is on",
+    async (filter) => {
+      const h = harness();
+      await h.run(ACTION_IDS.omnibar_open);
+      await h.run(ACTION_IDS.omnibar_toggle_kind_filter, filter);
+      await h.run(ACTION_IDS.omnibar_close);
+
+      await h.run(ACTION_IDS.omnibar_toggle);
+      expect(h.stores.search.omnibar_items).toEqual([git_push]);
+
+      await h.type(">git");
+      h.pending.get(">git")?.resolve({ domain: "commands", items: [git_push] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.stores.search.omnibar_items).toEqual([git_push]);
+    },
+  );
+
+  it("applies the filter again to a note query", async () => {
+    const h = harness();
+    await h.run(ACTION_IDS.omnibar_open);
+    await h.run(ACTION_IDS.omnibar_toggle_kind_filter, "commands");
+    await h.run(ACTION_IDS.omnibar_set_query, ">");
+    await h.type("alpha");
+    await h.land("alpha", ["alpha"]);
+
+    expect(h.titles()).toEqual([]);
+    expect(h.stores.ui.omnibar.kind_filters).toEqual(["commands"]);
+  });
+});
+
 describe("Enter while a search runs", () => {
   async function with_alpha_listed() {
     const h = harness();
