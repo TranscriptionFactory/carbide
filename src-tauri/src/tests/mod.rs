@@ -391,3 +391,9 @@ mod tag_grammar_fixture;
 
 #[path = "../../tests/section_multi_vector.rs"]
 mod section_multi_vector;
+
+#[path = "../../tests/mcp_note_path_guard.rs"]
+mod mcp_note_path_guard;
+
+#[path = "../../tests/mcp_note_frontmatter.rs"]
+mod mcp_note_frontmatter;

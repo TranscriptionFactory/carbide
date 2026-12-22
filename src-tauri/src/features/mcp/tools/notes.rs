@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::AppHandle;
 
-use crate::features::mcp::shared_ops::{self, CreateResult, OpError, VAULT_ID_OPTIONAL_DESC};
+use crate::features::mcp::shared_ops::{self, yaml_quote, CreateResult, OpError, VAULT_ID_OPTIONAL_DESC};
 use crate::features::mcp::tools::{op_err_to_tool_result, parse_args, prop};
 use crate::features::mcp::types::{InputSchema, PropertySchema, ToolDefinition, ToolResult};
 use crate::features::notes::service::file_meta;
@@ -639,10 +639,6 @@ pub(crate) fn memory_note_path(folder: &str, title: &str) -> String {
     let slug = memory_slug(title);
     let name = if slug.is_empty() { "memory" } else { slug.as_str() };
     format!("{}/{}.md", folder.trim_matches('/'), name)
-}
-
-fn yaml_quote(value: &str) -> String {
-    serde_json::to_string(value).expect("strings serialize to JSON")
 }
 
 pub(crate) fn render_memory_note(title: &str, body: &str, source_session: Option<&str>) -> Result<String, String> {
