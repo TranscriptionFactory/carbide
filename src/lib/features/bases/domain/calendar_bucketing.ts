@@ -1,4 +1,5 @@
 import type { BaseNoteRow } from "../ports";
+import { local_date_key } from "$lib/shared/utils/local_date";
 
 export type CalendarDay = {
   date: string;
@@ -25,12 +26,7 @@ export function build_calendar_month(
   const start_weekday = first_day.getDay();
   const days_in_month = new Date(year, month + 1, 0).getDate();
 
-  const today = new Date();
-  const today_str = format_date(
-    today.getFullYear(),
-    today.getMonth(),
-    today.getDate(),
-  );
+  const today_str = local_date_key(new Date());
 
   const date_map = new Map<string, BaseNoteRow[]>();
   for (const row of rows) {
@@ -103,8 +99,7 @@ function extract_date(row: BaseNoteRow, property: string): string | null {
   if (property === "mtime_ms" || property === "ctime_ms") {
     const ms = property === "mtime_ms" ? row.note.mtime_ms : row.note.ctime_ms;
     if (!ms) return null;
-    const d = new Date(ms);
-    return format_date(d.getFullYear(), d.getMonth(), d.getDate());
+    return local_date_key(new Date(ms));
   }
   const val = row.properties[property]?.value;
   if (!val) return null;
@@ -113,5 +108,5 @@ function extract_date(row: BaseNoteRow, property: string): string | null {
 }
 
 function format_date(year: number, month: number, day: number): string {
-  return `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+  return local_date_key(new Date(year, month, day));
 }

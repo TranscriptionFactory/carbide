@@ -1,5 +1,6 @@
 <script lang="ts">
   import type { BaseNoteRow, BaseSort } from "../ports";
+  import { local_date_key } from "$lib/shared/utils/local_date";
   import ArrowUp from "@lucide/svelte/icons/arrow-up";
   import ArrowDown from "@lucide/svelte/icons/arrow-down";
 
@@ -33,7 +34,7 @@
 
   function is_overdue(date: string | null): boolean {
     if (!date) return false;
-    return date < new Date().toISOString().split("T")[0]!;
+    return date < local_date_key(new Date());
   }
 
   function sort_indicator(column: string) {

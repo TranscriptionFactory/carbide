@@ -5,6 +5,7 @@
     full_section_path,
   } from "$lib/features/task/domain/section_label";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
+  import { local_date_key } from "$lib/shared/utils/local_date";
   import Calendar from "@lucide/svelte/icons/calendar";
   import FileText from "@lucide/svelte/icons/file-text";
   import Hash from "@lucide/svelte/icons/hash";
@@ -78,8 +79,8 @@
 
       {#if task.due_date}
         <div
-          class="flex items-center gap-1 {new Date(task.due_date) <
-            new Date() && task.status !== 'done'
+          class="flex items-center gap-1 {task.due_date <
+            local_date_key(new Date()) && task.status !== 'done'
             ? 'text-destructive'
             : ''}"
         >

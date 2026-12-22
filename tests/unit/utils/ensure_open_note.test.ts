@@ -1,9 +1,12 @@
 import { describe, expect, test } from "vitest";
 import { create_untitled_open_note } from "$lib/features/note";
+import { use_time_zone } from "../helpers/time_zone";
 import type { NotePath } from "$lib/shared/types/ids";
 import { as_markdown_text } from "$lib/shared/types/ids";
 
 describe("create_untitled_open_note", () => {
+  use_time_zone("UTC");
+
   test("creates Untitled-1 when no open titles exist", () => {
     const result = create_untitled_open_note({
       open_titles: [],

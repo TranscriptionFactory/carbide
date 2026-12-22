@@ -1,5 +1,6 @@
 import type { ArtifactProvenance } from "$lib/features/document";
 import { slugify_for_filename } from "$lib/features/document";
+import { local_date_key } from "$lib/shared/utils/local_date";
 
 export type ClipFormats = {
   markdown: boolean;
@@ -22,7 +23,7 @@ export function build_clip_frontmatter(
   clipped_at: Date,
 ): string {
   const safe_title = title.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-  const date = clipped_at.toISOString().slice(0, 10);
+  const date = local_date_key(clipped_at);
   return `---\ntitle: "${safe_title}"\ndate_created: ${date}\nsource: ${source_url}\nclipped_at: ${clipped_at.toISOString()}\n---\n\n`;
 }
 
