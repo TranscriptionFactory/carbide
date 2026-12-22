@@ -256,29 +256,34 @@ fn handle_list_properties(app: &AppHandle, arguments: Option<&Value>) -> ToolRes
     }
 }
 
-fn handle_query_notes_by_property(app: &AppHandle, arguments: Option<&Value>) -> ToolResult {
-    let args: QueryByPropertyArgs = match parse_args(arguments) {
-        Ok(a) => a,
-        Err(e) => return e,
+pub(crate) fn property_query(args: QueryByPropertyArgs) -> BaseQuery {
+    let (operator, value) = match args.value {
+        Some(value) => (args.operator.unwrap_or_else(|| "eq".into()), value),
+        None => ("exists".into(), String::new()),
     };
 
-    let operator = args.operator.unwrap_or_else(|| "eq".into());
-    let value = args.value.unwrap_or_default();
-    let limit = args.limit.unwrap_or(50).min(200);
-
-    let query = BaseQuery {
+    BaseQuery {
         filters: vec![BaseFilter {
             property: args.property,
             operator,
             value,
         }],
         sort: vec![],
-        limit,
+        limit: args.limit.unwrap_or(50).min(200),
         offset: 0,
+    }
+}
+
+fn handle_query_notes_by_property(app: &AppHandle, arguments: Option<&Value>) -> ToolResult {
+    let args: QueryByPropertyArgs = match parse_args(arguments) {
+        Ok(a) => a,
+        Err(e) => return e,
     };
 
-    match search_service::with_read_conn(app, &args.vault_id, |conn| {
-        search_db::query_bases(conn, query)
+    let vault_id = args.vault_id.clone();
+
+    match search_service::with_read_conn(app, &vault_id, |conn| {
+        search_db::query_bases(conn, property_query(args))
     }) {
         Ok(results) => {
             if results.rows.is_empty() {

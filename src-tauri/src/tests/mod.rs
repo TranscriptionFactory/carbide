@@ -427,3 +427,12 @@ mod ai_cli_model;
 
 #[path = "../../tests/acp_session_resume.rs"]
 mod acp_session_resume;
+
+#[path = "../../tests/mcp_note_guard_gaps.rs"]
+mod mcp_note_guard_gaps;
+
+#[path = "../../tests/mcp_property_existence.rs"]
+mod mcp_property_existence;
+
+#[path = "../../tests/mcp_edit_note_clients.rs"]
+mod mcp_edit_note_clients;

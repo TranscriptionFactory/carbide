@@ -676,17 +676,13 @@ pub fn delete_note(app: &AppHandle, vault_id: &str, path: &str) -> Result<(), Op
     .map_err(OpError::Internal)
 }
 
-pub fn list_notes(
-    app: &AppHandle,
-    vault_id: &str,
+pub(crate) fn listable_notes(
+    mut notes: Vec<NoteMeta>,
     folder: Option<&str>,
-    limit: usize,
-    offset: usize,
-) -> Result<PaginatedResponse<NoteMeta>, OpError> {
-    let mut notes =
-        notes_service::list_notes_inner(app.clone(), vault_id.to_string()).map_err(OpError::Internal)?;
-
+) -> Result<Vec<NoteMeta>, OpError> {
+    notes.retain(|n| ensure_note_path(&n.path).is_ok());
     if let Some(folder) = folder {
+        ensure_visible_path(folder)?;
         let prefix = if folder.ends_with('/') {
             folder.to_string()
         } else {
@@ -694,6 +690,19 @@ pub fn list_notes(
         };
         notes.retain(|n| n.path.starts_with(&prefix));
     }
+    Ok(notes)
+}
+
+pub fn list_notes(
+    app: &AppHandle,
+    vault_id: &str,
+    folder: Option<&str>,
+    limit: usize,
+    offset: usize,
+) -> Result<PaginatedResponse<NoteMeta>, OpError> {
+    let notes =
+        notes_service::list_notes_inner(app.clone(), vault_id.to_string()).map_err(OpError::Internal)?;
+    let notes = listable_notes(notes, folder)?;
 
     let total = notes.len();
     let items: Vec<NoteMeta> = notes.into_iter().skip(offset).take(limit).collect();

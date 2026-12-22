@@ -130,7 +130,7 @@ impl McpRouter {
     }
 
     fn handle_tools_list(&self) -> Result<Value, JsonRpcError> {
-        let tools = self.get_tool_definitions();
+        let tools = tools::notes::without_typed_operation(self.get_tool_definitions());
         serde_json::to_value(serde_json::json!({ "tools": tools })).map_err(|e| JsonRpcError {
             code: INTERNAL_ERROR,
             message: format!("Serialization error: {}", e),
@@ -153,7 +153,9 @@ impl McpRouter {
                 data: None,
             })?;
 
-        let result = self.dispatch_tool(&call_params.name, call_params.arguments.as_ref());
+        let arguments = call_params.arguments.as_ref();
+        let result = tools::notes::refuse_typed_operation(&call_params.name, arguments)
+            .unwrap_or_else(|| self.dispatch_tool(&call_params.name, arguments));
 
         serde_json::to_value(result).map_err(|e| JsonRpcError {
             code: INTERNAL_ERROR,
@@ -316,7 +318,7 @@ pub async fn mcp_list_tool_definitions() -> Result<Value, String> {
 
 pub fn mcp_list_tool_definitions_inner() -> Result<Value, String> {
     let router = McpRouter::new();
-    let defs = router.tool_definitions_public();
+    let defs = tools::notes::without_typed_operation(router.tool_definitions_public());
     serde_json::to_value(defs).map_err(|e| format!("Serialization error: {}", e))
 }
 
@@ -337,7 +339,15 @@ pub fn mcp_call_tool_inner(
     tool_name: String,
     arguments: Option<Value>,
 ) -> Result<Value, String> {
-    let router = McpRouter::with_app(app);
-    let result = router.dispatch_tool_public(&tool_name, arguments.as_ref());
+    call_tool_for_plugin(&McpRouter::with_app(app), &tool_name, arguments.as_ref())
+}
+
+pub(crate) fn call_tool_for_plugin(
+    router: &McpRouter,
+    name: &str,
+    arguments: Option<&Value>,
+) -> Result<Value, String> {
+    let result = tools::notes::refuse_typed_operation(name, arguments)
+        .unwrap_or_else(|| router.dispatch_tool_public(name, arguments));
     serde_json::to_value(result).map_err(|e| format!("Serialization error: {}", e))
 }

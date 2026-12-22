@@ -7549,7 +7549,23 @@ fn build_bases_where(
             .map(|ms| ms.to_string())
             .unwrap_or_else(|| filter.value.clone());
 
-        if prop == "content" {
+        if filter.operator == "exists" {
+            if prop == "content" {
+                where_clauses.push("notes.size_bytes > 0".into());
+            } else if prop == "tag" || prop == "tags" {
+                where_clauses.push("notes.path IN (SELECT path FROM note_inline_tags)".into());
+            } else if is_task_agg_col(prop) {
+                where_clauses.push(format!("task_agg.{} IS NOT NULL", prop));
+            } else if is_direct_col(prop) {
+                where_clauses.push(format!("notes.{} IS NOT NULL", prop));
+            } else {
+                where_clauses.push(format!(
+                    "notes.path IN (SELECT path FROM note_properties WHERE key = ?{})",
+                    params.len() + 1
+                ));
+                params.push(Box::new(filter.property.clone()));
+            }
+        } else if prop == "content" {
             let fts_query = escape_fts_query(&value);
             let negated = filter.operator == "not_contains";
             let inop = if negated { "NOT IN" } else { "IN" };

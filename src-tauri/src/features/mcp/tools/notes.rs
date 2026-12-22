@@ -241,6 +241,26 @@ fn edit_note_def() -> ToolDefinition {
     }
 }
 
+/// Only the native agent loop turns a proposal into a review item, so other
+/// callers do not get the typed operation.
+pub(crate) fn without_typed_operation(mut defs: Vec<ToolDefinition>) -> Vec<ToolDefinition> {
+    for def in defs.iter_mut().filter(|def| def.name == "edit_note") {
+        def.input_schema.properties.remove("operation");
+    }
+    defs
+}
+
+pub(crate) fn refuse_typed_operation(name: &str, arguments: Option<&Value>) -> Option<ToolResult> {
+    let typed = arguments
+        .and_then(|arguments| arguments.get("operation"))
+        .is_some_and(|operation| !operation.is_null());
+    (name == "edit_note" && typed).then(|| {
+        ToolResult::error(
+            "edit_note does not accept operation from this client: no proposal was made and no file changed. Use old_string and new_string.".into(),
+        )
+    })
+}
+
 fn delete_note_def() -> ToolDefinition {
     let mut properties = HashMap::new();
     properties.insert("vault_id".into(), prop("string", "Vault identifier (use list_vaults to discover IDs)"));

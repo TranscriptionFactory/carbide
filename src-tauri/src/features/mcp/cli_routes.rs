@@ -19,7 +19,6 @@ use crate::features::mcp::types::ResourcesReadParams;
 use crate::features::mcp::shared_ops::{
     self, CreateNoteArgs as SharedCreateArgs, CreateResult, OpError,
 };
-use crate::features::notes::service as notes_service;
 use crate::features::reference::service as reference_service;
 use crate::features::search::db as search_db;
 use crate::features::search::model::{BaseFilter, BaseQuery, BaseSort};
@@ -785,6 +784,18 @@ async fn cli_tasks(
     }
 }
 
+pub(crate) fn set_task_status(
+    root: &std::path::Path,
+    path: &str,
+    line_number: usize,
+    status: TaskStatus,
+) -> Result<std::path::PathBuf, OpError> {
+    let abs_path = shared_ops::resolve_note_abs(root, path)?;
+    tasks_service::update_task_state_in_file(&abs_path, line_number, status)
+        .map_err(OpError::Internal)?;
+    Ok(abs_path)
+}
+
 async fn cli_tasks_update(
     State(state): State<Arc<HttpAppState>>,
     Json(params): Json<TaskUpdateParams>,
@@ -794,17 +805,15 @@ async fn cli_tasks_update(
         Err(resp) => return resp,
     };
 
-    let root_path = std::path::Path::new(&root);
-    let abs_path = match notes_service::safe_vault_abs(root_path, &params.path) {
+    let abs_path = match set_task_status(
+        std::path::Path::new(&root),
+        &params.path,
+        params.line_number,
+        params.status,
+    ) {
         Ok(a) => a,
-        Err(e) => return json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => return op_err_to_response(e),
     };
-
-    if let Err(e) =
-        tasks_service::update_task_state_in_file(&abs_path, params.line_number, params.status)
-    {
-        return internal_err(e);
-    }
 
     let content = match io_utils::read_file_to_string(&abs_path) {
         Ok(c) => c,
