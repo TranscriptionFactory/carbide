@@ -11,7 +11,7 @@ import { FolderService, register_recents_actions } from "$lib/features/folder";
 import { SettingsService } from "$lib/features/settings";
 import {
   SearchService,
-  COMMAND_TO_ACTION_ID,
+  run_palette_command,
   build_command_context,
   OmnibarAskController,
 } from "$lib/features/search";
@@ -302,12 +302,8 @@ export function create_app_context(input: {
         expected,
         updated,
       ) ?? Promise.resolve(false),
-    on_command_execute: (command_id: string) => {
-      const action_id = COMMAND_TO_ACTION_ID[command_id];
-      if (action_id) {
-        void action_registry.execute(action_id);
-      }
-    },
+    on_command_execute: (command_id: string) =>
+      void run_palette_command(action_registry, command_id),
     on_internal_link_click: (raw_path, base_note_path, source, line) =>
       void action_registry.execute(ACTION_IDS.note_open_wiki_link, {
         raw_path,

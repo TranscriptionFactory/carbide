@@ -4,6 +4,10 @@ export type CommandContext = {
   has_git_repo: boolean;
   has_git_remote: boolean;
   is_split_view: boolean;
+  is_read_only: boolean;
+  is_pane_split: boolean;
+  pane_tab_count: number;
+  has_closed_tabs: boolean;
   has_selection: boolean;
   is_canvas_file: boolean;
   is_excalidraw_file: boolean;

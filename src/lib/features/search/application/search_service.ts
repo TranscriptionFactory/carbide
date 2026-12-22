@@ -82,6 +82,11 @@ export function looks_structured(query: string): boolean {
     STRUCTURED_LINKED_FROM.test(query)
   );
 }
+
+function folder_prefix(folder_path: string): string {
+  return folder_path.endsWith("/") ? folder_path : `${folder_path}/`;
+}
+
 type CrossVaultSettledSearch = PromiseSettledResult<
   Awaited<ReturnType<SearchPort["search_notes"]>>
 >;
@@ -261,6 +266,7 @@ export class SearchService {
   async search_notes(
     query: string,
     include_linked = true,
+    folder_scope?: string | null,
   ): Promise<SearchNotesResult> {
     const trimmed = query.trim();
     if (!trimmed) {
@@ -278,7 +284,10 @@ export class SearchService {
     this.start_operation("search.notes");
 
     try {
-      const results = await this.search_port.search_notes(
+      const search_notes = folder_scope
+        ? this.folder_note_search(folder_scope)
+        : this.search_port.search_notes.bind(this.search_port);
+      const results = await search_notes(
         vault_id,
         parse_search_query(query),
         20,
@@ -635,10 +644,9 @@ export class SearchService {
     folder_path: string,
   ): Promise<Set<string> | null> {
     if (!this.index_port) return null;
-    const prefix = folder_path.endsWith("/") ? folder_path : `${folder_path}/`;
     const paths = await this.index_port.list_note_paths_by_prefix(
       vault_id,
-      prefix,
+      folder_prefix(folder_path),
     );
     return new Set(paths);
   }
@@ -653,10 +661,62 @@ export class SearchService {
     return hits.filter((hit) => allowed.has(hit.note.path));
   }
 
+  // `path_filter` matches any folder that contains the text, so it only narrows
+  // the ranking. The request grows until the folder fills the limit or the
+  // backend has no more hits.
+  private folder_note_search(folder_path: string): SearchPort["search_notes"] {
+    return async (vault_id, query, limit = 20, include_linked = true) => {
+      const allowed = await this.list_folder_note_paths(vault_id, folder_path);
+      const narrowed =
+        query.text.trim() && !query.path_filter
+          ? { ...query, path_filter: folder_prefix(folder_path) }
+          : query;
+      for (let requested = limit; ; requested *= 4) {
+        const hits = await this.search_port.search_notes(
+          vault_id,
+          narrowed,
+          requested,
+          include_linked,
+        );
+        const in_folder = allowed
+          ? hits.filter((hit) => allowed.has(hit.note.path))
+          : hits;
+        if (in_folder.length >= limit || hits.length < requested) {
+          return in_folder.slice(0, limit);
+        }
+      }
+    };
+  }
+
+  private scope_backends_to_folder(
+    backends: QueryBackends,
+    folder_path: string,
+  ): QueryBackends {
+    const prefix = folder_prefix(folder_path);
+    return {
+      ...backends,
+      search: {
+        ...backends.search,
+        search_notes: this.folder_note_search(folder_path),
+        query_sections: (vault_id, filter) => {
+          const { path_prefix = prefix } = filter;
+          return backends.search.query_sections(vault_id, {
+            ...filter,
+            path_prefix: prefix.startsWith(path_prefix) ? prefix : path_prefix,
+          });
+        },
+      },
+    };
+  }
+
   async run_search_pipeline(
     vault_id: VaultId,
     query: string,
-    options?: { limit?: number; include_linked?: boolean },
+    options?: {
+      limit?: number;
+      include_linked?: boolean;
+      folder_scope?: string | null | undefined;
+    },
   ): Promise<SearchPipelineResult> {
     const parsed = parse_search_query(query);
     const hits = await this.search_port.hybrid_search(
@@ -665,6 +725,9 @@ export class SearchService {
       options?.limit ?? 20,
       null,
       options?.include_linked ?? true,
+      ...(options?.folder_scope
+        ? [{ paths: [], prefixes: [folder_prefix(options.folder_scope)] }]
+        : []),
     );
     return { hits };
   }
@@ -704,7 +767,9 @@ export class SearchService {
             const result = await solve_query(
               vault_id,
               parse_result.query,
-              backends,
+              folder_scope
+                ? this.scope_backends_to_folder(backends, folder_scope)
+                : backends,
             );
             // The DSL composes tag, base, index and full-text resolvers, so the
             // only place every backend's linked sources meet is the solved set.
@@ -746,6 +811,7 @@ export class SearchService {
       try {
         const { hits } = await this.run_search_pipeline(vault_id, raw_query, {
           include_linked,
+          folder_scope,
         });
         const folder_scoped = folder_scope
           ? await this.filter_hits_to_folder(hits, vault_id, folder_scope)
@@ -772,16 +838,12 @@ export class SearchService {
       }
     }
 
-    const result = await this.search_notes(raw_query, include_linked);
-    const scoped_results =
-      vault_id !== null && folder_scope
-        ? await this.filter_hits_to_folder(
-            result.results,
-            vault_id,
-            folder_scope,
-          )
-        : result.results;
-    const fts_items: OmnibarItem[] = scoped_results.map((r) => ({
+    const result = await this.search_notes(
+      raw_query,
+      include_linked,
+      folder_scope,
+    );
+    const fts_items: OmnibarItem[] = result.results.map((r) => ({
       kind: "note" as const,
       note: r.note,
       score: r.score,

@@ -111,7 +111,7 @@
       {
         "kind": "action",
         "id": "tab.toggle_split",
-        "label": "Toggle Split View"
+        "label": "Split Editor"
       },
       {
         "kind": "action",

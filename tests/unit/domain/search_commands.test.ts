@@ -15,7 +15,7 @@ function ctx(is_vault_mode: boolean): CommandContext {
 }
 
 describe("sidebar view commands", () => {
-  it("registers Copy Block Link for editable open notes", () => {
+  it("registers Copy Block Link for open notes outside read-only mode", () => {
     const command = COMMANDS_REGISTRY.find(
       (item) => item.id === "note.copy_block_link",
     );
@@ -24,13 +24,13 @@ describe("sidebar view commands", () => {
     expect(
       command?.when?.({
         has_open_note: true,
-        is_editable_document: true,
+        is_read_only: false,
       } as CommandContext),
     ).toBe(true);
     expect(
       command?.when?.({
         has_open_note: true,
-        is_editable_document: false,
+        is_read_only: true,
       } as CommandContext),
     ).toBe(false);
   });

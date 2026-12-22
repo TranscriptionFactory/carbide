@@ -6,7 +6,10 @@ export {
   OMNIBAR_MODE_KEY,
 } from "$lib/features/search/ui/omnibar_keys";
 export { parse_search_query } from "$lib/features/search/domain/search_query_parser";
-export { COMMAND_TO_ACTION_ID } from "$lib/features/search/application/omnibar_actions";
+export {
+  COMMAND_TO_ACTION_ID,
+  run_palette_command,
+} from "$lib/features/search/application/omnibar_actions";
 export { register_omnibar_actions } from "$lib/features/search/application/omnibar_actions";
 export { register_find_in_file_actions } from "$lib/features/search/application/find_in_file_actions";
 export { SearchStore } from "$lib/features/search/state/search_store.svelte";

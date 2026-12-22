@@ -24,7 +24,11 @@ import {
 } from "$lib/features/search/domain/omnibar_prefix_items";
 import { parse_search_query } from "$lib/features/search/domain/search_query_parser";
 import { as_note_path, type VaultId } from "$lib/shared/types/ids";
+import { error_message } from "$lib/shared/utils/error_message";
 import { filter_folder_paths } from "$lib/shared/utils/filter_folder_paths";
+import { create_logger } from "$lib/shared/utils/logger";
+
+const log = create_logger("omnibar_actions");
 
 export const COMMAND_TO_ACTION_ID: Record<CommandId, string> = {
   save_file_as: ACTION_IDS.file_save_as,
@@ -98,6 +102,38 @@ export const COMMAND_TO_ACTION_ID: Record<CommandId, string> = {
   copy_as_html: ACTION_IDS.note_copy_html,
   rename_note: ACTION_IDS.note_request_rename,
   open_in_split_view: ACTION_IDS.editor_toggle_split_view,
+  split_editor: ACTION_IDS.tab_toggle_split,
+  toggle_editor_mode: ACTION_IDS.editor_toggle_mode,
+  "note.copy_block_link": ACTION_IDS.note_copy_block_link,
+  save_file: ACTION_IDS.note_request_save,
+  reveal_in_file_tree: ACTION_IDS.filetree_reveal_note,
+  collapse_all_folders: ACTION_IDS.folder_collapse_all,
+  open_notes: ACTION_IDS.omnibar_open,
+  search_all_vaults: ACTION_IDS.omnibar_open_all_vaults,
+  quick_switch_vault: ACTION_IDS.vault_open_switcher,
+  open_help: ACTION_IDS.help_open,
+  new_window: ACTION_IDS.window_open_new,
+  toggle_primary_side_bar: ACTION_IDS.ui_toggle_sidebar,
+  toggle_panel: ACTION_IDS.ui_toggle_bottom_panel,
+  toggle_problems_panel: ACTION_IDS.lint_toggle_problems,
+  toggle_lsp_results: ACTION_IDS.lsp_toggle_results,
+  show_lsp_info: ACTION_IDS.lsp_show_hover,
+  find_in_file: ACTION_IDS.find_in_file_toggle,
+  find_next: ACTION_IDS.find_in_file_next,
+  find_previous: ACTION_IDS.find_in_file_prev,
+  find_and_replace: ACTION_IDS.find_in_file_toggle_replace,
+  close_tab: ACTION_IDS.tab_close,
+  reopen_closed_tab: ACTION_IDS.tab_reopen_closed,
+  next_tab: ACTION_IDS.tab_next,
+  previous_tab: ACTION_IDS.tab_prev,
+  last_used_tab: ACTION_IDS.tab_go_to_last_used,
+  move_tab_left: ACTION_IDS.tab_move_left,
+  move_tab_right: ACTION_IDS.tab_move_right,
+  inline_ai: ACTION_IDS.ai_open_inline_menu,
+  chat_with_vault: ACTION_IDS.rag_open,
+  use_dark_theme: ACTION_IDS.theme_commit_color_scheme_preference,
+  use_light_theme: ACTION_IDS.theme_commit_color_scheme_preference,
+  use_system_theme: ACTION_IDS.theme_commit_color_scheme_preference,
   update_embeddings: ACTION_IDS.vault_update_embeddings,
   open_welcome: ACTION_IDS.welcome_open,
   view_changelog: ACTION_IDS.help_open,
@@ -113,6 +149,23 @@ export const COMMAND_TO_ACTION_ID: Record<CommandId, string> = {
   clip_web_page: ACTION_IDS.clip_web_page,
 };
 
+const COMMAND_ARGUMENT: Partial<Record<CommandId, string>> = {
+  open_hotkeys: "hotkeys",
+  configure_sidebar: "sidebar_views",
+  view_changelog: "CHANGELOG",
+  use_dark_theme: "dark",
+  use_light_theme: "light",
+  use_system_theme: "system",
+};
+
+const OMNIBAR_SEARCH_DEBOUNCE_MS = 150;
+
+type OmnibarSearchRun = {
+  revision: number;
+  debounce_timer: ReturnType<typeof setTimeout> | null;
+  confirm_first_result: boolean;
+};
+
 function set_omnibar_state(
   input: ActionRegistrationInput,
   patch: Partial<ActionRegistrationInput["stores"]["ui"]["omnibar"]>,
@@ -121,13 +174,6 @@ function set_omnibar_state(
     ...input.stores.ui.omnibar,
     ...patch,
   };
-}
-
-function set_omnibar_searching(
-  input: ActionRegistrationInput,
-  is_searching: boolean,
-) {
-  set_omnibar_state(input, { is_searching });
 }
 
 function map_cross_vault_items(
@@ -209,46 +255,113 @@ function is_file_tree_focused(): boolean {
   );
 }
 
-function open_omnibar(input: ActionRegistrationInput) {
-  const had_query = input.stores.ui.omnibar.query.trim().length > 0;
-  const folder_path = input.stores.ui.selected_folder_path;
+function cancel_search(run: OmnibarSearchRun) {
+  if (run.debounce_timer !== null) clearTimeout(run.debounce_timer);
+  run.debounce_timer = null;
+  run.confirm_first_result = false;
+  run.revision += 1;
+}
 
-  if (!had_query && is_file_tree_focused() && folder_path) {
-    set_omnibar_state(input, {
-      open: true,
-      query: "",
-      selected_index: 0,
-      is_searching: false,
-      scope: "current_vault",
-    });
-    input.stores.search.set_folder_scope(folder_path);
+function has_no_search_text(query: string): boolean {
+  const trimmed = query.trim();
+  return trimmed === "" || trimmed === ">";
+}
+
+function show_available_commands(input: ActionRegistrationInput) {
+  input.stores.search.set_omnibar_items_raw(
+    input.services.search.search_commands(""),
+  );
+  apply_omnibar_view(input);
+}
+
+async function refresh_results(
+  input: ActionRegistrationInput,
+  run: OmnibarSearchRun,
+  debounce_ms = 0,
+) {
+  cancel_search(run);
+  const { query, scope } = input.stores.ui.omnibar;
+
+  if (has_no_search_text(query)) {
+    set_omnibar_state(input, { is_searching: false });
+    show_available_commands(input);
+    input.services.search.reset_search_notes_operation();
+    return;
+  }
+  if (query.trim().startsWith("?")) {
+    set_omnibar_state(input, { is_searching: false });
     input.stores.search.clear_omnibar();
     return;
   }
 
-  set_omnibar_state(input, {
-    open: true,
-    selected_index: 0,
-    is_searching: false,
-    scope: "current_vault",
-  });
-  if (had_query) {
-    const query = input.stores.ui.omnibar.query;
-    void search_omnibar_query(input, query, "current_vault").then(() => {
-      set_omnibar_state(input, {
-        is_searching: false,
-        selected_index: clamp_selected_index(input),
-      });
-    });
+  set_omnibar_state(input, { is_searching: true });
+  if (debounce_ms === 0) {
+    await run_search(input, run, query, scope);
+    return;
   }
+  run.debounce_timer = setTimeout(() => {
+    run.debounce_timer = null;
+    void run_search(input, run, query, scope);
+  }, debounce_ms);
 }
 
-function close_omnibar(input: ActionRegistrationInput) {
+async function run_search(
+  input: ActionRegistrationInput,
+  run: OmnibarSearchRun,
+  query: string,
+  scope: OmnibarScope,
+) {
+  const revision = run.revision;
+  const is_current = () => run.revision === revision;
+  try {
+    await search_omnibar_query(input, query, scope, is_current);
+  } catch (error) {
+    if (!is_current()) return;
+    log.error("Omnibar search failed", { error: error_message(error) });
+    input.stores.search.clear_omnibar();
+  }
+  if (is_current()) await settle_search(input, run);
+}
+
+async function settle_search(
+  input: ActionRegistrationInput,
+  run: OmnibarSearchRun,
+) {
+  set_omnibar_state(input, {
+    is_searching: false,
+    selected_index: clamp_selected_index(input),
+  });
+  if (!run.confirm_first_result) return;
+  run.confirm_first_result = false;
+  const first = input.stores.search.omnibar_items[0];
+  if (first) await confirm_item(input, run, first);
+}
+
+function open_omnibar(input: ActionRegistrationInput, run: OmnibarSearchRun) {
+  const last_query = input.stores.ui.omnibar.query;
+  const query = last_query.trimStart().startsWith(">") ? "" : last_query;
+  const folder_path = input.stores.ui.selected_folder_path;
+
+  set_omnibar_state(input, {
+    open: true,
+    query,
+    selected_index: 0,
+    scope: "current_vault",
+  });
+  if (!query.trim() && is_file_tree_focused() && folder_path) {
+    input.stores.search.set_folder_scope(folder_path);
+  }
+  void refresh_results(input, run);
+}
+
+function close_omnibar(input: ActionRegistrationInput, run: OmnibarSearchRun) {
+  cancel_search(run);
   set_omnibar_state(input, {
     open: false,
     selected_index: 0,
     is_searching: false,
   });
+  input.stores.search.set_folder_scope(null);
   input.services.search.reset_search_notes_operation();
 }
 
@@ -330,6 +443,7 @@ async function search_omnibar_query(
   input: ActionRegistrationInput,
   query: string,
   scope: OmnibarScope,
+  is_current: () => boolean,
 ) {
   const parsed_query = parse_search_query(query);
   if (search_local_prefix(input, parsed_query)) return;
@@ -341,35 +455,21 @@ async function search_omnibar_query(
       query,
       include_linked,
     );
-    if (input.stores.ui.omnibar.query.trim() !== query.trim()) {
-      return;
-    }
-    if (input.stores.ui.omnibar.scope !== "all_vaults") {
-      return;
-    }
+    if (!is_current()) return;
     const raw = map_cross_vault_items(result);
     input.stores.search.set_omnibar_items_raw(raw);
     apply_omnibar_view(input);
     return;
   }
 
-  const folder_scope = input.stores.search.folder_scope;
   const settings = input.stores.ui.editor_settings;
   const result = await input.services.search.search_omnibar(
     query,
     settings.semantic_omnibar_enabled,
     include_linked,
-    folder_scope,
+    input.stores.search.folder_scope,
   );
-  if (input.stores.ui.omnibar.query.trim() !== query.trim()) {
-    return;
-  }
-  if (input.stores.ui.omnibar.scope !== scope) {
-    return;
-  }
-  if (input.stores.search.folder_scope !== folder_scope) {
-    return;
-  }
+  if (!is_current()) return;
   if (parsed_query.domain === "tags") {
     set_prefix_items(input, result.items);
     return;
@@ -378,12 +478,10 @@ async function search_omnibar_query(
   apply_omnibar_view(input);
 }
 
-async function execute_command(
-  input: ActionRegistrationInput,
+export async function run_palette_command(
+  registry: ActionRegistrationInput["registry"],
   command_id: CommandId,
 ) {
-  const { registry } = input;
-
   if (is_sidebar_view_command(command_id)) {
     const view_id = command_id.slice(SIDEBAR_VIEW_COMMAND_PREFIX.length);
     await registry.execute(ACTION_IDS.ui_set_sidebar_view, view_id);
@@ -393,15 +491,10 @@ async function execute_command(
   const action_id = COMMAND_TO_ACTION_ID[command_id];
 
   if (action_id) {
-    if (command_id === "open_hotkeys") {
-      await registry.execute(action_id, "hotkeys");
-    } else if (command_id === "configure_sidebar") {
-      await registry.execute(action_id, "sidebar_views");
-    } else if (command_id === "view_changelog") {
-      await registry.execute(action_id, "CHANGELOG");
-    } else {
-      await registry.execute(action_id);
-    }
+    const argument = COMMAND_ARGUMENT[command_id];
+    await (argument === undefined
+      ? registry.execute(action_id)
+      : registry.execute(action_id, argument));
     return;
   }
 
@@ -418,13 +511,17 @@ async function execute_command(
   }
 }
 
-async function confirm_item(input: ActionRegistrationInput, item: OmnibarItem) {
+async function confirm_item(
+  input: ActionRegistrationInput,
+  run: OmnibarSearchRun,
+  item: OmnibarItem,
+) {
   const { registry } = input;
 
   switch (item.kind) {
     case "note":
     case "recent_note":
-      close_omnibar(input);
+      close_omnibar(input, run);
       await registry.execute(ACTION_IDS.note_open, {
         note_path: item.note.id,
         cleanup_if_missing: true,
@@ -440,7 +537,7 @@ async function confirm_item(input: ActionRegistrationInput, item: OmnibarItem) {
         return;
       }
 
-      close_omnibar(input);
+      close_omnibar(input, run);
       if (input.stores.vault.vault?.id !== item.vault_id) {
         input.stores.ui.cross_vault_open_confirm = {
           open: true,
@@ -456,37 +553,37 @@ async function confirm_item(input: ActionRegistrationInput, item: OmnibarItem) {
       });
       break;
     case "command":
-      close_omnibar(input);
+      close_omnibar(input, run);
       input.stores.ui.add_recent_command(
         item.command.id,
         COMMANDS_REGISTRY.length,
       );
-      await execute_command(input, item.command.id);
+      await run_palette_command(registry, item.command.id);
       break;
     case "setting":
-      close_omnibar(input);
+      close_omnibar(input, run);
       await registry.execute(ACTION_IDS.settings_open, item.setting.key);
       break;
     case "folder":
-      close_omnibar(input);
+      close_omnibar(input, run);
       await registry.execute(ACTION_IDS.filetree_reveal_folder, item.path);
       break;
     case "planned_note":
-      close_omnibar(input);
+      close_omnibar(input, run);
       await registry.execute(
         ACTION_IDS.note_open_wiki_link,
         as_note_path(item.target_path),
       );
       break;
     case "heading":
-      close_omnibar(input);
+      close_omnibar(input, run);
       await registry.execute(
         ACTION_IDS.outline_scroll_to_heading,
         item.heading_id,
       );
       break;
     case "line":
-      close_omnibar(input);
+      close_omnibar(input, run);
       await registry.execute(ACTION_IDS.editor_scroll_to_line, item.line - 1);
       break;
     case "tag":
@@ -497,18 +594,14 @@ async function confirm_item(input: ActionRegistrationInput, item: OmnibarItem) {
   }
 }
 
-const OMNIBAR_SEARCH_DEBOUNCE_MS = 150;
-
 export function register_omnibar_actions(input: ActionRegistrationInput) {
   const { registry, stores, services } = input;
 
-  let search_debounce_timer: ReturnType<typeof setTimeout> | null = null;
-  function cancel_search_debounce() {
-    if (search_debounce_timer !== null) {
-      clearTimeout(search_debounce_timer);
-      search_debounce_timer = null;
-    }
-  }
+  const run: OmnibarSearchRun = {
+    revision: 0,
+    debounce_timer: null,
+    confirm_first_result: false,
+  };
 
   registry.register({
     id: ACTION_IDS.editor_scroll_to_line,
@@ -521,19 +614,18 @@ export function register_omnibar_actions(input: ActionRegistrationInput) {
   registry.register({
     id: ACTION_IDS.omnibar_toggle,
     label: "Toggle Omnibar",
-    execute: () => {
+    execute: async () => {
       if (stores.ui.omnibar.open) {
-        close_omnibar(input);
+        close_omnibar(input, run);
         return;
       }
       set_omnibar_state(input, {
         open: true,
         query: ">",
         selected_index: 0,
-        is_searching: false,
         scope: "current_vault",
       });
-      stores.search.clear_omnibar();
+      await refresh_results(input, run);
     },
   });
 
@@ -541,22 +633,21 @@ export function register_omnibar_actions(input: ActionRegistrationInput) {
     id: ACTION_IDS.omnibar_open,
     label: "Open Omnibar",
     execute: () => {
-      open_omnibar(input);
+      open_omnibar(input, run);
     },
   });
 
   registry.register({
     id: ACTION_IDS.omnibar_open_all_vaults,
     label: "Open Omnibar (All Vaults)",
-    execute: () => {
+    execute: async () => {
       set_omnibar_state(input, {
         open: true,
         query: "",
         selected_index: 0,
-        is_searching: false,
         scope: "all_vaults",
       });
-      stores.search.clear_omnibar();
+      await refresh_results(input, run);
     },
   });
 
@@ -564,8 +655,7 @@ export function register_omnibar_actions(input: ActionRegistrationInput) {
     id: ACTION_IDS.omnibar_close,
     label: "Close Omnibar",
     execute: () => {
-      cancel_search_debounce();
-      close_omnibar(input);
+      close_omnibar(input, run);
     },
   });
 
@@ -573,37 +663,8 @@ export function register_omnibar_actions(input: ActionRegistrationInput) {
     id: ACTION_IDS.omnibar_set_query,
     label: "Set Omnibar Query",
     execute: async (query: unknown) => {
-      const normalized_query = String(query);
-      set_omnibar_state(input, {
-        query: normalized_query,
-        selected_index: 0,
-      });
-
-      cancel_search_debounce();
-
-      if (!normalized_query.trim()) {
-        set_omnibar_searching(input, false);
-        stores.search.clear_omnibar();
-        services.search.reset_search_notes_operation();
-        return;
-      }
-
-      if (normalized_query.trim().startsWith("?")) {
-        set_omnibar_searching(input, false);
-        stores.search.clear_omnibar();
-        return;
-      }
-
-      set_omnibar_searching(input, true);
-      const scope = stores.ui.omnibar.scope;
-      search_debounce_timer = setTimeout(async () => {
-        search_debounce_timer = null;
-        await search_omnibar_query(input, normalized_query, scope);
-        set_omnibar_state(input, {
-          is_searching: false,
-          selected_index: clamp_selected_index(input),
-        });
-      }, OMNIBAR_SEARCH_DEBOUNCE_MS);
+      set_omnibar_state(input, { query: String(query), selected_index: 0 });
+      await refresh_results(input, run, OMNIBAR_SEARCH_DEBOUNCE_MS);
     },
   });
 
@@ -611,6 +672,7 @@ export function register_omnibar_actions(input: ActionRegistrationInput) {
     id: ACTION_IDS.omnibar_set_selected_index,
     label: "Set Omnibar Selected Index",
     execute: (index: unknown) => {
+      run.confirm_first_result = false;
       set_omnibar_state(input, { selected_index: Number(index) });
     },
   });
@@ -619,23 +681,12 @@ export function register_omnibar_actions(input: ActionRegistrationInput) {
     id: ACTION_IDS.omnibar_set_scope,
     label: "Set Omnibar Scope",
     execute: async (scope: unknown) => {
-      const new_scope = scope as OmnibarScope;
-      cancel_search_debounce();
       set_omnibar_state(input, {
-        scope: new_scope,
+        scope: scope as OmnibarScope,
         selected_index: 0,
       });
       stores.search.clear_omnibar();
-
-      const current_query = stores.ui.omnibar.query.trim();
-      if (!current_query) return;
-
-      set_omnibar_searching(input, true);
-      await search_omnibar_query(input, current_query, new_scope);
-      set_omnibar_state(input, {
-        is_searching: false,
-        selected_index: clamp_selected_index(input),
-      });
+      await refresh_results(input, run);
     },
   });
 
@@ -647,24 +698,10 @@ export function register_omnibar_actions(input: ActionRegistrationInput) {
         typeof folder_path === "string" && folder_path.trim() !== ""
           ? folder_path
           : null;
-      cancel_search_debounce();
       stores.search.set_folder_scope(normalized);
       set_omnibar_state(input, { selected_index: 0 });
       stores.search.clear_omnibar();
-
-      const current_query = stores.ui.omnibar.query.trim();
-      if (!current_query) return;
-
-      set_omnibar_searching(input, true);
-      await search_omnibar_query(
-        input,
-        stores.ui.omnibar.query,
-        stores.ui.omnibar.scope,
-      );
-      set_omnibar_state(input, {
-        is_searching: false,
-        selected_index: clamp_selected_index(input),
-      });
+      await refresh_results(input, run);
     },
   });
 
@@ -674,7 +711,7 @@ export function register_omnibar_actions(input: ActionRegistrationInput) {
     execute: async (arg: unknown) => {
       const current_query = stores.ui.omnibar.query.trim();
       if (current_query.startsWith("?")) {
-        close_omnibar(input);
+        close_omnibar(input, run);
         const query_text = current_query.slice(1).trim();
         if (query_text) {
           await registry.execute(ACTION_IDS.query_open);
@@ -682,9 +719,12 @@ export function register_omnibar_actions(input: ActionRegistrationInput) {
         }
         return;
       }
-      const item = arg as OmnibarItem | undefined;
-      if (!item) return;
-      await confirm_item(input, item);
+      const item = arg as OmnibarItem | null | undefined;
+      if (!item) {
+        run.confirm_first_result = stores.ui.omnibar.is_searching;
+        return;
+      }
+      await confirm_item(input, run, item);
     },
   });
 
@@ -785,7 +825,7 @@ export function register_omnibar_actions(input: ActionRegistrationInput) {
   registry.register({
     id: ACTION_IDS.omnibar_clear_filters,
     label: "Clear Omnibar Filters",
-    execute: () => {
+    execute: async () => {
       const { file_type_filters, kind_filters, sort_mode, sort_ascending } =
         stores.ui.omnibar;
       const has_filters =
@@ -804,8 +844,7 @@ export function register_omnibar_actions(input: ActionRegistrationInput) {
         apply_omnibar_view(input);
       } else if (stores.ui.omnibar.query.trim().length > 0) {
         set_omnibar_state(input, { query: "", selected_index: 0 });
-        stores.search.clear_omnibar();
-        services.search.reset_search_notes_operation();
+        await refresh_results(input, run);
       }
     },
   });
