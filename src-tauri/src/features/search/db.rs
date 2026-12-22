@@ -1,5 +1,5 @@
 use crate::features::notes::service as notes_service;
-use crate::features::search::model::{IndexNoteMeta, ScopeFilter, SearchHit, SearchScope};
+use crate::features::search::model::{IndexNoteMeta, LineRange, ScopeFilter, SearchHit, SearchScope};
 use crate::features::search::embed_scope::NoteEmbedFacts;
 use crate::features::search::embedding_model;
 use crate::features::search::text_extractor::{classify_file, FileCategory};
@@ -3205,6 +3205,121 @@ pub fn paths_matching_phrase(
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<HashSet<_>, _>>()
         .map_err(|e| e.to_string())
+}
+
+const MATCH_OPEN: char = '\u{1}';
+const MATCH_CLOSE: char = '\u{2}';
+
+/// For each of `paths` whose body matches the query, the section that holds the
+/// best match: the verbatim phrase first, then the most distinct query words,
+/// then the most matches, then the earliest. FTS marks the matches itself, so a
+/// section matches by the same case, accent and prefix rules as the note did.
+pub fn matched_sections(
+    conn: &Connection,
+    query: &str,
+    scope: SearchScope,
+    paths: &[&str],
+) -> Result<HashMap<String, LineRange>, String> {
+    let match_expr = build_fts_match(query, scope);
+    if match_expr.is_empty() || paths.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    let paths_json = serde_json::to_string(paths).map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT path, highlight(notes_fts, 3, char(1), char(2)) FROM notes_fts
+             WHERE notes_fts MATCH ?1 AND path IN (SELECT value FROM json_each(?2))",
+        )
+        .map_err(|e| e.to_string())?;
+    let marked_bodies = stmt
+        .query_map(params![match_expr, paths_json], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+
+    let terms: Vec<String> = fts_terms(query).iter().map(|t| t.to_lowercase()).collect();
+    let mut matched = HashMap::new();
+    for (path, body) in marked_bodies {
+        let matches = marked_matches(&body);
+        if let Some(section) = best_matched_section(&section_ranges(conn, &path)?, &matches, &terms) {
+            matched.insert(path, section);
+        }
+    }
+    Ok(matched)
+}
+
+/// Each marked match with the zero-based line it starts on.
+fn marked_matches(body: &str) -> Vec<(u32, String)> {
+    let mut line = 0;
+    let mut matches = Vec::new();
+    let mut open: Option<(u32, String)> = None;
+    for c in body.chars() {
+        match c {
+            MATCH_OPEN => open = Some((line, String::new())),
+            MATCH_CLOSE => matches.extend(open.take()),
+            _ => {
+                if let Some((_, text)) = open.as_mut() {
+                    text.push(c);
+                }
+            }
+        }
+        if c == '\n' {
+            line += 1;
+        }
+    }
+    matches
+}
+
+fn section_ranges(conn: &Connection, path: &str) -> Result<Vec<LineRange>, String> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT start_line, end_line FROM note_sections WHERE path = ?1 ORDER BY start_line",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![path], |row| {
+            Ok(LineRange { start_line: row.get(0)?, end_line: row.get(1)? })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
+}
+
+fn best_matched_section(
+    sections: &[LineRange],
+    matches: &[(u32, String)],
+    terms: &[String],
+) -> Option<LineRange> {
+    let mut best: Option<((bool, usize, usize), LineRange)> = None;
+    for section in sections {
+        let words: Vec<Vec<String>> = matches
+            .iter()
+            .filter(|(line, _)| (section.start_line..=section.end_line).contains(line))
+            .map(|(_, text)| fts_terms(&text.to_lowercase()))
+            .collect();
+        if words.is_empty() {
+            continue;
+        }
+        let has_phrase = terms.len() > 1 && words.iter().any(|w| w.len() >= terms.len());
+        let distinct: HashSet<&str> = words
+            .iter()
+            .flatten()
+            .map(|word| {
+                terms
+                    .iter()
+                    .find(|term| word.starts_with(term.as_str()))
+                    .map_or(word.as_str(), String::as_str)
+            })
+            .collect();
+        let score = (has_phrase, distinct.len(), words.len());
+        if best.map_or(true, |(top, _)| score > top) {
+            best = Some((score, *section));
+        }
+    }
+    best.map(|(_, section)| section)
 }
 
 fn like_contains_pattern(query: &str) -> String {

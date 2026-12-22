@@ -415,3 +415,6 @@ mod iwe_text_run_lockdown;
 
 #[path = "../../tests/buffer_for_missing_note.rs"]
 mod buffer_for_missing_note;
+
+#[path = "../../tests/context_search.rs"]
+mod context_search;

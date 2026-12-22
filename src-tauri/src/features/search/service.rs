@@ -4562,7 +4562,8 @@ fn run_hybrid_search(
     let notes = note_index.read().map_err(|e| e.to_string())?;
 
     let Some(reranker) = reranker else {
-        return hybrid::hybrid_search(
+        let search = if rerank { hybrid::context_search } else { hybrid::hybrid_search };
+        return search(
             &conn,
             &notes,
             &model,

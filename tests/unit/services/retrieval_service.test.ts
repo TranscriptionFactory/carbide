@@ -875,6 +875,104 @@ describe("RetrievalService.retrieve", () => {
 
     expect(await ids_for([a, b])).toEqual(await ids_for([b, a]));
   });
+
+  function hit_with_section(
+    base: HybridSearchHit,
+    start_line: number,
+    end_line: number,
+  ): HybridSearchHit {
+    return { ...base, matched_section: { start_line, end_line } };
+  }
+
+  async function retrieve_ranked(
+    notes: HybridSearchHit[],
+    blocks: BlockSectionHit[],
+  ) {
+    const service = make_service({
+      search: {
+        hybrid_search: vi.fn().mockResolvedValue(notes),
+        search_blocks: vi.fn().mockResolvedValue(blocks),
+      },
+      notes: { read_note: vi.fn().mockResolvedValue({ markdown: "Body." }) },
+    });
+    const outcome = await service.retrieve(request({ query: "q" }));
+    if (outcome.status !== "hits") throw new Error("expected hits");
+    return outcome.retrieved;
+  }
+
+  it("ranks the best note above a long note with several weaker sections", async () => {
+    const retrieved = await retrieve_ranked(
+      [
+        hit("best.md", "Best", "1", 2 / 61),
+        hit("long.md", "Long", "2", 2 / 70),
+      ],
+      [
+        block_hit("best.md", "Best", "1", 0, 9, 0.1),
+        ...[1, 2, 3, 4, 5, 6].map((n) =>
+          block_hit("long.md", "Long", "2", n * 10, n * 10 + 9, 0.1 + n / 100),
+        ),
+      ],
+    );
+
+    expect(retrieved.map((n) => n.note_path)).toEqual(["best.md", "long.md"]);
+    expect(retrieved[1]?.sections).toHaveLength(6);
+  });
+
+  it("ranks blocks by distinct note, not by the sections in front of them", async () => {
+    const retrieved = await retrieve_ranked(
+      [],
+      [
+        block_hit("long.md", "Long", "1", 0, 9, 0.1),
+        block_hit("long.md", "Long", "1", 10, 19, 0.2),
+        block_hit("next.md", "Next", "2", 0, 9, 0.3),
+      ],
+    );
+
+    expect(retrieved.map((n) => [n.note_path, n.score])).toEqual([
+      ["long.md", 1 / 61],
+      ["next.md", 1 / 62],
+    ]);
+  });
+
+  it("puts the section that matched the words before the sections found by vector", async () => {
+    const [note] = await retrieve_ranked(
+      [hit_with_section(hit("a.md", "A", "1", 0.03), 40, 42)],
+      [
+        block_hit("a.md", "A", "1", 2, 30, 0.1),
+        block_hit("a.md", "A", "1", 50, 60, 0.2),
+      ],
+    );
+
+    expect(note?.sections).toEqual([
+      { start_line: 40, end_line: 42 },
+      { start_line: 2, end_line: 30 },
+      { start_line: 50, end_line: 60 },
+    ]);
+  });
+
+  it("lists a section once when the words and the vector both found it", async () => {
+    const [note] = await retrieve_ranked(
+      [hit_with_section(hit("a.md", "A", "1", 0.03), 8, 10)],
+      [
+        block_hit("a.md", "A", "1", 2, 4, 0.1),
+        block_hit("a.md", "A", "1", 8, 10, 0.2),
+      ],
+    );
+
+    expect(note?.sections).toEqual([
+      { start_line: 8, end_line: 10 },
+      { start_line: 2, end_line: 4 },
+    ]);
+  });
+
+  it("keeps the whole note when only its words matched", async () => {
+    const [note] = await retrieve_ranked(
+      [hit_with_section(hit("a.md", "A", "1", 0.03), 8, 10)],
+      [],
+    );
+
+    expect(note?.sections).toEqual([]);
+  });
 });
 
 describe("RetrievalService.check_readiness", () => {

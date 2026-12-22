@@ -773,6 +773,7 @@ pub fn search_notes_hybrid(
                         snippet: h.snippet,
                         snippet_page: None,
                         source: crate::features::search::model::HitSource::Fts,
+                        matched_section: None,
                     })
                     .collect();
                 (hits, Some(err))

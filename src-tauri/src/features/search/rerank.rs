@@ -67,7 +67,7 @@ pub fn rerank_candidates(
     include_linked: bool,
     scope: Option<&ScopeFilter>,
 ) -> Result<RerankCandidates, String> {
-    let hits = hybrid::hybrid_search(
+    let hits = hybrid::context_search(
         conn,
         note_index,
         model,
@@ -77,7 +77,7 @@ pub fn rerank_candidates(
         include_linked,
         scope,
     )?;
-    // Memoized by `hybrid_search`'s own embed of the same text: no second pass.
+    // Memoized by `context_search`'s own embed of the same text: no second pass.
     let query_vec = model
         .embed_query(&query.text)
         .ok()

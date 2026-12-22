@@ -6,7 +6,10 @@ use crate::features::search::model::{
 };
 use crate::features::search::service::SearchQueryInput;
 use rusqlite::Connection;
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+
+const RRF_K: f64 = 60.0;
 
 /// Above this many allowed keys, an exact scan restricted to the scope costs
 /// more than the existing over-fetch-then-filter pool. The vector index keeps
@@ -190,8 +193,34 @@ pub fn hybrid_search(
     )
 }
 
+/// Retrieval for a reader that sees only the hits (the assistant, MCP). A name
+/// is weaker evidence than text here, and each text match says which section
+/// holds it. [`hybrid_search`] is the lookup for a person who types a name.
 #[allow(clippy::too_many_arguments)]
-fn search_with_embedder(
+pub fn context_search(
+    conn: &Connection,
+    note_index: &VectorIndex,
+    model: &EmbeddingService,
+    query: &SearchQueryInput,
+    limit: usize,
+    date_range: Option<(i64, i64)>,
+    include_linked: bool,
+    path_scope: Option<&ScopeFilter>,
+) -> Result<Vec<HybridSearchHit>, String> {
+    context_search_with_embedder(
+        conn,
+        note_index,
+        || model.embed_query(&query.text),
+        query,
+        limit,
+        date_range,
+        include_linked,
+        path_scope,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn context_search_with_embedder(
     conn: &Connection,
     note_index: &VectorIndex,
     embed_query: impl FnOnce() -> Result<Vec<f32>, String>,
@@ -200,6 +229,77 @@ fn search_with_embedder(
     date_range: Option<(i64, i64)>,
     include_linked: bool,
     path_scope: Option<&ScopeFilter>,
+) -> Result<Vec<HybridSearchHit>, String> {
+    let mut hits = fuse_legs(
+        conn,
+        note_index,
+        embed_query,
+        query,
+        limit,
+        date_range,
+        include_linked,
+        path_scope,
+        append_name_only_hits,
+    )?;
+    attach_matched_sections(conn, query, &mut hits)?;
+    Ok(hits)
+}
+
+fn attach_matched_sections(
+    conn: &Connection,
+    query: &SearchQueryInput,
+    hits: &mut [HybridSearchHit],
+) -> Result<(), String> {
+    let text_matches: Vec<&str> = hits
+        .iter()
+        .filter(|hit| hit.source != HitSource::Vector)
+        .map(|hit| hit.note.path.as_str())
+        .collect();
+    let sections = search_db::matched_sections(conn, &query.text, query.scope, &text_matches)?;
+    for hit in hits {
+        hit.matched_section = sections.get(&hit.note.path).copied();
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn search_with_embedder(
+    conn: &Connection,
+    note_index: &VectorIndex,
+    embed_query: impl FnOnce() -> Result<Vec<f32>, String>,
+    query: &SearchQueryInput,
+    limit: usize,
+    date_range: Option<(i64, i64)>,
+    include_linked: bool,
+    path_scope: Option<&ScopeFilter>,
+) -> Result<Vec<HybridSearchHit>, String> {
+    fuse_legs(
+        conn,
+        note_index,
+        embed_query,
+        query,
+        limit,
+        date_range,
+        include_linked,
+        path_scope,
+        merge_filename_hits,
+    )
+}
+
+type MergeNames =
+    fn(Vec<HybridSearchHit>, Vec<HybridSearchHit>, usize) -> Vec<HybridSearchHit>;
+
+#[allow(clippy::too_many_arguments)]
+fn fuse_legs(
+    conn: &Connection,
+    note_index: &VectorIndex,
+    embed_query: impl FnOnce() -> Result<Vec<f32>, String>,
+    query: &SearchQueryInput,
+    limit: usize,
+    date_range: Option<(i64, i64)>,
+    include_linked: bool,
+    path_scope: Option<&ScopeFilter>,
+    merge_names: MergeNames,
 ) -> Result<Vec<HybridSearchHit>, String> {
     let over_fetch = limit * 3;
     // FTS pushes the date and scope filters into SQL, but the vector index has
@@ -273,7 +373,7 @@ fn search_with_embedder(
         &query.text,
     );
 
-    Ok(merge_filename_hits(merged, filenames, limit))
+    Ok(merge_names(merged, filenames, limit))
 }
 
 fn normalize_filename(value: &str) -> String {
@@ -283,6 +383,8 @@ fn normalize_filename(value: &str) -> String {
         .filter(|c| !matches!(c, ' ' | '_' | '-'))
         .collect()
 }
+
+const SUBSEQUENCE_SCORE: f32 = 0.45;
 
 fn filename_score(query: &str, target: &str) -> f32 {
     if query.is_empty() {
@@ -299,7 +401,7 @@ fn filename_score(query: &str, target: &str) -> f32 {
     }
     let mut chars = target.chars();
     if query.chars().all(|c| chars.by_ref().any(|t| t == c)) {
-        0.45
+        SUBSEQUENCE_SCORE
     } else {
         0.0
     }
@@ -333,6 +435,7 @@ fn filename_hits(
                 snippet: None,
                 snippet_page: None,
                 source: HitSource::Fts,
+                matched_section: None,
             });
         }
     }
@@ -393,6 +496,51 @@ fn merge_filename_hits(
     hits
 }
 
+// The names continue the text ranking: the first name takes the RRF rank after
+// the last text match, so no name can outrank a note that holds the words. A
+// note with a text match gets nothing here, because FTS already ranks its path
+// and title. Letters in order are no evidence at all and are left out.
+fn append_name_only_hits(
+    mut hits: Vec<HybridSearchHit>,
+    mut names: Vec<HybridSearchHit>,
+    limit: usize,
+) -> Vec<HybridSearchHit> {
+    let text_paths: HashSet<String> = hits
+        .iter()
+        .filter(|hit| hit.source != HitSource::Vector)
+        .map(|hit| hit.note.path.clone())
+        .collect();
+    let positions: HashMap<String, usize> = hits
+        .iter()
+        .enumerate()
+        .map(|(index, hit)| (hit.note.path.clone(), index))
+        .collect();
+
+    names.retain(|name| name.score > SUBSEQUENCE_SCORE && !text_paths.contains(&name.note.path));
+    names.sort_by(by_score_then_recency);
+    for (rank, mut name) in names.into_iter().enumerate() {
+        let score = (1.0 / (RRF_K + (text_paths.len() + rank) as f64 + 1.0)) as f32;
+        match positions.get(&name.note.path) {
+            Some(&index) => hits[index].score += score,
+            None => {
+                name.score = score;
+                hits.push(name);
+            }
+        }
+    }
+
+    hits.sort_by(by_score_then_recency);
+    hits.truncate(limit);
+    hits
+}
+
+fn by_score_then_recency(a: &HybridSearchHit, b: &HybridSearchHit) -> Ordering {
+    b.score
+        .total_cmp(&a.score)
+        .then_with(|| b.note.mtime_ms.cmp(&a.note.mtime_ms))
+        .then_with(|| a.note.path.cmp(&b.note.path))
+}
+
 fn listed_hybrid_hit(hit: SearchHit) -> HybridSearchHit {
     HybridSearchHit {
         note: hit.note,
@@ -400,6 +548,7 @@ fn listed_hybrid_hit(hit: SearchHit) -> HybridSearchHit {
         snippet: hit.snippet,
         snippet_page: hit.snippet_page,
         source: HitSource::Fts,
+        matched_section: None,
     }
 }
 
@@ -474,7 +623,7 @@ fn rrf_merge(
     limit: usize,
     query: &str,
 ) -> Vec<HybridSearchHit> {
-    const K: f64 = 60.0;
+    const K: f64 = RRF_K;
     // Title boosts act like one extra RRF list (max ~1/K total) so rank fusion
     // stays the primary signal; whole-word matching keeps substring/stopword
     // hits ("the" in "theory") from counting.
@@ -559,6 +708,7 @@ fn rrf_merge(
                 snippet,
                 snippet_page,
                 source,
+                matched_section: None,
             })
         })
         .collect();

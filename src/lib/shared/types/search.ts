@@ -131,6 +131,7 @@ export type HybridSearchHit = {
   snippet?: string | undefined;
   snippet_page?: number | undefined;
   source: HitSource;
+  matched_section?: { start_line: number; end_line: number } | undefined;
 };
 
 export type BlockSectionHit = {

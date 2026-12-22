@@ -92,6 +92,7 @@ type TauriHybridSearchHit = {
   snippet: string | null;
   snippet_page: number | null;
   source: HitSource;
+  matched_section?: { start_line: number; end_line: number } | null;
 };
 
 type TauriBlockSectionHit = {
@@ -390,6 +391,7 @@ export function create_search_tauri_adapter(): SearchPort {
         snippet: hit.snippet ?? undefined,
         snippet_page: hit.snippet_page ?? undefined,
         source: hit.source,
+        matched_section: hit.matched_section ?? undefined,
       }));
     },
 
