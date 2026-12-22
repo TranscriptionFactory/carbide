@@ -385,4 +385,21 @@ describe("find and replace in source mode", () => {
 
     expect(h.editor_service.get_markdown().trim()).toBe("OMEGA beta");
   });
+
+  it.each(["source", "visual"])(
+    "changes only the matches after İ in %s mode",
+    async (mode) => {
+      const h = await create_harness("İstanbul foo bar foo\n");
+      if (mode === "source") await h.enter_source_mode();
+      find(h, "FOO", "X");
+      expect(h.search.find_match_count).toBe(2);
+
+      h.run(ACTION_IDS.find_in_file_replace_all);
+      await h.settle();
+
+      expect(h.editor_store.open_note?.markdown.trim()).toBe(
+        "İstanbul X bar X",
+      );
+    },
+  );
 });

@@ -36,6 +36,8 @@
       const source = event.target as HTMLElement | null;
       const target = source?.closest(`[${CITATION_INDEX_ATTR}]`);
       if (target) {
+        // A chip can sit inside a link, which must not navigate the webview.
+        event.preventDefault();
         const index = Number(target.getAttribute(CITATION_INDEX_ATTR));
         const citation = citations.get(index);
         if (citation) on_citation?.(citation);
