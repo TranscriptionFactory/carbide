@@ -103,3 +103,14 @@ fn a_value_still_compares_and_an_empty_value_matches_only_blank_properties() {
     assert_eq!(found(&conn, "status", None, Some("draft")), ["draft.md"]);
     assert_eq!(found(&conn, "status", None, Some("")), ["blank.md"]);
 }
+
+#[test]
+fn no_value_for_a_frontmatter_key_with_the_name_of_a_column_finds_only_the_notes_that_have_it() {
+    let (_tmp, conn) = vault();
+    set_property(&conn, "draft.md", "title", "My draft");
+    set_property(&conn, "done.md", "word_count", "12");
+
+    assert_eq!(found(&conn, "title", None, None), ["draft.md"]);
+    assert_eq!(found(&conn, "word_count", None, None), ["done.md"]);
+    assert_eq!(found(&conn, "path", None, None), Vec::<String>::new());
+}
