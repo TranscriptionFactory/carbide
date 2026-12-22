@@ -438,3 +438,4 @@ export {
   type UnattendedRunResult,
 } from "./application/unattended_run_service";
 export { AssistantUnattendedStore } from "./state/assistant_unattended_store.svelte";
+export { stop_vault_turns } from "./application/assistant_sessions_load";

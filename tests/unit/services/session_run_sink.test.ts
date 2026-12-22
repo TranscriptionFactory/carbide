@@ -98,6 +98,21 @@ describe("create_session_run_sink", () => {
       expect(sessions.sessions).toEqual([]);
     });
 
+    it("ends quietly when the session was deleted mid-run", () => {
+      const { sessions, sink, open_run } = create_harness();
+      const session = create_chat(sessions);
+      open_run("run-1", session.id);
+      stream_text(sink, "run-1", "half");
+
+      sessions.delete_session(session.id);
+
+      expect(() => {
+        stream_text(sink, "run-1", " more");
+        sink.on_end?.("run-1", { status: "aborted", text: "half" });
+      }).not.toThrow();
+      expect(sessions.sessions).toEqual([]);
+    });
+
     it("ignores a run with no record at all", () => {
       const { sessions, sink, messages_of } = create_harness();
       const session = create_chat(sessions);

@@ -354,6 +354,7 @@ describe("assistant_transport_tauri_adapter", () => {
 
     const request_id = start_args_of("ai_stream_start").requestId;
     controller.abort();
+    channel(0).emit({ type: "error", error: "aborted" });
 
     expect(await collected).toEqual([]);
     expect(mock_invoke).toHaveBeenCalledWith("ai_stream_abort", {
@@ -368,11 +369,61 @@ describe("assistant_transport_tauri_adapter", () => {
 
     const request_id = start_args_of("agent_run_start").requestId;
     controller.abort();
+    channel(0).emit({ type: "error", message: "aborted" });
 
     expect(await collected).toEqual([]);
     expect(mock_invoke).toHaveBeenCalledWith("agent_run_abort", {
       requestId: request_id,
     });
+  });
+
+  it("stays subscribed after an abort until the backend ends the run", async () => {
+    const controller = new AbortController();
+    let ended = false;
+    const collected = collect(stream_agent(controller.signal)).then(
+      (events) => {
+        ended = true;
+        return events;
+      },
+    );
+    await flush();
+
+    controller.abort();
+    channel(0).emit({ type: "text", delta: "late" });
+    await flush();
+    expect(ended).toBe(false);
+    expect(channel(0).unlisten).not.toHaveBeenCalled();
+
+    channel(0).emit({ type: "error", message: "aborted" });
+    expect(await collected).toEqual([]);
+    expect(channel(0).unlisten).toHaveBeenCalledTimes(1);
+  });
+
+  it("repeats an abort that was sent before the backend registered the run", async () => {
+    const controller = new AbortController();
+    let registered!: () => void;
+    mock_invoke.mockImplementation((name) =>
+      name === "ai_stream_start"
+        ? new Promise((resolve) => {
+            registered = () => {
+              resolve(undefined);
+            };
+          })
+        : Promise.resolve(undefined),
+    );
+    const collected = collect(stream_text(controller.signal));
+    await flush();
+    const aborts = () =>
+      mock_invoke.mock.calls.filter(([name]) => name === "ai_stream_abort");
+
+    controller.abort();
+    expect(aborts()).toHaveLength(1);
+    registered();
+    await flush();
+    expect(aborts()).toHaveLength(2);
+
+    channel(0).emit({ type: "error", error: "aborted" });
+    expect(await collected).toEqual([]);
   });
 
   it("never starts when the signal is already aborted", async () => {

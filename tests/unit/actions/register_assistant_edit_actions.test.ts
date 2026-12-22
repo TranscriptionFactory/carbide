@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
+import { chat_op_key } from "$lib/features/assistant/application/chat_actions";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import {
   ATTACHMENT_MAX_CHARS,
@@ -61,6 +62,7 @@ function create_harness(options: HarnessOptions = {}) {
   const stores = {
     ui,
     op: new OpStore(),
+    vault: { active_vault_id: "v1" },
     editor: {
       open_note: open_note
         ? {
@@ -345,6 +347,8 @@ describe("assistant.edit_open_tab", () => {
 
     await h.registry.execute(ACTION_IDS.assistant_edit_open_tab, "modernize");
 
-    expect(h.stores.op.is_pending("rag.ask")).toBe(false);
+    expect(h.stores.op.is_pending(chat_op_key(h.chat_store.active_id))).toBe(
+      false,
+    );
   });
 });

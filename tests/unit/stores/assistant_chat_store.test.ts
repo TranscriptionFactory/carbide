@@ -273,12 +273,46 @@ describe("AssistantChatStore", () => {
     expect(store.summaries.map((s) => s.id)).toEqual(["b", "c", "a"]);
   });
 
-  it("begin_turn increments and returns the revision", () => {
+  it("begin_turn returns a new turn id and leaves the revision alone", () => {
     const store = new AssistantChatStore(new AssistantSessionStore());
-    const r1 = store.begin_turn();
-    const r2 = store.begin_turn();
-    expect(r2).toBe(r1 + 1);
-    expect(store.revision).toBe(r2);
+    const before = store.revision;
+    const first = store.begin_turn();
+    const second = store.begin_turn();
+    expect(second).toBe(first + 1);
+    expect(store.revision).toBe(before);
+  });
+
+  it("delete_session of another chat keeps the open turn and the revision", () => {
+    const { sessions, store } = create_store();
+    const other = sessions.create({
+      kind: "chat",
+      title: "other",
+      provider_id: "claude",
+    });
+    store.add_user_message("q");
+    store.start_streaming();
+    const { streaming_id, revision } = store;
+
+    store.delete_session(other.id);
+
+    expect(store.streaming_id).toBe(streaming_id);
+    expect(store.revision).toBe(revision);
+  });
+
+  it("start_streaming names no message while no chat is open", () => {
+    const { store } = create_store();
+
+    expect(store.start_streaming()).toBeNull();
+    expect(store.streaming_id).toBeNull();
+  });
+
+  it("reset_view_state bumps the revision", () => {
+    const { store } = create_store();
+    const before = store.revision;
+
+    store.reset_view_state();
+
+    expect(store.revision).toBe(before + 1);
   });
 
   it("tracks loading then clears it on success", () => {

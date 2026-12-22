@@ -33,8 +33,11 @@ import type { AssistantProposalStore } from "$lib/features/assistant";
 import { as_markdown_text, as_note_path } from "$lib/shared/types/ids";
 
 // An edit is a turn of the same conversation, so register_assistant_edit_actions
-// shares this in-flight slot.
-export const CHAT_OP_KEY = "rag.ask";
+// shares this in-flight slot. One slot for each chat: a turn that runs in one
+// chat must not block another.
+export function chat_op_key(session_id: string | null): string {
+  return session_id ? `rag.ask:${session_id}` : "rag.ask";
+}
 
 // Both open surfaces (sidebar rag.open, panel assistant.open_panel) prime the
 // same store the same way: resolve a provider on first open. Consent is not
@@ -129,9 +132,11 @@ export function register_chat_actions(
     return stores.ui.editor_settings.ai_providers;
   }
 
-  function persist_session(id: string | null) {
-    const vault_id = stores.vault.active_vault_id;
-    const session = id ? assistant_sessions.get_loaded(id) : null;
+  function persist_session(
+    id: string,
+    vault_id: string | null = stores.vault.active_vault_id,
+  ) {
+    const session = assistant_sessions.get_loaded(id);
     if (!vault_id || !session) return;
     void session_service.save_session(vault_id, session);
   }
@@ -171,24 +176,41 @@ export function register_chat_actions(
     },
   });
 
-  let ask_handle: RunHandle | null = null;
+  const ask_handles = new Map<string, RunHandle>();
+
+  function stop_ask(session_id: string | null) {
+    if (session_id) ask_handles.get(session_id)?.stop();
+  }
+
+  function is_open_chat_busy(): boolean {
+    return stores.op.is_pending(chat_op_key(chat_store.active_id));
+  }
+
+  function settle_turn(session_id: string, vault_id: string | null) {
+    chat_store.end_turn(session_id);
+    persist_session(session_id, vault_id);
+  }
 
   registry.register({
     id: ACTION_IDS.rag_stop,
     label: "Stop Vault Chat Reply",
     execute: () => {
       chat_store.restore_queued_prompt();
-      ask_handle?.stop();
+      stop_ask(chat_store.active_id);
     },
   });
 
-  async function maybe_autotitle(provider: AiProviderConfig, revision: number) {
-    const session = chat_store.active;
+  async function maybe_autotitle(
+    provider: AiProviderConfig,
+    session_id: string,
+    vault_id: string | null,
+  ) {
+    const revision = chat_store.revision;
+    const session = assistant_sessions.get(session_id);
     if (!session || !should_autotitle(session)) return;
     if (session.messages.filter((m) => m.role === "assistant").length !== 1) {
       return;
     }
-    const session_id = session.id;
     const title = await session_service.generate_title(
       provider,
       session.messages,
@@ -198,7 +220,7 @@ export function register_chat_actions(
     const live = chat_store.sessions.find((s) => s.id === session_id);
     if (!live || !should_autotitle(live)) return;
     chat_store.rename_session(session_id, title, "generated");
-    persist_session(session_id);
+    persist_session(session_id, vault_id);
   }
 
   function ensure_ai_enabled(): boolean {
@@ -217,20 +239,26 @@ export function register_chat_actions(
     return provider;
   }
 
-  async function run_ask(question: string, reuse_last_user = false) {
-    if (stores.op.is_pending(CHAT_OP_KEY)) {
+  // A runner returns the chat its turn ended in, or null when no turn ran to
+  // its end there. The caller drains that chat's queued prompt.
+  async function run_ask(
+    question: string,
+    reuse_last_user = false,
+  ): Promise<string | null> {
+    if (is_open_chat_busy()) {
       chat_store.queue_prompt(question);
-      return;
+      return null;
     }
+    const asked_in = chat_store.active_id;
+    const revision = chat_store.revision;
     const provider = await resolve_ask_provider();
-    if (!provider) {
+    if (!provider || revision !== chat_store.revision) {
       // A regenerated question never came from the composer, so it has nothing
       // to go back to.
-      if (!reuse_last_user) chat_store.restore_to_composer(question);
-      return;
+      if (!reuse_last_user) chat_store.restore_to_composer(question, asked_in);
+      return null;
     }
 
-    const revision = chat_store.begin_turn();
     const messages = [...chat_store.messages];
     const history = reuse_last_user
       ? messages.slice(
@@ -239,8 +267,15 @@ export function register_chat_actions(
         )
       : messages;
     if (!reuse_last_user) chat_store.add_user_message(question);
-    chat_store.start_loading();
-    stores.op.start(CHAT_OP_KEY, Date.now());
+    const session_id = chat_store.active_id;
+    if (!session_id) return null;
+    const vault_id = stores.vault.active_vault_id;
+    const op_key = chat_op_key(session_id);
+    const turn_id = chat_store.begin_turn(session_id);
+    const is_live = () => chat_store.is_turn_live(session_id, turn_id);
+    const { scope, attached_document: attached } = chat_store;
+    chat_store.start_loading(session_id);
+    stores.op.start(op_key, Date.now());
 
     const open_note = stores.editor.open_note;
     let image_parts: AiImagePart[] = [];
@@ -248,7 +283,7 @@ export function register_chat_actions(
       open_note &&
       should_attach_open_note_images({
         question,
-        scope: chat_store.scope,
+        scope,
         note_path: String(open_note.meta.path),
         note_title: String(open_note.meta.title),
       })
@@ -259,12 +294,12 @@ export function register_chat_actions(
     // The attachment resolves fresh from the open buffer at submit time
     // (snapshot chip, live content). A closed tab silently drops out of the
     // turn — the chip renders "(closed)" as the signal.
-    const attached = chat_store.attached_document;
     const attachment = attached
       ? (documents.read_document(attached.path) ?? undefined)
       : undefined;
 
     let context_stats: AssistantContextStats | null = null;
+    let handle: RunHandle | null = null;
     try {
       let errored = false;
       // The service yields `done` only on a natural finish: a stopped run ends
@@ -276,65 +311,76 @@ export function register_chat_actions(
           provider_config: provider,
           settings: stores.ui.editor_settings,
           history,
-          scope: chat_store.scope,
+          scope,
           image_parts,
           ...(attachment ? { attachment } : {}),
-          ...(chat_store.active_id ? { session_id: chat_store.active_id } : {}),
-          on_run_started: (handle) => {
-            ask_handle = handle;
+          session_id,
+          on_run_started: (started) => {
+            handle = started;
+            ask_handles.set(session_id, started);
+            // The chat or the vault was left while retrieval ran.
+            if (!is_live()) started.stop();
           },
         }),
       )) {
-        if (revision !== chat_store.revision) return;
+        if (!is_live()) break;
         if (event.type === "generating") {
-          chat_store.set_loading_stage("generating");
+          chat_store.set_loading_stage("generating", session_id);
         } else if (event.type === "sources") {
           context_stats = event.stats;
-          chat_store.set_pending_sources(event.sources);
+          chat_store.set_pending_sources(event.sources, session_id);
         } else if (event.type === "text" || event.type === "reasoning") {
-          if (!chat_store.streaming_id) {
-            chat_store.start_streaming();
+          if (!chat_store.is_streaming(session_id)) {
+            chat_store.start_streaming(session_id);
             if (context_stats) {
-              chat_store.set_streaming_context_stats(context_stats);
+              chat_store.set_streaming_context_stats(context_stats, session_id);
             }
           }
           if (event.type === "text") {
-            chat_store.append_streaming_text(event.text);
+            chat_store.append_streaming_text(event.text, session_id);
           } else {
-            chat_store.append_streaming_reasoning(event.text);
+            chat_store.append_streaming_reasoning(event.text, session_id);
           }
         } else if (event.type === "citation") {
-          chat_store.add_streaming_citation(event.citation);
+          chat_store.add_streaming_citation(event.citation, session_id);
         } else if (event.type === "error") {
-          chat_store.fail_streaming(event.error, event.detail);
-          stores.op.fail(CHAT_OP_KEY, event.error);
+          chat_store.fail_streaming(event.error, event.detail, session_id);
+          stores.op.fail(op_key, event.error);
           errored = true;
         } else if (event.type === "done") {
           completed = true;
         }
       }
-      if (revision !== chat_store.revision) return;
+      if (!is_live()) {
+        stores.op.reset(op_key);
+        return null;
+      }
       if (!errored) {
-        chat_store.finish_streaming();
-        stores.op.succeed(CHAT_OP_KEY);
+        chat_store.finish_streaming(session_id);
+        stores.op.succeed(op_key);
         announce("Vault chat reply ready");
-        void maybe_autotitle(provider, revision);
+        void maybe_autotitle(provider, session_id, vault_id);
       }
       // D4: a turn that never completed was stopped or failed, and neither is
       // consent to send. The queued prompt goes back to the composer.
-      if (!completed) chat_store.restore_queued_prompt();
-      // persist failed turns too, so the exchange survives a reload
-      persist_session(chat_store.active_id);
+      if (!completed) chat_store.restore_queued_prompt(session_id);
     } catch (err) {
-      if (revision !== chat_store.revision) return;
+      if (!is_live()) {
+        stores.op.reset(op_key);
+        return null;
+      }
       const message = error_message(err);
-      chat_store.fail_streaming(message);
-      stores.op.fail(CHAT_OP_KEY, message);
-      chat_store.restore_queued_prompt();
-      persist_session(chat_store.active_id);
+      chat_store.fail_streaming(message, undefined, session_id);
+      stores.op.fail(op_key, message);
+      chat_store.restore_queued_prompt(session_id);
     } finally {
-      ask_handle = null;
+      if (ask_handles.get(session_id) === handle) {
+        ask_handles.delete(session_id);
+      }
     }
+    // persist failed turns too, so the exchange survives a reload
+    settle_turn(session_id, vault_id);
+    return session_id;
   }
 
   async function resolve_agent_run() {
@@ -348,62 +394,77 @@ export function register_chat_actions(
     return { provider, backend: capability.backend };
   }
 
-  async function run_agent(prompt: string, reuse_last_user = false) {
-    if (stores.op.is_pending(CHAT_OP_KEY)) {
+  async function run_agent(
+    prompt: string,
+    reuse_last_user = false,
+  ): Promise<string | null> {
+    if (is_open_chat_busy()) {
       chat_store.queue_prompt(prompt);
-      return;
+      return null;
     }
+    const asked_in = chat_store.active_id;
+    const revision = chat_store.revision;
     const run = await resolve_agent_run();
-    if (!run) {
-      if (!reuse_last_user) chat_store.restore_to_composer(prompt);
-      return;
+    if (!run || revision !== chat_store.revision) {
+      if (!reuse_last_user) chat_store.restore_to_composer(prompt, asked_in);
+      return null;
     }
     const { provider, backend } = run;
 
-    const revision = chat_store.begin_turn();
     if (!reuse_last_user) chat_store.add_user_message(prompt);
-    chat_store.start_loading();
-    chat_store.set_loading_stage("generating");
-    stores.op.start(CHAT_OP_KEY, Date.now());
+    const session_id = chat_store.active_id;
+    if (!session_id) return null;
+    const vault_id = stores.vault.active_vault_id;
+    const op_key = chat_op_key(session_id);
+    const turn_id = chat_store.begin_turn(session_id);
+    chat_store.start_loading(session_id);
+    chat_store.set_loading_stage("generating", session_id);
+    stores.op.start(op_key, Date.now());
 
-    try {
-      const result = await agent_runner.run_turn(provider, prompt, backend);
-      if (revision !== chat_store.revision) return;
-      if (result.status === "done") {
-        stores.op.succeed(CHAT_OP_KEY);
-        announce("Vault chat reply ready");
-        void maybe_autotitle(provider, revision);
-      } else {
-        stores.op.fail(CHAT_OP_KEY, result.message);
-        chat_store.restore_queued_prompt();
-      }
-      persist_session(chat_store.active_id);
-    } catch (err) {
-      if (revision !== chat_store.revision) return;
-      const message = error_message(err);
-      chat_store.fail_streaming(message);
-      stores.op.fail(CHAT_OP_KEY, message);
-      chat_store.restore_queued_prompt();
-      persist_session(chat_store.active_id);
+    const result = await agent_runner
+      .run_turn(provider, prompt, backend)
+      .catch((err: unknown) => {
+        const message = error_message(err);
+        chat_store.fail_streaming(message, undefined, session_id);
+        return { status: "error" as const, message };
+      });
+    if (!chat_store.is_turn_live(session_id, turn_id)) {
+      stores.op.reset(op_key);
+      return null;
     }
-  }
-
-  async function run_chat_turn(question: string, reuse_last_user = false) {
-    if (chat_store.mode === "agent") {
-      await run_agent(question, reuse_last_user);
+    if (result.status === "done") {
+      stores.op.succeed(op_key);
+      announce("Vault chat reply ready");
+      void maybe_autotitle(provider, session_id, vault_id);
     } else {
-      await run_ask(question, reuse_last_user);
+      stores.op.fail(op_key, result.message);
+      chat_store.restore_queued_prompt(session_id);
     }
+    settle_turn(session_id, vault_id);
+    return session_id;
   }
 
-  // Drained from the callers rather than from inside the runners: run_ask only
-  // releases its run handle in its own `finally`, so a turn started from within
-  // it would have the Stop button's handle cleared out from under it.
-  async function drain_queued_prompts() {
-    while (!stores.op.is_pending(CHAT_OP_KEY)) {
-      const queued = chat_store.take_queued_prompt();
+  function run_chat_turn(
+    question: string,
+    reuse_last_user = false,
+  ): Promise<string | null> {
+    return chat_store.mode === "agent"
+      ? run_agent(question, reuse_last_user)
+      : run_ask(question, reuse_last_user);
+  }
+
+  // A queued prompt sends only into the chat the user is looking at. In a chat
+  // they left, it goes back to that chat's composer.
+  async function drain_queued_prompts(ended_in: string | null) {
+    let session_id = ended_in;
+    while (session_id !== null) {
+      if (session_id !== chat_store.active_id) {
+        chat_store.restore_queued_prompt(session_id);
+        return;
+      }
+      const queued = chat_store.take_queued_prompt(session_id);
       if (queued === null) return;
-      await run_chat_turn(queued);
+      session_id = await run_chat_turn(queued);
     }
   }
 
@@ -413,8 +474,7 @@ export function register_chat_actions(
     execute: async (payload: unknown) => {
       const question = payload_field(payload, "question").trim();
       if (!question) return;
-      await run_chat_turn(question);
-      await drain_queued_prompts();
+      await drain_queued_prompts(await run_chat_turn(question));
     },
   });
 
@@ -424,17 +484,17 @@ export function register_chat_actions(
     execute: async () => {
       const question = chat_store.last_question;
       const last = chat_store.messages.at(-1);
-      if (!question || !last || stores.op.is_pending(CHAT_OP_KEY)) return;
+      if (!question || !last || is_open_chat_busy()) return;
+      const revision = chat_store.revision;
       const runnable =
         chat_store.mode === "agent"
           ? await resolve_agent_run()
           : await resolve_ask_provider();
-      if (!runnable) return;
+      if (!runnable || revision !== chat_store.revision) return;
       // A failed attempt that ran tools changed things; its record stays and
       // the new attempt follows it.
       if (!chat_store.last_turn_ran_tools) chat_store.truncate_after(last.id);
-      await run_chat_turn(question, true);
-      await drain_queued_prompts();
+      await drain_queued_prompts(await run_chat_turn(question, true));
     },
   });
 
@@ -538,7 +598,7 @@ export function register_chat_actions(
     label: "Regenerate Vault Chat Reply",
     execute: async (...args: unknown[]) => {
       const id = typeof args[0] === "string" ? args[0] : "";
-      if (!id || stores.op.is_pending(CHAT_OP_KEY)) return;
+      if (!id || is_open_chat_busy()) return;
       const messages = chat_store.messages;
       const idx = messages.findIndex((m) => m.id === id);
       if (idx === -1) return;
@@ -548,10 +608,11 @@ export function register_chat_actions(
       }
       const question = messages[user_idx]?.content.trim();
       if (!question) return;
+      const revision = chat_store.revision;
       if (!(await resolve_ask_provider())) return;
+      if (revision !== chat_store.revision) return;
       chat_store.truncate_after(id);
-      await run_ask(question, true);
-      await drain_queued_prompts();
+      await drain_queued_prompts(await run_ask(question, true));
     },
   });
 
@@ -563,7 +624,6 @@ export function register_chat_actions(
       if (!id) return;
       const new_id = chat_store.fork_session(id);
       if (!new_id) return;
-      stores.op.reset(CHAT_OP_KEY);
       persist_session(new_id);
     },
   });
@@ -573,7 +633,6 @@ export function register_chat_actions(
     label: "New Vault Chat",
     execute: () => {
       chat_store.start_new_session();
-      stores.op.reset(CHAT_OP_KEY);
     },
   });
 
@@ -594,7 +653,6 @@ export function register_chat_actions(
       }
       if (!(await ensure_loaded(id))) return;
       chat_store.switch_session(id);
-      stores.op.reset(CHAT_OP_KEY);
     },
   });
 
@@ -617,8 +675,9 @@ export function register_chat_actions(
       const id = typeof args[0] === "string" ? args[0] : "";
       if (!id) return;
       const vault_id = stores.vault.active_vault_id;
+      stop_ask(id);
+      agent_runner.abort(id);
       chat_store.delete_session(id);
-      stores.op.reset(CHAT_OP_KEY);
       if (vault_id) void session_service.delete_session(vault_id, id);
     },
   });
