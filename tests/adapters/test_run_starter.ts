@@ -10,6 +10,8 @@ import type {
 export type TestRunStarter = RunStarter & {
   specs: RunSpec[];
   stop_count: number;
+  // Stops the latest run, as the kernel's own `stop` does by id.
+  stop_latest: () => void;
 };
 
 type Script = (spec: RunSpec) => AsyncIterable<RunEvent> | RunEvent[];
@@ -25,6 +27,7 @@ export function create_test_run_starter(script: Script): TestRunStarter {
   const starter: TestRunStarter = {
     specs: [],
     stop_count: 0,
+    stop_latest: () => {},
     start(spec: RunSpec, sink?: RunSink): Promise<RunHandle> {
       starter.specs.push(spec);
 
@@ -58,12 +61,15 @@ export function create_test_run_starter(script: Script): TestRunStarter {
         return settle({ status: "done", text, stats: null });
       };
 
+      const stop = () => {
+        stopped = true;
+        starter.stop_count += 1;
+      };
+      starter.stop_latest = stop;
+
       return Promise.resolve({
         id: "run-1",
-        stop: () => {
-          stopped = true;
-          starter.stop_count += 1;
-        },
+        stop,
         outcome: consume(),
       });
     },

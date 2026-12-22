@@ -7,9 +7,11 @@ import type {
   AssistantDocumentPort,
   AssistantEditTarget,
 } from "$lib/features/assistant";
+import type { AssistantTurnTarget } from "$lib/features/assistant/types/session";
 import type { AssistantChatStore } from "$lib/features/assistant/state/assistant_chat_store.svelte";
 import type { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import type { AssistantKernelService } from "$lib/features/assistant/application/assistant_kernel_service";
+import type { AssistantSessionService } from "$lib/features/assistant/application/assistant_session_service";
 import type {
   DocumentEditService,
   EditOpenTabTarget,
@@ -20,6 +22,7 @@ import type { Proposal } from "$lib/features/assistant/types/proposal";
 import {
   claim_chat_turn,
   resolve_or_release,
+  take_sendable_prompt,
 } from "$lib/features/assistant/application/chat_actions";
 
 function changed_hunk_count(proposal: Proposal): number {
@@ -37,6 +40,7 @@ export function register_assistant_edit_actions(
     assistant_proposals: AssistantProposalStore;
     assistant_kernel: AssistantKernelService;
     document_edit: DocumentEditService;
+    session_service: AssistantSessionService;
     documents: AssistantDocumentPort;
     active_document_path: () => string | null;
   },
@@ -48,9 +52,26 @@ export function register_assistant_edit_actions(
     assistant_proposals,
     assistant_kernel,
     document_edit,
+    session_service,
     documents,
     active_document_path,
   } = input;
+
+  function open_document(path: string): EditOpenTabTarget | null {
+    const document = documents.read_document(path);
+    return document ? { kind: "document", ...document } : null;
+  }
+
+  function open_note(): EditOpenTabTarget | null {
+    const note = stores.editor.open_note;
+    if (!note) return null;
+    return {
+      kind: "note",
+      path: String(note.meta.path),
+      title: String(note.meta.title || note.meta.name),
+      content: note.markdown ?? "",
+    };
+  }
 
   function resolve_target(): EditOpenTabTarget | null {
     for (const path of [
@@ -58,19 +79,26 @@ export function register_assistant_edit_actions(
       active_document_path(),
     ]) {
       if (!path) continue;
-      const document = documents.read_document(path);
-      if (document) return { kind: "document", ...document };
+      const document = open_document(path);
+      if (document) return document;
     }
-    const note = stores.editor.open_note;
-    if (note) {
-      return {
-        kind: "note",
-        path: String(note.meta.path),
-        title: String(note.meta.title || note.meta.name),
-        content: note.markdown ?? "",
-      };
-    }
-    return null;
+    return open_note();
+  }
+
+  // An edit that runs again belongs to the text it was asked for, not to the
+  // tab that is open by then.
+  function reopen_target(
+    target: AssistantTurnTarget,
+  ): EditOpenTabTarget | null {
+    if (target.kind === "document") return open_document(target.path);
+    const note = open_note();
+    return note?.path === target.path ? note : null;
+  }
+
+  function persist_session(session_id: string, vault_id: string | null) {
+    const session = chat_store.store.get_loaded(session_id);
+    if (!vault_id || !session) return;
+    void session_service.save_session(vault_id, session);
   }
 
   registry.register({
@@ -109,6 +137,149 @@ export function register_assistant_edit_actions(
     },
   });
 
+  // Returns the chat its turn ended in, or null when no turn ran to its end
+  // there. A rerun names its target and never came from the composer, so its
+  // text has nothing to go back to.
+  async function run_edit(
+    instructions: string,
+    rerun_target: AssistantTurnTarget | null,
+  ): Promise<string | null> {
+    const claim = claim_chat_turn(chat_store, stores);
+    if (!claim) {
+      if (!rerun_target) chat_store.restore_to_composer(instructions);
+      return null;
+    }
+
+    const provider = await resolve_or_release(
+      claim,
+      assistant_kernel.resolve_provider(
+        chat_store.provider_id ||
+          stores.ui.editor_settings.ai_default_provider_id,
+      ),
+    );
+    if (!provider) {
+      toast.error("No AI provider configured");
+      claim.release();
+      return null;
+    }
+    if (!claim.is_current()) {
+      if (!rerun_target) {
+        chat_store.restore_to_composer(instructions, claim.asked_in);
+      }
+      claim.release();
+      return null;
+    }
+
+    const target = rerun_target
+      ? reopen_target(rerun_target)
+      : resolve_target();
+    if (!target) {
+      toast.info(
+        rerun_target
+          ? `Open ${rerun_target.title} to run this edit again`
+          : "Open a note or an editable document to edit it",
+      );
+      claim.release();
+      return null;
+    }
+
+    if (rerun_target) chat_store.drop_last_reply();
+    const { kind, path, title } = target;
+    const turn = claim.begin(rerun_target ? null : instructions, {
+      kind: "edit",
+      target: { kind, path, title },
+    });
+    if (!turn) return null;
+    const { session_id, op_key } = turn;
+    // The target and its text belong to the vault the edit started in.
+    const is_live = () =>
+      turn.is_live() && stores.vault.active_vault_id === claim.vault_id;
+    chat_store.set_loading_stage("generating", session_id);
+
+    const complete = (reply: string) => {
+      chat_store.add_assistant_message(reply, [], session_id);
+      chat_store.finish_streaming(session_id);
+      stores.op.succeed(op_key);
+    };
+    // Neither a failed nor a stopped edit is consent to send what waited.
+    const fail = (message: string) => {
+      chat_store.fail_streaming(message, undefined, session_id);
+      stores.op.fail(op_key, message);
+      chat_store.restore_queued_prompt(session_id);
+    };
+
+    let run_id: string | null = null;
+    try {
+      const result = await document_edit.edit({
+        provider_config: provider,
+        target,
+        instructions,
+        on_run_started: (handle) => {
+          run_id = handle.id;
+          turn.on_run_started(handle);
+        },
+      });
+      if (!is_live()) {
+        stores.op.reset(op_key);
+        return null;
+      }
+
+      switch (result.status) {
+        case "error":
+          fail(result.message);
+          break;
+        case "stopped":
+          chat_store.finish_streaming(session_id);
+          stores.op.succeed(op_key);
+          chat_store.restore_queued_prompt(session_id);
+          break;
+        case "no_edits":
+          complete(`No changes to ${title} were proposed.\n\n${result.reply}`);
+          break;
+        case "empty":
+          complete(
+            "The provider returned nothing to apply, so no changes were proposed.",
+          );
+          break;
+        case "done":
+          complete(propose(target, result.draft, { session_id, run_id }));
+          break;
+      }
+    } catch (err) {
+      if (!is_live()) {
+        stores.op.reset(op_key);
+        return null;
+      }
+      fail(err instanceof Error ? err.message : String(err));
+    }
+    chat_store.end_turn(session_id);
+    persist_session(session_id, claim.vault_id);
+    return session_id;
+  }
+
+  // NEVER auto-accepts (I5 two-acts): the diff lands in the review queue; the
+  // transcript only gets the completion message this returns.
+  function propose(
+    target: EditOpenTabTarget,
+    draft_text: string,
+    origin: { session_id: string; run_id: string | null },
+  ): string {
+    const proposal = build_proposal({
+      target:
+        target.kind === "document"
+          ? { kind: "document", file_path: target.path }
+          : { kind: "note", note_path: target.path },
+      original_text: target.content,
+      draft_text,
+      span: "full_note",
+      origin,
+    });
+    const changes = changed_hunk_count(proposal);
+    if (changes === 0) return `No changes to ${target.title} were proposed.`;
+    assistant_proposals.add(proposal);
+    return `Proposed ${String(changes)} change${changes === 1 ? "" : "s"} to ${target.title}. Open the review centre to apply them.`;
+  }
+
   registry.register({
     id: ACTION_IDS.assistant_edit_open_tab,
     label: "Edit the Open Tab",
@@ -119,119 +290,11 @@ export function register_assistant_edit_actions(
         toast.info("AI Assistant is disabled in settings");
         return;
       }
-      const claim = claim_chat_turn(chat_store, stores);
-      if (!claim) {
-        chat_store.restore_to_composer(instructions);
-        return;
-      }
-
-      const provider = await resolve_or_release(
-        claim,
-        assistant_kernel.resolve_provider(
-          chat_store.provider_id ||
-            stores.ui.editor_settings.ai_default_provider_id,
-        ),
-      );
-      if (!provider) {
-        toast.error("No AI provider configured");
-        claim.release();
-        return;
-      }
-      if (!claim.is_current()) {
-        chat_store.restore_to_composer(instructions, claim.asked_in);
-        claim.release();
-        return;
-      }
-
-      const target = resolve_target();
-      if (!target) {
-        toast.info("Open a note or an editable document to edit it");
-        claim.release();
-        return;
-      }
-
-      const turn = claim.begin(instructions);
-      if (!turn) return;
-      const { session_id, op_key } = turn;
-      // The target and its text belong to the vault the edit started in.
-      const is_live = () =>
-        turn.is_live() && stores.vault.active_vault_id === claim.vault_id;
-      chat_store.set_loading_stage("generating", session_id);
-
-      const complete = (reply?: string) => {
-        if (reply) chat_store.add_assistant_message(reply, [], session_id);
-        chat_store.finish_streaming(session_id);
-        stores.op.succeed(op_key);
-      };
-
-      let run_id: string | null = null;
-      try {
-        const result = await document_edit.edit({
-          provider_config: provider,
-          target,
-          instructions,
-          on_run_started: (handle) => {
-            run_id = handle.id;
-          },
-        });
-        if (!is_live()) return;
-
-        if (result.status === "error") {
-          chat_store.fail_streaming(result.message, undefined, session_id);
-          stores.op.fail(op_key, result.message);
-          return;
-        }
-        if (result.status === "stopped") {
-          complete();
-          return;
-        }
-        if (result.status === "no_edits") {
-          complete(
-            `No changes to ${target.title} were proposed.\n\n${result.reply}`,
-          );
-          return;
-        }
-        if (result.status === "empty") {
-          complete(
-            "The provider returned nothing to apply, so no changes were proposed.",
-          );
-          return;
-        }
-
-        // NEVER auto-accepts (I5 two-acts): the diff lands in the review
-        // queue; the transcript only gets a completion message.
-        const proposal = build_proposal({
-          target:
-            target.kind === "document"
-              ? { kind: "document", file_path: target.path }
-              : { kind: "note", note_path: target.path },
-          original_text: target.content,
-          draft_text: result.draft,
-          span: "full_note",
-          origin: {
-            session_id,
-            run_id,
-          },
-        });
-
-        const changes = changed_hunk_count(proposal);
-        if (changes === 0) {
-          complete(`No changes to ${target.title} were proposed.`);
-          return;
-        }
-        assistant_proposals.add(proposal);
-        complete(
-          `Proposed ${String(changes)} change${changes === 1 ? "" : "s"} to ${target.title}. Open the review centre to apply them.`,
-        );
-      } catch (err) {
-        if (!is_live()) return;
-        const message = err instanceof Error ? err.message : String(err);
-        chat_store.fail_streaming(message, undefined, session_id);
-        stores.op.fail(op_key, message);
-      } finally {
-        if (is_live()) chat_store.end_turn(session_id);
-        else stores.op.reset(op_key);
-      }
+      const rerun_target = (args[1] ?? null) as AssistantTurnTarget | null;
+      const ended_in = await run_edit(instructions, rerun_target);
+      if (ended_in === null) return;
+      const queued = take_sendable_prompt(chat_store, ended_in);
+      if (queued !== null) await registry.execute(ACTION_IDS.rag_ask, queued);
     },
   });
 }

@@ -119,6 +119,7 @@ function create_harness(options: HarnessOptions = {}) {
     assistant_proposals,
     assistant_kernel,
     document_edit,
+    session_service: { save_session: vi.fn() } as never,
     documents,
     active_document_path: () => open_document?.path ?? null,
   });
@@ -242,6 +243,29 @@ describe("assistant.edit_open_tab", () => {
       kind: "note",
       note_path: "notes/plan.md",
     });
+  });
+
+  it.each([
+    [{ kind: "note", path: "notes/plan.md", title: "plan" }, "note"],
+    [{ kind: "document", path: DOCUMENT.path, title: "report" }, "document"],
+  ])("runs an edit of %o again on that target", async (target, kind) => {
+    const h = create_harness({
+      open_document: DOCUMENT,
+      open_note: { path: "notes/plan.md", title: "plan", markdown: "# Plan" },
+    });
+    h.chat_store.add_user_message("improve");
+
+    await h.registry.execute(
+      ACTION_IDS.assistant_edit_open_tab,
+      "improve",
+      target,
+    );
+
+    expect(h.assistant_proposals.proposals[0]?.target.kind).toBe(kind);
+    expect(h.chat_store.messages.map((m) => m.role)).toEqual([
+      "user",
+      "assistant",
+    ]);
   });
 
   it("does nothing when the assistant is disabled", async () => {

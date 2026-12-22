@@ -70,8 +70,6 @@ type AgentTurn = {
 };
 
 export class AgentRunner {
-  private readonly handles = new Map<string, RunHandle>();
-
   constructor(
     private readonly run_starter: RunStarter,
     private readonly chat_store: AssistantChatStore,
@@ -88,14 +86,6 @@ export class AgentRunner {
       ops: OpStore;
     },
   ) {}
-
-  get is_running(): boolean {
-    return this.handles.size > 0;
-  }
-
-  abort(session_id = this.chat_store.active_id): void {
-    if (session_id) this.handles.get(session_id)?.stop();
-  }
 
   async run_turn(
     provider_config: AiProviderConfig,
@@ -129,10 +119,12 @@ export class AgentRunner {
     }
     // The kernel reads the vault path when a run starts, so a run started now
     // would act on whichever vault is open.
-    if (
-      !this.is_run_vault_active(vault_id) ||
-      !this.chat_store.store.get(session.id)
-    ) {
+    const current = this.chat_store.store.get(session.id);
+    if (!this.is_run_vault_active(vault_id) || !current) {
+      return { status: "done" };
+    }
+    if (this.chat_store.is_stop_requested(session.id)) {
+      this.chat_store.finish_streaming(session.id);
       return { status: "done" };
     }
 
@@ -165,7 +157,8 @@ export class AgentRunner {
             mode: "agent",
             prompt,
             toolset: chat_policy().toolset,
-            auto_approve: session.auto_approve,
+            // The user can withdraw consent while the checkpoint is made.
+            auto_approve: current.auto_approve,
             history,
             ...(session.agent_session_id
               ? { resume_session_id: session.agent_session_id }
@@ -176,7 +169,7 @@ export class AgentRunner {
         this.turn_sink(turn),
       );
 
-      this.handles.set(session.id, handle);
+      this.chat_store.set_turn_run(session.id, handle.id);
       const outcome = await handle.outcome;
       await this.finish_turn(turn, handle.id);
       if (outcome.status === "error") {
@@ -188,10 +181,6 @@ export class AgentRunner {
       this.chat_store.fail_streaming(message, undefined, session.id);
       await this.finish_turn(turn, handle?.id ?? null);
       return { status: "error", message };
-    } finally {
-      if (this.handles.get(session.id) === handle) {
-        this.handles.delete(session.id);
-      }
     }
   }
 

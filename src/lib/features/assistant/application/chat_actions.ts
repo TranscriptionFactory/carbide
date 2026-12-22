@@ -8,7 +8,11 @@ import { collect_open_note_image_parts } from "$lib/features/ai";
 import { agent_capability } from "$lib/features/ai";
 import type { AiImagePart } from "$lib/features/ai";
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
-import type { AssistantContextStats } from "$lib/features/assistant/types/session";
+import type {
+  AssistantChatMode,
+  AssistantContextStats,
+  AssistantTurnRun,
+} from "$lib/features/assistant/types/session";
 import { should_attach_open_note_images } from "$lib/features/assistant/domain/open_note_images";
 import { should_autotitle } from "$lib/features/assistant";
 import type { AssistantChatService } from "$lib/features/assistant/application/assistant_chat_service";
@@ -43,6 +47,9 @@ type ChatTurn = {
   readonly session_id: string;
   readonly op_key: string;
   readonly is_live: () => boolean;
+  // Ties the run to the turn, so Stop reaches it. A run that starts after Stop,
+  // or after its chat is gone, ends at once.
+  readonly on_run_started: (handle: RunHandle) => void;
 };
 
 export type ChatTurnClaim = {
@@ -53,7 +60,7 @@ export type ChatTurnClaim = {
   release(): void;
   // Starts the turn and moves the slot to the session that holds it, which the
   // prompt can create. A null prompt answers the last question again.
-  begin(prompt: string | null): ChatTurn | null;
+  begin(prompt: string | null, run: AssistantTurnRun): ChatTurn | null;
 };
 
 // Takes the chat's slot before the first await of a turn. A turn that takes it
@@ -84,8 +91,8 @@ export function claim_chat_turn(
       revision === chat_store.revision &&
       vault_id === stores.vault.active_vault_id,
     release,
-    begin: (prompt) => {
-      if (prompt !== null) chat_store.add_user_message(prompt);
+    begin: (prompt, run) => {
+      if (prompt !== null) chat_store.add_user_message(prompt, run);
       const session_id = chat_store.active_id;
       if (!session_id) {
         release();
@@ -98,10 +105,17 @@ export function claim_chat_turn(
       }
       const turn_id = chat_store.begin_turn(session_id);
       chat_store.start_loading(session_id);
+      const is_live = () => chat_store.is_turn_live(session_id, turn_id);
       return {
         session_id,
         op_key,
-        is_live: () => chat_store.is_turn_live(session_id, turn_id),
+        is_live,
+        on_run_started: (handle) => {
+          if (is_live()) chat_store.set_turn_run(session_id, handle.id);
+          if (!is_live() || chat_store.is_stop_requested(session_id)) {
+            handle.stop();
+          }
+        },
       };
     },
   };
@@ -117,6 +131,19 @@ export async function resolve_or_release<T>(
     claim.release();
     throw error;
   }
+}
+
+// A queued prompt sends only into the chat the user is looking at. In a chat
+// they left, it goes back to that chat's composer.
+export function take_sendable_prompt(
+  chat_store: AssistantChatStore,
+  session_id: string,
+): string | null {
+  if (session_id !== chat_store.active_id) {
+    chat_store.restore_queued_prompt(session_id);
+    return null;
+  }
+  return chat_store.take_queued_prompt(session_id);
 }
 
 // Both open surfaces (sidebar rag.open, panel assistant.open_panel) prime the
@@ -212,13 +239,20 @@ export function register_chat_actions(
     return stores.ui.editor_settings.ai_providers;
   }
 
+  // The sessions name their own vault: the open one changes before the next
+  // vault's sessions replace these.
   function persist_session(
     id: string,
-    vault_id: string | null = stores.vault.active_vault_id,
+    vault_id: string | null = assistant_sessions.vault_id ??
+      stores.vault.active_vault_id,
   ) {
     const session = assistant_sessions.get_loaded(id);
     if (!vault_id || !session) return;
     void session_service.save_session(vault_id, session);
+  }
+
+  function persist_open_session() {
+    if (chat_store.active_id) persist_session(chat_store.active_id);
   }
 
   // Sessions hydrate as summary stubs; anything that reads or saves a body
@@ -256,10 +290,18 @@ export function register_chat_actions(
     },
   });
 
-  const ask_handles = new Map<string, RunHandle>();
+  function stop_turn(session_id: string | null) {
+    const run_id = chat_store.request_stop(session_id);
+    if (run_id !== null) assistant_kernel.stop(run_id);
+  }
 
-  function stop_ask(session_id: string | null) {
-    if (session_id) ask_handles.get(session_id)?.stop();
+  // The mode the composer shows says nothing about the run in flight, so each
+  // stop action ends the turn whatever its kind.
+  function stop_open_turn() {
+    // An aborted agent turn still resolves as `done`, so the stop itself is
+    // the only signal that the queued prompt must not send.
+    chat_store.restore_queued_prompt();
+    stop_turn(chat_store.active_id);
   }
 
   function claim_turn(): ChatTurnClaim | null {
@@ -285,10 +327,7 @@ export function register_chat_actions(
   registry.register({
     id: ACTION_IDS.rag_stop,
     label: "Stop Vault Chat Reply",
-    execute: () => {
-      chat_store.restore_queued_prompt();
-      stop_ask(chat_store.active_id);
-    },
+    execute: stop_open_turn,
   });
 
   async function maybe_autotitle(
@@ -350,7 +389,9 @@ export function register_chat_actions(
           messages.findLastIndex((m) => m.role === "user"),
         )
       : messages;
-    const turn = claim.begin(reuse_last_user ? null : question);
+    const turn = claim.begin(reuse_last_user ? null : question, {
+      kind: "ask",
+    });
     if (!turn) return null;
     const { session_id, op_key, is_live } = turn;
     const { vault_id } = claim;
@@ -378,7 +419,7 @@ export function register_chat_actions(
       : undefined;
 
     let context_stats: AssistantContextStats | null = null;
-    let handle: RunHandle | null = null;
+    let run_started = false;
     try {
       let errored = false;
       // The service yields `done` only on a natural finish: a stopped run ends
@@ -394,15 +435,15 @@ export function register_chat_actions(
           image_parts,
           ...(attachment ? { attachment } : {}),
           session_id,
-          on_run_started: (started) => {
-            handle = started;
-            ask_handles.set(session_id, started);
-            // The chat or the vault was left while retrieval ran.
-            if (!is_live()) started.stop();
+          on_run_started: (handle) => {
+            run_started = true;
+            turn.on_run_started(handle);
           },
         }),
       )) {
         if (!is_live()) break;
+        // Stopped while retrieval ran: leave before the service starts a run.
+        if (!run_started && chat_store.is_stop_requested(session_id)) break;
         if (event.type === "generating") {
           chat_store.set_loading_stage("generating", session_id);
         } else if (event.type === "sources") {
@@ -435,9 +476,10 @@ export function register_chat_actions(
         return null;
       }
       if (!errored) {
-        chat_store.finish_streaming(session_id);
+        if (completed) chat_store.finish_streaming(session_id);
+        else chat_store.stop_streaming(session_id);
         stores.op.succeed(op_key);
-        announce("Vault chat reply ready");
+        if (completed) announce("Vault chat reply ready");
         void maybe_autotitle(provider, session_id, vault_id);
       }
       // D4: a turn that never completed was stopped or failed, and neither is
@@ -452,10 +494,6 @@ export function register_chat_actions(
       chat_store.fail_streaming(message, undefined, session_id);
       stores.op.fail(op_key, message);
       chat_store.restore_queued_prompt(session_id);
-    } finally {
-      if (ask_handles.get(session_id) === handle) {
-        ask_handles.delete(session_id);
-      }
     }
     // persist failed turns too, so the exchange survives a reload
     settle_turn(session_id, vault_id);
@@ -485,7 +523,9 @@ export function register_chat_actions(
     }
     const { provider, backend } = run;
 
-    const turn = claim.begin(reuse_last_user ? null : prompt);
+    const turn = claim.begin(reuse_last_user ? null : prompt, {
+      kind: "agent",
+    });
     if (!turn) return null;
     const { session_id, op_key, is_live } = turn;
     const { vault_id } = claim;
@@ -517,9 +557,10 @@ export function register_chat_actions(
   function run_chat_turn(
     claim: ChatTurnClaim,
     question: string,
+    mode: AssistantChatMode,
     reuse_last_user: boolean,
   ): Promise<string | null> {
-    return chat_store.mode === "agent"
+    return mode === "agent"
       ? run_agent(claim, question, reuse_last_user)
       : run_ask(claim, question, reuse_last_user);
   }
@@ -530,19 +571,13 @@ export function register_chat_actions(
       chat_store.queue_prompt(prompt);
       return null;
     }
-    return await run_chat_turn(claim, prompt, false);
+    return await run_chat_turn(claim, prompt, chat_store.mode, false);
   }
 
-  // A queued prompt sends only into the chat the user is looking at. In a chat
-  // they left, it goes back to that chat's composer.
   async function drain_queued_prompts(ended_in: string | null) {
     let session_id = ended_in;
     while (session_id !== null) {
-      if (session_id !== chat_store.active_id) {
-        chat_store.restore_queued_prompt(session_id);
-        return;
-      }
-      const queued = chat_store.take_queued_prompt(session_id);
+      const queued = take_sendable_prompt(chat_store, session_id);
       if (queued === null) return;
       session_id = await submit_prompt(queued);
     }
@@ -558,30 +593,41 @@ export function register_chat_actions(
     },
   });
 
+  // Runs the last question again the way it ran before, whatever mode the
+  // composer shows now. The old reply goes only once the new run can start.
+  async function rerun_last_turn(): Promise<void> {
+    const question = chat_store.last_question;
+    if (!question) return;
+    // A question saved before runs were recorded is asked: that changes no note.
+    const run = chat_store.last_user_message?.run ?? { kind: "ask" };
+    if (run.kind === "edit") {
+      await registry.execute(
+        ACTION_IDS.assistant_edit_open_tab,
+        question,
+        run.target,
+      );
+      return;
+    }
+    const claim = claim_turn();
+    if (!claim) return;
+    const runnable = await resolve_or_release<unknown>(
+      claim,
+      run.kind === "agent" ? resolve_agent_run() : resolve_ask_provider(),
+    );
+    if (!runnable || !claim.is_current()) {
+      claim.release();
+      return;
+    }
+    chat_store.drop_last_reply();
+    await drain_queued_prompts(
+      await run_chat_turn(claim, question, run.kind, true),
+    );
+  }
+
   registry.register({
     id: ACTION_IDS.rag_retry,
     label: "Retry Vault Chat Question",
-    execute: async () => {
-      const question = chat_store.last_question;
-      const last = chat_store.messages.at(-1);
-      if (!question || !last) return;
-      const claim = claim_turn();
-      if (!claim) return;
-      const runnable = await resolve_or_release<unknown>(
-        claim,
-        chat_store.mode === "agent"
-          ? resolve_agent_run()
-          : resolve_ask_provider(),
-      );
-      if (!runnable || !claim.is_current()) {
-        claim.release();
-        return;
-      }
-      // A failed attempt that ran tools changed things; its record stays and
-      // the new attempt follows it.
-      if (!chat_store.last_turn_ran_tools) chat_store.truncate_after(last.id);
-      await drain_queued_prompts(await run_chat_turn(claim, question, true));
-    },
+    execute: rerun_last_turn,
   });
 
   registry.register({
@@ -592,6 +638,7 @@ export function register_chat_actions(
       if (mode !== "ask" && mode !== "agent") return;
       if (mode === "agent" && !ensure_ai_enabled()) return;
       chat_store.set_mode(mode);
+      persist_open_session();
     },
   });
 
@@ -613,12 +660,7 @@ export function register_chat_actions(
   registry.register({
     id: ACTION_IDS.rag_agent_abort,
     label: "Stop Vault Agent Run",
-    execute: () => {
-      // An aborted agent turn still resolves as `done`, so the stop itself is
-      // the only signal that the queued prompt must not send.
-      chat_store.restore_queued_prompt();
-      agent_runner.abort();
-    },
+    execute: stop_open_turn,
   });
 
   registry.register({
@@ -631,6 +673,7 @@ export function register_chat_actions(
       // The store first, unconditionally: it is what the next run reads, and
       // it must reflect the switch even when nothing is in flight to push to.
       chat_store.set_auto_approve(enabled);
+      persist_open_session();
 
       const session_id = chat_store.active?.agent_session_id;
       if (!session_id) return;
@@ -683,26 +726,10 @@ export function register_chat_actions(
     id: ACTION_IDS.rag_regenerate,
     label: "Regenerate Vault Chat Reply",
     execute: async (...args: unknown[]) => {
-      const id = typeof args[0] === "string" ? args[0] : "";
-      if (!id) return;
-      const messages = chat_store.messages;
-      const idx = messages.findIndex((m) => m.id === id);
-      if (idx === -1) return;
-      let user_idx = idx;
-      while (user_idx >= 0 && messages[user_idx]?.role !== "user") {
-        user_idx -= 1;
-      }
-      const question = messages[user_idx]?.content.trim();
-      if (!question) return;
-      const claim = claim_turn();
-      if (!claim) return;
-      const provider = await resolve_or_release(claim, resolve_ask_provider());
-      if (!provider || !claim.is_current()) {
-        claim.release();
-        return;
-      }
-      chat_store.truncate_after(id);
-      await drain_queued_prompts(await run_ask(claim, question, true));
+      // An earlier reply has turns after it that a rerun would remove. Fork is
+      // the way back to it.
+      if (!args[0] || args[0] !== chat_store.last_reply_id) return;
+      await rerun_last_turn();
     },
   });
 
@@ -765,8 +792,7 @@ export function register_chat_actions(
       const id = typeof args[0] === "string" ? args[0] : "";
       if (!id) return;
       const vault_id = stores.vault.active_vault_id;
-      stop_ask(id);
-      agent_runner.abort(id);
+      stop_turn(id);
       chat_store.delete_session(id);
       if (vault_id) void session_service.delete_session(vault_id, id);
     },
