@@ -1,4 +1,5 @@
 use crate::features::ai::service::AiProviderConfig;
+use crate::features::ai::cli_model::with_model_flag;
 use crate::features::ai::text_run_lockdown::restrict_text_run_args;
 use crate::shared::lsp_client::{
     forwarding, uri_utils, LspClientError, LspSessionStatus, RestartableConfig,
@@ -1718,9 +1719,11 @@ pub(crate) fn iwe_config_for_provider(
     content: &str,
     provider_config: &AiProviderConfig,
 ) -> Result<String, String> {
+    let model = provider_config.model.as_deref().unwrap_or("");
     let (command, args) = match &provider_config.transport {
         crate::features::ai::service::AiTransport::Cli { command, args, .. } => {
-            (command, restrict_text_run_args(command, args))
+            let args = with_model_flag(&provider_config.id, command, args, model);
+            (command, restrict_text_run_args(command, &args))
         }
         crate::features::ai::service::AiTransport::Api { .. } => {
             return Err("API providers are not supported for IWE transforms".to_string());
@@ -1734,7 +1737,6 @@ pub(crate) fn iwe_config_for_provider(
         ));
     }
 
-    let model = provider_config.model.as_deref().unwrap_or("");
     Ok(rewrite_iwe_config(
         content,
         command,

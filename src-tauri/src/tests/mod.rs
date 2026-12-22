@@ -415,3 +415,6 @@ mod iwe_text_run_lockdown;
 
 #[path = "../../tests/ai_stream_endings.rs"]
 mod ai_stream_endings;
+
+#[path = "../../tests/ai_cli_model.rs"]
+mod ai_cli_model;

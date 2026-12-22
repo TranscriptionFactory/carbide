@@ -9,6 +9,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::Mutex;
 
+use super::cli_model::with_model_flag;
 use super::service::{AiProviderConfig, AiTransport};
 use super::text_run_lockdown::{restrict_text_run_args, restrict_text_run_env};
 use crate::features::mcp::types::ToolDefinition;
@@ -378,13 +379,13 @@ pub async fn ai_stream_start(
             let prompt_text = build_prompt_text(&system_prompt, &messages);
             let prompt_via_stdin = !args.iter().any(|a| a.contains("{prompt}"));
 
-            let final_args: Vec<String> = args
-                .iter()
-                .map(|a| {
-                    a.replace("{model}", &resolved_model)
-                        .replace("{prompt}", &prompt_text)
-                })
-                .collect();
+            let final_args = streamed_text_args(
+                &provider_config.id,
+                command,
+                args,
+                &resolved_model,
+                &prompt_text,
+            );
 
             let path = pipeline::get_expanded_path();
 
@@ -800,6 +801,19 @@ struct CliStream<'a> {
     cwd: Option<&'a str>,
     stream_json: bool,
     timeout: Option<Duration>,
+}
+
+pub(crate) fn streamed_text_args(
+    provider_id: &str,
+    command: &str,
+    args: &[String],
+    model: &str,
+    prompt: &str,
+) -> Vec<String> {
+    with_model_flag(provider_id, command, args, model)
+        .iter()
+        .map(|a| a.replace("{model}", model).replace("{prompt}", prompt))
+        .collect()
 }
 
 pub(crate) fn streamed_text_command(

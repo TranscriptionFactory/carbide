@@ -1,6 +1,7 @@
 pub mod acp;
 pub mod agent_handoff;
 pub mod agent_stream;
+pub mod cli_model;
 pub mod harness;
 pub mod native_agent;
 pub mod permission_store;

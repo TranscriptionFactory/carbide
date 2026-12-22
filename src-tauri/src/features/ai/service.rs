@@ -1,3 +1,4 @@
+use super::cli_model::with_model_flag;
 use super::stream::stderr_detail;
 use super::text_run_lockdown::{restrict_text_run_args, restrict_text_run_env};
 use crate::features::pipeline::service as pipeline;
@@ -235,7 +236,12 @@ pub async fn execute_cli(
                 .as_ref()
                 .map(|p| p.to_string_lossy().to_string());
 
-            let final_args = substitute_args(args, &prompt, model, output_file_str.as_deref());
+            let final_args = substitute_args(
+                &with_model_flag(&provider_config.id, command, args, model),
+                &prompt,
+                model,
+                output_file_str.as_deref(),
+            );
 
             let stdin_input = if prompt_via_stdin {
                 Some(prompt.clone())

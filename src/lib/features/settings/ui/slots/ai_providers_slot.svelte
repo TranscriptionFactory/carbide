@@ -21,6 +21,7 @@
   import type { AcpPresetId } from "$lib/generated/bindings";
   import type {
     AcpAgentSpec,
+    AiCliTransport,
     AiProviderConfig,
     AiTransport,
   } from "$lib/shared/types/ai_provider_config";
@@ -75,6 +76,32 @@
       .trim()
       .split(/\s+/)
       .filter((a) => a.length > 0);
+  }
+
+  function parse_cli_args(value: string): string[] {
+    return Array.from(
+      value.matchAll(/"([^"]*)"(?=\s|$)|\S+/g),
+      (match) => match[1] ?? match[0],
+    );
+  }
+
+  function format_cli_args(args: string[]): string {
+    return args
+      .map((arg) => (arg === "" || /\s/.test(arg) ? `"${arg}"` : arg))
+      .join(" ");
+  }
+
+  function text_run_args(transport: AiCliTransport): string[] {
+    return transport.stream_args ?? transport.args;
+  }
+
+  function with_text_run_args(
+    transport: AiCliTransport,
+    args: string[],
+  ): AiCliTransport {
+    return transport.stream_args
+      ? { ...transport, stream_args: args }
+      : { ...transport, args };
   }
 
   function acp_option_value(spec: AcpAgentSpec | undefined): string {
@@ -225,7 +252,10 @@
 
   function provider_summary(p: AiProviderConfig): string {
     if (p.transport.kind === "cli") {
-      const parts = [p.transport.command, ...p.transport.args];
+      const parts = [
+        p.transport.command,
+        format_cli_args(text_run_args(p.transport)),
+      ];
       return parts.join(" ");
     }
     return p.transport.base_url;
@@ -252,7 +282,7 @@
       };
     } else {
       if (!new_provider.command.trim()) return;
-      const args = parse_args_input(new_provider.args);
+      const args = parse_cli_args(new_provider.args);
       provider = {
         id: new_provider.id.trim(),
         name: new_provider.name.trim(),
@@ -479,22 +509,54 @@
               />
             </div>
             <div class="flex items-center gap-2">
-              <span class="w-20 text-xs text-muted-foreground">Args</span>
+              <span class="w-20 text-xs text-muted-foreground"
+                >{provider.transport.stream_args
+                  ? "Text run args"
+                  : "Args"}</span
+              >
               <Input
                 type="text"
-                value={provider.transport.args.join(" ")}
+                value={format_cli_args(text_run_args(provider.transport))}
                 class="flex-1 font-mono text-xs"
                 placeholder={"{model} or -p {prompt} or {output_file}"}
                 disabled={ai_settings_disabled}
                 oninput={(e: Event & { currentTarget: HTMLInputElement }) => {
                   if (provider.transport.kind !== "cli") return;
-                  const args = parse_args_input(e.currentTarget.value);
                   update_provider(provider.id, {
-                    transport: { ...provider.transport, args },
+                    transport: with_text_run_args(
+                      provider.transport,
+                      parse_cli_args(e.currentTarget.value),
+                    ),
                   });
                 }}
               />
             </div>
+            {#if provider.transport.stream_args}
+              <div class="flex items-center gap-2">
+                <span class="w-20 text-xs text-muted-foreground"
+                  >One-shot args</span
+                >
+                <Input
+                  type="text"
+                  value={format_cli_args(provider.transport.args)}
+                  class="flex-1 font-mono text-xs"
+                  disabled={ai_settings_disabled}
+                  oninput={(e: Event & { currentTarget: HTMLInputElement }) => {
+                    if (provider.transport.kind !== "cli") return;
+                    update_provider(provider.id, {
+                      transport: {
+                        ...provider.transport,
+                        args: parse_cli_args(e.currentTarget.value),
+                      },
+                    });
+                  }}
+                />
+              </div>
+              <p class="text-xs text-muted-foreground">
+                Ask, Edit and inline AI use the text run args. Plugins and IWE
+                transforms use the one-shot args.
+              </p>
+            {/if}
           {:else if provider.transport.kind === "api"}
             <div class="flex items-center gap-2">
               <span class="w-20 text-xs text-muted-foreground">Base URL</span>
