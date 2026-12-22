@@ -456,3 +456,6 @@ mod git_pull_conflict;
 
 #[path = "../../tests/vault_folder_mode.rs"]
 mod vault_folder_mode;
+
+#[path = "../../tests/note_buffers_per_vault.rs"]
+mod note_buffers_per_vault;

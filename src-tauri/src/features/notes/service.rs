@@ -1,3 +1,4 @@
+use crate::features::canvas::watched_board::WatchedBoard;
 use crate::features::search::db as search_db;
 use crate::features::search::service as search_service;
 use super::trash::{self, RestoredEntry, TrashedEntry};
@@ -610,14 +611,8 @@ pub fn read_note_inner(
 ) -> Result<NoteDoc, String> {
     let buffer_manager = app.state::<BufferManager>();
     log::debug!("read_note phase=begin vault_id={} note_id={}", vault_id, note_id);
-    let buffer_id = format!("note_{}", note_id);
-    buffer_manager.open_buffer(&app, buffer_id.clone(), vault_id.clone(), note_id.clone())?;
-
-    let buffer = buffer_manager
-        .get_buffer(&buffer_id)
-        .ok_or("Failed to retrieve buffer")?;
-    let markdown = buffer.rope.to_string();
     let root = storage::vault_path(&app, &vault_id)?;
+    let markdown = buffer_manager.open_note(&root, &vault_id, &note_id)?;
 
     Ok(NoteDoc {
         meta: build_note_meta(&root, &note_id, None)?,
@@ -653,27 +648,13 @@ pub fn write_note_inner(args: NoteWriteArgs, app: AppHandle) -> Result<i64, Stri
         }
     }
 
-    let buffer_id = format!("note_{}", args.note_id);
-    // Update the buffer in memory
-    buffer_manager
-        .update_buffer(buffer_id.clone(), &args.markdown)
-        .or_else(|_| {
-            if !abs.exists() {
-                buffer_manager.create_buffer(buffer_id.clone(), &abs, &args.markdown);
-                return Ok(());
-            }
-            // If buffer doesn't exist, open it first
-            buffer_manager.open_buffer(
-                &app,
-                buffer_id.clone(),
-                args.vault_id.clone(),
-                args.note_id.clone(),
-            )?;
-            buffer_manager.update_buffer(buffer_id.clone(), &args.markdown)
-        })?;
-
-    // Persist buffer to disk
-    buffer_manager.save_buffer(buffer_id, &app)?;
+    buffer_manager.save_note(
+        &app.state::<WatchedBoard>(),
+        &args.vault_id,
+        &args.note_id,
+        &abs,
+        &args.markdown,
+    )?;
 
     let (new_mtime, _, _) = file_meta(&abs)?;
     Ok(new_mtime)
@@ -726,20 +707,13 @@ pub fn write_and_index_note_inner(
         }
     }
 
-    let buffer_id = format!("note_{}", args.note_id);
-    buffer_manager
-        .update_buffer(buffer_id.clone(), &args.markdown)
-        .or_else(|_| {
-            buffer_manager.open_buffer(
-                &app,
-                buffer_id.clone(),
-                args.vault_id.clone(),
-                args.note_id.clone(),
-            )?;
-            buffer_manager.update_buffer(buffer_id.clone(), &args.markdown)
-        })?;
-
-    buffer_manager.save_buffer(buffer_id, &app)?;
+    buffer_manager.save_note(
+        &app.state::<WatchedBoard>(),
+        &args.vault_id,
+        &args.note_id,
+        &abs,
+        &args.markdown,
+    )?;
 
     let (new_mtime, _, _) = file_meta(&abs)?;
     let blurb = extract_blurb_from_content(&args.markdown);

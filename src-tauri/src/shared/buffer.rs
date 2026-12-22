@@ -1,3 +1,5 @@
+use crate::features::canvas::watched_board::WatchedBoard;
+use crate::features::notes::service::safe_vault_abs;
 use crate::features::search::text_extractor::{classify_file, FileCategory};
 use crate::shared::io_utils;
 use crate::shared::storage;
@@ -29,6 +31,10 @@ pub(crate) fn read_note_text(path: &Path) -> Result<String, String> {
     }
 }
 
+fn note_buffer_id(vault_id: &str, note_id: &str) -> String {
+    format!("note:{vault_id}:{note_id}")
+}
+
 impl BufferManager {
     pub fn new() -> Self {
         Self {
@@ -45,7 +51,7 @@ impl BufferManager {
         relative_path: String,
     ) -> Result<usize, String> {
         let root = storage::vault_path(app, &vault_id)?;
-        let abs = crate::features::notes::service::safe_vault_abs(&root, &relative_path)?;
+        let abs = safe_vault_abs(&root, &relative_path)?;
 
         let content = read_note_text(&abs)?;
         Ok(self.create_buffer(id, &abs, &content))
@@ -60,7 +66,7 @@ impl BufferManager {
         let mut buffers = self.buffers.lock().unwrap();
         let mut access_order = self.access_order.lock().unwrap();
 
-        if buffers.contains_key(&id) {
+        if buffers.remove(&id).is_some() {
             access_order.retain(|k| k != &id);
         }
 
@@ -97,11 +103,42 @@ impl BufferManager {
         }
     }
 
-    pub fn save_buffer(&self, id: String, app: &tauri::AppHandle) -> Result<(), String> {
-        let buffer = self.get_buffer(&id).ok_or("Buffer not found")?;
+    pub fn save_buffer(&self, id: &str, board: &WatchedBoard) -> Result<(), String> {
+        let buffer = self.get_buffer(id).ok_or("Buffer not found")?;
         let content = buffer.rope.to_string();
-        app.state::<crate::features::canvas::watched_board::WatchedBoard>()
-            .write_local_file(std::path::Path::new(&buffer.path), content.as_bytes())
+        board.write_local_file(Path::new(&buffer.path), content.as_bytes())
+    }
+
+    pub(crate) fn open_note(
+        &self,
+        root: &Path,
+        vault_id: &str,
+        note_id: &str,
+    ) -> Result<String, String> {
+        let abs = safe_vault_abs(root, note_id)?;
+        let content = read_note_text(&abs)?;
+        self.create_buffer(note_buffer_id(vault_id, note_id), &abs, &content);
+        Ok(content)
+    }
+
+    pub(crate) fn save_note(
+        &self,
+        board: &WatchedBoard,
+        vault_id: &str,
+        note_id: &str,
+        abs: &Path,
+        markdown: &str,
+    ) -> Result<(), String> {
+        let id = note_buffer_id(vault_id, note_id);
+        let is_open = self
+            .get_buffer(&id)
+            .is_some_and(|buffer| Path::new(&buffer.path) == abs);
+        if !is_open && abs.exists() {
+            // Refuses to replace a file that is not text.
+            read_note_text(abs)?;
+        }
+        self.create_buffer(id.clone(), abs, markdown);
+        self.save_buffer(&id, board)
     }
 
     pub fn get_buffer(&self, id: &str) -> Option<Arc<ManagedBuffer>> {
@@ -171,7 +208,7 @@ pub async fn save_buffer(id: String, app: tauri::AppHandle) -> Result<(), String
 
 pub fn save_buffer_inner(id: String, app: tauri::AppHandle) -> Result<(), String> {
     let manager = app.state::<BufferManager>();
-    manager.save_buffer(id, &app)
+    manager.save_buffer(&id, &app.state::<WatchedBoard>())
 }
 
 #[tauri::command]
