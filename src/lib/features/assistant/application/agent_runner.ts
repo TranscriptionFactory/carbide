@@ -60,6 +60,15 @@ export type AgentNoteMtimeReader = (
 // Captured per turn, keyed by vault-relative path.
 type PendingMtimes = Map<string, Promise<number | null>>;
 
+type AgentTurn = {
+  session_id: string;
+  vault_id: string;
+  anchor: string | null;
+  anchor_applied_ids: string[];
+  tool_calls: AgentToolCall[];
+  mtimes: PendingMtimes;
+};
+
 export class AgentRunner {
   private readonly handles = new Map<string, RunHandle>();
 
@@ -97,6 +106,7 @@ export class AgentRunner {
     const session = this.chat_store.active;
     if (!vault) return this.fail("No active vault");
     if (!session) return this.fail("No active chat session");
+    const vault_id = String(vault.id);
 
     if (this.mutations.ops.is_pending(PROPOSAL_MUTATION_OP)) {
       return this.fail(
@@ -120,7 +130,7 @@ export class AgentRunner {
     // The kernel reads the vault path when a run starts, so a run started now
     // would act on whichever vault is open.
     if (
-      !this.is_run_vault_active(String(vault.id)) ||
+      !this.is_run_vault_active(vault_id) ||
       !this.chat_store.store.get(session.id)
     ) {
       return { status: "done" };
@@ -133,8 +143,14 @@ export class AgentRunner {
     const history = session_messages_to_history(
       prompt_is_last ? session.messages.slice(0, -1) : session.messages,
     );
-    const tool_calls: AgentToolCall[] = [];
-    const mtimes: PendingMtimes = new Map();
+    const turn: AgentTurn = {
+      session_id: session.id,
+      vault_id,
+      anchor,
+      anchor_applied_ids,
+      tool_calls: [],
+      mtimes: new Map(),
+    };
 
     let handle: RunHandle | null = null;
 
@@ -157,21 +173,12 @@ export class AgentRunner {
             backend,
           },
         },
-        this.turn_sink(session.id, tool_calls, mtimes),
+        this.turn_sink(turn),
       );
 
       this.handles.set(session.id, handle);
-      const run_id = handle.id;
       const outcome = await handle.outcome;
-      await this.finish_turn(
-        anchor,
-        run_id,
-        session.id,
-        tool_calls,
-        mtimes,
-        anchor_applied_ids,
-        String(vault.id),
-      );
+      await this.finish_turn(turn, handle.id);
       if (outcome.status === "error") {
         return { status: "error", message: outcome.error.message };
       }
@@ -179,15 +186,7 @@ export class AgentRunner {
     } catch (err) {
       const message = error_message(err);
       this.chat_store.fail_streaming(message, undefined, session.id);
-      await this.finish_turn(
-        anchor,
-        handle?.id ?? null,
-        session.id,
-        tool_calls,
-        mtimes,
-        anchor_applied_ids,
-        String(vault.id),
-      );
+      await this.finish_turn(turn, handle?.id ?? null);
       return { status: "error", message };
     } finally {
       if (this.handles.get(session.id) === handle) {
@@ -196,11 +195,8 @@ export class AgentRunner {
     }
   }
 
-  private turn_sink(
-    session_id: string,
-    tool_calls: AgentToolCall[],
-    mtimes: PendingMtimes,
-  ): RunSink {
+  private turn_sink(turn: AgentTurn): RunSink {
+    const { session_id } = turn;
     const transcript = create_session_run_sink({
       runs: { get: () => ({ origin: { session_id } }) },
       sessions: this.chat_store.store,
@@ -211,7 +207,7 @@ export class AgentRunner {
     return {
       on_event: (run_id, event) => {
         transcript.on_event(run_id, event);
-        this.collect_tool_call(event, tool_calls, mtimes);
+        this.collect_tool_call(event, turn);
       },
       // A stopped turn dispatches no terminal event, so the turn's view is
       // closed out from here rather than from the "done" event.
@@ -232,8 +228,7 @@ export class AgentRunner {
 
   private collect_tool_call(
     event: RunEvent,
-    tool_calls: AgentToolCall[],
-    mtimes: PendingMtimes,
+    { tool_calls, mtimes }: AgentTurn,
   ): void {
     if (event.type === "tool_start") {
       tool_calls.push({
@@ -267,31 +262,18 @@ export class AgentRunner {
   // open-note sync must land on that restored state rather than on content
   // that is about to change underneath them.
   private async finish_turn(
-    anchor: string | null,
+    turn: AgentTurn,
     run_id: RunId | null,
-    session_id: string,
-    tool_calls: AgentToolCall[],
-    mtimes: PendingMtimes,
-    anchor_applied_ids: string[],
-    vault_id: string,
   ): Promise<void> {
-    if (!this.is_run_vault_active(vault_id)) {
+    if (!this.is_run_vault_active(turn.vault_id)) {
       log.warn("The active vault changed; turn proposals were not queued.");
       return;
     }
-    await this.produce_proposals(
-      anchor,
-      run_id,
-      session_id,
-      tool_calls,
-      mtimes,
-      anchor_applied_ids,
-      vault_id,
-    );
+    await this.produce_proposals(turn, run_id);
     // The tool paths and the notes to resync belong to the run's vault, so a
     // switch during proposal production takes the refresh with it.
-    if (!this.is_run_vault_active(vault_id)) return;
-    await this.record_file_changes(tool_calls, session_id);
+    if (!this.is_run_vault_active(turn.vault_id)) return;
+    await this.record_file_changes(turn);
   }
 
   private is_run_vault_active(vault_id: string): boolean {
@@ -336,14 +318,11 @@ export class AgentRunner {
   // A failure here must not fail the turn: the writes are on disk either way,
   // and losing the review queue is strictly better than losing the reply.
   private async produce_proposals(
-    anchor: string | null,
+    turn: AgentTurn,
     run_id: RunId | null,
-    session_id: string,
-    tool_calls: AgentToolCall[],
-    mtimes: PendingMtimes,
-    anchor_applied_ids: string[],
-    vault_id: string,
   ): Promise<void> {
+    const { session_id, vault_id, anchor, anchor_applied_ids, tool_calls } =
+      turn;
     const vault_path = String(this.vault_store.vault?.path ?? "");
     // Rollback scope, not refresh scope. A denied tool announces its paths
     // before the permission gate and restates them on the terminal event, so
@@ -361,7 +340,7 @@ export class AgentRunner {
       // is re-checked here rather than inside the producer's request, because
       // the producer must never be handed the current vault as if it were the
       // one these paths and payloads came from.
-      const expected_mtimes = await this.resolve_mtimes(mtimes);
+      const expected_mtimes = await this.resolve_mtimes(turn.mtimes);
       if (!this.is_run_vault_active(vault_id)) {
         log.warn(
           "The active vault changed while reading note mtimes; turn proposals were not queued.",
@@ -395,10 +374,10 @@ export class AgentRunner {
   // session's changed-files record have to reflect them either way. A mutating
   // tool whose paths could not be resolved still means the vault is stale, so
   // the refresh is driven by the tool set, not by the resolved paths.
-  private async record_file_changes(
-    tool_calls: AgentToolCall[],
-    session_id: string,
-  ): Promise<void> {
+  private async record_file_changes({
+    session_id,
+    tool_calls,
+  }: AgentTurn): Promise<void> {
     if (!tool_calls.some(is_mutating_call)) return;
     const vault_path = String(this.vault_store.vault?.path ?? "");
     const changed = changed_files_from_tools(tool_calls, vault_path);
