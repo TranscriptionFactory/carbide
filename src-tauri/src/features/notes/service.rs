@@ -1663,11 +1663,14 @@ fn is_descendant_path(path: &str, parent: &str) -> bool {
     path == parent || path.starts_with(&format!("{}/", parent))
 }
 
+// A link resolves to its target, but it is an entry of its own: a rename onto
+// the target destroys the target.
 fn is_same_entry(source_abs: &Path, target_abs: &Path) -> bool {
-    matches!(
-        (source_abs.canonicalize(), target_abs.canonicalize()),
-        (Ok(source), Ok(target)) if source == target
-    )
+    !source_abs.is_symlink()
+        && matches!(
+            (source_abs.canonicalize(), target_abs.canonicalize()),
+            (Ok(source), Ok(target)) if source == target
+        )
 }
 
 fn ensure_replaceable_move_target(
@@ -1686,10 +1689,22 @@ fn ensure_replaceable_move_target(
     }
     let source_canon = source_abs.canonicalize().map_err(|e| e.to_string())?;
     let target_canon = target_abs.canonicalize().map_err(|e| e.to_string())?;
+    if source_canon == target_canon {
+        return Err("cannot replace an item with a link to the same item".to_string());
+    }
     if source_canon.starts_with(target_canon) {
         return Err("cannot replace a folder that contains the moved item".to_string());
     }
     Ok(())
+}
+
+// Applies to items that already moved also, so the result does not depend on the
+// order of the selection.
+fn holds_other_selected_item(items: &[MoveItem], item: &MoveItem, target_path: &str) -> bool {
+    let target_key = target_path.to_lowercase();
+    items.iter().any(|other| {
+        other.path != item.path && is_descendant_path(&other.path.to_lowercase(), &target_key)
+    })
 }
 
 fn free_move_destination(
@@ -1774,6 +1789,11 @@ fn move_pending_item(
         return Err("another moved item has the same name".to_string());
     }
     ensure_replaceable_move_target(item.is_folder, &source_abs, &destination_abs)?;
+    if holds_other_selected_item(&args.items, item, destination_path) {
+        return Err(
+            "cannot replace an item that is or contains another selected item".to_string(),
+        );
+    }
     let trash_id = replace_move_target(
         root,
         trash_root,
