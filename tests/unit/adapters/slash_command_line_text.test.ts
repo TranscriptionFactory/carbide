@@ -54,7 +54,9 @@ describe("a slash command before the text of a line", () => {
 
       expect(editor.state.doc.textContent.split(LINE)).toHaveLength(2);
       expect(editor.state.doc.textContent).not.toContain("/query");
-      expect(() => editor.state.doc.check()).not.toThrow();
+      expect(() => {
+        editor.state.doc.check();
+      }).not.toThrow();
     },
   );
 

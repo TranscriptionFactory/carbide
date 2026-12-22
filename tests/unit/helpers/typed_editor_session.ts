@@ -48,20 +48,26 @@ export async function start_typed_session(markdown: string) {
   const view = session.get_view?.();
   if (!view) throw new Error("note.md: the session has no editor view");
 
-  const select = (from: number, to = from) =>
+  const select = (from: number, to = from) => {
     view.dispatch(
       view.state.tr.setSelection(
         TextSelection.create(view.state.doc, from, to),
       ),
     );
+  };
 
   return {
     view,
     markdown: () => session.get_markdown(),
-    cursor_at_start: () => select(1),
-    cursor_before: (text: string) => select(text_position(view, text)),
-    cursor_after: (text: string) =>
-      select(text_position(view, text) + text.length),
+    cursor_at_start: () => {
+      select(1);
+    },
+    cursor_before: (text: string) => {
+      select(text_position(view, text));
+    },
+    cursor_after: (text: string) => {
+      select(text_position(view, text) + text.length);
+    },
     select_text: (text: string) => {
       const from = text_position(view, text);
       select(from, from + text.length);

@@ -130,7 +130,7 @@ function block_after_cursor(state: EditorState): PmNode {
   const rest = content_after_cursor(state);
   return parent.type.name === "heading" && rest.size > 0
     ? parent.copy(rest)
-    : state.schema.nodes["paragraph"]!.create(null, rest);
+    : state.schema.node("paragraph", null, rest);
 }
 
 function replace_line(

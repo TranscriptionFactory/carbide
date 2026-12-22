@@ -129,7 +129,13 @@ function reset_task_at_selection(tr: Transaction): Transaction {
 function split_list_item(item_type: NodeType): Command {
   const split = splitListItem(item_type);
   return (state, dispatch) =>
-    split(state, dispatch && ((tr) => dispatch(reset_task_at_selection(tr))));
+    split(
+      state,
+      dispatch &&
+        ((tr) => {
+          dispatch(reset_task_at_selection(tr));
+        }),
+    );
 }
 
 export function create_core_extension(ctx: PluginContext): EditorExtension {
