@@ -1613,12 +1613,20 @@ pub struct MoveItem {
     pub is_folder: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveConflictPolicy {
+    Fail,
+    Replace,
+    KeepBoth,
+}
+
 #[derive(Debug, Deserialize, Type)]
 pub struct MoveItemsArgs {
     pub vault_id: String,
     pub items: Vec<MoveItem>,
     pub target_folder: String,
-    pub overwrite: bool,
+    pub on_conflict: MoveConflictPolicy,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -1627,6 +1635,7 @@ pub struct MoveItemResult {
     pub new_path: String,
     pub success: bool,
     pub error: Option<String>,
+    pub replaced_trash_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -1654,35 +1663,125 @@ fn is_descendant_path(path: &str, parent: &str) -> bool {
     path == parent || path.starts_with(&format!("{}/", parent))
 }
 
-fn remove_existing_move_target(
+fn is_same_entry(source_abs: &Path, target_abs: &Path) -> bool {
+    matches!(
+        (source_abs.canonicalize(), target_abs.canonicalize()),
+        (Ok(source), Ok(target)) if source == target
+    )
+}
+
+fn ensure_replaceable_move_target(
     source_is_folder: bool,
     source_abs: &Path,
     target_abs: &Path,
 ) -> Result<(), String> {
-    if !target_abs.exists() {
-        return Ok(());
+    let target_is_dir = std::fs::metadata(target_abs)
+        .map_err(|e| e.to_string())?
+        .is_dir();
+    if source_is_folder && !target_is_dir {
+        return Err("cannot overwrite file with folder".to_string());
     }
-
-    let source_canon = source_abs.canonicalize().map_err(|e| e.to_string())?;
-    let target_canon = target_abs.canonicalize().map_err(|e| e.to_string())?;
-    if source_canon == target_canon {
-        return Ok(());
-    }
-
-    let target_meta = std::fs::metadata(target_abs).map_err(|e| e.to_string())?;
-    if source_is_folder {
-        if !target_meta.is_dir() {
-            return Err("cannot overwrite file with folder".to_string());
-        }
-        std::fs::remove_dir_all(target_abs).map_err(|e| e.to_string())?;
-        return Ok(());
-    }
-
-    if target_meta.is_dir() {
+    if !source_is_folder && target_is_dir {
         return Err("cannot overwrite folder with note".to_string());
     }
-    std::fs::remove_file(target_abs).map_err(|e| e.to_string())?;
+    let source_canon = source_abs.canonicalize().map_err(|e| e.to_string())?;
+    let target_canon = target_abs.canonicalize().map_err(|e| e.to_string())?;
+    if source_canon.starts_with(target_canon) {
+        return Err("cannot replace a folder that contains the moved item".to_string());
+    }
     Ok(())
+}
+
+fn free_move_destination(
+    root: &Path,
+    target_folder: &str,
+    item: &MoveItem,
+) -> Result<String, String> {
+    let leaf = move_target_path("", &item.path)?;
+    let candidates: Box<dyn Iterator<Item = String> + '_> = if item.is_folder {
+        Box::new(folder_name_candidates(&leaf))
+    } else {
+        Box::new(filename_candidates(&leaf))
+    };
+    for candidate in candidates {
+        let destination = move_target_path(target_folder, &candidate)?;
+        let destination_abs = safe_vault_rename_target_abs(root, &destination)?;
+        if std::fs::symlink_metadata(&destination_abs).is_err() {
+            return Ok(destination);
+        }
+    }
+    Err(format!("no free name for {leaf}"))
+}
+
+fn replace_move_target(
+    root: &Path,
+    trash_root: &Path,
+    source_abs: &Path,
+    destination_abs: &Path,
+    destination_path: &str,
+) -> Result<String, String> {
+    let trash_id = trash::move_to_trash(
+        trash_root,
+        destination_abs,
+        destination_path,
+        storage::now_ms(),
+    )?
+    .trash_id;
+    if let Err(move_error) = rename_with_temp_path(source_abs, destination_abs) {
+        return Err(
+            match trash::restore_from_trash(trash_root, root, &trash_id) {
+                Ok(_) => move_error,
+                Err(restore_error) => format!(
+                    "{move_error}; {destination_path} stays in trash entry {trash_id}: {restore_error}"
+                ),
+            },
+        );
+    }
+    Ok(trash_id)
+}
+
+fn move_pending_item(
+    root: &Path,
+    trash_root: &Path,
+    args: &MoveItemsArgs,
+    pending: &PendingMove,
+    placed_paths: &HashSet<String>,
+) -> Result<(String, Option<String>), String> {
+    let item = &pending.item;
+    let destination_path = &pending.destination_path;
+    let source_abs = safe_vault_abs(root, &item.path)?;
+    let destination_abs = safe_vault_rename_target_abs(root, destination_path)?;
+    if let Some(parent_abs) = destination_abs.parent() {
+        std::fs::create_dir_all(parent_abs).map_err(|e| e.to_string())?;
+    }
+
+    let is_occupied = std::fs::symlink_metadata(&destination_abs).is_ok();
+    if is_occupied && args.on_conflict == MoveConflictPolicy::Fail {
+        return Err("target already exists".to_string());
+    }
+    if !is_occupied || is_same_entry(&source_abs, &destination_abs) {
+        rename_with_temp_path(&source_abs, &destination_abs)?;
+        return Ok((destination_path.clone(), None));
+    }
+    if args.on_conflict == MoveConflictPolicy::KeepBoth {
+        let free_path = free_move_destination(root, &args.target_folder, item)?;
+        let free_abs = safe_vault_rename_target_abs(root, &free_path)?;
+        rename_with_temp_path(&source_abs, &free_abs)?;
+        return Ok((free_path, None));
+    }
+
+    if placed_paths.contains(&destination_path.to_lowercase()) {
+        return Err("another moved item has the same name".to_string());
+    }
+    ensure_replaceable_move_target(item.is_folder, &source_abs, &destination_abs)?;
+    let trash_id = replace_move_target(
+        root,
+        trash_root,
+        &source_abs,
+        &destination_abs,
+        destination_path,
+    )?;
+    Ok((destination_path.clone(), Some(trash_id)))
 }
 
 fn move_failure(
@@ -1695,15 +1794,21 @@ fn move_failure(
         new_path: new_path.into(),
         success: false,
         error: Some(error.into()),
+        replaced_trash_id: None,
     }
 }
 
-fn move_success(path: String, new_path: String) -> MoveItemResult {
+fn move_success(
+    path: String,
+    new_path: String,
+    replaced_trash_id: Option<String>,
+) -> MoveItemResult {
     MoveItemResult {
         path,
         new_path,
         success: true,
         error: None,
+        replaced_trash_id,
     }
 }
 
@@ -1832,53 +1937,29 @@ fn collect_pending_moves(
 
 fn execute_pending_moves(
     root: &Path,
+    trash_root: &Path,
     args: &MoveItemsArgs,
     pending: Vec<PendingMove>,
-    invalidate_paths: &mut HashSet<String>,
-) -> Result<Vec<MoveItemResult>, String> {
+) -> Vec<MoveItemResult> {
+    let mut placed_paths: HashSet<String> = HashSet::new();
     let mut results = Vec::with_capacity(pending.len());
 
     for pending_move in pending {
-        let item = pending_move.item;
-        let destination_path = pending_move.destination_path;
-        let source_abs = safe_vault_abs(root, &item.path)?;
-        let destination_abs = safe_vault_rename_target_abs(root, &destination_path)?;
-        if let Some(parent_abs) = destination_abs.parent() {
-            std::fs::create_dir_all(parent_abs).map_err(|e| e.to_string())?;
-        }
-
-        if destination_abs.exists() {
-            if !args.overwrite {
-                results.push(move_failure(
-                    &item.path,
-                    destination_path.clone(),
-                    "target already exists",
-                ));
-                continue;
+        let moved = move_pending_item(root, trash_root, args, &pending_move, &placed_paths);
+        let PendingMove {
+            item,
+            destination_path,
+        } = pending_move;
+        results.push(match moved {
+            Ok((new_path, replaced_trash_id)) => {
+                placed_paths.insert(new_path.to_lowercase());
+                move_success(item.path, new_path, replaced_trash_id)
             }
-            if let Err(error) =
-                remove_existing_move_target(item.is_folder, &source_abs, &destination_abs)
-            {
-                results.push(move_failure(&item.path, destination_path.clone(), error));
-                continue;
-            }
-        }
-
-        match rename_with_temp_path(&source_abs, &destination_abs) {
-            Ok(()) => {
-                let from_parent = parent_folder_path(&item.path);
-                let to_parent = parent_folder_path(&destination_path);
-                invalidate_paths.insert(from_parent);
-                invalidate_paths.insert(to_parent);
-                results.push(move_success(item.path, destination_path));
-            }
-            Err(error) => {
-                results.push(move_failure(&item.path, destination_path, error));
-            }
-        }
+            Err(error) => move_failure(&item.path, destination_path, error),
+        });
     }
 
-    Ok(results)
+    results
 }
 
 #[tauri::command]
@@ -1900,17 +1981,27 @@ pub fn move_items_inner(
         args.target_folder,
         args.items.len()
     );
-    let root = storage::vault_path(&app, &args.vault_id)?;
-    let target_abs = resolve_folder_abs(&root, &args.target_folder)?;
+    let (root, trash_root) = vault_and_trash_roots(&app, &args.vault_id)?;
+    move_items_in_vault(&root, &trash_root, &args)
+}
+
+pub(crate) fn move_items_in_vault(
+    root: &Path,
+    trash_root: &Path,
+    args: &MoveItemsArgs,
+) -> Result<Vec<MoveItemResult>, String> {
+    let target_abs = resolve_folder_abs(root, &args.target_folder)?;
     ensure_directory(&target_abs, "target is not a directory")?;
 
-    let (mut results, pending) = collect_pending_moves(&root, &args)?;
-    let mut invalidate_paths: HashSet<String> = HashSet::new();
-    let executed_results = execute_pending_moves(&root, &args, pending, &mut invalidate_paths)?;
-    results.extend(executed_results);
+    let (mut results, pending) = collect_pending_moves(root, args)?;
+    results.extend(execute_pending_moves(root, trash_root, args, pending));
 
-    for path in invalidate_paths {
-        invalidate_folder_cache(&args.vault_id, &path);
+    for result in results.iter().filter(|result| result.success) {
+        invalidate_folder_parent_cache(&args.vault_id, &result.path);
+        invalidate_folder_parent_cache(&args.vault_id, &result.new_path);
+    }
+    if results.iter().any(|result| result.replaced_trash_id.is_some()) {
+        clear_folder_cache_for_vault(&args.vault_id);
     }
 
     Ok(results)

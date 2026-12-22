@@ -11,7 +11,8 @@
     open: boolean;
     target_folder: string;
     conflicts: ConflictItem[];
-    on_overwrite: () => void;
+    on_replace: () => void;
+    on_keep_both: () => void;
     on_skip: () => void;
     on_cancel: () => void;
   };
@@ -20,7 +21,8 @@
     open,
     target_folder,
     conflicts,
-    on_overwrite,
+    on_replace,
+    on_keep_both,
     on_skip,
     on_cancel,
   }: Props = $props();
@@ -30,16 +32,19 @@
 
 <ConfirmDialog
   {open}
-  title="Move Conflicts Detected"
+  title="Items already exist"
   class="max-w-lg"
   actions={[
-    { label: "Skip Conflicts", variant: "secondary", on_select: on_skip },
-    { label: "Overwrite All", variant: "destructive", on_select: on_overwrite },
+    { label: "Skip conflicts", variant: "secondary", on_select: on_skip },
+    { label: "Keep both", variant: "secondary", on_select: on_keep_both },
+    { label: "Replace", variant: "destructive", on_select: on_replace },
   ]}
   {on_cancel}
 >
   {#snippet description()}
-    {conflicts.length} item(s) already exist in {destination_label}.
+    {conflicts.length} item(s) already exist in {destination_label}. Replace
+    moves the existing items to the trash. Keep both adds a number to the names
+    of the moved items.
   {/snippet}
   <div class="max-h-64 overflow-y-auto rounded-md border border-border p-2">
     {#each conflicts as conflict (conflict.path)}

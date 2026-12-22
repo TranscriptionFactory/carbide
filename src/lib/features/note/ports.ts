@@ -10,6 +10,7 @@ import type { WriteAndIndexResult } from "$lib/generated/bindings";
 import type {
   FolderContents,
   FolderStats,
+  MoveConflictPolicy,
   MoveItem,
   MoveItemResult,
 } from "$lib/shared/types/filetree";
@@ -122,6 +123,6 @@ export interface NotesPort {
     vault_id: VaultId,
     items: MoveItem[],
     target_folder: string,
-    overwrite: boolean,
+    on_conflict: MoveConflictPolicy,
   ): Promise<MoveItemResult[]>;
 }

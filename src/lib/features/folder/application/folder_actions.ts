@@ -26,15 +26,19 @@ import {
   parse_reveal_note_path,
 } from "$lib/features/folder/application/folder_action_helpers";
 import {
+  close_replace_targets,
   delete_with_undo,
   flush_dirty_buffers_under,
+  settle_replace_targets,
 } from "$lib/features/folder/application/deleted_item_undo";
 import { toast_error } from "$lib/shared/ui/error_toast";
 import { PAGE_SIZE } from "$lib/shared/constants/pagination";
 import type {
   FolderLoadState,
   FolderPaginationState,
+  MoveConflictPolicy,
   MoveItem,
+  MoveItemResult,
 } from "$lib/shared/types/filetree";
 import { create_logger } from "$lib/shared/utils/logger";
 import { entry_name_error, parent_folder_path } from "$lib/shared/utils/path";
@@ -62,7 +66,7 @@ type FileTreeSelectionPayload = {
 type MoveItemsPayload = {
   items: MoveItem[];
   target_folder: string;
-  overwrite: boolean;
+  on_conflict: MoveConflictPolicy;
 };
 
 type ToggleStarSelectionPayload = {
@@ -119,7 +123,7 @@ function parse_move_items_payload(payload: unknown): MoveItemsPayload | null {
     items,
     target_folder:
       typeof record.target_folder === "string" ? record.target_folder : "",
-    overwrite: Boolean(record.overwrite),
+    on_conflict: record.overwrite ? "replace" : "fail",
   };
 }
 
@@ -192,7 +196,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
   async function execute_move_items(
     items: MoveItem[],
     target_folder: string,
-    overwrite: boolean,
+    on_conflict: MoveConflictPolicy,
   ) {
     const invalid_reason = get_invalid_drop_reason(items, target_folder);
     if (invalid_reason) {
@@ -201,8 +205,8 @@ export function register_folder_actions(input: ActionRegistrationInput) {
     }
 
     const moving_paths = new Set(items.map((item) => item.path.toLowerCase()));
-    const conflict_entries = services.folder
-      .build_move_preview(items, target_folder)
+    const preview = services.folder.build_move_preview(items, target_folder);
+    const conflict_entries = preview
       .filter((item) => {
         if (moving_paths.has(item.new_path.toLowerCase())) {
           return false;
@@ -223,7 +227,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
         error: "target already exists",
       }));
 
-    if (conflict_entries.length > 0 && !overwrite) {
+    if (conflict_entries.length > 0 && on_conflict === "fail") {
       stores.ui.filetree_move_conflict_dialog = {
         open: true,
         target_folder,
@@ -233,11 +237,17 @@ export function register_folder_actions(input: ActionRegistrationInput) {
       return;
     }
 
-    for (const item of items) {
-      const flush_failure = await flush_dirty_buffers_under(input, item.path);
+    const replace_paths =
+      on_conflict === "replace"
+        ? [...new Set(preview.map((item) => item.new_path))].filter(
+            (path) => !moving_paths.has(path.toLowerCase()),
+          )
+        : [];
+    for (const path of [...items.map((item) => item.path), ...replace_paths]) {
+      const flush_failure = await flush_dirty_buffers_under(input, path);
       if (flush_failure) {
         toast_error(
-          `Couldn't move ${folder_name_from_path(item.path)}`,
+          `Couldn't move ${folder_name_from_path(path)}`,
           flush_failure,
           {
             description: `${flush_failure}. The unsaved changes could not be saved, so nothing was moved.`,
@@ -247,12 +257,17 @@ export function register_folder_actions(input: ActionRegistrationInput) {
       }
     }
 
+    const replace_targets = await close_replace_targets(input, replace_paths);
     const result = await services.folder.move_items(
       items,
       target_folder,
-      overwrite,
+      on_conflict,
     );
     if (result.status !== "success") {
+      await settle_replace_targets(input, replace_targets, []);
+      if (result.status === "failed" && on_conflict !== "fail") {
+        toast_error("Couldn't move the items", result.error);
+      }
       return;
     }
 
@@ -286,6 +301,18 @@ export function register_folder_actions(input: ActionRegistrationInput) {
     }
 
     stores.ui.clear_selected_items();
+    await settle_replace_targets(input, replace_targets, result.results);
+    if (on_conflict !== "fail") {
+      report_failed_moves(result.results);
+    }
+  }
+
+  function report_failed_moves(results: MoveItemResult[]) {
+    for (const { path, success, error } of results) {
+      if (success) continue;
+      const message = error ?? "Unknown error";
+      toast_error(`Couldn't move ${folder_name_from_path(path)}`, message);
+    }
   }
 
   async function delete_folder_with_undo(folder_path: string) {
@@ -512,7 +539,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
         await execute_move_items(
           parsed.items,
           parsed.target_folder,
-          parsed.overwrite,
+          parsed.on_conflict,
         );
       },
     });
@@ -525,7 +552,23 @@ export function register_folder_actions(input: ActionRegistrationInput) {
         if (!dialog.open) {
           return;
         }
-        await execute_move_items(dialog.items, dialog.target_folder, true);
+        await execute_move_items(dialog.items, dialog.target_folder, "replace");
+      },
+    });
+
+    registry.register({
+      id: ACTION_IDS.filetree_keep_both_move_conflicts,
+      label: "Keep Both in File Tree Move",
+      execute: async () => {
+        const dialog = stores.ui.filetree_move_conflict_dialog;
+        if (!dialog.open) {
+          return;
+        }
+        await execute_move_items(
+          dialog.items,
+          dialog.target_folder,
+          "keep_both",
+        );
       },
     });
 
@@ -547,7 +590,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
           close_move_conflict_dialog();
           return;
         }
-        await execute_move_items(items, dialog.target_folder, false);
+        await execute_move_items(items, dialog.target_folder, "fail");
       },
     });
 

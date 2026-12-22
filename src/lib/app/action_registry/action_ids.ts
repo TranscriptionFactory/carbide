@@ -111,6 +111,7 @@ export const ACTION_IDS = {
   filetree_clear_selection: "filetree.clear_selection",
   filetree_move_items: "filetree.move_items",
   filetree_confirm_move_overwrite: "filetree.confirm_move_overwrite",
+  filetree_keep_both_move_conflicts: "filetree.keep_both_move_conflicts",
   filetree_skip_move_conflicts: "filetree.skip_move_conflicts",
   filetree_cancel_move_conflicts: "filetree.cancel_move_conflicts",
   filetree_toggle_star_selection: "filetree.toggle_star_selection",

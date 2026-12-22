@@ -403,3 +403,6 @@ mod mcp_note_path_guard;
 
 #[path = "../../tests/mcp_note_frontmatter.rs"]
 mod mcp_note_frontmatter;
+
+#[path = "../../tests/notes_move_conflicts.rs"]
+mod notes_move_conflicts;

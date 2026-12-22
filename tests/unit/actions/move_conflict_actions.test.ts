@@ -1,0 +1,374 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ActionRegistry } from "$lib/app/action_registry/action_registry";
+import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
+import { register_note_actions } from "$lib/features/note/application/note_actions";
+import { register_folder_actions } from "$lib/features/folder/application/folder_actions";
+import { EditorService } from "$lib/features/editor/application/editor_service";
+import { create_prosemirror_editor_port } from "$lib/features/editor/adapters/prosemirror_adapter";
+import { UIStore } from "$lib/app/orchestration/ui_store.svelte";
+import { EditorStore } from "$lib/features/editor/state/editor_store.svelte";
+import { OpStore } from "$lib/app/orchestration/op_store.svelte";
+import { SearchStore } from "$lib/features/search/state/search_store.svelte";
+import { TabStore } from "$lib/features/tab/state/tab_store.svelte";
+import { GitStore } from "$lib/features/git/state/git_store.svelte";
+import { OutlineStore } from "$lib/features/outline";
+import { toast } from "$lib/shared/ui/toast";
+import { DEFAULT_EDITOR_SETTINGS } from "$lib/shared/types/editor_settings";
+import type { MoveItem, MoveItemResult } from "$lib/shared/types/filetree";
+import {
+  as_markdown_text,
+  as_note_path,
+  type NotePath,
+} from "$lib/shared/types/ids";
+import {
+  create_rename_services,
+  create_vault_fixture,
+  editor_callbacks,
+  note_meta,
+} from "../helpers/open_note_rename_harness";
+
+vi.mock("$lib/shared/ui/toast", () => {
+  const toast_mock = Object.assign(vi.fn(), {
+    error: vi.fn(),
+    success: vi.fn(),
+    warning: vi.fn(),
+    info: vi.fn(),
+    dismiss: vi.fn(),
+  });
+  return { toast: toast_mock };
+});
+
+const SOURCE = as_note_path("docs/a.md");
+const TARGET = as_note_path("archive/a.md");
+const NOTE_ITEM: MoveItem = { path: SOURCE, is_folder: false };
+const FOLDER_ITEM: MoveItem = { path: "docs", is_folder: true };
+
+function setup(paths: string[], folders: string[]) {
+  const fixture = create_vault_fixture();
+  const port = fixture.notes_port;
+  const vault_id = fixture.vault_store.vault?.id;
+  if (!vault_id) throw new Error("fixture has no vault");
+  const notes = paths.map(note_meta);
+  port._mock_notes.set(vault_id, notes);
+  port._mock_folders.set(vault_id, folders);
+  fixture.notes_store.set_notes(notes);
+  for (const folder of folders) fixture.notes_store.add_folder_path(folder);
+
+  const registry = new ActionRegistry();
+  const stores = {
+    ui: new UIStore(),
+    vault: fixture.vault_store,
+    notes: fixture.notes_store,
+    editor: new EditorStore(),
+    op: new OpStore(),
+    search: new SearchStore(),
+    tab: new TabStore(),
+    git: new GitStore(),
+    outline: new OutlineStore(),
+  };
+  stores.ui.set_editor_settings({ ...DEFAULT_EDITOR_SETTINGS });
+  const services = create_rename_services({
+    fixture,
+    editor_store: stores.editor,
+    editor_service: new EditorService(
+      create_prosemirror_editor_port(),
+      fixture.vault_store,
+      stores.editor,
+      new OpStore(),
+      editor_callbacks,
+    ),
+    tab_store: stores.tab,
+  });
+  const input = {
+    registry,
+    stores,
+    services: {
+      note: services.note_service,
+      folder: services.folder_service,
+      tab: { clear_conflict: vi.fn(), mark_conflict: vi.fn() },
+    } as never,
+    default_mount_config: {
+      reset_app_state: false,
+      bootstrap_default_vault_path: null,
+    },
+  } as never;
+  register_note_actions(input);
+  register_folder_actions(input);
+
+  const events: string[] = [];
+  const write_note = port.write_note.bind(port);
+  port.write_note = (...args) => {
+    events.push(`write ${args[1]}`);
+    return write_note(...args);
+  };
+  const move_items = vi.fn<typeof port.move_items>();
+  port.move_items = (...args) => {
+    events.push("move");
+    return move_items(...args);
+  };
+  const index = fixture.index_port;
+  vi.spyOn(index, "remove_note").mockImplementation((_vault, path) => {
+    events.push(`unindex ${path}`);
+    return Promise.resolve();
+  });
+  vi.spyOn(index, "remove_notes_by_prefix").mockImplementation(
+    (_vault, prefix) => {
+      events.push(`unindex ${prefix}`);
+      return Promise.resolve();
+    },
+  );
+  vi.spyOn(index, "rename_note_path").mockImplementation((_vault, from) => {
+    events.push(`reindex ${from}`);
+    return Promise.resolve();
+  });
+  vi.spyOn(index, "rename_folder_paths").mockImplementation((_vault, from) => {
+    events.push(`reindex ${from}`);
+    return Promise.resolve();
+  });
+
+  return {
+    registry,
+    stores,
+    port,
+    events,
+    move_items,
+    note_paths: () => stores.notes.notes.map((note) => note.path),
+    tab_paths: () =>
+      stores.tab.tabs.map((tab) =>
+        tab.kind === "note" ? tab.note_path : tab.id,
+      ),
+  };
+}
+
+type Ctx = ReturnType<typeof setup>;
+
+function moved(
+  item: MoveItem,
+  new_path: string,
+  replaced_trash_id: string | null = null,
+): MoveItemResult {
+  return {
+    path: item.path,
+    new_path,
+    success: true,
+    error: null,
+    replaced_trash_id,
+  };
+}
+
+function refused(item: MoveItem, new_path: string): MoveItemResult {
+  return {
+    path: item.path,
+    new_path,
+    success: false,
+    error: "cannot replace a folder that contains the moved item",
+    replaced_trash_id: null,
+  };
+}
+
+async function open_conflict_dialog(ctx: Ctx, item: MoveItem) {
+  await ctx.registry.execute(ACTION_IDS.filetree_move_items, {
+    items: [item],
+    target_folder: "archive",
+    overwrite: false,
+  });
+  expect(ctx.stores.ui.filetree_move_conflict_dialog.open).toBe(true);
+  expect(ctx.move_items).not.toHaveBeenCalled();
+}
+
+function open_dirty_note(ctx: Ctx, path: NotePath) {
+  ctx.stores.tab.open_tab(path, "a");
+  ctx.stores.editor.set_open_note({
+    meta: note_meta(path),
+    markdown: as_markdown_text(`unsaved ${path}`),
+    buffer_id: path,
+    is_dirty: true,
+  });
+  ctx.stores.tab.set_dirty(path, true);
+}
+
+function note_ctx() {
+  return setup([SOURCE, TARGET, "other.md"], ["docs", "archive"]);
+}
+
+function undo_action() {
+  const options = vi.mocked(toast).mock.calls.at(-1)?.[1] as unknown as {
+    action: { label: string; onClick: () => void };
+  };
+  return options.action;
+}
+
+describe("replace on a move conflict", () => {
+  beforeEach(() => {
+    vi.mocked(toast).mockClear();
+    vi.mocked(toast.error).mockClear();
+    vi.mocked(toast.success).mockClear();
+  });
+
+  it("offers Undo that restores the replaced note through the trash", async () => {
+    const ctx = note_ctx();
+    ctx.stores.notes.set_starred_paths([TARGET]);
+    ctx.move_items.mockResolvedValue([moved(NOTE_ITEM, TARGET, "trash-1")]);
+    const restore = vi
+      .spyOn(ctx.port, "restore_trashed_entry")
+      .mockResolvedValue({
+        path: "archive/a-2.md",
+        is_dir: false,
+        note_paths: ["archive/a-2.md"],
+      });
+
+    await open_conflict_dialog(ctx, NOTE_ITEM);
+    await ctx.registry.execute(ACTION_IDS.filetree_confirm_move_overwrite);
+
+    expect(ctx.move_items.mock.calls[0]?.[3]).toBe("replace");
+    expect(ctx.stores.ui.filetree_move_conflict_dialog.open).toBe(false);
+    expect(ctx.note_paths()).toEqual([TARGET, "other.md"]);
+    expect(ctx.stores.notes.starred_paths).toEqual([]);
+    expect(vi.mocked(toast).mock.calls.at(-1)?.[0]).toBe(
+      "Moved the replaced a to the trash",
+    );
+    expect(undo_action().label).toBe("Undo");
+
+    undo_action().onClick();
+    await vi.waitFor(() => {
+      expect(toast.success).toHaveBeenCalledWith(
+        "Restored as a-2 because a already exists",
+      );
+    });
+
+    expect(restore.mock.calls[0]?.[1]).toBe("trash-1");
+    expect(ctx.note_paths()).toEqual(["archive/a-2.md", TARGET, "other.md"]);
+    expect(ctx.stores.notes.starred_paths).toEqual(["archive/a-2.md"]);
+  });
+
+  it("removes every note of a replaced folder and restores them on Undo", async () => {
+    const ctx = setup(
+      ["docs/new.md", "archive/docs/old.md", "archive/docs/deep/older.md"],
+      ["docs", "archive", "archive/docs", "archive/docs/deep"],
+    );
+    ctx.move_items.mockResolvedValue([
+      moved(FOLDER_ITEM, "archive/docs", "trash-1"),
+    ]);
+    vi.spyOn(ctx.port, "restore_trashed_entry").mockResolvedValue({
+      path: "archive/docs-2",
+      is_dir: true,
+      note_paths: [],
+    });
+
+    await open_conflict_dialog(ctx, FOLDER_ITEM);
+    await ctx.registry.execute(ACTION_IDS.filetree_confirm_move_overwrite);
+
+    expect(ctx.note_paths()).toEqual(["archive/docs/new.md"]);
+    expect(ctx.events).toEqual([
+      "move",
+      "unindex archive/docs/",
+      "reindex docs/",
+    ]);
+
+    undo_action().onClick();
+    await vi.waitFor(() => {
+      expect(ctx.note_paths()).toEqual([
+        "archive/docs-2/deep/older.md",
+        "archive/docs-2/old.md",
+        "archive/docs/new.md",
+      ]);
+    });
+  });
+
+  it("writes unsaved edits of the target, closes its tab, then moves", async () => {
+    const ctx = note_ctx();
+    open_dirty_note(ctx, TARGET);
+    let tabs_at_move: string[] = [];
+    let open_note_at_move: string | null = null;
+    ctx.move_items.mockImplementation(() => {
+      tabs_at_move = ctx.tab_paths();
+      open_note_at_move = ctx.stores.editor.open_note?.meta.path ?? null;
+      return Promise.resolve([moved(NOTE_ITEM, TARGET, "trash-1")]);
+    });
+
+    await open_conflict_dialog(ctx, NOTE_ITEM);
+    await ctx.registry.execute(ACTION_IDS.filetree_confirm_move_overwrite);
+
+    expect(ctx.events).toEqual([
+      `write ${TARGET}`,
+      "move",
+      `unindex ${TARGET}`,
+      `reindex ${SOURCE}`,
+    ]);
+    expect(tabs_at_move).toEqual([]);
+    expect(open_note_at_move).toBeNull();
+    expect(ctx.stores.editor.open_note).toBeNull();
+  });
+
+  it("moves nothing when the unsaved edits of the target cannot be saved", async () => {
+    const ctx = note_ctx();
+    open_dirty_note(ctx, TARGET);
+    ctx.port.write_note = () => Promise.reject(new Error("disk full"));
+
+    await open_conflict_dialog(ctx, NOTE_ITEM);
+    await ctx.registry.execute(ACTION_IDS.filetree_confirm_move_overwrite);
+
+    expect(ctx.move_items).not.toHaveBeenCalled();
+    expect(ctx.tab_paths()).toEqual([TARGET]);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows an error and reopens the target tab when the replace is refused", async () => {
+    const ctx = note_ctx();
+    ctx.stores.tab.open_tab(TARGET, "a");
+    ctx.move_items.mockResolvedValue([refused(NOTE_ITEM, TARGET)]);
+
+    await open_conflict_dialog(ctx, NOTE_ITEM);
+    await ctx.registry.execute(ACTION_IDS.filetree_confirm_move_overwrite);
+
+    expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe(
+      "Couldn't move a.md",
+    );
+    expect(toast).not.toHaveBeenCalled();
+    expect(ctx.tab_paths()).toEqual([TARGET]);
+    expect(ctx.note_paths()).toEqual([TARGET, SOURCE, "other.md"]);
+    expect(ctx.stores.notes.deleted_items).toEqual([]);
+  });
+
+  it("shows an error and reopens the target tab when the whole move fails", async () => {
+    const ctx = note_ctx();
+    ctx.stores.tab.open_tab(TARGET, "a");
+    ctx.move_items.mockRejectedValue(new Error("vault not found"));
+
+    await open_conflict_dialog(ctx, NOTE_ITEM);
+    await ctx.registry.execute(ACTION_IDS.filetree_confirm_move_overwrite);
+
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(ctx.tab_paths()).toEqual([TARGET]);
+  });
+});
+
+describe("keep both on a move conflict", () => {
+  beforeEach(() => {
+    vi.mocked(toast).mockClear();
+  });
+
+  it("uses the suffixed path from the disk for the store, the tab and the index", async () => {
+    const ctx = note_ctx();
+    ctx.stores.tab.open_tab(SOURCE, "a");
+    ctx.move_items.mockResolvedValue([moved(NOTE_ITEM, "archive/a-2.md")]);
+
+    await open_conflict_dialog(ctx, NOTE_ITEM);
+    await ctx.registry.execute(ACTION_IDS.filetree_keep_both_move_conflicts);
+
+    expect(ctx.move_items.mock.calls[0]?.[3]).toBe("keep_both");
+    expect(ctx.stores.ui.filetree_move_conflict_dialog.open).toBe(false);
+    expect(ctx.note_paths()).toEqual(["archive/a-2.md", TARGET, "other.md"]);
+    expect(ctx.tab_paths()).toEqual(["archive/a-2.md"]);
+    expect(ctx.events).toEqual(["move", `reindex ${SOURCE}`]);
+    expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("does nothing when the dialog is closed", async () => {
+    const ctx = note_ctx();
+
+    await ctx.registry.execute(ACTION_IDS.filetree_keep_both_move_conflicts);
+
+    expect(ctx.move_items).not.toHaveBeenCalled();
+  });
+});

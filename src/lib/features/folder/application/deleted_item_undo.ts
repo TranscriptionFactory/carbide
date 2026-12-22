@@ -10,6 +10,7 @@ import {
 import type { Tab } from "$lib/features/tab";
 import { toast } from "$lib/shared/ui/toast";
 import { toast_error } from "$lib/shared/ui/error_toast";
+import type { MoveItemResult } from "$lib/shared/types/filetree";
 import { as_note_path } from "$lib/shared/types/ids";
 import {
   is_path_same_or_descendant,
@@ -29,9 +30,10 @@ type DeleteTarget = {
 function announce_deleted_item(
   input: ActionRegistrationInput,
   item: DeletedItem,
+  message: string,
 ) {
   input.stores.notes.push_deleted_item(item);
-  toast(`Deleted ${item.label}`, {
+  toast(message, {
     duration: UNDO_TOAST_DURATION_MS,
     action: {
       label: "Undo",
@@ -157,13 +159,68 @@ export async function delete_with_undo(
   if (closed_tabs) {
     await open_active_tab_note(input);
   }
-  announce_deleted_item(input, {
-    ...target,
-    trash_id: result.trash_id,
-    removed: result.removed,
-    closed_tabs,
-  });
+  announce_deleted_item(
+    input,
+    {
+      ...target,
+      trash_id: result.trash_id,
+      removed: result.removed,
+      closed_tabs,
+    },
+    `Deleted ${target.label}`,
+  );
   return true;
+}
+
+type ReplaceTarget = Omit<DeletedItem, "trash_id">;
+
+// The targets leave the editors before the move: afterwards the moved notes
+// have the same paths, so a target that is still open would save over them.
+export async function close_replace_targets(
+  input: ActionRegistrationInput,
+  paths: string[],
+): Promise<ReplaceTarget[]> {
+  const targets = paths.map((path) => ({
+    path,
+    label: note_name_from_path(path),
+    removed: input.stores.notes.capture_subtree(path),
+    closed_tabs: input.stores.tab.close_tabs_under_path(path),
+  }));
+  if (targets.some((target) => target.closed_tabs)) {
+    await open_active_tab_note(input);
+  }
+  return targets;
+}
+
+export async function settle_replace_targets(
+  input: ActionRegistrationInput,
+  targets: ReplaceTarget[],
+  results: MoveItemResult[],
+) {
+  const trash_ids = new Map(
+    results.flatMap((result) =>
+      result.replaced_trash_id
+        ? [[result.new_path, result.replaced_trash_id] as const]
+        : [],
+    ),
+  );
+  for (const target of targets.toReversed()) {
+    if (target.closed_tabs && !trash_ids.has(target.path)) {
+      input.stores.tab.restore_closed_tabs(target.closed_tabs);
+    }
+  }
+  if (targets.some((target) => target.closed_tabs)) {
+    await open_active_tab_note(input);
+  }
+  for (const target of targets) {
+    const trash_id = trash_ids.get(target.path);
+    if (!trash_id) continue;
+    announce_deleted_item(
+      input,
+      { ...target, trash_id },
+      `Moved the replaced ${target.label} to the trash`,
+    );
+  }
 }
 
 function move_restored_tabs(

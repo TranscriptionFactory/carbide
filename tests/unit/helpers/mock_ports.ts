@@ -20,6 +20,7 @@ import { is_path_same_or_descendant } from "$lib/shared/utils/path";
 import { as_note_path } from "$lib/shared/types/ids";
 import type {
   FolderContents,
+  MoveConflictPolicy,
   MoveItem,
   MoveItemResult,
 } from "$lib/shared/types/filetree";
@@ -149,7 +150,7 @@ export function create_mock_notes_port(): NotesPort & {
       vault_id: VaultId;
       items: MoveItem[];
       target_folder: string;
-      overwrite: boolean;
+      on_conflict: MoveConflictPolicy;
     }[];
   };
 } {
@@ -198,7 +199,7 @@ export function create_mock_notes_port(): NotesPort & {
         vault_id: VaultId;
         items: MoveItem[];
         target_folder: string;
-        overwrite: boolean;
+        on_conflict: MoveConflictPolicy;
       }[],
     },
     list_notes(vault_id: VaultId) {
@@ -472,13 +473,13 @@ export function create_mock_notes_port(): NotesPort & {
       vault_id: VaultId,
       items: MoveItem[],
       target_folder: string,
-      overwrite: boolean,
+      on_conflict: MoveConflictPolicy,
     ): Promise<MoveItemResult[]> {
       mock._calls.move_items.push({
         vault_id,
         items,
         target_folder,
-        overwrite,
+        on_conflict,
       });
       const folder_prefix = target_folder ? `${target_folder}/` : "";
       const current_notes = mock._mock_notes.get(vault_id) || [];
@@ -497,6 +498,7 @@ export function create_mock_notes_port(): NotesPort & {
             new_path,
             success: false,
             error: "item already in target folder",
+            replaced_trash_id: null,
           });
           continue;
         }
@@ -529,6 +531,7 @@ export function create_mock_notes_port(): NotesPort & {
             new_path,
             success: true,
             error: null,
+            replaced_trash_id: null,
           });
           continue;
         }
@@ -542,6 +545,7 @@ export function create_mock_notes_port(): NotesPort & {
             new_path,
             success: false,
             error: "source not found",
+            replaced_trash_id: null,
           });
           continue;
         }
@@ -552,7 +556,13 @@ export function create_mock_notes_port(): NotesPort & {
           id: new_path as NoteId,
           path: new_path as NotePath,
         };
-        results.push({ path: item.path, new_path, success: true, error: null });
+        results.push({
+          path: item.path,
+          new_path,
+          success: true,
+          error: null,
+          replaced_trash_id: null,
+        });
       }
 
       mock._mock_notes.set(vault_id, next_notes);

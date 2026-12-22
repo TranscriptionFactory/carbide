@@ -10,6 +10,7 @@ import type { NoteDoc, NoteMeta } from "$lib/shared/types/note";
 import type {
   FolderContents,
   FolderStats,
+  MoveConflictPolicy,
   MoveItem,
   MoveItemResult,
 } from "$lib/shared/types/filetree";
@@ -242,14 +243,14 @@ export function create_notes_tauri_adapter(): NotesPort {
       vault_id: VaultId,
       items: MoveItem[],
       target_folder: string,
-      overwrite: boolean,
+      on_conflict: MoveConflictPolicy,
     ): Promise<MoveItemResult[]> {
       assert_tauri();
       const result = await commands.moveItems({
         vault_id,
         items,
         target_folder,
-        overwrite,
+        on_conflict,
       });
       return unwrap_result(result);
     },

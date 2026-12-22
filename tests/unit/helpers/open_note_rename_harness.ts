@@ -78,7 +78,7 @@ export const RENAME_FLOWS: RenameFlow[] = [
       await folder_service.move_items(
         [{ path: OLD_PATH, is_folder: false }],
         "archive",
-        false,
+        "fail",
       );
     },
   },
@@ -98,7 +98,7 @@ export const RENAME_FLOWS: RenameFlow[] = [
       await folder_service.move_items(
         [{ path: "docs", is_folder: true }],
         "archive",
-        false,
+        "fail",
       );
     },
   },
