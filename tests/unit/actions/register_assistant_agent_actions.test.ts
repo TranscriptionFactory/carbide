@@ -426,7 +426,9 @@ describe("rag agent actions", () => {
     const { registry, chat_store, permissions } = create_harness();
     chat_store.set_mode("agent");
     chat_store.add_user_message("hi");
-    chat_store.set_agent_session_id("sess-1");
+    chat_store.store.patch_session(chat_store.active_id ?? "", {
+      agent_session_id: "sess-1",
+    });
 
     await registry.execute(ACTION_IDS.assistant_set_auto_approve, true);
 
@@ -438,7 +440,9 @@ describe("rag agent actions", () => {
     const { registry, chat_store, permissions } = create_harness();
     chat_store.set_mode("agent");
     chat_store.add_user_message("hi");
-    chat_store.set_agent_session_id("sess-1");
+    chat_store.store.patch_session(chat_store.active_id ?? "", {
+      agent_session_id: "sess-1",
+    });
     await registry.execute(ACTION_IDS.assistant_set_auto_approve, true);
 
     await registry.execute(ACTION_IDS.assistant_set_auto_approve, false);

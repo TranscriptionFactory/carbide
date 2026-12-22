@@ -321,7 +321,7 @@ describe("AssistantChatStore", () => {
     store.start_loading();
     expect(store.is_loading).toBe(true);
 
-    store.finish_loading();
+    store.finish_streaming();
     expect(store.is_loading).toBe(false);
     expect(store.error).toBeNull();
   });
@@ -417,11 +417,19 @@ describe("AssistantChatStore", () => {
     const store = new AssistantChatStore(new AssistantSessionStore());
     store.add_user_message("q");
     store.start_streaming();
-    store.add_streaming_tool_event({
-      name: "read_note",
-      input_summary: '{"path":"clips/scraped.md"}',
-    });
-    store.finish_streaming_tool_event({ name: "read_note" }, { ok: true });
+    store.store.update_message(
+      store.active_id ?? "",
+      store.streaming_id ?? "",
+      {
+        tool_events: [
+          {
+            name: "read_note",
+            input_summary: '{"path":"clips/scraped.md"}',
+            ok: true,
+          },
+        ],
+      },
+    );
 
     store.fail_streaming("blocked by the provider");
 

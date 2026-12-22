@@ -5,7 +5,6 @@ import {
   create_session_run_sink,
   type AssistantMessage,
   type RunSink,
-  AssistantChatStore,
 } from "$lib/features/assistant";
 import { make_run_spec } from "../helpers/assistant_fixtures";
 
@@ -518,78 +517,6 @@ describe("create_session_run_sink", () => {
       expect(messages_of(first.id)[0]?.stopped).toBe(true);
       expect(messages_of(second.id)[0]?.stopped).toBeUndefined();
     });
-  });
-
-  // R8's payoff, stated as a property rather than a promise: this sink can
-  // replace agent_runner's transcript_sink because for the same events it
-  // writes the same transcript. The swap itself is C3's (AU-040) — registering
-  // this sink while transcript_sink is still installed would double-write every
-  // agent turn, so in C1 it ships unregistered.
-  it("writes the transcript agent_runner's rag path writes for the same events", () => {
-    const runs = new AssistantRunStore();
-    const sessions = new AssistantSessionStore(() => 1_000);
-    const sink = create_session_run_sink({ runs, sessions });
-    const rag = new AssistantChatStore(sessions);
-
-    const through_sink = create_chat(sessions);
-    runs.start(
-      "run-1",
-      make_run_spec({ origin: { session_id: through_sink.id } }),
-      0,
-    );
-    const through_rag = create_chat(sessions);
-    rag.switch_session(through_rag.id);
-
-    sink.on_event("run-1", {
-      type: "session",
-      provider_session_id: "provider-1",
-    });
-    rag.set_agent_session_id("provider-1");
-
-    sink.on_event("run-1", { type: "text", text: "Reading" });
-    rag.start_streaming();
-    rag.append_streaming_text("Reading");
-
-    const tool = {
-      name: "read_note",
-      input_summary: "notes/a.md",
-      paths: ["notes/a.md"],
-    };
-    sink.on_event("run-1", {
-      type: "tool_start",
-      ...tool,
-      id: tool.name,
-      kind: "read",
-      mutating: false,
-      locations: [],
-    });
-    rag.add_streaming_tool_event({ ...tool, id: tool.name, kind: "read" });
-
-    sink.on_event("run-1", tool_end_event(tool.name));
-    rag.finish_streaming_tool_event(
-      { id: tool.name, name: tool.name },
-      { ok: true },
-    );
-
-    sink.on_event("run-1", { type: "text", text: " — done." });
-    rag.append_streaming_text(" — done.");
-
-    sink.on_end?.("run-1", {
-      status: "done",
-      text: "Reading — done.",
-      stats: null,
-    });
-    rag.finish_streaming();
-
-    const without_ids = (messages: AssistantMessage[]) =>
-      messages.map((message) => ({ ...message, id: "" }));
-
-    expect(without_ids(sessions.get(through_sink.id)?.messages ?? [])).toEqual(
-      without_ids(sessions.get(through_rag.id)?.messages ?? []),
-    );
-    expect(sessions.get(through_sink.id)?.agent_session_id).toBe(
-      sessions.get(through_rag.id)?.agent_session_id,
-    );
   });
 
   // The kernel catches sink throws, but a sink that relies on being caught

@@ -1,7 +1,6 @@
 import { SvelteMap } from "svelte/reactivity";
 import { derive_session_title } from "$lib/features/assistant/types/assistant_session_model";
 import {
-  has_turn_evidence,
   to_assistant_session_summary,
   type AssistantChatMode,
   type AssistantCitation,
@@ -12,7 +11,6 @@ import {
   type AssistantSession,
   type AssistantSessionSummary,
   type AssistantTitleSource,
-  type AssistantToolEvent,
 } from "$lib/features/assistant/types/session";
 import type {
   AssistantSessionPatch,
@@ -21,18 +19,7 @@ import type {
 import type { AssistantChatSourceInfo } from "$lib/features/assistant/types/chat_stream";
 import type { RetrievalReadiness } from "$lib/features/assistant/types/retrieval";
 import type { DocumentAttachment } from "$lib/features/assistant/types/attachment";
-import {
-  apply_permission_request,
-  apply_permission_resolved,
-  apply_tool_update,
-  dismiss_open_permissions,
-  finish_tool_event,
-  hydrate_placeholder,
-  type PermissionRequestPatch,
-  type ToolEventPatch,
-  type ToolEventRef,
-  type ToolUpdatePatch,
-} from "$lib/features/assistant/types/tool_event_fold";
+import { dismiss_open_permissions } from "$lib/features/assistant/types/tool_event_fold";
 
 const CHAT_KIND = "chat";
 
@@ -199,10 +186,6 @@ export class AssistantChatStore {
     this.patch_active({ auto_approve });
   }
 
-  set_agent_session_id(agent_session_id: string) {
-    this.patch_active({ agent_session_id });
-  }
-
   add_changed_files(
     paths: string[],
     session_id: string | null = this.active_id,
@@ -215,48 +198,6 @@ export class AssistantChatStore {
         ...paths.filter((p) => !session.changed_files.includes(p)),
       ],
     });
-  }
-
-  add_streaming_tool_event(event: AssistantToolEvent) {
-    this.update_streaming(this.active_id, (m) => {
-      const events = m.tool_events ?? [];
-      return {
-        tool_events: hydrate_placeholder(events, event) ?? [...events, event],
-      };
-    });
-  }
-
-  apply_streaming_permission_request(request: PermissionRequestPatch) {
-    this.update_streaming(this.active_id, (m) => ({
-      tool_events: apply_permission_request(m.tool_events ?? [], request),
-    }));
-  }
-
-  apply_streaming_permission_resolved(
-    request_id: string,
-    outcome: string,
-    auto: boolean,
-  ) {
-    this.update_streaming(this.active_id, (m) => ({
-      tool_events: apply_permission_resolved(
-        m.tool_events ?? [],
-        request_id,
-        outcome,
-        auto,
-      ),
-    }));
-  }
-
-  apply_streaming_tool_update(update: ToolUpdatePatch) {
-    this.update_streaming(this.active_id, (m) => ({
-      tool_events: apply_tool_update(m.tool_events ?? [], update),
-    }));
-  }
-
-  finish_streaming_tool_event(ref: ToolEventRef, patch: ToolEventPatch) {
-    this.update_streaming(this.active_id, (m) => ({
-      tool_events: finish_tool_event(m.tool_events ?? [], ref, patch),
-    }));
   }
 
   add_user_message(content: string): AssistantMessage {
@@ -356,7 +297,7 @@ export class AssistantChatStore {
     if (session_id && streaming_id) {
       // keep a partial turn and record why it failed, so the trail survives
       // persistence; the transient error banner renders beneath it
-      this.close_partial(session_id, streaming_id, {
+      this.store.close_partial_message(session_id, streaming_id, {
         error,
         ...(detail ? { error_detail: detail } : {}),
       });
@@ -373,7 +314,9 @@ export class AssistantChatStore {
       if (session_id === null || view.turn_id === null) continue;
       if (view.streaming_id) {
         this.finish_streaming(session_id);
-        this.close_partial(session_id, view.streaming_id, { stopped: true });
+        this.store.close_partial_message(session_id, view.streaming_id, {
+          stopped: true,
+        });
       }
       this.turns.delete(session_id);
       stopped.push(session_id);
@@ -395,10 +338,6 @@ export class AssistantChatStore {
     session_id: string | null = this.active_id,
   ) {
     this.patch_turn(session_id, { loading_stage: stage });
-  }
-
-  finish_loading() {
-    this.patch_turn(this.active_id, { is_loading: false });
   }
 
   set_error(
@@ -582,24 +521,6 @@ export class AssistantChatStore {
     }
     this.active_id = id;
     this.revision += 1;
-  }
-
-  private close_partial(
-    session_id: string,
-    message_id: string,
-    outcome: Partial<AssistantMessage>,
-  ) {
-    const messages = this.store.get(session_id)?.messages ?? [];
-    const partial = messages.find((m) => m.id === message_id);
-    if (!partial) return;
-    if (has_turn_evidence(partial)) {
-      this.store.update_message(session_id, message_id, outcome);
-      return;
-    }
-    this.store.replace_messages(
-      session_id,
-      messages.filter((m) => m.id !== message_id),
-    );
   }
 
   private create_session(first_content: string): string {

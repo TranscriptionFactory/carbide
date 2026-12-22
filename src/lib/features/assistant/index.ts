@@ -157,7 +157,6 @@ export {
 
 export {
   build_citation_map,
-  match_citation_markers,
   resolve_citations,
 } from "$lib/features/assistant/domain/chat_citations";
 
