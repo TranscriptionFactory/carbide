@@ -206,8 +206,7 @@ function make_blockquote_insert() {
   return (view: EditorView, from: number) => {
     const { state } = view;
     const bq = state.schema.nodes["blockquote"];
-    const para = state.schema.nodes["paragraph"];
-    if (!bq || !para) return;
+    if (!bq) return;
 
     insert_in_place_of_line(
       view,
@@ -223,8 +222,7 @@ function make_callout_insert(callout_type: string) {
     const callout = state.schema.nodes["callout"];
     const callout_title = state.schema.nodes["callout_title"];
     const callout_body = state.schema.nodes["callout_body"];
-    const para = state.schema.nodes["paragraph"];
-    if (!callout || !callout_title || !callout_body || !para) return;
+    if (!callout || !callout_title || !callout_body) return;
 
     const title_text =
       callout_type.charAt(0).toUpperCase() + callout_type.slice(1);
@@ -327,8 +325,7 @@ function make_math_block_insert() {
   return (view: EditorView, from: number) => {
     const { state } = view;
     const math_type = state.schema.nodes["math_block"];
-    const para = state.schema.nodes["paragraph"];
-    if (!math_type || !para) return;
+    if (!math_type) return;
 
     insert_in_place_of_line(view, from, [
       math_type.create({ value: "" }),
@@ -341,8 +338,7 @@ function make_divider_insert() {
   return (view: EditorView, from: number) => {
     const { state } = view;
     const hr = state.schema.nodes["hr"];
-    const para = state.schema.nodes["paragraph"];
-    if (!hr || !para) return;
+    if (!hr) return;
 
     insert_in_place_of_line(view, from, [
       hr.create(),
@@ -374,8 +370,7 @@ function make_frontmatter_insert() {
   return (view: EditorView, from: number) => {
     const { state } = view;
     const fm_type = state.schema.nodes["frontmatter"];
-    const para = state.schema.nodes["paragraph"];
-    if (!fm_type || !para) return;
+    if (!fm_type) return;
     if (state.doc.firstChild?.type.name === "frontmatter") return;
 
     const fm_node = fm_type.create(null);
@@ -391,8 +386,7 @@ function make_smart_block_insert(type: SmartBlockScaffoldType) {
   return (view: EditorView, from: number) => {
     const { state } = view;
     const code_type = state.schema.nodes["code_block"];
-    const para = state.schema.nodes["paragraph"];
-    if (!code_type || !para) return;
+    if (!code_type) return;
 
     const body = smart_block_body(type);
     const node =
@@ -407,8 +401,7 @@ function make_html_embed_insert(source: string) {
   return (view: EditorView, from: number) => {
     const { state } = view;
     const code_type = state.schema.nodes["code_block"];
-    const para = state.schema.nodes["paragraph"];
-    if (!code_type || !para) return;
+    if (!code_type) return;
 
     const node = code_type.create(
       { language: "html", meta: "preview" },
