@@ -27,19 +27,28 @@ Two transport kinds are supported:
 
 Built-in presets:
 
-| Preset                     | ID             | Transport | Endpoint / command                | Agent capability    |
-| -------------------------- | -------------- | --------- | --------------------------------- | ------------------- |
-| Claude Code                | `claude`       | CLI       | `claude`                          | Claude Code harness |
-| Codex                      | `codex`        | CLI       | `codex`                           | Codex harness       |
-| opencode                   | `opencode`     | CLI       | `opencode`                        | opencode harness    |
-| pi                         | `pi`           | CLI       | `pi`                              | pi harness          |
-| Ollama                     | `ollama`       | CLI       | `ollama run <model>` (`qwen3:8b`) | none (text only)    |
-| LM Studio (server)         | `lmstudio`     | API       | `http://localhost:1234/v1`        | native loop         |
-| llama.cpp (`llama-server`) | `llama-server` | API       | `http://localhost:8080/v1`        | native loop         |
+| Preset                     | ID             | Transport | Endpoint / command                               | Agent capability    |
+| -------------------------- | -------------- | --------- | ------------------------------------------------ | ------------------- |
+| Claude Code                | `claude`       | CLI       | `claude`                                         | Claude Code harness |
+| Codex                      | `codex`        | CLI       | `codex`                                          | Codex harness       |
+| opencode                   | `opencode`     | CLI       | `opencode`                                       | opencode harness    |
+| pi                         | `pi`           | CLI       | `pi`                                             | pi harness          |
+| Ollama                     | `ollama`       | CLI       | `ollama run --hidethinking <model>` (`qwen3:8b`) | none (text only)    |
+| LM Studio (server)         | `lmstudio`     | API       | `http://localhost:1234/v1`                       | native loop         |
+| llama.cpp (`llama-server`) | `llama-server` | API       | `http://localhost:8080/v1`                       | native loop         |
 
-Codex text runs (Ask, Edit, inline) use `codex exec --sandbox read-only --ephemeral`: they cannot
-write to the vault, and they do not appear in Codex's own session history. Agent mode uses ACP
-instead.
+Text runs (Ask, Edit, inline) start each CLI without the means to change files:
+
+- Codex: `codex exec --sandbox read-only --ephemeral`. The run cannot write to the vault, and it
+  does not appear in Codex's own session history.
+- pi: `pi -p --no-tools`. A stored provider that runs `pi` gets `--no-tools` when settings load,
+  unless its arguments already select tools (`--tools`).
+- opencode: `opencode run` with the environment variable `OPENCODE_PERMISSION` set to deny each
+  tool. opencode has no command-line flag for this.
+- Ollama: `ollama run --hidethinking <model>`, so the model's reasoning does not arrive as answer
+  text.
+
+Agent mode uses ACP instead.
 
 **Agent capability is derived from the transport, not chosen.** API providers always get the
 native OpenAI-compatible agent loop. CLI providers are agent-capable only when their transport

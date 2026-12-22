@@ -19,8 +19,8 @@ const NPX: &str = "npx";
 
 /// The adapters are published as ESM against a modern Node. On an older runtime
 /// `npx` still resolves — so the preflight passes — and the adapter then dies
-/// mid-`initialize`, which reaches the user as a closed channel and nothing
-/// else. Checking the version here turns that silent hang into a sentence.
+/// mid-`initialize`, which reaches the user as a start failure with no cause.
+/// Checking the version here names the cause.
 const MIN_NODE_MAJOR: u32 = 20;
 
 /// An npx-shimmed preset never runs the user's own command, so the error has to
