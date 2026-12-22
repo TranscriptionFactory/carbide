@@ -242,6 +242,13 @@ pub enum AgentEvent {
     Error { message: String },
 }
 
+impl AgentEvent {
+    /// A turn gets exactly one of these, and it is the last event of the turn.
+    pub fn is_end_of_turn(&self) -> bool {
+        matches!(self, AgentEvent::Done { .. } | AgentEvent::Error { .. })
+    }
+}
+
 #[derive(Default)]
 pub struct AgentRunState {
     handles: Mutex<HashMap<String, oneshot::Sender<()>>>,
@@ -395,6 +402,159 @@ pub fn cli_probe_error_message(provider_name: &str, probe: &pipeline::CliProbe) 
     }
 }
 
+/// The live session of this chat, or a new one. The policy is the cell that
+/// the returned session reads.
+async fn acquire_acp_session(
+    app: &AppHandle,
+    session_key: &str,
+    spec: &AgentRunSpec,
+) -> Result<(super::acp::SessionHandle, Arc<SessionPolicy>), String> {
+    let acp_spec = spec.acp_agent.clone().ok_or_else(|| {
+        format!(
+            "{} has no ACP agent configured — pick one in AI settings",
+            spec.provider_config.name
+        )
+    })?;
+
+    // Consent is deliberately NOT part of session identity — it lives in the
+    // session's shared cell, which is what makes it flippable
+    // mid-conversation. Only the surface's tool scope, which the scoped token
+    // is minted against, can retire the process.
+    let fingerprint = format!(
+        "{}|{}",
+        serde_json::to_string(&acp_spec).unwrap_or_default(),
+        serde_json::to_string(&spec.toolset).unwrap_or_default(),
+    );
+
+    // Follow-up turn on a live session: no launch resolution, no token mint,
+    // no catalog rebuild — straight to the prompt. The cell comes back with
+    // the handle, so the turn always addresses the one this process actually
+    // reads.
+    let manager = app.state::<super::acp::AcpSessionManager>();
+    if let Some(found) = manager.get_matching(session_key, &fingerprint, &spec.vault_path) {
+        return Ok(found);
+    }
+
+    let policy: Arc<SessionPolicy> = Arc::default();
+    let path_env = pipeline::get_expanded_path();
+    let launch = {
+        let acp_spec = acp_spec.clone();
+        let path_env = path_env.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            super::acp::resolve_acp_launch(&acp_spec, &path_env)
+        })
+        .await
+        .map_err(|e| e.to_string())??
+    };
+
+    let endpoint = prepare_mcp_endpoint(app, &spec.toolset, policy.clone())
+        .await
+        .map_err(|e| format!("Carbide MCP server unavailable: {e}"))?;
+
+    let catalog = McpRouter::with_app(app.clone()).tool_definitions_public();
+    let mutating = super::harness::MutatingToolSet::from_catalog(&catalog);
+
+    let config = super::acp::AcpSessionConfig {
+        launch,
+        cwd: spec.vault_path.clone(),
+        path_env,
+        mcp_port: endpoint.port,
+        mcp_token: endpoint.token.clone(),
+        policy,
+        mutating,
+        agent_id: acp_spec.agent_id(),
+        permissions: app
+            .state::<std::sync::Arc<super::permissions::PermissionEngine>>()
+            .inner()
+            .clone(),
+        limits: super::acp::SessionLimits::default(),
+    };
+
+    // Token lifetime is owned by session lifetime: whatever retires the
+    // process revokes its credential. The policy needs no hook — it hangs off
+    // the session itself.
+    let revoke_app = app.clone();
+    let token = endpoint.token;
+    let on_retire = Box::new(move || {
+        revoke_app
+            .state::<HttpServerState>()
+            .revoke_scoped_token(&token);
+    });
+
+    manager.get_or_spawn(session_key, &fingerprint, config, on_retire)
+}
+
+/// An `Err` means that the turn never reached the session, so the caller owns
+/// its end-of-turn event. After `Ok` the session emits it.
+async fn start_acp_turn(
+    app: &AppHandle,
+    event_name: &str,
+    request_id: &str,
+    spec: &AgentRunSpec,
+    abort_rx: oneshot::Receiver<()>,
+) -> Result<(), String> {
+    // The provider session id round-trips through the frontend: the Init the
+    // frontend stores is this key, so a later turn's resume_session_id finds
+    // the same live process.
+    let session_key = spec
+        .resume_session_id
+        .clone()
+        .unwrap_or_else(|| request_id.to_string());
+    let (handle, policy) = acquire_acp_session(app, &session_key, spec).await?;
+
+    // After acquiring, never before: the store is authoritative, and this is
+    // the one place both paths agree on which cell is live.
+    policy.set_auto_approve(spec.auto_approve);
+
+    let sink = acp_event_sink(app, event_name, request_id, &session_key);
+    if let Err(message) = handle.prompt(request_id.to_string(), spec.prompt.clone(), sink) {
+        app.state::<super::acp::AcpSessionManager>()
+            .remove(&session_key);
+        return Err(message);
+    }
+
+    // After the prompt, never before: the session ignores a cancel for a turn
+    // it has not seen.
+    let turn_id = request_id.to_string();
+    tokio::spawn(async move {
+        if abort_rx.await.is_ok() {
+            let _ = handle.cancel(turn_id);
+        }
+    });
+    Ok(())
+}
+
+fn acp_event_sink(
+    app: &AppHandle,
+    event_name: &str,
+    request_id: &str,
+    session_key: &str,
+) -> super::acp::EventSink {
+    let app = app.clone();
+    let event_name = event_name.to_string();
+    let request_id = request_id.to_string();
+    let session_key = session_key.to_string();
+    Arc::new(move |event| {
+        let event = match event {
+            // The actor announces its own ACP session id; the frontend must
+            // get the manager key back or resume misses the cache.
+            AgentEvent::Init { .. } => AgentEvent::Init {
+                session_id: session_key.clone(),
+            },
+            other => other,
+        };
+        let ended = event.is_end_of_turn();
+        let _ = app.emit(&event_name, event);
+        if ended {
+            let app = app.clone();
+            let request_id = request_id.clone();
+            tauri::async_runtime::spawn(async move {
+                app.state::<AgentRunState>().remove_handle(&request_id).await;
+            });
+        }
+    })
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn agent_run_start(
@@ -407,178 +567,20 @@ pub async fn agent_run_start(
 
     match &spec.backend {
         AgentRunBackend::Acp => {
-            let Some(acp_spec) = spec.acp_agent.clone() else {
-                let _ = app.emit(
-                    &event_name,
-                    AgentEvent::Error {
-                        message: format!(
-                            "{} has no ACP agent configured — pick one in AI settings",
-                            spec.provider_config.name
-                        ),
-                    },
-                );
-                return Ok(());
-            };
-
-            // The provider session id round-trips through the frontend: the
-            // Init the frontend stores is this key, so a later turn's
-            // resume_session_id finds the same live process.
-            let session_key = spec
-                .resume_session_id
-                .clone()
-                .unwrap_or_else(|| request_id.clone());
-            // Consent is deliberately NOT part of session identity — it lives
-            // in the session's shared cell, which is what makes it flippable
-            // mid-conversation. Only the surface's tool scope, which the
-            // scoped token is minted against, can retire the process.
-            let fingerprint = format!(
-                "{}|{}",
-                serde_json::to_string(&acp_spec).unwrap_or_default(),
-                serde_json::to_string(&spec.toolset).unwrap_or_default(),
-            );
-
-            let manager = app.state::<super::acp::AcpSessionManager>();
-            let (handle, policy) = match manager.get_matching(
-                &session_key,
-                &fingerprint,
-                &spec.vault_path,
-            ) {
-                // Follow-up turn on a live session: no launch resolution, no
-                // token mint, no catalog rebuild — straight to the prompt. The
-                // cell comes back with the handle, so the turn always addresses
-                // the one this process actually reads.
-                Some(found) => found,
-                None => {
-                    let policy: Arc<SessionPolicy> = Arc::default();
-                    let path_env = pipeline::get_expanded_path();
-                    let launch = {
-                        let acp_spec = acp_spec.clone();
-                        let path_env = path_env.clone();
-                        match tauri::async_runtime::spawn_blocking(move || {
-                            super::acp::resolve_acp_launch(&acp_spec, &path_env)
-                        })
-                        .await
-                        .map_err(|e| e.to_string())?
-                        {
-                            Ok(launch) => launch,
-                            Err(e) => {
-                                let _ = app.emit(&event_name, AgentEvent::Error { message: e });
-                                return Ok(());
-                            }
-                        }
-                    };
-
-                    let endpoint = match prepare_mcp_endpoint(
-                        &app,
-                        &spec.toolset,
-                        policy.clone(),
-                    )
-                    .await
-                    {
-                        Ok(endpoint) => endpoint,
-                        Err(e) => {
-                            let _ = app.emit(
-                                &event_name,
-                                AgentEvent::Error {
-                                    message: format!("Carbide MCP server unavailable: {e}"),
-                                },
-                            );
-                            return Ok(());
-                        }
-                    };
-
-                    let catalog = McpRouter::with_app(app.clone()).tool_definitions_public();
-                    let mutating = super::harness::MutatingToolSet::from_catalog(&catalog);
-
-                    let config = super::acp::AcpSessionConfig {
-                        launch,
-                        cwd: spec.vault_path.clone(),
-                        path_env,
-                        mcp_port: endpoint.port,
-                        mcp_token: endpoint.token.clone(),
-                        policy: policy.clone(),
-                        mutating,
-                        agent_id: acp_spec.agent_id(),
-                        permissions: app
-                            .state::<std::sync::Arc<super::permissions::PermissionEngine>>()
-                            .inner()
-                            .clone(),
-                    };
-
-                    // Token lifetime is owned by session lifetime: whatever
-                    // retires the process revokes its credential. The policy
-                    // needs no hook — it hangs off the session itself.
-                    let revoke_app = app.clone();
-                    let token = endpoint.token;
-                    let on_retire = Box::new(move || {
-                        revoke_app
-                            .state::<HttpServerState>()
-                            .revoke_scoped_token(&token);
-                    });
-
-                    match manager.get_or_spawn(&session_key, &fingerprint, config, on_retire) {
-                        Ok(found) => found,
-                        Err(e) => {
-                            let _ = app.emit(&event_name, AgentEvent::Error { message: e });
-                            return Ok(());
-                        }
-                    }
-                }
-            };
-
-            // After acquiring, never before: the store is authoritative, and
-            // this is the one place both paths agree on which cell is live.
-            policy.set_auto_approve(spec.auto_approve);
-
+            // Registered before the agent is resolved and started: that can
+            // take seconds, and a Stop in that time must still find the run.
             let (abort_tx, abort_rx) = oneshot::channel::<()>();
             state
                 .handles
                 .lock()
                 .await
                 .insert(request_id.clone(), abort_tx);
+
+            if let Err(message) =
+                start_acp_turn(&app, &event_name, &request_id, &spec, abort_rx).await
             {
-                let handle = handle.clone();
-                tokio::spawn(async move {
-                    if abort_rx.await.is_ok() {
-                        let _ = handle.cancel();
-                    }
-                });
-            }
-
-            let emit_app = app.clone();
-            let evt_name = event_name.clone();
-            let key = session_key.clone();
-            let req_id = request_id.clone();
-            let sink: super::acp::EventSink = std::sync::Arc::new(move |event| {
-                let event = match event {
-                    // The actor announces its own ACP session id; the frontend
-                    // must get the manager key back or resume misses the cache.
-                    AgentEvent::Init { .. } => AgentEvent::Init {
-                        session_id: key.clone(),
-                    },
-                    other => other,
-                };
-                let terminal = matches!(
-                    event,
-                    AgentEvent::Done { .. } | AgentEvent::Error { .. }
-                );
-                let _ = emit_app.emit(&evt_name, event);
-                if terminal {
-                    let emit_app = emit_app.clone();
-                    let req_id = req_id.clone();
-                    tauri::async_runtime::spawn(async move {
-                        emit_app
-                            .state::<AgentRunState>()
-                            .remove_handle(&req_id)
-                            .await;
-                    });
-                }
-            });
-
-            if let Err(e) = handle.prompt(spec.prompt.clone(), sink) {
-                manager.remove(&session_key);
-                state.handles.lock().await.remove(&request_id);
-                let _ = app.emit(&event_name, AgentEvent::Error { message: e });
+                state.remove_handle(&request_id).await;
+                let _ = app.emit(&event_name, AgentEvent::Error { message });
             }
         }
         AgentRunBackend::Native => {

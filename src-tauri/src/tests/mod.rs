@@ -394,3 +394,6 @@ mod section_multi_vector;
 
 #[path = "../../tests/ai_text_run_lockdown.rs"]
 mod ai_text_run_lockdown;
+
+#[path = "../../tests/acp_session.rs"]
+mod acp_session;

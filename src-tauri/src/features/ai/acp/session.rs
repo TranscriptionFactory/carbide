@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use agent_client_protocol::schema::v1::{
     CancelNotification, ClientCapabilities, ContentBlock, FileSystemCapabilities, HttpHeader,
@@ -10,7 +11,8 @@ use agent_client_protocol::schema::v1::{
 };
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::{
-    AcpAgent, AcpAgentConfig, Agent, Client, ConnectionTo, LineDirection,
+    is_incoming_transport_closed, AcpAgent, AcpAgentConfig, Agent, Client, ConnectionTo, ErrorCode,
+    LineDirection, Responder,
 };
 use tokio::sync::mpsc;
 
@@ -28,9 +30,40 @@ use super::translate::TurnTranslator;
 
 const STDERR_RING_LINES: usize = 50;
 
+/// The frontend treats this exact text as "the user stopped the run".
+const ABORTED: &str = "aborted";
+const SESSION_STOPPED: &str = "the ACP agent session has stopped";
+const CANCEL_IGNORED: &str =
+    "The agent did not stop, so Carbide closed its session. Send the message again.";
+
+/// A dying agent closes its pipes just before its exit status is known, and
+/// only the exit status names the cause.
+const EXIT_STATUS_GRACE: Duration = Duration::from_millis(500);
+
 /// Where a turn's events go. Supplied per prompt so one long-lived session can
 /// serve successive agent runs, each with its own Tauri event channel.
 pub type EventSink = Arc<dyn Fn(AgentEvent) + Send + Sync>;
+
+/// How long the agent gets for each step that it alone can finish.
+#[derive(Debug, Clone, Copy)]
+pub struct SessionLimits {
+    /// `initialize` plus `session/new`. On a cold cache this includes the
+    /// download that `npx` makes before the adapter starts.
+    pub handshake: Duration,
+    /// From `session/cancel` to the answer of `session/prompt`. A healthy
+    /// adapter answers in milliseconds; past this the process is killed,
+    /// because it can still write to the vault.
+    pub cancel_grace: Duration,
+}
+
+impl Default for SessionLimits {
+    fn default() -> Self {
+        Self {
+            handshake: Duration::from_secs(90),
+            cancel_grace: Duration::from_secs(10),
+        }
+    }
+}
 
 pub struct AcpSessionConfig {
     pub launch: AcpLaunch,
@@ -50,26 +83,71 @@ pub struct AcpSessionConfig {
     /// command); the permission engine scopes stored grants to it.
     pub agent_id: String,
     pub permissions: std::sync::Arc<PermissionEngine>,
+    pub limits: SessionLimits,
 }
 
-pub enum SessionCommand {
-    Prompt { text: String, sink: EventSink },
-    Cancel,
+enum SessionCommand {
+    Prompt(QueuedTurn),
+    /// Names its turn, so a late cancel never stops the turn after it.
+    Cancel { turn_id: String },
     Shutdown,
+}
+
+struct TurnClockState {
+    open_turns: usize,
+    idle_since: Instant,
+}
+
+/// A session is idle only while no turn is waiting or running.
+#[derive(Clone)]
+struct TurnClock(Arc<Mutex<TurnClockState>>);
+
+impl TurnClock {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(TurnClockState {
+            open_turns: 0,
+            idle_since: Instant::now(),
+        })))
+    }
+
+    fn start_turn(&self) {
+        self.0.lock().unwrap().open_turns += 1;
+    }
+
+    fn end_turn(&self) {
+        let mut state = self.0.lock().unwrap();
+        state.open_turns -= 1;
+        state.idle_since = Instant::now();
+    }
+
+    fn touch(&self) {
+        self.0.lock().unwrap().idle_since = Instant::now();
+    }
+
+    fn is_idle_longer_than(&self, max_idle: Duration) -> bool {
+        let state = self.0.lock().unwrap();
+        state.open_turns == 0 && state.idle_since.elapsed() > max_idle
+    }
 }
 
 #[derive(Clone)]
 pub struct SessionHandle {
-    pub cmd_tx: mpsc::UnboundedSender<SessionCommand>,
+    cmd_tx: mpsc::UnboundedSender<SessionCommand>,
+    clock: TurnClock,
 }
 
 impl SessionHandle {
-    pub fn prompt(&self, text: String, sink: EventSink) -> Result<(), String> {
-        self.send(SessionCommand::Prompt { text, sink })
+    pub fn prompt(&self, turn_id: String, text: String, sink: EventSink) -> Result<(), String> {
+        self.clock.start_turn();
+        self.send(SessionCommand::Prompt(QueuedTurn {
+            turn_id,
+            text,
+            sink: ending_once(sink, self.clock.clone()),
+        }))
     }
 
-    pub fn cancel(&self) -> Result<(), String> {
-        self.send(SessionCommand::Cancel)
+    pub fn cancel(&self, turn_id: String) -> Result<(), String> {
+        self.send(SessionCommand::Cancel { turn_id })
     }
 
     pub fn shutdown(&self) {
@@ -80,10 +158,184 @@ impl SessionHandle {
         !self.cmd_tx.is_closed()
     }
 
+    pub fn touch(&self) {
+        self.clock.touch();
+    }
+
+    pub fn is_idle_longer_than(&self, max_idle: Duration) -> bool {
+        self.clock.is_idle_longer_than(max_idle)
+    }
+
     fn send(&self, command: SessionCommand) -> Result<(), String> {
         self.cmd_tx
             .send(command)
-            .map_err(|_| "the ACP agent session has stopped".to_string())
+            .map_err(|_| SESSION_STOPPED.to_string())
+    }
+}
+
+/// The turn loop and the teardown of the session can both report the end of a
+/// turn. The first report wins, and nothing follows it.
+fn ending_once(sink: EventSink, clock: TurnClock) -> EventSink {
+    let ended = AtomicBool::new(false);
+    Arc::new(move |event| {
+        if event.is_end_of_turn() {
+            if ended.swap(true, Ordering::Relaxed) {
+                return;
+            }
+            clock.end_turn();
+        } else if ended.load(Ordering::Relaxed) {
+            return;
+        }
+        sink(event);
+    })
+}
+
+struct QueuedTurn {
+    turn_id: String,
+    text: String,
+    sink: EventSink,
+}
+
+impl QueuedTurn {
+    fn fail(&self, message: &str) {
+        (self.sink)(AgentEvent::Error {
+            message: message.to_string(),
+        });
+    }
+}
+
+enum Interrupt {
+    Cancel(String),
+    Shutdown,
+}
+
+/// The command channel, readable while the agent is busy: prompts wait their
+/// turn, and everything else interrupts.
+struct CommandQueue {
+    rx: mpsc::UnboundedReceiver<SessionCommand>,
+    waiting: VecDeque<QueuedTurn>,
+}
+
+impl CommandQueue {
+    async fn interrupt(&mut self) -> Interrupt {
+        loop {
+            match self.rx.recv().await {
+                Some(SessionCommand::Prompt(turn)) => self.waiting.push_back(turn),
+                Some(SessionCommand::Cancel { turn_id }) => return Interrupt::Cancel(turn_id),
+                Some(SessionCommand::Shutdown) | None => return Interrupt::Shutdown,
+            }
+        }
+    }
+
+    /// `None` when the session is told to shut down.
+    async fn next_turn(&mut self) -> Option<QueuedTurn> {
+        loop {
+            if let Some(turn) = self.waiting.pop_front() {
+                return Some(turn);
+            }
+            match self.rx.recv().await {
+                Some(SessionCommand::Prompt(turn)) => self.waiting.push_back(turn),
+                Some(SessionCommand::Cancel { .. }) => {}
+                Some(SessionCommand::Shutdown) | None => return None,
+            }
+        }
+    }
+
+    fn cancel_waiting(&mut self, turn_id: &str) {
+        self.waiting.retain(|turn| {
+            let keep = turn.turn_id != turn_id;
+            if !keep {
+                turn.fail(ABORTED);
+            }
+            keep
+        });
+    }
+
+    /// Closing first makes a later `prompt` fail at the caller, so no turn is
+    /// left without an end.
+    fn close(mut self, message: &str) {
+        self.rx.close();
+        while let Ok(command) = self.rx.try_recv() {
+            if let SessionCommand::Prompt(turn) = command {
+                self.waiting.push_back(turn);
+            }
+        }
+        for turn in self.waiting {
+            turn.fail(message);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnPhase {
+    Idle,
+    Running,
+    Cancelling,
+}
+
+enum SessionEnd {
+    Stopped,
+    CancelIgnored,
+}
+
+/// What the message handlers and the turn loop share.
+#[derive(Clone)]
+struct SessionState {
+    sink: Arc<Mutex<Option<EventSink>>>,
+    phase: Arc<Mutex<TurnPhase>>,
+    translator: Arc<Mutex<TurnTranslator>>,
+    /// The policy owns this session's parked request ids, so both the things
+    /// that answer them in bulk — aborting the turn, and switching auto-approve
+    /// on — reach exactly its own prompts and no other session's.
+    policy: Arc<SessionPolicy>,
+    permissions: Arc<PermissionEngine>,
+    agent_id: String,
+}
+
+impl SessionState {
+    fn phase(&self) -> TurnPhase {
+        *self.phase.lock().unwrap()
+    }
+
+    fn begin_turn(&self, sink: EventSink) {
+        *self.sink.lock().unwrap() = Some(sink);
+        *self.phase.lock().unwrap() = TurnPhase::Running;
+    }
+
+    fn begin_cancel(&self) {
+        *self.phase.lock().unwrap() = TurnPhase::Cancelling;
+        self.cancel_parked();
+    }
+
+    fn end_turn(&self, event: AgentEvent) {
+        emit(&self.sink, event);
+        *self.phase.lock().unwrap() = TurnPhase::Idle;
+        self.cancel_parked();
+        // A cancelled or crashed turn leaves open tool-call state the agent
+        // will never settle; the turn boundary is where it dies.
+        self.translator.lock().unwrap().clear_open_calls();
+    }
+
+    fn cancel_parked(&self) {
+        for request_id in self.policy.take_parked() {
+            self.permissions.cancel(&request_id);
+        }
+    }
+
+    /// Waits for the user. The check, the event and the park happen before the
+    /// first await, so a cancel sees either a parked request or none.
+    async fn ask_user(&self, request_id: &str, spec: &PermissionRequestSpec) -> Option<String> {
+        if self.phase() != TurnPhase::Running {
+            return None;
+        }
+        emit(&self.sink, spec.to_event(request_id.to_string()));
+        self.policy.park(request_id.to_string());
+        let outcome = self
+            .permissions
+            .await_decision(request_id.to_string(), spec.clone())
+            .await;
+        self.policy.unpark(request_id);
+        settle_prompt(&self.sink, request_id, &self.policy, spec, outcome)
     }
 }
 
@@ -95,7 +347,11 @@ impl SessionHandle {
 /// session runs on its own thread with a current-thread runtime and is reached
 /// only through the `Send` command channel returned here.
 pub fn spawn_acp_session(config: AcpSessionConfig) -> Result<SessionHandle, String> {
-    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (cmd_tx, rx) = mpsc::unbounded_channel();
+    let queue = CommandQueue {
+        rx,
+        waiting: VecDeque::new(),
+    };
 
     std::thread::Builder::new()
         .name("acp-session".to_string())
@@ -107,18 +363,17 @@ pub fn spawn_acp_session(config: AcpSessionConfig) -> Result<SessionHandle, Stri
                     return;
                 }
             };
-            runtime.block_on(run_session(config, cmd_rx));
+            runtime.block_on(run_session(config, queue));
         })
         .map_err(|e| format!("Failed to start the ACP session thread: {e}"))?;
 
-    Ok(SessionHandle { cmd_tx })
+    Ok(SessionHandle {
+        cmd_tx,
+        clock: TurnClock::new(),
+    })
 }
 
-async fn run_session(
-    config: AcpSessionConfig,
-    cmd_rx: mpsc::UnboundedReceiver<SessionCommand>,
-) {
-    let sink: Arc<Mutex<Option<EventSink>>> = Arc::new(Mutex::new(None));
+async fn run_session(config: AcpSessionConfig, mut queue: CommandQueue) {
     let stderr = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(
         STDERR_RING_LINES,
     )));
@@ -133,6 +388,7 @@ async fn run_session(
         mutating,
         agent_id,
         permissions,
+        limits,
     } = config;
 
     let agent = AcpAgent::new(
@@ -154,109 +410,145 @@ async fn run_session(
         }
     });
 
-    // Shared with the command loop so turn boundaries can clear per-call
-    // bookkeeping a cancelled turn would otherwise strand forever.
-    let translator = Arc::new(Mutex::new(TurnTranslator::new(mutating.clone())));
-    let notification_translator = translator.clone();
-    let notification_sink = sink.clone();
-    let permission_sink = sink.clone();
-    let handler_engine = permissions.clone();
-    let handler_agent_id = agent_id.clone();
-    // The policy owns this session's parked request ids, so both the things
-    // that answer them in bulk — aborting the turn, and switching auto-approve
-    // on — reach exactly its own prompts and no other session's.
-    let handler_policy = policy.clone();
+    let state = SessionState {
+        sink: Arc::default(),
+        phase: Arc::new(Mutex::new(TurnPhase::Idle)),
+        translator: Arc::new(Mutex::new(TurnTranslator::new(mutating.clone()))),
+        policy,
+        permissions,
+        agent_id,
+    };
+    let notification_state = state.clone();
+    let permission_state = state.clone();
 
     let result = Client
         .builder()
         .name("carbide")
         .on_receive_notification(
             async move |notification: SessionNotification, _cx| {
-                let events = notification_translator
+                let events = notification_state
+                    .translator
                     .lock()
                     .unwrap()
                     .on_update(&notification.update);
                 for event in events {
-                    emit(&notification_sink, event);
+                    emit(&notification_state.sink, event);
                 }
                 Ok(())
             },
             agent_client_protocol::on_receive_notification!(),
         )
         .on_receive_request(
-            async move |request: RequestPermissionRequest, responder, _cx| {
-                let spec = build_request_spec(&handler_agent_id, &request, &mutating);
+            async move |request: RequestPermissionRequest, responder, cx| {
+                let state = permission_state.clone();
+                let spec = build_request_spec(&state.agent_id, &request, &mutating);
                 let request_id = mint_request_id();
 
-                let answer = match handler_engine.evaluate(&handler_policy, &spec) {
+                if state.phase() == TurnPhase::Cancelling {
+                    return answer_permission(responder, None);
+                }
+                match state.permissions.evaluate(&state.policy, &spec) {
                     Evaluation::Allow => {
-                        handler_policy.grant_for(&spec);
-                        auto_answer(&permission_sink, &request_id, &spec)
+                        state.policy.grant_for(&spec);
+                        answer_permission(responder, auto_answer(&state.sink, &request_id, &spec))
                     }
-                    Evaluation::Prompt => {
-                        emit(&permission_sink, spec.to_event(request_id.clone()));
-                        handler_policy.park(request_id.clone());
-                        let outcome = handler_engine
-                            .await_decision(request_id.clone(), spec.clone())
-                            .await;
-                        handler_policy.unpark(&request_id);
-                        settle_prompt(
-                            &permission_sink, &request_id, &handler_policy, &spec, outcome,
-                        )
-                    }
-                };
-
-                match answer {
-                    Some(option_id) => responder.respond(RequestPermissionResponse::new(
-                        RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
-                            option_id,
-                        )),
-                    )),
-                    None => responder.respond(RequestPermissionResponse::new(
-                        RequestPermissionOutcome::Cancelled,
-                    )),
+                    // The connection reads no message until this handler
+                    // returns, so the wait for the user runs outside it.
+                    Evaluation::Prompt => cx.spawn(async move {
+                        let answer = state.ask_user(&request_id, &spec).await;
+                        answer_permission(responder, answer)
+                    }),
                 }
             },
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(agent, async |cx| {
             run_commands(
-                cx,
-                &cwd,
-                mcp_port,
-                &mcp_token,
-                cmd_rx,
-                &sink,
-                &translator,
-                &policy,
-                &permissions,
+                cx, &cwd, mcp_port, &mcp_token, &mut queue, &state, limits,
             )
             .await
         })
         .await;
 
-    if let Err(error) = result {
-        emit(
-            &sink,
-            AgentEvent::Error {
-                message: with_stderr_tail(&describe(&error), &stderr),
-            },
-        );
-    }
+    // The connection is gone and the agent process with it, so a turn that ends
+    // here cannot write any more.
+    let message = match &result {
+        Ok(SessionEnd::Stopped) => SESSION_STOPPED.to_string(),
+        Ok(SessionEnd::CancelIgnored) => CANCEL_IGNORED.to_string(),
+        Err(error) => with_stderr_tail(&describe(error, &state.agent_id), &stderr),
+    };
+    let current = match state.phase() {
+        TurnPhase::Cancelling => ABORTED.to_string(),
+        TurnPhase::Idle | TurnPhase::Running => message.clone(),
+    };
+    state.end_turn(AgentEvent::Error { message: current });
+    queue.close(&message);
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn run_commands(
     cx: ConnectionTo<Agent>,
     cwd: &str,
     mcp_port: u16,
     mcp_token: &str,
-    mut cmd_rx: mpsc::UnboundedReceiver<SessionCommand>,
-    sink: &Arc<Mutex<Option<EventSink>>>,
-    translator: &Arc<Mutex<TurnTranslator>>,
-    policy: &Arc<SessionPolicy>,
-    permissions: &std::sync::Arc<PermissionEngine>,
-) -> Result<(), agent_client_protocol::Error> {
+    queue: &mut CommandQueue,
+    state: &SessionState,
+    limits: SessionLimits,
+) -> Result<SessionEnd, agent_client_protocol::Error> {
+    let session_id = {
+        let mut handshake = std::pin::pin!(tokio::time::timeout(
+            limits.handshake,
+            open_session(&cx, cwd, mcp_port, mcp_token),
+        ));
+        loop {
+            tokio::select! {
+                opened = &mut handshake => match opened {
+                    Ok(Ok(session_id)) => break session_id,
+                    Ok(Err(error)) => return Err(after_exit_status(error).await),
+                    Err(_) => return Err(handshake_timeout(limits.handshake)),
+                },
+                interrupt = queue.interrupt() => match interrupt {
+                    Interrupt::Shutdown => return Ok(SessionEnd::Stopped),
+                    Interrupt::Cancel(turn_id) => {
+                        queue.cancel_waiting(&turn_id);
+                        // Nobody waits for this agent, and the chat has no
+                        // session id yet to find it again.
+                        if queue.waiting.is_empty() {
+                            return Ok(SessionEnd::Stopped);
+                        }
+                    }
+                },
+            }
+        }
+    };
+
+    let mut announced = false;
+    loop {
+        let turn = tokio::select! {
+            turn = queue.next_turn() => turn,
+            () = cx.incoming_closed() => None,
+        };
+        let Some(turn) = turn else {
+            return Ok(SessionEnd::Stopped);
+        };
+        state.begin_turn(turn.sink.clone());
+        if !announced {
+            (turn.sink)(AgentEvent::Init {
+                session_id: session_id.to_string(),
+            });
+            announced = true;
+        }
+        if let Some(end) = run_turn(&cx, &session_id, turn, queue, state, limits).await? {
+            return Ok(end);
+        }
+    }
+}
+
+async fn open_session(
+    cx: &ConnectionTo<Agent>,
+    cwd: &str,
+    mcp_port: u16,
+    mcp_token: &str,
+) -> Result<SessionId, agent_client_protocol::Error> {
     cx.send_request(
         InitializeRequest::new(ProtocolVersion::V1)
             .client_capabilities(
@@ -286,61 +578,58 @@ async fn run_commands(
     // harness — permanently, since a mode chosen at session start cannot
     // follow a mid-conversation flip. Carbide asks, every time, and answers
     // itself when auto-approve is on.
-    let session_id = session.session_id;
-
-    let mut announced = false;
-    while let Some(command) = cmd_rx.recv().await {
-        match command {
-            SessionCommand::Prompt { text, sink: turn } => {
-                *sink.lock().unwrap() = Some(turn.clone());
-                if !announced {
-                    turn(AgentEvent::Init {
-                        session_id: session_id.to_string(),
-                    });
-                    announced = true;
-                }
-                run_turn(&cx, &session_id, text, &turn).await;
-                // A cancelled or crashed turn leaves open tool-call state the
-                // agent will never settle; the turn boundary is where it dies.
-                translator.lock().unwrap().clear_open_calls();
-            }
-            SessionCommand::Cancel => {
-                // A stopped run must not leave a live prompt: unblock this
-                // session's parked requests before the agent is told to stop.
-                for request_id in policy.take_parked() {
-                    permissions.cancel(&request_id);
-                }
-                cx.send_notification(CancelNotification::new(session_id.clone()))?;
-            }
-            SessionCommand::Shutdown => break,
-        }
-    }
-
-    Ok(())
+    Ok(session.session_id)
 }
 
+/// `Some` when the session cannot serve another turn. The caller then ends the
+/// current turn, after the agent process is gone.
 async fn run_turn(
     cx: &ConnectionTo<Agent>,
     session_id: &SessionId,
-    text: String,
-    turn: &EventSink,
-) {
+    turn: QueuedTurn,
+    queue: &mut CommandQueue,
+    state: &SessionState,
+    limits: SessionLimits,
+) -> Result<Option<SessionEnd>, agent_client_protocol::Error> {
     let started = Instant::now();
-    let response = cx
+    let mut response = std::pin::pin!(cx
         .send_request(PromptRequest::new(
             session_id.clone(),
-            vec![ContentBlock::Text(TextContent::new(text))],
+            vec![ContentBlock::Text(TextContent::new(turn.text))],
         ))
-        .block_task()
-        .await;
+        .block_task());
+    let mut cancel_deadline: Option<tokio::time::Instant> = None;
 
-    match response {
+    let response = loop {
+        tokio::select! {
+            response = &mut response => break response,
+            interrupt = queue.interrupt() => match interrupt {
+                Interrupt::Shutdown => return Ok(Some(SessionEnd::Stopped)),
+                Interrupt::Cancel(turn_id) if turn_id != turn.turn_id => {
+                    queue.cancel_waiting(&turn_id);
+                }
+                Interrupt::Cancel(_) if cancel_deadline.is_some() => {}
+                Interrupt::Cancel(_) => {
+                    state.begin_cancel();
+                    cx.send_notification(CancelNotification::new(session_id.clone()))?;
+                    cancel_deadline = Some(tokio::time::Instant::now() + limits.cancel_grace);
+                }
+            },
+            () = wait_until(cancel_deadline) => return Ok(Some(SessionEnd::CancelIgnored)),
+        }
+    };
+
+    let cancelled = cancel_deadline.is_some();
+    let event = match response {
+        Err(error) if is_incoming_transport_closed(&error) => {
+            return Err(after_exit_status(error).await);
+        }
         // Cancellation stays an `Error { "aborted" }` rather than a `Done`, so
-        // the frontend's abort contract is unchanged from the CLI harness.
-        Ok(response) if response.stop_reason == StopReason::Cancelled => turn(AgentEvent::Error {
-            message: "aborted".to_string(),
-        }),
-        Ok(_) => turn(AgentEvent::Done {
+        // the frontend's abort contract is unchanged from the CLI harness. An
+        // adapter can also answer a cancel with an error or a normal stop.
+        _ if cancelled => aborted(),
+        Ok(response) if response.stop_reason == StopReason::Cancelled => aborted(),
+        Ok(_) => AgentEvent::Done {
             stats: AgentRunStats {
                 // ACP v1 reports neither turn counts nor cost on a prompt
                 // response; only the wall clock is ours to measure.
@@ -350,11 +639,54 @@ async fn run_turn(
                 // ACP runs are not iteration-capped by us; the agent decides.
                 stopped_at_cap: false,
             },
-        }),
-        Err(error) => turn(AgentEvent::Error {
-            message: describe(&error),
-        }),
+        },
+        Err(error) => AgentEvent::Error {
+            message: describe(&error, &state.agent_id),
+        },
+    };
+    state.end_turn(event);
+    Ok(None)
+}
+
+fn aborted() -> AgentEvent {
+    AgentEvent::Error {
+        message: ABORTED.to_string(),
     }
+}
+
+async fn wait_until(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Holds a closed-pipe error back. If the process failed, the connection fails
+/// with its exit status in the meantime and drops this future.
+async fn after_exit_status(error: agent_client_protocol::Error) -> agent_client_protocol::Error {
+    if is_incoming_transport_closed(&error) {
+        tokio::time::sleep(EXIT_STATUS_GRACE).await;
+    }
+    error
+}
+
+fn handshake_timeout(limit: Duration) -> agent_client_protocol::Error {
+    let mut error = agent_client_protocol::Error::internal_error();
+    error.message = format!("The agent did not start within {limit:?}.");
+    error
+}
+
+fn answer_permission(
+    responder: Responder<RequestPermissionResponse>,
+    option_id: Option<String>,
+) -> Result<(), agent_client_protocol::Error> {
+    let outcome = match option_id {
+        Some(option_id) => {
+            RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option_id))
+        }
+        None => RequestPermissionOutcome::Cancelled,
+    };
+    responder.respond(RequestPermissionResponse::new(outcome))
 }
 
 fn emit(sink: &Arc<Mutex<Option<EventSink>>>, event: AgentEvent) {
@@ -421,10 +753,15 @@ pub(crate) fn settle_prompt(
     option_id
 }
 
-fn describe(error: &agent_client_protocol::Error) -> String {
-    match error.data.as_ref().and_then(serde_json::Value::as_str) {
+fn describe(error: &agent_client_protocol::Error, agent_id: &str) -> String {
+    let text = match error.data.as_ref().and_then(serde_json::Value::as_str) {
         Some(detail) => format!("{}: {detail}", error.message),
         None => error.message.to_string(),
+    };
+    if error.code == ErrorCode::AuthRequired {
+        format!("{text}\nTo log in, run `{agent_id}` in a terminal. Then send the message again.")
+    } else {
+        text
     }
 }
 
