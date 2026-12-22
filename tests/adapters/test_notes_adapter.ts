@@ -388,6 +388,7 @@ export function create_test_notes_adapter(): NotesPort {
             new_path,
             success: true,
             error: null,
+            target_exists: false,
             replaced_trash_id: null,
           });
           continue;
@@ -402,6 +403,7 @@ export function create_test_notes_adapter(): NotesPort {
             new_path,
             success: false,
             error: "source not found",
+            target_exists: false,
             replaced_trash_id: null,
           });
           continue;
@@ -413,6 +415,7 @@ export function create_test_notes_adapter(): NotesPort {
           new_path,
           success: true,
           error: null,
+          target_exists: false,
           replaced_trash_id: null,
         });
       }

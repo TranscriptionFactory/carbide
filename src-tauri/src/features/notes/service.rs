@@ -1635,6 +1635,7 @@ pub struct MoveItemResult {
     pub new_path: String,
     pub success: bool,
     pub error: Option<String>,
+    pub target_exists: bool,
     pub replaced_trash_id: Option<String>,
 }
 
@@ -1642,6 +1643,35 @@ pub struct MoveItemResult {
 struct PendingMove {
     item: MoveItem,
     destination_path: String,
+}
+
+struct MoveRefusal {
+    message: String,
+    target_exists: bool,
+}
+
+impl MoveRefusal {
+    fn existing_target() -> Self {
+        MoveRefusal {
+            message: "target already exists".to_string(),
+            target_exists: true,
+        }
+    }
+}
+
+impl From<String> for MoveRefusal {
+    fn from(message: String) -> Self {
+        MoveRefusal {
+            message,
+            target_exists: false,
+        }
+    }
+}
+
+impl From<&str> for MoveRefusal {
+    fn from(message: &str) -> Self {
+        message.to_string().into()
+    }
 }
 
 fn move_target_path(target_folder: &str, source_path: &str) -> Result<String, String> {
@@ -1761,7 +1791,7 @@ fn move_pending_item(
     args: &MoveItemsArgs,
     pending: &PendingMove,
     placed_paths: &HashSet<String>,
-) -> Result<(String, Option<String>), String> {
+) -> Result<(String, Option<String>), MoveRefusal> {
     let item = &pending.item;
     let destination_path = &pending.destination_path;
     let source_abs = safe_vault_abs(root, &item.path)?;
@@ -1771,8 +1801,9 @@ fn move_pending_item(
     }
 
     let is_occupied = std::fs::symlink_metadata(&destination_abs).is_ok();
-    if is_occupied && args.on_conflict == MoveConflictPolicy::Fail {
-        return Err("target already exists".to_string());
+    let is_placed_by_this_move = placed_paths.contains(&destination_path.to_lowercase());
+    if is_occupied && args.on_conflict == MoveConflictPolicy::Fail && !is_placed_by_this_move {
+        return Err(MoveRefusal::existing_target());
     }
     if !is_occupied || is_same_entry(&source_abs, &destination_abs) {
         rename_with_temp_path(&source_abs, &destination_abs)?;
@@ -1785,14 +1816,12 @@ fn move_pending_item(
         return Ok((free_path, None));
     }
 
-    if placed_paths.contains(&destination_path.to_lowercase()) {
-        return Err("another moved item has the same name".to_string());
+    if is_placed_by_this_move {
+        return Err("another moved item has the same name".into());
     }
     ensure_replaceable_move_target(item.is_folder, &source_abs, &destination_abs)?;
     if holds_other_selected_item(&args.items, item, destination_path) {
-        return Err(
-            "cannot replace an item that is or contains another selected item".to_string(),
-        );
+        return Err("cannot replace an item that is or contains another selected item".into());
     }
     let trash_id = replace_move_target(
         root,
@@ -1807,13 +1836,18 @@ fn move_pending_item(
 fn move_failure(
     path: &str,
     new_path: impl Into<String>,
-    error: impl Into<String>,
+    refusal: impl Into<MoveRefusal>,
 ) -> MoveItemResult {
+    let MoveRefusal {
+        message,
+        target_exists,
+    } = refusal.into();
     MoveItemResult {
         path: path.to_string(),
         new_path: new_path.into(),
         success: false,
-        error: Some(error.into()),
+        error: Some(message),
+        target_exists,
         replaced_trash_id: None,
     }
 }
@@ -1828,6 +1862,7 @@ fn move_success(
         new_path,
         success: true,
         error: None,
+        target_exists: false,
         replaced_trash_id,
     }
 }
@@ -1975,7 +2010,7 @@ fn execute_pending_moves(
                 placed_paths.insert(new_path.to_lowercase());
                 move_success(item.path, new_path, replaced_trash_id)
             }
-            Err(error) => move_failure(&item.path, destination_path, error),
+            Err(refusal) => move_failure(&item.path, destination_path, refusal),
         });
     }
 

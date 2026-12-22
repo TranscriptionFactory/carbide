@@ -456,3 +456,64 @@ fn replacing_a_selected_item_that_stays_in_place_is_refused() {
     assert_eq!(vault.read("a/x.md"), "nested");
     assert_eq!(vault.trash_entry_count(), 0);
 }
+
+#[test]
+fn only_a_refusal_for_an_existing_target_says_that_the_target_exists() {
+    let vault = Vault::with_files(&[
+        ("a.md", "moved"),
+        ("paper.pdf", "new pdf"),
+        ("Projects/new.md", "new"),
+        ("free.md", "free"),
+        ("archive/a.md", "old"),
+        ("archive/paper.pdf", "old pdf"),
+        ("archive/Projects/old.md", "old"),
+    ]);
+
+    let results = vault.move_into(
+        "archive",
+        &[
+            ("a.md", false),
+            ("paper.pdf", false),
+            ("Projects", true),
+            ("missing.md", false),
+            ("free.md", false),
+        ],
+        MoveConflictPolicy::Fail,
+    );
+
+    let outcome_of = |path: &str| {
+        results
+            .iter()
+            .find(|result| result.path == path)
+            .map(|result| (result.success, result.target_exists))
+            .expect("result of the item")
+    };
+    assert_eq!(outcome_of("a.md"), (false, true));
+    assert_eq!(outcome_of("paper.pdf"), (false, true));
+    assert_eq!(outcome_of("Projects"), (false, true));
+    assert_eq!(outcome_of("missing.md"), (false, false));
+    assert_eq!(outcome_of("free.md"), (true, false));
+    assert_eq!(vault.read("archive/a.md"), "old");
+    assert_eq!(vault.read("archive/free.md"), "free");
+}
+
+#[test]
+fn a_name_taken_by_an_item_of_the_same_move_is_not_an_existing_target() {
+    let vault = Vault::with_files(&[("x/a.md", "from x"), ("y/a.md", "from y"), ("in/b.md", "b")]);
+
+    let results = vault.move_into(
+        "in",
+        &[("x/a.md", false), ("y/a.md", false)],
+        MoveConflictPolicy::Fail,
+    );
+
+    assert!(results[0].success);
+    assert!(!results[1].success);
+    assert!(!results[1].target_exists);
+    assert_eq!(
+        results[1].error.as_deref(),
+        Some("another moved item has the same name")
+    );
+    assert_eq!(vault.read("in/a.md"), "from x");
+    assert_eq!(vault.read("y/a.md"), "from y");
+}

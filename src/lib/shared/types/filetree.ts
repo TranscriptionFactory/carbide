@@ -60,5 +60,6 @@ export type MoveItemResult = {
   new_path: string;
   success: boolean;
   error: string | null;
+  target_exists: boolean;
   replaced_trash_id: string | null;
 };
