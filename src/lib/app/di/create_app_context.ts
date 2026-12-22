@@ -1500,6 +1500,7 @@ export function create_app_context(input: {
     assistant_proposals: stores.assistant_proposals,
     assistant_kernel,
     document_edit: document_edit_service,
+    session_service: assistant_sessions_service,
     documents: assistant_documents,
     active_document_path,
   });

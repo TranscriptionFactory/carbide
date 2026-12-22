@@ -37,6 +37,7 @@ function render_message(message: AssistantMessage): HTMLElement {
   const rendered = render_with_app_context(ChatMessage, {
     app_context: {
       stores: {
+        assistant_chat: { last_reply_id: null },
         editor: { open_note: null },
         vault: { vault: { path: "/vault/root" } },
       },

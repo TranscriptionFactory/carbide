@@ -44,6 +44,7 @@ export function create_assistant_run_harness(
     transport?: AssistantTransportPort;
     // Holds every provider probe, which only the "auto" provider runs.
     probe_gate?: Promise<void>;
+    services?: Record<string, unknown>;
   } = {},
 ) {
   const registry = new ActionRegistry();
@@ -64,6 +65,7 @@ export function create_assistant_run_harness(
     op: new OpStore(),
     vault,
     editor: { open_note: null as unknown },
+    tab: null as unknown,
   };
 
   const channels: RunChannel[] = [];
@@ -141,7 +143,7 @@ export function create_assistant_run_harness(
   const common = {
     registry,
     stores: stores as never,
-    services: { git: { create_checkpoint } } as never,
+    services: { git: { create_checkpoint }, ...options.services } as never,
     default_mount_config: {
       reset_app_state: true,
       bootstrap_default_vault_path: null,
@@ -156,11 +158,14 @@ export function create_assistant_run_harness(
     assistant_sessions: sessions,
     chat_service,
     session_service: session_service as never,
-    permissions: {} as never,
+    permissions: {
+      set_auto_approve: vi.fn(() => Promise.resolve(true)),
+    } as never,
   });
   register_assistant_edit_actions({
     ...common,
     document_edit: new DocumentEditService(kernel),
+    session_service: session_service as never,
     active_document_path: () => null,
   });
 

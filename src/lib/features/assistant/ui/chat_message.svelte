@@ -81,6 +81,10 @@
     void action_registry.execute(ACTION_IDS.links_insert_suggested_link, title);
   }
 
+  const is_last_reply = $derived(
+    message.id === stores.assistant_chat.last_reply_id,
+  );
+
   let copied = $state(false);
 
   async function copy_message() {
@@ -219,15 +223,17 @@
             <Copy class="size-3.5" />
           {/if}
         </button>
-        <button
-          type="button"
-          class="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-accent-foreground"
-          onclick={regenerate}
-          title="Regenerate"
-          aria-label="Regenerate reply"
-        >
-          <RefreshCw class="size-3.5" />
-        </button>
+        {#if is_last_reply}
+          <button
+            type="button"
+            class="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+            onclick={regenerate}
+            title="Regenerate"
+            aria-label="Regenerate reply"
+          >
+            <RefreshCw class="size-3.5" />
+          </button>
+        {/if}
         <button
           type="button"
           class="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-accent-foreground"

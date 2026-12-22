@@ -91,6 +91,18 @@ export type AssistantToolCall = {
   arguments: string;
 };
 
+export type AssistantTurnTarget = {
+  kind: "note" | "document";
+  path: string;
+  title: string;
+};
+
+// How a user message was run, so a retry repeats that and not the mode the
+// composer shows at the time.
+export type AssistantTurnRun =
+  | { kind: AssistantChatMode }
+  | { kind: "edit"; target: AssistantTurnTarget };
+
 export type AssistantMessage = {
   id: string;
   role: AssistantRole;
@@ -101,6 +113,8 @@ export type AssistantMessage = {
   tool_events?: AssistantToolEvent[];
   tool_calls?: AssistantToolCall[];
   tool_call_id?: string;
+  // On user messages only. Absent in sessions saved before it existed.
+  run?: AssistantTurnRun;
   error?: string;
   error_detail?: string;
   // A turn the user stopped is not a turn that failed. `error` is the only

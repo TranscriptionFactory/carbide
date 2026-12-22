@@ -11,6 +11,7 @@ import {
   type AssistantSession,
   type AssistantSessionSummary,
   type AssistantTitleSource,
+  type AssistantTurnRun,
 } from "$lib/features/assistant/types/session";
 import type {
   AssistantSessionPatch,
@@ -18,6 +19,7 @@ import type {
 } from "$lib/features/assistant/state/assistant_session_store.svelte";
 import type { AssistantChatSourceInfo } from "$lib/features/assistant/types/chat_stream";
 import type { RetrievalReadiness } from "$lib/features/assistant/types/retrieval";
+import type { RunId } from "$lib/features/assistant/types/run";
 import type { DocumentAttachment } from "$lib/features/assistant/types/attachment";
 import { dismiss_open_permissions } from "$lib/features/assistant/types/tool_event_fold";
 
@@ -27,6 +29,11 @@ type TurnView = {
   // Set from the start of a turn until its caller ends it, which is later than
   // the last streamed token: an agent turn still has proposals to produce.
   turn_id: number | null;
+  // The kernel run of the turn. A turn has none while it still prepares one.
+  run_id: RunId | null;
+  // Set by Stop. It outlives the click because the turn can have no run yet,
+  // and because the backend confirms the end later.
+  is_stopping: boolean;
   is_loading: boolean;
   loading_stage: "searching" | "generating";
   streaming_id: string | null;
@@ -42,6 +49,8 @@ type TurnView = {
 
 const IDLE_TURN: TurnView = {
   turn_id: null,
+  run_id: null,
+  is_stopping: false,
   is_loading: false,
   loading_stage: "searching",
   streaming_id: null,
@@ -108,6 +117,10 @@ export class AssistantChatStore {
     return this.turn_view().loading_stage;
   }
 
+  get is_stopping(): boolean {
+    return this.turn_view().is_stopping;
+  }
+
   get streaming_id(): string | null {
     return this.turn_view().streaming_id;
   }
@@ -132,9 +145,18 @@ export class AssistantChatStore {
     return this.turn_view().composer_restore;
   }
 
+  get last_user_message(): AssistantMessage | null {
+    return this.messages.findLast((m) => m.role === "user") ?? null;
+  }
+
   get last_question(): string | null {
-    const question = this.messages.findLast((m) => m.role === "user");
-    return question?.content.trim() || null;
+    return this.last_user_message?.content.trim() || null;
+  }
+
+  // The reply that can be regenerated. Null while the last question has none.
+  get last_reply_id(): string | null {
+    const last = this.messages.findLast((m) => m.role !== "tool");
+    return last?.role === "assistant" ? last.id : null;
   }
 
   get last_turn_ran_tools(): boolean {
@@ -200,8 +222,11 @@ export class AssistantChatStore {
     });
   }
 
-  add_user_message(content: string): AssistantMessage {
-    const message = new_message("user", content);
+  add_user_message(content: string, run?: AssistantTurnRun): AssistantMessage {
+    const message = {
+      ...new_message("user", content),
+      ...(run ? { run } : {}),
+    };
     const id = this.active_id ?? this.create_session(content);
     this.store.append_message(id, message);
     return message;
@@ -306,18 +331,23 @@ export class AssistantChatStore {
     this.set_error(error, detail, session_id);
   }
 
+  // Ends the stream of a turn the user stopped, with what it said so far.
+  stop_streaming(session_id: string) {
+    const { streaming_id } = this.turn_view(session_id);
+    this.finish_streaming(session_id);
+    if (!streaming_id) return;
+    this.store.close_partial_message(session_id, streaming_id, {
+      stopped: true,
+    });
+  }
+
   // Closes every turn in flight, whatever chat it is in, and returns the
   // sessions that held one.
   stop_turns(): string[] {
     const stopped: string[] = [];
     for (const [session_id, view] of [...this.turns]) {
       if (session_id === null || view.turn_id === null) continue;
-      if (view.streaming_id) {
-        this.finish_streaming(session_id);
-        this.store.close_partial_message(session_id, view.streaming_id, {
-          stopped: true,
-        });
-      }
+      this.stop_streaming(session_id);
       this.turns.delete(session_id);
       stopped.push(session_id);
     }
@@ -429,6 +459,13 @@ export class AssistantChatStore {
     );
   }
 
+  // Clears the way for the last question to run again. A reply that ran tools
+  // changed things, so its record stays and the new attempt follows it.
+  drop_last_reply() {
+    const asked = this.last_user_message;
+    if (asked && !this.last_turn_ran_tools) this.truncate_after(asked.id);
+  }
+
   delete_session(id: string) {
     this.store.delete_session(id);
     this.turns.delete(id);
@@ -451,6 +488,8 @@ export class AssistantChatStore {
     this.last_turn_id += 1;
     this.patch_turn(session_id, {
       turn_id: this.last_turn_id,
+      run_id: null,
+      is_stopping: false,
       pending_sources: null,
     });
     return this.last_turn_id;
@@ -463,7 +502,27 @@ export class AssistantChatStore {
   }
 
   end_turn(session_id: string) {
-    this.patch_turn(session_id, { turn_id: null });
+    this.patch_turn(session_id, {
+      turn_id: null,
+      run_id: null,
+      is_stopping: false,
+    });
+  }
+
+  // Marks the turn as stopping and returns the run to stop, if it has one.
+  request_stop(session_id: string | null): RunId | null {
+    const { turn_id, run_id } = this.turn_view(session_id);
+    if (turn_id === null) return null;
+    this.patch_turn(session_id, { is_stopping: true });
+    return run_id;
+  }
+
+  is_stop_requested(session_id: string): boolean {
+    return this.turn_view(session_id).is_stopping;
+  }
+
+  set_turn_run(session_id: string, run_id: RunId) {
+    this.patch_turn(session_id, { run_id });
   }
 
   queue_prompt(text: string) {

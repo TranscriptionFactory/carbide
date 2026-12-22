@@ -323,14 +323,13 @@ describe("AgentRunner.run_turn", () => {
 
     const running = runner.run_turn(provider, "organize my notes", "acp");
     await tick();
-    expect(runner.is_running).toBe(true);
-    runner.abort();
+    expect(rag_store.streaming_id).not.toBeNull();
+    starter.stop_latest();
     release();
     const result = await running;
 
     expect(result).toEqual({ status: "done" });
     expect(starter.stop_count).toBe(1);
-    expect(runner.is_running).toBe(false);
     expect(rag_store.streaming_id).toBeNull();
     expect(rag_store.is_loading).toBe(false);
     expect(rag_store.error).toBeNull();

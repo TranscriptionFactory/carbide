@@ -5,6 +5,7 @@ import {
   TIMED_OUT_ERROR,
 } from "$lib/features/ai";
 import { resolve_assistant_provider } from "$lib/features/assistant/domain/resolve_assistant_provider";
+import { outlives_stop } from "$lib/features/assistant/domain/stopped_run_event";
 import { is_unattended_kind } from "$lib/features/assistant/domain/unattended_policy";
 import { create_logger } from "$lib/shared/utils/logger";
 import { error_message } from "$lib/shared/utils/error_message";
@@ -222,7 +223,10 @@ export class AssistantKernelService {
         signal,
         unattended: is_unattended_kind(spec.kind),
       })) {
-        if (signal.aborted) break;
+        if (signal.aborted) {
+          if (outlives_stop(event)) this.dispatch(id, event, sink);
+          continue;
+        }
 
         if (event.type === "error") {
           // The sentinel is a cancellation ack. It arrives whether or not the
