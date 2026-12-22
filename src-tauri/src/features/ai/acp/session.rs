@@ -39,7 +39,6 @@ const SESSION_STOPPED: &str = "the ACP agent session has stopped";
 const CANCEL_IGNORED: &str =
     "The agent did not stop, so Carbide closed its session. Send the message again.";
 
-const RESUME_FAILED: &str = "Send the message again to continue in a new agent session.";
 const RESTARTED_WITH_HISTORY: &str = "_The agent could not continue its earlier session. Carbide started a new session and gave it the text of the recent messages, but not the earlier tool results._\n\n";
 const RESTARTED_WITHOUT_HISTORY: &str = "_The agent could not continue its earlier session. Carbide started a new session, and it does not have the earlier messages._\n\n";
 
@@ -57,6 +56,9 @@ pub struct SessionLimits {
     /// From `initialize` to an open session. On a cold cache this includes the
     /// download that `npx` makes before the adapter starts.
     pub handshake: Duration,
+    /// For the answer to `session/resume` or `session/load`. Past this, a new
+    /// session with the text history is more use than the wait.
+    pub resume: Duration,
     /// From `session/cancel` to the answer of `session/prompt`. A healthy
     /// adapter answers in milliseconds; past this the process is killed,
     /// because it can still write to the vault.
@@ -67,6 +69,7 @@ impl Default for SessionLimits {
     fn default() -> Self {
         Self {
             handshake: Duration::from_secs(90),
+            resume: Duration::from_secs(20),
             cancel_grace: Duration::from_secs(10),
         }
     }
@@ -143,16 +146,9 @@ impl TurnClock {
 pub struct SessionHandle {
     cmd_tx: mpsc::UnboundedSender<SessionCommand>,
     clock: TurnClock,
-    /// The agent has a request to continue a session and has not answered it.
-    resuming: Arc<AtomicBool>,
 }
 
 impl SessionHandle {
-    /// Another resume would most likely fail in the same way.
-    pub fn died_in_resume(&self) -> bool {
-        !self.is_alive() && self.resuming.load(Ordering::Relaxed)
-    }
-
     pub fn prompt(&self, turn_id: String, text: String, sink: EventSink) -> Result<(), String> {
         self.clock.start_turn();
         let ended = Arc::new(AtomicBool::new(false));
@@ -403,14 +399,12 @@ pub(crate) fn spawn_acp_session_on(
         rx,
         waiting: VecDeque::new(),
     };
-    let resuming = Arc::new(AtomicBool::new(false));
-    let session_resuming = resuming.clone();
 
     std::thread::Builder::new()
         .name("acp-session".to_string())
         .spawn(move || {
             match build_runtime() {
-                Ok(runtime) => runtime.block_on(run_session(config, queue, session_resuming)),
+                Ok(runtime) => runtime.block_on(run_session(config, queue)),
                 Err(e) => {
                     log::error!("ACP session runtime failed to start: {e}");
                     queue.close(&format!("Carbide could not start the ACP agent session: {e}"));
@@ -422,38 +416,76 @@ pub(crate) fn spawn_acp_session_on(
     Ok(SessionHandle {
         cmd_tx,
         clock: TurnClock::new(),
-        resuming,
     })
 }
 
-async fn run_session(
-    config: AcpSessionConfig,
-    mut queue: CommandQueue,
-    resuming: Arc<AtomicBool>,
-) {
-    let stderr = Arc::new(Mutex::new(VecDeque::<String>::with_capacity(
-        STDERR_RING_LINES,
-    )));
+async fn run_session(config: AcpSessionConfig, mut queue: CommandQueue) {
+    let state = SessionState {
+        sink: Arc::default(),
+        phase: Arc::new(Mutex::new(TurnPhase::Idle)),
+        translator: Arc::new(Mutex::new(TurnTranslator::new(config.mutating.clone()))),
+        policy: config.policy.clone(),
+        permissions: config.permissions.clone(),
+        agent_id: config.agent_id.clone(),
+    };
+    let failed_resumes = &config.earlier.failed_resumes;
+    let mut provider_session_id = config
+        .earlier
+        .provider_session_id
+        .clone()
+        .filter(|_| !failed_resumes.contains(&config.chat_key));
 
-    let AcpSessionConfig {
-        chat_key,
-        earlier,
-        launch,
-        cwd,
-        path_env,
-        mcp_port,
-        mcp_token,
-        policy,
-        mutating,
-        agent_id,
-        permissions,
-        limits,
-    } = config;
+    let (result, stderr) = loop {
+        let stderr = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_RING_LINES)));
+        let resuming = AtomicBool::new(false);
+        let request = SessionRequest {
+            cwd: &config.cwd,
+            mcp_port: config.mcp_port,
+            mcp_token: &config.mcp_token,
+            provider_session_id: provider_session_id.take(),
+            resume_limit: config.limits.resume,
+            resuming: &resuming,
+        };
+        let result = run_agent(&config, request, &mut queue, &state, &stderr).await;
+        match result {
+            // An agent that hangs or exits in a resume cannot be trusted with
+            // another request, so the new session gets a new process.
+            Err(error) if resuming.load(Ordering::Relaxed) => {
+                let cause = with_stderr_tail(&describe(&error, &state.agent_id), &stderr);
+                log::warn!("The ACP agent did not continue its session: {cause}");
+                failed_resumes.insert(&config.chat_key);
+            }
+            result => break (result, stderr),
+        }
+    };
 
+    // The connection is gone and the agent process with it, so a turn that ends
+    // here cannot write any more.
+    let message = match &result {
+        Ok(SessionEnd::Stopped) => SESSION_STOPPED.to_string(),
+        Ok(SessionEnd::CancelIgnored) => CANCEL_IGNORED.to_string(),
+        Err(error) => with_stderr_tail(&describe(error, &state.agent_id), &stderr),
+    };
+    let current = match state.phase() {
+        TurnPhase::Cancelling => ABORTED.to_string(),
+        TurnPhase::Idle | TurnPhase::Running => message.clone(),
+    };
+    state.end_turn(AgentEvent::Error { message: current });
+    queue.close(&message);
+}
+
+/// Runs one agent process until the session ends.
+async fn run_agent(
+    config: &AcpSessionConfig,
+    request: SessionRequest<'_>,
+    queue: &mut CommandQueue,
+    state: &SessionState,
+    stderr: &Arc<Mutex<VecDeque<String>>>,
+) -> Result<SessionEnd, agent_client_protocol::Error> {
     let agent = AcpAgent::new(
-        AcpAgentConfig::new(&launch.command)
-            .args(launch.args.clone())
-            .env("PATH", path_env),
+        AcpAgentConfig::new(&config.launch.command)
+            .args(config.launch.args.clone())
+            .env("PATH", config.path_env.clone()),
     )
     .with_debug({
         let stderr = stderr.clone();
@@ -469,19 +501,12 @@ async fn run_session(
         }
     });
 
-    let state = SessionState {
-        sink: Arc::default(),
-        phase: Arc::new(Mutex::new(TurnPhase::Idle)),
-        translator: Arc::new(Mutex::new(TurnTranslator::new(mutating.clone()))),
-        policy,
-        permissions,
-        agent_id,
-    };
     let notification_state = state.clone();
     let permission_state = state.clone();
-    let handler_vault = crate::features::ai::tool_paths::VaultRoot::new(&cwd);
+    let handler_vault = crate::features::ai::tool_paths::VaultRoot::new(&config.cwd);
+    let mutating = config.mutating.clone();
 
-    let result = Client
+    Client
         .builder()
         .name("carbide")
         .on_receive_notification(
@@ -523,44 +548,24 @@ async fn run_session(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(agent, async |cx| {
-            let request = SessionRequest {
-                cwd: &cwd,
-                mcp_port,
-                mcp_token: &mcp_token,
-                provider_session_id: earlier.provider_session_id.clone(),
-                resuming: &resuming,
-            };
-            run_commands(cx, request, &chat_key, earlier, &mut queue, &state, limits).await
+            run_commands(cx, request, config, queue, state).await
         })
-        .await;
-
-    // The connection is gone and the agent process with it, so a turn that ends
-    // here cannot write any more.
-    let mut message = match &result {
-        Ok(SessionEnd::Stopped) => SESSION_STOPPED.to_string(),
-        Ok(SessionEnd::CancelIgnored) => CANCEL_IGNORED.to_string(),
-        Err(error) => with_stderr_tail(&describe(error, &state.agent_id), &stderr),
-    };
-    if result.is_err() && resuming.load(Ordering::Relaxed) {
-        message = format!("{message}\n{RESUME_FAILED}");
-    }
-    let current = match state.phase() {
-        TurnPhase::Cancelling => ABORTED.to_string(),
-        TurnPhase::Idle | TurnPhase::Running => message.clone(),
-    };
-    state.end_turn(AgentEvent::Error { message: current });
-    queue.close(&message);
+        .await
 }
 
 async fn run_commands(
     cx: ConnectionTo<Agent>,
     request: SessionRequest<'_>,
-    chat_key: &str,
-    earlier: EarlierContext,
+    config: &AcpSessionConfig,
     queue: &mut CommandQueue,
     state: &SessionState,
-    limits: SessionLimits,
 ) -> Result<SessionEnd, agent_client_protocol::Error> {
+    let AcpSessionConfig {
+        chat_key,
+        earlier,
+        limits,
+        ..
+    } = config;
     let session = {
         let mut handshake = std::pin::pin!(tokio::time::timeout(
             limits.handshake,
@@ -574,16 +579,13 @@ async fn run_commands(
                     Err(_) => return Err(handshake_timeout(limits.handshake)),
                 },
                 interrupt = queue.interrupt() => match interrupt {
-                    Interrupt::Shutdown => {
-                        request.resuming.store(false, Ordering::Relaxed);
-                        return Ok(SessionEnd::Stopped);
-                    }
+                    Interrupt::Shutdown => return Ok(SessionEnd::Stopped),
                     Interrupt::Cancel(turn_id) => {
                         queue.cancel_waiting(&turn_id);
                         // Nobody waits for this agent, and the chat has no
-                        // session id yet to find it again.
-                        if queue.waiting.is_empty() {
-                            request.resuming.store(false, Ordering::Relaxed);
+                        // session id yet to find it again. A chat that resumes
+                        // has one, and its next message needs the answer.
+                        if queue.waiting.is_empty() && !request.resuming.load(Ordering::Relaxed) {
                             return Ok(SessionEnd::Stopped);
                         }
                     }
@@ -621,7 +623,7 @@ async fn run_commands(
         if !announced {
             (turn.sink)(AgentEvent::Init {
                 session_id: ChatSessionRef {
-                    chat_key: chat_key.to_string(),
+                    chat_key: chat_key.clone(),
                     agent_id: state.agent_id.clone(),
                     provider_session_id: session_id.to_string(),
                 }
@@ -634,8 +636,11 @@ async fn run_commands(
             }
             announced = true;
         }
-        match run_turn(&cx, &session_id, history.as_deref(), turn, queue, state, limits).await? {
-            TurnEnd::Accepted => history = None,
+        match run_turn(&cx, &session_id, history.as_deref(), turn, queue, state, *limits).await? {
+            TurnEnd::Accepted => {
+                history = None;
+                earlier.failed_resumes.remove(chat_key);
+            }
             TurnEnd::Refused => {}
             TurnEnd::SessionOver(end) => return Ok(end),
         }
@@ -647,6 +652,8 @@ struct SessionRequest<'a> {
     mcp_port: u16,
     mcp_token: &'a str,
     provider_session_id: Option<String>,
+    resume_limit: Duration,
+    /// The agent has a request to continue a session and has not answered it.
     resuming: &'a AtomicBool,
 }
 
@@ -715,20 +722,26 @@ async fn continue_session(
     capabilities: &AgentCapabilities,
     id: &SessionId,
 ) -> Result<bool, agent_client_protocol::Error> {
-    request.resuming.store(true, Ordering::Relaxed);
-    // Resume first: it does not replay the transcript.
-    let answer = if capabilities.session_capabilities.resume.is_some() {
-        let resume =
-            ResumeSessionRequest::new(id.clone(), request.cwd).mcp_servers(request.mcp_servers());
-        cx.send_request(resume).block_task().await.map(|_| ())
-    } else if capabilities.load_session {
-        let load =
-            LoadSessionRequest::new(id.clone(), request.cwd).mcp_servers(request.mcp_servers());
-        cx.send_request(load).block_task().await.map(|_| ())
-    } else {
-        request.resuming.store(false, Ordering::Relaxed);
+    let can_resume = capabilities.session_capabilities.resume.is_some();
+    if !can_resume && !capabilities.load_session {
         return Ok(false);
-    };
+    }
+
+    request.resuming.store(true, Ordering::Relaxed);
+    let answer = tokio::time::timeout(request.resume_limit, async {
+        // Resume first: it does not replay the transcript.
+        if can_resume {
+            let resume = ResumeSessionRequest::new(id.clone(), request.cwd)
+                .mcp_servers(request.mcp_servers());
+            cx.send_request(resume).block_task().await.map(|_| ())
+        } else {
+            let load = LoadSessionRequest::new(id.clone(), request.cwd)
+                .mcp_servers(request.mcp_servers());
+            cx.send_request(load).block_task().await.map(|_| ())
+        }
+    })
+    .await
+    .map_err(|_| resume_timeout(request.resume_limit))?;
     let died = matches!(&answer, Err(error) if is_incoming_transport_closed(error));
     request.resuming.store(died, Ordering::Relaxed);
     match answer {
@@ -879,8 +892,16 @@ async fn after_exit_status(error: agent_client_protocol::Error) -> agent_client_
 }
 
 fn handshake_timeout(limit: Duration) -> agent_client_protocol::Error {
+    timeout_error(format!("The agent did not start within {limit:?}."))
+}
+
+fn resume_timeout(limit: Duration) -> agent_client_protocol::Error {
+    timeout_error(format!("The agent did not continue its session within {limit:?}."))
+}
+
+fn timeout_error(message: String) -> agent_client_protocol::Error {
     let mut error = agent_client_protocol::Error::internal_error();
-    error.message = format!("The agent did not start within {limit:?}.");
+    error.message = message;
     error
 }
 

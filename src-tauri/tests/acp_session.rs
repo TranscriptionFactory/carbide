@@ -21,6 +21,7 @@ const SOON: Duration = Duration::from_millis(300);
 
 const PATIENT: SessionLimits = SessionLimits {
     handshake: FAR,
+    resume: FAR,
     cancel_grace: FAR,
 };
 

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::features::ai::acp::{
     agent_def::AcpLaunch, chat_key, AcpSessionConfig, AcpSessionManager, ChatSessionRef,
@@ -15,10 +15,13 @@ use crate::features::ai::permissions::PermissionEngine;
 use crate::features::ai::stream::{AiMessage, AiMessageContent};
 
 const WAIT: Duration = Duration::from_secs(10);
+const FAR: Duration = Duration::from_secs(60);
 const LIMITS: SessionLimits = SessionLimits {
-    handshake: Duration::from_secs(60),
-    cancel_grace: Duration::from_secs(60),
+    handshake: FAR,
+    resume: FAR,
+    cancel_grace: FAR,
 };
+const RESUME_LIMIT: Duration = Duration::from_millis(500);
 const NOTICE: &str = "could not continue its earlier session";
 const EARLIER_QUESTION: &str = "list the open tasks";
 const EARLIER_ANSWER: &str = "there are two lists";
@@ -116,6 +119,21 @@ impl Chat {
         assert_eq!(self.manager.reap_idle(Duration::from_millis(1)), 1);
     }
 
+    fn stop_in_resume(&self, stored_id: &str) {
+        let (sink, events) = recording_sink();
+        let handle = self.acquire(Some(stored_id), earlier_messages());
+        handle
+            .prompt("stopped".to_string(), "stopped".to_string(), sink)
+            .unwrap();
+        wait_until("the resume request", || !self.requests("session/resume").is_empty());
+        handle.cancel("stopped".to_string()).unwrap();
+        assert_eq!(TurnResult::collect(&events).error(), "aborted");
+    }
+
+    fn reap_dead_session(&self) {
+        wait_until("the reaper", || self.manager.reap_idle(FAR) == 1);
+    }
+
     fn restart_app(&mut self) {
         self.manager.shutdown_all();
         self.manager = AcpSessionManager::default();
@@ -138,6 +156,14 @@ impl Chat {
             .map(|block| block["text"].as_str().unwrap())
             .collect::<Vec<_>>()
             .join("\n")
+    }
+}
+
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + WAIT;
+    while !done() {
+        assert!(Instant::now() < deadline, "waited too long for {what}");
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -267,23 +293,10 @@ fn an_auth_error_in_the_resume_ends_the_turn_and_opens_no_new_session() {
 }
 
 #[test]
-fn an_agent_that_exits_in_the_resume_ends_the_turn_with_its_cause() {
+fn an_agent_that_exits_in_the_resume_starts_a_new_session_in_the_same_turn() {
     let chat = Chat::new("resume_exit");
     let stored = chat.first_turn();
     chat.reach_idle_limit();
-
-    let turn = chat.turn(Some(&stored), earlier_messages(), "next");
-
-    assert!(turn.error().contains("adapter exploded"), "{}", turn.error());
-}
-
-#[test]
-fn the_message_after_a_resume_that_killed_the_agent_starts_a_new_session() {
-    let chat = Chat::new("resume_exit");
-    let stored = chat.first_turn();
-    chat.reach_idle_limit();
-    let failed = chat.turn(Some(&stored), earlier_messages(), "next");
-    assert!(failed.error().contains("Send the message again"), "{}", failed.error());
 
     let turn = chat.turn(Some(&stored), earlier_messages(), "next");
 
@@ -292,18 +305,87 @@ fn the_message_after_a_resume_that_killed_the_agent_starts_a_new_session() {
 }
 
 #[test]
-fn the_message_after_a_resume_without_an_answer_starts_a_new_session() {
+fn a_resume_without_an_answer_starts_a_new_session_in_the_same_turn() {
     let mut chat = Chat::new("resume_mute");
     let stored = chat.first_turn();
     chat.reach_idle_limit();
-    chat.limits.handshake = Duration::from_secs(2);
-    let failed = chat.turn(Some(&stored), earlier_messages(), "next");
-    assert!(failed.error().contains("Send the message again"), "{}", failed.error());
+    chat.limits.resume = RESUME_LIMIT;
 
     let turn = chat.turn(Some(&stored), earlier_messages(), "next");
 
     assert_eq!(chat.requests("session/resume").len(), 1);
     assert_started_again(&chat, &turn, 1);
+}
+
+#[test]
+fn the_message_after_a_failed_resume_goes_to_the_new_session() {
+    let chat = Chat::new("resume_exit");
+    let stored = chat.first_turn();
+    chat.reach_idle_limit();
+    let restarted = chat.turn(Some(&stored), earlier_messages(), "next");
+
+    let following = chat.turn(restarted.announced_id().as_deref(), earlier_messages(), "and then");
+
+    assert_eq!(chat.requests("session/resume").len(), 1);
+    assert_eq!(chat.requests("session/new").len(), 2);
+    assert_eq!(chat.prompt_text(2), "and then");
+    assert_eq!(following.text(), "hello");
+}
+
+#[test]
+fn a_failed_resume_is_not_sent_again_after_the_dead_session_is_reaped() {
+    let chat = Chat::new("resume_exit_new_exit");
+    let stored = chat.first_turn();
+    chat.reach_idle_limit();
+    let failed = chat.turn(Some(&stored), earlier_messages(), "next");
+    assert!(failed.error().contains("adapter exploded"), "{}", failed.error());
+    chat.reap_dead_session();
+
+    let turn = chat.turn(Some(&stored), earlier_messages(), "next");
+
+    assert_eq!(chat.requests("session/resume").len(), 1);
+    assert_started_again(&chat, &turn, 1);
+}
+
+#[test]
+fn a_chat_resumes_again_after_its_new_session_worked() {
+    let chat = Chat::new("resume_exit_once");
+    let stored = chat.first_turn();
+    chat.reach_idle_limit();
+    let restarted = chat.turn(Some(&stored), earlier_messages(), "next");
+    chat.reach_idle_limit();
+
+    let turn = chat.turn(restarted.announced_id().as_deref(), earlier_messages(), "and then");
+
+    assert_eq!(chat.requests("session/resume").len(), 2);
+    assert_eq!(chat.requests("session/new").len(), 2);
+    assert_eq!(turn.text(), "hello");
+}
+
+#[test]
+fn a_stop_in_a_resume_without_an_answer_does_not_block_the_next_message() {
+    let mut chat = Chat::new("resume_mute");
+    let stored = chat.first_turn();
+    chat.reach_idle_limit();
+    chat.limits.resume = RESUME_LIMIT;
+    chat.stop_in_resume(&stored);
+
+    let turn = chat.turn(Some(&stored), earlier_messages(), "next");
+
+    assert_eq!(chat.requests("session/resume").len(), 1);
+    assert_started_again(&chat, &turn, 1);
+}
+
+#[test]
+fn a_stop_in_a_slow_resume_keeps_the_session_for_the_next_message() {
+    let chat = Chat::new("resume_slow");
+    let stored = chat.first_turn();
+    chat.reach_idle_limit();
+    chat.stop_in_resume(&stored);
+
+    let turn = chat.turn(Some(&stored), earlier_messages(), "next");
+
+    assert_continued(&chat, &turn, "session/resume");
 }
 
 #[test]

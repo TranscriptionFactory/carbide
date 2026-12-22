@@ -3,7 +3,7 @@ pub mod policy;
 pub mod session;
 pub mod translate;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -48,6 +48,25 @@ pub fn chat_key(session_id: &str) -> String {
         .map_or_else(|| session_id.to_string(), |found| found.chat_key)
 }
 
+/// The chats whose provider session could not continue. A chat stays here until
+/// a turn of it works again, so it outlives the process that failed.
+#[derive(Clone, Default)]
+pub struct FailedResumes(Arc<Mutex<HashSet<String>>>);
+
+impl FailedResumes {
+    fn insert(&self, chat_key: &str) {
+        self.0.lock().unwrap().insert(chat_key.to_string());
+    }
+
+    fn remove(&self, chat_key: &str) {
+        self.0.lock().unwrap().remove(chat_key);
+    }
+
+    fn contains(&self, chat_key: &str) -> bool {
+        self.0.lock().unwrap().contains(chat_key)
+    }
+}
+
 /// What a new process needs to continue a chat.
 #[derive(Default)]
 pub struct EarlierContext {
@@ -56,6 +75,7 @@ pub struct EarlierContext {
     /// An agent already answered in this chat, so a new session loses context.
     pub had_agent_session: bool,
     pub history: Vec<AiMessage>,
+    pub failed_resumes: FailedResumes,
 }
 
 impl EarlierContext {
@@ -67,6 +87,7 @@ impl EarlierContext {
                 .map(|found| found.provider_session_id),
             had_agent_session: session_id.is_some(),
             history,
+            failed_resumes: FailedResumes::default(),
         }
     }
 }
@@ -117,6 +138,7 @@ fn retire(mut session: ManagedSession) {
 #[derive(Default)]
 pub struct AcpSessionManager {
     sessions: Mutex<HashMap<String, ManagedSession>>,
+    failed_resumes: FailedResumes,
 }
 
 impl AcpSessionManager {
@@ -167,13 +189,11 @@ impl AcpSessionManager {
                 return Ok(found);
             }
             if let Some(stale) = sessions.remove(chat_session_id) {
-                if stale.handle.died_in_resume() {
-                    config.earlier.provider_session_id = None;
-                }
                 retire(stale);
             }
         }
 
+        config.earlier.failed_resumes = self.failed_resumes.clone();
         let vault_path = config.cwd.clone();
         let policy = config.policy.clone();
         let handle = spawn_acp_session(config)?;
