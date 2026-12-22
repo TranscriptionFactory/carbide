@@ -35,6 +35,25 @@ struct ManagedSession {
     on_retire: Option<RetireHook>,
 }
 
+impl ManagedSession {
+    /// The live handle and its policy, only when this is the same agent under
+    /// the same grant against the same vault.
+    fn reuse(
+        &self,
+        agent_fingerprint: &str,
+        vault_path: &str,
+    ) -> Option<(SessionHandle, Arc<SessionPolicy>)> {
+        if self.agent_fingerprint != agent_fingerprint
+            || self.vault_path != vault_path
+            || !self.handle.is_alive()
+        {
+            return None;
+        }
+        self.handle.touch();
+        Some((self.handle.clone(), self.policy.clone()))
+    }
+}
+
 fn retire(mut session: ManagedSession) {
     session.handle.shutdown();
     if let Some(hook) = session.on_retire.take() {
@@ -63,15 +82,9 @@ impl AcpSessionManager {
         vault_path: &str,
     ) -> Option<(SessionHandle, Arc<SessionPolicy>)> {
         let sessions = self.sessions.lock().unwrap();
-        let existing = sessions.get(chat_session_id)?;
-        if existing.agent_fingerprint == agent_fingerprint
-            && existing.vault_path == vault_path
-            && existing.handle.is_alive()
-        {
-            existing.handle.touch();
-            return Some((existing.handle.clone(), existing.policy.clone()));
-        }
-        None
+        sessions
+            .get(chat_session_id)?
+            .reuse(agent_fingerprint, vault_path)
     }
 
     /// The cell a mid-conversation flip is addressed to.
@@ -97,13 +110,9 @@ impl AcpSessionManager {
         let mut sessions = self.sessions.lock().unwrap();
 
         if let Some(existing) = sessions.get(chat_session_id) {
-            if existing.agent_fingerprint == agent_fingerprint
-                && existing.vault_path == config.cwd
-                && existing.handle.is_alive()
-            {
-                existing.handle.touch();
+            if let Some(found) = existing.reuse(agent_fingerprint, &config.cwd) {
                 on_retire();
-                return Ok((existing.handle.clone(), existing.policy.clone()));
+                return Ok(found);
             }
             if let Some(stale) = sessions.remove(chat_session_id) {
                 retire(stale);
