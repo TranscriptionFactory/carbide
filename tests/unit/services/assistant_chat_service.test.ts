@@ -1308,7 +1308,9 @@ describe("AssistantChatService.query context assembly", () => {
     };
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: [], keyword_only: null }),
       suggest_wiki_links: vi.fn((_vault: unknown, name: string) => {
         const target = targets[name];
         return Promise.resolve(
@@ -1337,9 +1339,10 @@ describe("AssistantChatService.query context assembly", () => {
   it("names a mentioned note that the budget has no room for", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi
-        .fn()
-        .mockResolvedValue([hit("notes/other.md", "Other", "3", 0.9)]),
+      hybrid_search: vi.fn().mockResolvedValue({
+        hits: [hit("notes/other.md", "Other", "3", 0.9)],
+        keyword_only: null,
+      }),
       suggest_wiki_links: vi.fn((_vault: unknown, name: string) =>
         Promise.resolve([
           {
@@ -1378,11 +1381,13 @@ describe("AssistantChatService.query context assembly", () => {
       const search = {
         search_blocks: vi.fn().mockResolvedValue([]),
         hybrid_search: vi.fn((...args: unknown[]) =>
-          Promise.resolve(
-            applied || args[3] === null
-              ? [hit("notes/a.md", "A", "1", 0.9)]
-              : [],
-          ),
+          Promise.resolve({
+            hits:
+              applied || args[3] === null
+                ? [hit("notes/a.md", "A", "1", 0.9)]
+                : [],
+            keyword_only: null,
+          }),
         ),
       };
       const { chat } = create_chat_seam({

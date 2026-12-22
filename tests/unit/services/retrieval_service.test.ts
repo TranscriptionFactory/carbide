@@ -133,7 +133,9 @@ describe("RetrievalService.retrieve", () => {
   ])("searches all dates for a topical date word: %s", async (query, text) => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: [], keyword_only: null }),
     };
 
     await make_service({ search }).retrieve(request({ query }));
@@ -147,7 +149,9 @@ describe("RetrievalService.retrieve", () => {
   it("searches with the full question when only punctuation is left of the topic", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
-      hybrid_search: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue({ hits: [], keyword_only: null }),
     };
     const query = "What did I write last week?";
 
@@ -172,7 +176,10 @@ describe("RetrievalService.retrieve", () => {
       return {
         search_blocks: vi.fn().mockResolvedValue([]),
         hybrid_search: vi.fn((...args: unknown[]) =>
-          Promise.resolve(args[3] === null ? all_dates : in_window),
+          Promise.resolve({
+            hits: args[3] === null ? all_dates : in_window,
+            keyword_only: null,
+          }),
         ),
         suggest_wiki_links: vi.fn().mockResolvedValue([
           {
