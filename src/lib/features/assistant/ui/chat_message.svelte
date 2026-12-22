@@ -250,6 +250,11 @@
               ? ` (${stats.truncated} truncated to fit)`
               : ""}</span
           >
+          {#if stats.dropped_mentions?.length}
+            <span class="text-xs text-muted-foreground"
+              >Mentioned but not sent: {stats.dropped_mentions.join(", ")}</span
+            >
+          {/if}
         {/if}
         {#if retrieval_budget}
           <div

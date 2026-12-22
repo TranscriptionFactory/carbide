@@ -52,7 +52,7 @@ export const DEFAULT_CONTEXT_BUDGET: ContextBudget = {
   min_block_chars: 200,
 };
 
-const DEFAULT_CHARS_PER_TOKEN = 4;
+export const DEFAULT_CHARS_PER_TOKEN = 4;
 const TRUNCATION_MARKER = "\n…[middle truncated]\n";
 const TRUNCATION_HEAD_RATIO = 0.75;
 
@@ -149,6 +149,13 @@ function truncate_middle(text: string, keep: number): string {
   );
 }
 
+export function shorten_to(text: string, max_chars: number): string {
+  return truncate_middle(
+    text,
+    Math.max(0, max_chars - TRUNCATION_MARKER.length),
+  );
+}
+
 // A capped block is shortened, never dropped: it still says what it matched
 // on, and the blocks behind it keep their share of the budget. Pinned blocks
 // are exempt — the question named them.
@@ -157,22 +164,19 @@ function cap_blocks(candidates: Candidate[], max_block_chars: number): void {
     if (candidate.block.pinned || candidate.text.length <= max_block_chars) {
       continue;
     }
-    candidate.text = truncate_middle(
-      candidate.text,
-      Math.max(0, max_block_chars - TRUNCATION_MARKER.length),
-    );
+    candidate.text = shorten_to(candidate.text, max_block_chars);
     candidate.truncated = true;
   }
 }
 
-// One block at most is truncated: the first that crosses the boundary. The
+// One unpinned block at most is truncated here: the first that crosses the boundary. The
 // budget then counts as spent and every later block is dropped.
 function fill(
   candidates: Candidate[],
   available: number,
   used: number,
   budget: ContextBudget,
-): number {
+): void {
   let spent = used;
   let exhausted = false;
 
@@ -202,8 +206,48 @@ function fill(
     spent = available;
     exhausted = true;
   }
+}
 
-  return spent;
+// The most characters one block may take so that all of them fit. A block
+// shorter than an equal share leaves the rest of its share to the others.
+function share_limit(lengths: number[], available: number): number {
+  const ascending = [...lengths].sort((a, b) => a - b);
+  let remaining = available;
+  for (const [position, length] of ascending.entries()) {
+    const share = Math.floor(remaining / (ascending.length - position));
+    if (length > share) return share;
+    remaining -= length;
+  }
+  return available;
+}
+
+// The question named every pinned block, so they divide the budget instead of
+// competing for it. One is dropped only when the shares are too small to read.
+function share_between_pinned(
+  pinned: Candidate[],
+  available: number,
+  min_block_chars: number,
+): number {
+  let held = pinned;
+  while (held.length > 0) {
+    const limit = share_limit(
+      held.map((candidate) => candidate.text.length),
+      available,
+    );
+    const oversized = held.filter((candidate) => candidate.text.length > limit);
+    const last = oversized.at(-1);
+    if (last && limit - TRUNCATION_MARKER.length < min_block_chars) {
+      last.drop_reason = "budget_exhausted";
+      held = held.filter((candidate) => candidate !== last);
+      continue;
+    }
+    for (const candidate of oversized) {
+      candidate.text = shorten_to(candidate.text, limit);
+      candidate.truncated = true;
+    }
+    break;
+  }
+  return held.reduce((sum, candidate) => sum + candidate.text.length, 0);
 }
 
 // Pinned blocks reserve budget first so retrieval cannot starve them, but they
@@ -214,11 +258,10 @@ function apply_budget(candidates: Candidate[], budget: ContextBudget): number {
   if (budget.max_block_chars !== undefined) {
     cap_blocks(live, budget.max_block_chars);
   }
-  const used = fill(
+  const used = share_between_pinned(
     live.filter((c) => c.block.pinned),
     available,
-    0,
-    budget,
+    budget.min_block_chars,
   );
   fill(
     live.filter((c) => !c.block.pinned),

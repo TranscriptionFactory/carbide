@@ -80,6 +80,20 @@ function distinct_note_paths(assembly: ContextAssembly): number {
   return paths.size;
 }
 
+function dropped_mention_titles(
+  assembly: ContextAssembly,
+  pinned_blocks: ContextBlock[],
+): string[] {
+  const dropped = new Set(
+    assembly.dropped
+      .filter((block) => block.reason === "budget_exhausted")
+      .map((block) => block.id),
+  );
+  return pinned_blocks
+    .filter((block) => dropped.has(block.id))
+    .map((block) => block.title);
+}
+
 function to_citation(context: AssistantRetrievedContext): AssistantCitation {
   return {
     index: context.index,
@@ -247,6 +261,7 @@ export class AssistantChatService {
         budget,
       );
       contexts = to_contexts(assembly.blocks);
+      const dropped_mentions = dropped_mention_titles(assembly, pinned_blocks);
 
       yield {
         type: "sources",
@@ -258,6 +273,7 @@ export class AssistantChatService {
           ...(assembly.stats.chars_available === null
             ? {}
             : { chars_available: assembly.stats.chars_available }),
+          ...(dropped_mentions.length > 0 ? { dropped_mentions } : {}),
         },
         sources: contexts.map((c) => ({
           note_path: c.note_path,

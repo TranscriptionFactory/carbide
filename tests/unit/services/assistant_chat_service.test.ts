@@ -1270,6 +1270,73 @@ describe("AssistantChatService.query context assembly", () => {
     expect(sources.stats.truncated).toBe(1);
   });
 
+  it("keeps every mentioned note when the first one is larger than the budget", async () => {
+    const targets: Record<string, [string, string, string]> = {
+      big: ["notes/big.md", "Big", "1"],
+      small: ["notes/small.md", "Small", "2"],
+    };
+    const search = {
+      search_blocks: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi.fn().mockResolvedValue([]),
+      suggest_wiki_links: vi.fn((_vault: unknown, name: string) => {
+        const target = targets[name];
+        return Promise.resolve(
+          target
+            ? [{ kind: "existing", note: note_meta(...target), score: 1 }]
+            : [],
+        );
+      }),
+    };
+    const notes = {
+      read_note: markdown_by_id({ "1": "B".repeat(5000), "2": "S".repeat(30) }),
+    };
+
+    const sources = await sources_of(make_service(search, notes), {
+      question: "compare @big and @small",
+      provider_config: provider,
+      assembler_options: tight_budget,
+    });
+
+    expect(sources.sources.map((s) => [s.note_path, s.truncated])).toEqual([
+      ["notes/big.md", true],
+      ["notes/small.md", false],
+    ]);
+  });
+
+  it("names a mentioned note that the budget has no room for", async () => {
+    const search = {
+      search_blocks: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi
+        .fn()
+        .mockResolvedValue([hit("notes/other.md", "Other", "3", 0.9)]),
+      suggest_wiki_links: vi.fn((_vault: unknown, name: string) =>
+        Promise.resolve([
+          {
+            kind: "existing",
+            note: note_meta(`notes/${name}.md`, name, name),
+            score: 1,
+          },
+        ]),
+      ),
+    };
+    const notes = {
+      read_note: markdown_by_id({
+        one: "1".repeat(500),
+        two: "2".repeat(500),
+        "3": "O".repeat(50),
+      }),
+    };
+
+    const sources = await sources_of(make_service(search, notes), {
+      question: "compare @one and @two",
+      provider_config: provider,
+      assembler_options: { ...tight_budget, min_block_chars: 40 },
+    });
+
+    expect(sources.sources.map((s) => s.title)).toEqual(["one"]);
+    expect(sources.stats.dropped_mentions).toEqual(["two"]);
+  });
+
   it("reports the retrieval budget spent and available in characters", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),
