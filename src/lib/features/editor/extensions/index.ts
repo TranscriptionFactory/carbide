@@ -99,7 +99,7 @@ export function assemble_extensions(
       toolbar_config,
       ctx.events.on_image_paste_requested,
     ),
-    create_image_context_menu_extension(),
+    create_image_context_menu_extension(ctx.events.on_image_menu_action),
     create_block_drag_handle_extension({
       on_image_payload: ctx.events.on_image_paste_requested,
     }),

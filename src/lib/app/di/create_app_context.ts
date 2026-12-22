@@ -340,6 +340,8 @@ export function create_app_context(input: {
         fragment,
       );
     },
+    on_image_menu_action: (action_id, src) =>
+      void action_registry.execute(action_id, src),
     on_image_paste_requested: (note_id, note_path, image) =>
       void action_registry.execute(ACTION_IDS.note_request_image_paste, {
         note_id,

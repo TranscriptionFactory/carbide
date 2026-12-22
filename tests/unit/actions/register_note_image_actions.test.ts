@@ -67,8 +67,8 @@ function create_harness() {
     settings: {},
     search: {},
     editor: {},
-    clipboard: {},
-    shell: {},
+    clipboard: { copy_text: vi.fn(() => Promise.resolve()) },
+    shell: { open_url: vi.fn(() => Promise.resolve()) },
     tab: {},
     git: {},
     hotkey: {},
@@ -115,5 +115,26 @@ describe("register_note_actions image flows", () => {
     expect(stores.ui.image_paste_dialog.filename).toBe("2026-03-21_140500");
     expect(stores.ui.image_paste_dialog.target_folder).toBe(".assets");
     expect(services.note.reset_asset_write_operation).toHaveBeenCalledOnce();
+  });
+
+  it("copies the image source to the clipboard", async () => {
+    const { registry, services } = create_harness();
+
+    await registry.execute(ACTION_IDS.image_copy_url, "a.png");
+
+    expect(services.clipboard.copy_text).toHaveBeenCalledWith("a.png");
+  });
+
+  it("opens a remote image in the browser", async () => {
+    const { registry, services } = create_harness();
+
+    await registry.execute(
+      ACTION_IDS.image_open_in_browser,
+      "https://example.com/a.png",
+    );
+
+    expect(services.shell.open_url).toHaveBeenCalledWith(
+      "https://example.com/a.png",
+    );
   });
 });
