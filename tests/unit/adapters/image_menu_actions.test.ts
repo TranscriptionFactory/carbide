@@ -135,6 +135,12 @@ async function press_in_alt(key: string) {
   await settle();
 }
 
+function press_mouse_on(element: Element, button = 0) {
+  element.dispatchEvent(
+    new MouseEvent("mousedown", { bubbles: true, cancelable: true, button }),
+  );
+}
+
 describe("the image menu", () => {
   it("shows the items that work for a local image", async () => {
     await open_menu(NOTE);
@@ -305,6 +311,47 @@ describe("Edit Alt Text", () => {
 
     expect(has_alt_editor()).toBe(false);
     expect(session.markdown()).toBe("one ![dog](a.png) two\n");
+  });
+
+  it("a mouse press in the note text saves the text", async () => {
+    const session = await open_menu(NOTE);
+    await choose("Edit Alt Text");
+    fill_alt("dog");
+    press_mouse_on(session.view.dom);
+    await settle();
+
+    expect(has_alt_editor()).toBe(false);
+    expect(session.markdown()).toBe("one ![dog](a.png) two\n");
+  });
+
+  it("a right-click on a second image saves the text and opens the menu of that image", async () => {
+    const session = await open_menu("![a](a.png) x ![b](b.png)\n");
+    await choose("Edit Alt Text");
+    fill_alt("dog");
+    const second = image_positions(session)[1] ?? -1;
+    session.view.posAtCoords = () => ({ pos: second, inside: second });
+    const img = session.view.dom.querySelector('img[src$="b.png"]');
+    if (!img) throw new Error("the second image is not rendered");
+    press_mouse_on(img, 2);
+    img.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
+    );
+    await settle();
+    await choose("Copy Image URL");
+
+    expect(session.markdown()).toBe("![dog](a.png) x ![b](b.png)\n");
+    expect(on_action).toHaveBeenCalledWith("image.copy_url", "b.png");
+  });
+
+  it("a mouse press in the alt text editor keeps it open", async () => {
+    const session = await open_menu(NOTE);
+    await choose("Edit Alt Text");
+    fill_alt("dog");
+    press_mouse_on(alt_input());
+    await settle();
+
+    expect(has_alt_editor()).toBe(true);
+    expect(session.markdown()).toBe(NOTE);
   });
 
   it("changes the same image after text is added before it", async () => {
