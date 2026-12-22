@@ -4,7 +4,6 @@
 import { describe, expect, it } from "vitest";
 import {
   build_citation_map,
-  match_citation_markers,
   resolve_citations,
   type AssistantCitation,
 } from "$lib/features/assistant";
@@ -48,7 +47,6 @@ describe("grouped citation markers", () => {
 
     expect(displayed(answer)).toEqual(expected);
     expect(stored(answer)).toEqual(expected);
-    expect(match_citation_markers(answer)).toEqual(expected);
   });
 
   it.each([

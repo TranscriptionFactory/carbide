@@ -25,12 +25,6 @@ function group_indices(group: string): number[] {
   return indices;
 }
 
-export function match_citation_markers(text: string): number[] {
-  return [...text.matchAll(CITATION_MARKER)].flatMap((match) =>
-    group_indices(match[1] ?? ""),
-  );
-}
-
 // A group with an unknown number is more likely an interval or a list of
 // values than a citation, so it resolves to nothing.
 function cited_sources(

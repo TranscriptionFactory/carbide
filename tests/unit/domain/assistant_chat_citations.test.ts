@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   build_citation_map,
-  match_citation_markers,
   resolve_citations,
   type AssistantCitation,
 } from "$lib/features/assistant";
@@ -10,16 +9,6 @@ const citations: AssistantCitation[] = [
   { index: 1, note_path: "a.md", title: "A" },
   { index: 2, note_path: "b.md", title: "B" },
 ];
-
-describe("match_citation_markers", () => {
-  it("extracts every bracketed number in order, including adjacent markers", () => {
-    expect(match_citation_markers("foo [1] bar [3][2] baz")).toEqual([1, 3, 2]);
-  });
-
-  it("returns an empty list when there are no markers", () => {
-    expect(match_citation_markers("no citations here")).toEqual([]);
-  });
-});
 
 describe("resolve_citations", () => {
   const map = build_citation_map(citations);
