@@ -7,7 +7,7 @@ import {
   save_dirty_tab,
   tab_file_path,
 } from "$lib/features/tab";
-import type { Tab } from "$lib/features/tab";
+import type { ClosedTabsSnapshot, Tab } from "$lib/features/tab";
 import { toast } from "$lib/shared/ui/toast";
 import { toast_error } from "$lib/shared/ui/error_toast";
 import type { MoveItemResult } from "$lib/shared/types/filetree";
@@ -192,6 +192,52 @@ export async function close_replace_targets(
   return targets;
 }
 
+function reopen_tab(input: ActionRegistrationInput, tab: Tab) {
+  const { tab: tab_store } = input.stores;
+  if (tab.kind === "note") {
+    tab_store.open_tab(tab.note_path, tab.title, tab.pane);
+  } else if (tab.kind === "document") {
+    tab_store.open_document_tab(tab.file_path, tab.title, tab.file_type);
+  }
+  if (tab.is_pinned) tab_store.pin_tab(tab.id);
+}
+
+function reopen_closed_tabs(
+  input: ActionRegistrationInput,
+  snapshot: ClosedTabsSnapshot,
+) {
+  const { tab: tab_store } = input.stores;
+  const focused_id = tab_store.focused_tab?.id;
+  const closed = snapshot.tabs.filter(
+    (tab) => !snapshot.remaining_tab_ids.includes(tab.id),
+  );
+  for (const tab of closed) reopen_tab(input, tab);
+  const was_active = closed.some((tab) => tab.id === snapshot.active_tab_id);
+  const active_id = was_active ? snapshot.active_tab_id : focused_id;
+  if (active_id) tab_store.activate_tab(active_id);
+}
+
+// A refused target folder can hold a note that the same move took out of it.
+function repath_moved_tabs(
+  input: ActionRegistrationInput,
+  snapshot: ClosedTabsSnapshot,
+  results: MoveItemResult[],
+) {
+  const moved = results.filter((result) => result.success);
+  for (const tab of snapshot.tabs) {
+    const path = tab_file_path(tab);
+    if (!path) continue;
+    const result = moved.find((entry) =>
+      is_path_same_or_descendant(path, entry.path),
+    );
+    if (!result) continue;
+    input.stores.tab.update_tab_path(
+      as_note_path(path),
+      as_note_path(rebase_path(path, result.path, result.new_path)),
+    );
+  }
+}
+
 export async function settle_replace_targets(
   input: ActionRegistrationInput,
   targets: ReplaceTarget[],
@@ -200,20 +246,30 @@ export async function settle_replace_targets(
   const trash_ids = new Map(
     results.flatMap((result) =>
       result.replaced_trash_id
-        ? [[result.new_path, result.replaced_trash_id] as const]
+        ? [
+            [
+              normalize_path_key(result.new_path),
+              result.replaced_trash_id,
+            ] as const,
+          ]
         : [],
     ),
   );
   for (const target of targets.toReversed()) {
-    if (target.closed_tabs && !trash_ids.has(target.path)) {
-      input.stores.tab.restore_closed_tabs(target.closed_tabs);
+    const { closed_tabs } = target;
+    if (!closed_tabs || trash_ids.has(normalize_path_key(target.path))) {
+      continue;
     }
+    if (!input.stores.tab.restore_closed_tabs(closed_tabs)) {
+      reopen_closed_tabs(input, closed_tabs);
+    }
+    repath_moved_tabs(input, closed_tabs, results);
   }
   if (targets.some((target) => target.closed_tabs)) {
     await open_active_tab_note(input);
   }
   for (const target of targets) {
-    const trash_id = trash_ids.get(target.path);
+    const trash_id = trash_ids.get(normalize_path_key(target.path));
     if (!trash_id) continue;
     announce_deleted_item(
       input,

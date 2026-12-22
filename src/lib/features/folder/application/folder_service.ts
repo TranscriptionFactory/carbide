@@ -17,7 +17,10 @@ import type {
 import type { MoveConflictPolicy, MoveItem } from "$lib/shared/types/filetree";
 import { PAGE_SIZE } from "$lib/shared/constants/pagination";
 import { error_message } from "$lib/shared/utils/error_message";
-import { is_path_same_or_descendant } from "$lib/shared/utils/path";
+import {
+  is_path_same_or_descendant,
+  paths_equal_ignore_case,
+} from "$lib/shared/utils/path";
 import { create_logger } from "$lib/shared/utils/logger";
 import { move_destination_path } from "$lib/features/folder/domain/filetree";
 import { as_note_path, type VaultId } from "$lib/shared/types/ids";
@@ -159,6 +162,36 @@ export class FolderService {
     return path_map;
   }
 
+  // On a file system that ignores case, a moved item can replace an entry whose
+  // name differs in case. The stores hold the name of that entry.
+  find_stored_path(path: string): string {
+    const stored_paths = [
+      ...this.notes_store.notes.map((note) => note.path),
+      ...this.notes_store.folder_paths,
+    ];
+    if (stored_paths.includes(path)) return path;
+    return (
+      stored_paths.find((stored) => paths_equal_ignore_case(stored, path)) ??
+      path
+    );
+  }
+
+  // The files are already in their new place, so an index error must not stop
+  // the store update or hide the results of the move.
+  private async update_index_after_move(
+    path: string,
+    update: Promise<void>,
+  ): Promise<void> {
+    try {
+      await update;
+    } catch (error) {
+      log.error("Index update after move failed", {
+        path,
+        error: error_message(error),
+      });
+    }
+  }
+
   private async remove_replaced_target(
     vault_id: VaultId,
     path: string,
@@ -171,13 +204,19 @@ export class FolderService {
     if (is_folder) {
       this.notes_store.remove_folder(path);
       this.notes_store.remove_recent_notes_by_prefix(`${path}/`);
-      await this.index_port.remove_notes_by_prefix(vault_id, `${path}/`);
+      await this.update_index_after_move(
+        path,
+        this.index_port.remove_notes_by_prefix(vault_id, `${path}/`),
+      );
       return;
     }
     const note_path = as_note_path(path);
     this.notes_store.remove_note(note_path);
     this.notes_store.remove_recent_note(note_path);
-    await this.index_port.remove_note(vault_id, note_path);
+    await this.update_index_after_move(
+      path,
+      this.index_port.remove_note(vault_id, note_path),
+    );
   }
 
   private apply_move_result_sync(item: MoveItem, result: MoveItemResult): void {
@@ -438,7 +477,7 @@ export class FolderService {
         if (!result.replaced_trash_id) continue;
         await this.remove_replaced_target(
           vault_id,
-          result.new_path,
+          this.find_stored_path(result.new_path),
           items_by_path.get(result.path)?.is_folder ?? false,
         );
       }
@@ -453,7 +492,10 @@ export class FolderService {
         if (!item) continue;
         this.apply_move_result_sync(item, result);
         index_promises.push(
-          this.apply_move_result_index(vault_id, item, result),
+          this.update_index_after_move(
+            result.new_path,
+            this.apply_move_result_index(vault_id, item, result),
+          ),
         );
       }
       await Promise.all(index_promises);

@@ -344,3 +344,115 @@ fn a_move_without_a_conflict_keeps_the_name_under_every_policy() {
         assert_eq!(vault.trash_entry_count(), 0);
     }
 }
+
+#[cfg(unix)]
+fn link_to(vault: &Vault, target: &str, link: &str) {
+    let link_abs = vault.root.join(link);
+    fs::create_dir_all(link_abs.parent().expect("parent")).expect("create parent");
+    std::os::unix::fs::symlink(target, link_abs).expect("create link");
+}
+
+#[cfg(unix)]
+#[test]
+fn keeping_both_keeps_the_target_of_a_moved_link() {
+    let vault = Vault::with_files(&[("b/x.md", "real"), ("b/foo/in.md", "inside")]);
+    link_to(&vault, "../b/x.md", "a/x.md");
+    link_to(&vault, "../b/foo", "a/foo");
+
+    let results = vault.move_into(
+        "b",
+        &[("a/x.md", false), ("a/foo", true)],
+        MoveConflictPolicy::KeepBoth,
+    );
+
+    assert!(results.iter().all(|result| result.success), "{results:?}");
+    assert_eq!(results[0].new_path, "b/x-2.md");
+    assert_eq!(results[1].new_path, "b/foo-2");
+    assert_eq!(vault.read("b/x.md"), "real");
+    assert_eq!(vault.read("b/foo/in.md"), "inside");
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_the_target_of_a_moved_link_is_refused_and_changes_nothing() {
+    let vault = Vault::with_files(&[("b/x.md", "real"), ("b/foo/in.md", "inside")]);
+    link_to(&vault, "../b/x.md", "a/x.md");
+    link_to(&vault, "../b/foo", "a/foo");
+
+    let results = vault.move_into(
+        "b",
+        &[("a/x.md", false), ("a/foo", true)],
+        MoveConflictPolicy::Replace,
+    );
+
+    for result in &results {
+        assert!(!result.success);
+        assert_eq!(
+            result.error.as_deref(),
+            Some("cannot replace an item with a link to the same item")
+        );
+    }
+    assert_eq!(vault.read("b/x.md"), "real");
+    assert_eq!(vault.read("b/foo/in.md"), "inside");
+    assert_eq!(vault.read("a/x.md"), "real");
+    assert_eq!(vault.trash_entry_count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_move_from_a_linked_folder_into_the_same_folder_keeps_the_note() {
+    for policy in [MoveConflictPolicy::Replace, MoveConflictPolicy::KeepBoth] {
+        let vault = Vault::with_files(&[("b/x.md", "real")]);
+        link_to(&vault, "b", "link");
+
+        let result = only(vault.move_into("b", &[("link/x.md", false)], policy));
+
+        assert!(result.success, "{policy:?}: {:?}", result.error);
+        assert_eq!(result.new_path, "b/x.md");
+        assert_eq!(vault.read("b/x.md"), "real");
+        assert_eq!(vault.trash_entry_count(), 0);
+    }
+}
+
+#[test]
+fn replacing_a_folder_that_contains_another_selected_item_is_refused_in_each_order() {
+    let folder = ("a/foo", true);
+    let note = ("foo/bar.md", false);
+    for items in [[folder, note], [note, folder]] {
+        let vault = Vault::with_files(&[("foo/bar.md", "bar"), ("a/foo/new.md", "new")]);
+
+        let results = vault.move_into("", &items, MoveConflictPolicy::Replace);
+
+        let result_of = |path: &str| {
+            results
+                .iter()
+                .find(|result| result.path == path)
+                .expect("result of the item")
+        };
+        assert!(result_of("foo/bar.md").success, "{results:?}");
+        assert_eq!(
+            result_of("a/foo").error.as_deref(),
+            Some("cannot replace an item that is or contains another selected item")
+        );
+        assert_eq!(vault.read("bar.md"), "bar");
+        assert_eq!(vault.read("a/foo/new.md"), "new");
+        assert!(vault.exists("foo"));
+        assert_eq!(vault.trash_entry_count(), 0);
+    }
+}
+
+#[test]
+fn replacing_a_selected_item_that_stays_in_place_is_refused() {
+    let vault = Vault::with_files(&[("x.md", "root"), ("a/x.md", "nested")]);
+
+    let results = vault.move_into(
+        "",
+        &[("a/x.md", false), ("x.md", false)],
+        MoveConflictPolicy::Replace,
+    );
+
+    assert!(results.iter().all(|result| !result.success), "{results:?}");
+    assert_eq!(vault.read("x.md"), "root");
+    assert_eq!(vault.read("a/x.md"), "nested");
+    assert_eq!(vault.trash_entry_count(), 0);
+}

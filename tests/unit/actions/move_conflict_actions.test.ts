@@ -130,6 +130,7 @@ function setup(paths: string[], folders: string[]) {
     registry,
     stores,
     port,
+    index,
     events,
     move_items,
     note_paths: () => stores.notes.notes.map((note) => note.path),
@@ -340,6 +341,116 @@ describe("replace on a move conflict", () => {
 
     expect(toast.error).toHaveBeenCalledTimes(1);
     expect(ctx.tab_paths()).toEqual([TARGET]);
+  });
+
+  it.each(["remove_note", "rename_note_path"] as const)(
+    "reports the move and offers Undo when the index call %s fails",
+    async (method) => {
+      const ctx = note_ctx();
+      ctx.stores.tab.open_tab(SOURCE, "a");
+      ctx.stores.tab.open_tab(TARGET, "a");
+      vi.spyOn(ctx.index, method).mockRejectedValue(new Error("index locked"));
+      ctx.move_items.mockResolvedValue([moved(NOTE_ITEM, TARGET, "trash-1")]);
+
+      await open_conflict_dialog(ctx, NOTE_ITEM);
+      await ctx.registry.execute(ACTION_IDS.filetree_confirm_move_overwrite);
+
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(undo_action().label).toBe("Undo");
+      expect(ctx.note_paths()).toEqual([TARGET, "other.md"]);
+      expect(ctx.tab_paths()).toEqual([TARGET]);
+    },
+  );
+
+  it("reopens the tab of a refused target when another target is replaced", async () => {
+    const ctx = setup(
+      ["docs/a.md", "docs/b.md", "archive/a.md", "archive/b.md"],
+      ["docs", "archive"],
+    );
+    const item_b: MoveItem = { path: "docs/b.md", is_folder: false };
+    ctx.stores.tab.open_tab(as_note_path("archive/b.md"), "b");
+    ctx.stores.tab.open_tab(TARGET, "a");
+    ctx.stores.tab.pin_tab(TARGET);
+    ctx.move_items.mockResolvedValue([
+      refused(NOTE_ITEM, TARGET),
+      moved(item_b, "archive/b.md", "trash-1"),
+    ]);
+
+    await ctx.registry.execute(ACTION_IDS.filetree_move_items, {
+      items: [NOTE_ITEM, item_b],
+      target_folder: "archive",
+      overwrite: true,
+    });
+
+    expect(ctx.tab_paths()).toEqual([TARGET]);
+    expect(ctx.stores.tab.active_tab?.id).toBe(TARGET);
+    expect(ctx.stores.tab.active_tab?.is_pinned).toBe(true);
+  });
+
+  it("keeps the active tab when it reopens the tab of a refused target", async () => {
+    const ctx = setup(
+      ["docs/a.md", "docs/b.md", "archive/a.md"],
+      ["docs", "archive"],
+    );
+    const item_b: MoveItem = { path: "docs/b.md", is_folder: false };
+    ctx.stores.tab.open_tab(TARGET, "a");
+    ctx.stores.tab.open_tab(as_note_path("docs/b.md"), "b");
+    ctx.move_items.mockResolvedValue([
+      refused(NOTE_ITEM, TARGET),
+      moved(item_b, "archive/b.md"),
+    ]);
+
+    await ctx.registry.execute(ACTION_IDS.filetree_move_items, {
+      items: [NOTE_ITEM, item_b],
+      target_folder: "archive",
+      overwrite: true,
+    });
+
+    expect(ctx.tab_paths().toSorted()).toEqual([TARGET, "archive/b.md"]);
+    expect(ctx.stores.tab.active_tab?.id).toBe("archive/b.md");
+  });
+
+  it("reopens a note that left a refused target folder at its new path", async () => {
+    const ctx = setup(["foo/bar.md", "a/foo/new.md"], ["foo", "a", "a/foo"]);
+    const folder: MoveItem = { path: "a/foo", is_folder: true };
+    const note: MoveItem = { path: "foo/bar.md", is_folder: false };
+    ctx.stores.tab.open_tab(as_note_path("foo/bar.md"), "bar");
+    ctx.move_items.mockResolvedValue([
+      refused(folder, "foo"),
+      moved(note, "bar.md"),
+    ]);
+
+    await ctx.registry.execute(ACTION_IDS.filetree_move_items, {
+      items: [folder, note],
+      target_folder: "",
+      overwrite: true,
+    });
+
+    expect(ctx.tab_paths()).toEqual(["bar.md"]);
+  });
+
+  it("removes the replaced note when its name differs only in case", async () => {
+    const ctx = setup(["docs/A.md", TARGET], ["docs", "archive"]);
+    const item: MoveItem = { path: "docs/A.md", is_folder: false };
+    ctx.stores.notes.set_starred_paths([TARGET]);
+    ctx.move_items.mockResolvedValue([moved(item, "archive/A.md", "trash-1")]);
+    vi.spyOn(ctx.port, "restore_trashed_entry").mockResolvedValue({
+      path: "archive/A-2.md",
+      is_dir: false,
+      note_paths: ["archive/A-2.md"],
+    });
+
+    await open_conflict_dialog(ctx, item);
+    await ctx.registry.execute(ACTION_IDS.filetree_confirm_move_overwrite);
+
+    expect(ctx.note_paths()).toEqual(["archive/A.md"]);
+    expect(ctx.events).toContain(`unindex ${TARGET}`);
+
+    undo_action().onClick();
+    await vi.waitFor(() => {
+      expect(ctx.note_paths()).toEqual(["archive/A-2.md", "archive/A.md"]);
+    });
+    expect(ctx.stores.notes.starred_paths).toEqual(["archive/A-2.md"]);
   });
 });
 
