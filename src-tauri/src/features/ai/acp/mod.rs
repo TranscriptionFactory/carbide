@@ -5,12 +5,12 @@ pub mod translate;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use crate::features::ai::permissions::SessionPolicy;
 
 pub use agent_def::{resolve_acp_launch, AcpAgentSpec, AcpPresetId};
-pub use session::{AcpSessionConfig, EventSink, SessionHandle};
+pub use session::{AcpSessionConfig, EventSink, SessionHandle, SessionLimits};
 pub use translate::TurnTranslator;
 
 use session::spawn_acp_session;
@@ -32,7 +32,6 @@ struct ManagedSession {
     /// lifetime IS the session's — retiring the session drops it, and no
     /// separate table can fall out of step with which policy is live.
     policy: Arc<SessionPolicy>,
-    last_used: Instant,
     on_retire: Option<RetireHook>,
 }
 
@@ -63,13 +62,13 @@ impl AcpSessionManager {
         agent_fingerprint: &str,
         vault_path: &str,
     ) -> Option<(SessionHandle, Arc<SessionPolicy>)> {
-        let mut sessions = self.sessions.lock().unwrap();
-        let existing = sessions.get_mut(chat_session_id)?;
+        let sessions = self.sessions.lock().unwrap();
+        let existing = sessions.get(chat_session_id)?;
         if existing.agent_fingerprint == agent_fingerprint
             && existing.vault_path == vault_path
             && existing.handle.is_alive()
         {
-            existing.last_used = Instant::now();
+            existing.handle.touch();
             return Some((existing.handle.clone(), existing.policy.clone()));
         }
         None
@@ -97,12 +96,12 @@ impl AcpSessionManager {
     ) -> Result<(SessionHandle, Arc<SessionPolicy>), String> {
         let mut sessions = self.sessions.lock().unwrap();
 
-        if let Some(existing) = sessions.get_mut(chat_session_id) {
+        if let Some(existing) = sessions.get(chat_session_id) {
             if existing.agent_fingerprint == agent_fingerprint
                 && existing.vault_path == config.cwd
                 && existing.handle.is_alive()
             {
-                existing.last_used = Instant::now();
+                existing.handle.touch();
                 on_retire();
                 return Ok((existing.handle.clone(), existing.policy.clone()));
             }
@@ -121,7 +120,6 @@ impl AcpSessionManager {
                 agent_fingerprint: agent_fingerprint.to_string(),
                 vault_path,
                 policy: policy.clone(),
-                last_used: Instant::now(),
                 on_retire: Some(on_retire),
             },
         );
@@ -146,7 +144,7 @@ impl AcpSessionManager {
         let expired: Vec<String> = sessions
             .iter()
             .filter(|(_, session)| {
-                session.last_used.elapsed() > max_idle || !session.handle.is_alive()
+                session.handle.is_idle_longer_than(max_idle) || !session.handle.is_alive()
             })
             .map(|(id, _)| id.clone())
             .collect();

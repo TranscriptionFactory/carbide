@@ -1,0 +1,93 @@
+#!/bin/sh
+# A scripted ACP agent. Usage: fake_acp_agent.sh <mode> <log>
+# Appends each line it receives to <log> and writes its pid to <log>.pid.
+mode=$1
+log=$2
+echo $$ >"$log.pid"
+
+id_of() {
+  id=${1#*\"id\":}
+  id=${id%%[,\}]*}
+}
+result() { printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$1" "$2"; }
+failure() { printf '{"jsonrpc":"2.0","id":%s,"error":{"code":%s,"message":"%s"}}\n' "$1" "$2" "$3"; }
+update() { printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":%s}}\n' "$1"; }
+say() { update "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"$1\"}}"; }
+ask() {
+  printf '{"jsonrpc":"2.0","id":"%s","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"%s","title":"Edit note","kind":"edit"},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"}]}}\n' "$1" "$1"
+}
+
+on_initialize() {
+  case $mode in
+  exit_at_start)
+    echo "adapter exploded" >&2
+    exit 3
+    ;;
+  mute_at_start) ;;
+  *) result "$1" '{"protocolVersion":1,"agentCapabilities":{}}' ;;
+  esac
+}
+
+on_new_session() {
+  case $mode in
+  auth_required) failure "$1" -32000 "Authentication required" ;;
+  *) result "$1" '{"sessionId":"s1"}' ;;
+  esac
+}
+
+on_prompt() {
+  prompt=$1
+  case $mode in
+  finish)
+    say hello
+    result "$prompt" '{"stopReason":"end_turn"}'
+    ;;
+  tool_call) update '{"sessionUpdate":"tool_call","toolCallId":"t1","title":"Edit note","kind":"edit","status":"in_progress"}' ;;
+  two_asks)
+    ask ask-1
+    ask ask-2
+    ;;
+  ask_then_finish)
+    ask ask-1
+    say hello
+    result "$prompt" '{"stopReason":"end_turn"}'
+    ;;
+  exit_in_turn)
+    echo "adapter exploded" >&2
+    exit 3
+    ;;
+  clean_exit_in_turn) exit 0 ;;
+  esac
+}
+
+on_cancel() {
+  case $mode in
+  ignore_cancel) ;;
+  ask_after_cancel) ask late-1 ;;
+  two_asks) ;;
+  fail_on_cancel) failure "$prompt" -32603 "The operation was aborted" ;;
+  end_turn_on_cancel) result "$prompt" '{"stopReason":"end_turn"}' ;;
+  *) result "$prompt" '{"stopReason":"cancelled"}' ;;
+  esac
+}
+
+answers=0
+on_permission_answer() {
+  answers=$((answers + 1))
+  case $mode in
+  ask_after_cancel) result "$prompt" '{"stopReason":"cancelled"}' ;;
+  two_asks) [ $answers -eq 2 ] && result "$prompt" '{"stopReason":"cancelled"}' ;;
+  esac
+}
+
+while IFS= read -r line; do
+  printf '%s\n' "$line" >>"$log"
+  id_of "$line"
+  case $line in
+  *'"method":"initialize"'*) on_initialize "$id" ;;
+  *'"method":"session/new"'*) on_new_session "$id" ;;
+  *'"method":"session/prompt"'*) on_prompt "$id" ;;
+  *'"method":"session/cancel"'*) on_cancel ;;
+  *'"outcome"'*) on_permission_answer ;;
+  esac
+done
