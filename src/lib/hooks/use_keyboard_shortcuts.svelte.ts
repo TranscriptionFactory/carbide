@@ -14,6 +14,7 @@ export function use_keyboard_shortcuts(input: {
   is_enabled: () => boolean;
   is_blocked: () => boolean;
   is_omnibar_open: () => boolean;
+  is_hotkey_recorder_open: () => boolean;
   is_vault_switcher_open: () => boolean;
   is_terminal_focused: () => boolean;
   has_tabs: () => boolean;
@@ -31,6 +32,7 @@ export function use_keyboard_shortcuts(input: {
     is_enabled,
     is_blocked,
     is_omnibar_open,
+    is_hotkey_recorder_open,
     is_vault_switcher_open,
     is_terminal_focused,
     has_tabs,
@@ -130,7 +132,24 @@ export function use_keyboard_shortcuts(input: {
     return false;
   };
 
+  // While it records, the recorder stops the event before it bubbles here. A key
+  // that arrives was not recorded, and must not reach the webview or the native
+  // menu, where Mod+W closes something.
+  const consume_app_key = (event: KeyboardEvent) => {
+    const { capture_map, bubble_map } = build_key_maps();
+    const key = normalize_event_to_key(event);
+    if (
+      tab_number_slot(event) !== null ||
+      capture_map.has(key) ||
+      bubble_map.has(key)
+    ) {
+      event.preventDefault();
+    }
+  };
+
   const handle_keydown_capture = (event: KeyboardEvent) => {
+    if (is_hotkey_recorder_open()) return;
+
     if (is_mod_combo(event, "w") && is_vault_switcher_open()) {
       event.preventDefault();
       event.stopPropagation();
@@ -180,6 +199,11 @@ export function use_keyboard_shortcuts(input: {
   };
 
   const handle_keydown = (event: KeyboardEvent) => {
+    if (is_hotkey_recorder_open()) {
+      consume_app_key(event);
+      return;
+    }
+
     if (!is_enabled()) return;
     if (is_terminal_focused()) return;
 
