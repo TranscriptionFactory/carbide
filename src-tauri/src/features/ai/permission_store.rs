@@ -23,7 +23,11 @@ pub enum GrantTool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum GrantScope {
-    Command { command: String, dir: PathBuf },
+    Command {
+        command: String,
+        dir: PathBuf,
+        inputs: Option<String>,
+    },
     Folder { tool: GrantTool, path: PathBuf },
     Host { host: String },
     WebSearch,
@@ -49,13 +53,21 @@ impl GrantScope {
     pub fn describe(&self, vault: &Path) -> String {
         let vault_name = vault.file_name().unwrap_or(vault.as_os_str()).to_string_lossy();
         match self {
-            Self::Command { command, dir } if dir == vault => {
-                format!("this exact command (vault \"{vault_name}\"): {command}")
+            Self::Command {
+                command,
+                dir,
+                inputs,
+            } => {
+                let folder = if dir == vault {
+                    String::new()
+                } else {
+                    format!(" in \"{}\"", display_folder(dir, vault))
+                };
+                let inputs = inputs
+                    .as_ref()
+                    .map_or_else(String::new, |inputs| format!("\nwith {inputs}"));
+                format!("this exact command{folder} (vault \"{vault_name}\"): {command}{inputs}")
             }
-            Self::Command { command, dir } => format!(
-                "this exact command in \"{}\" (vault \"{vault_name}\"): {command}",
-                display_folder(dir, vault)
-            ),
             Self::Folder { tool, path } if path == vault => {
                 format!("{} in all folders (vault \"{vault_name}\")", describe_tool(tool))
             }

@@ -646,20 +646,9 @@ pub fn spawn_native_turn(
             Evaluation::Allow => NativeGate::Allow,
             Evaluation::Prompt => {
                 let request_id = mint_request_id();
-                let engine = engine.clone();
-                let policy = gate_policy.clone();
-                let parked_id = request_id.clone();
-                let spec = spec.clone();
-                // Listed on the policy so switching auto-approve on decides
-                // this prompt instead of leaving the turn blocked on it.
-                policy.park(parked_id.clone());
                 NativeGate::Prompt {
+                    wait: Box::pin(engine.ask(&gate_policy, request_id.clone(), spec.clone())),
                     request_id,
-                    wait: Box::pin(async move {
-                        let outcome = engine.await_decision(parked_id.clone(), spec).await;
-                        policy.unpark(&parked_id);
-                        outcome
-                    }),
                 }
             }
         }

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -151,22 +152,25 @@ impl PermissionRequestSpec {
     }
 
     /// The options with "always" stating what it stores. It is withheld when
-    /// there is no scope to state, unless it is the only way to say yes.
+    /// there is no scope to state, and when the agent has no "allow once": the
+    /// only yes left to answer with is then the wider rule of the agent.
     fn offered_options(&self) -> Vec<PermissionOptionSpec> {
         if self.kind == ToolKind::SwitchMode {
             return self.options.clone();
         }
-        let scope = self.grant_scope();
-        let can_allow_once = self.allow_once_option().is_some();
+        let scope = self
+            .grant_scope()
+            .filter(|_| self.allow_once_option().is_some());
         self.options
             .iter()
-            .filter_map(|option| match (option.kind, &scope) {
-                (PermissionOptionKind::AllowAlways, Some(scope)) => Some(PermissionOptionSpec {
-                    label: format!("Always allow {}", scope.describe(self.vault.path())),
+            .filter_map(|option| {
+                if option.kind != PermissionOptionKind::AllowAlways {
+                    return Some(option.clone());
+                }
+                Some(PermissionOptionSpec {
+                    label: format!("Always allow {}", scope.as_ref()?.describe(self.vault.path())),
                     ..option.clone()
-                }),
-                (PermissionOptionKind::AllowAlways, None) if can_allow_once => None,
-                _ => Some(option.clone()),
+                })
             })
             .collect()
     }
@@ -199,6 +203,9 @@ impl PermissionRequestSpec {
             ToolKind::Execute if self.target.command.is_some() => self.command_scope(),
             ToolKind::Execute if !self.is_carbide_tool() => None,
             ToolKind::Fetch => self.web_scope(),
+            ToolKind::Read | ToolKind::Search if self.reaches_web() && self.target.url.is_some() => {
+                self.web_scope()
+            }
             ToolKind::SwitchMode | ToolKind::Think => None,
             _ if self.paths.is_empty() => {
                 is_tool_name(&self.name).then(|| GrantScope::Tool {
@@ -212,14 +219,13 @@ impl PermissionRequestSpec {
         }
     }
 
+    /// A command does something else in another folder, so there is no scope
+    /// when the agent does not state the folder.
     fn command_scope(&self) -> Option<GrantScope> {
-        let dir = match &self.target.command_dir {
-            Some(dir) => self.vault.resolve(dir)?,
-            None => self.vault.path().to_path_buf(),
-        };
         Some(GrantScope::Command {
             command: self.target.command.clone()?,
-            dir,
+            dir: self.vault.resolve(self.target.command_dir.as_deref()?)?,
+            inputs: self.target.command_inputs.clone(),
         })
     }
 
@@ -255,6 +261,13 @@ impl PermissionRequestSpec {
         }
         let vault = self.vault.path();
         common.filter(|folder| folder == vault || !vault.starts_with(folder))
+    }
+
+    /// An address or a search text can carry vault text out. A search that
+    /// names a path is a file search, and Carbide's own searches are local.
+    fn reaches_web(&self) -> bool {
+        !self.is_carbide_tool()
+            && (self.target.url.is_some() || (self.target.searches_web && self.paths.is_empty()))
     }
 
     fn stays_in_vault(&self) -> bool {
@@ -359,34 +372,45 @@ impl PermissionEngine {
         preset_decision(policy, spec)
     }
 
+    /// Asks the user, on behalf of the session that `policy` belongs to. The
+    /// request is parked before this returns, in the engine first: a flip of
+    /// auto-approve takes the ids off the policy and answers them in the engine.
+    /// A flip that ran before the park is seen by the check after it.
+    pub fn ask(
+        self: &Arc<Self>,
+        policy: &Arc<SessionPolicy>,
+        request_id: String,
+        spec: PermissionRequestSpec,
+    ) -> impl Future<Output = ParkOutcome> + Send + 'static {
+        let decision = self.await_decision(request_id.clone(), spec);
+        policy.park(request_id.clone());
+        if policy.auto_approve() {
+            self.resolve_auto(&request_id);
+        }
+        let policy = policy.clone();
+        async move {
+            let outcome = decision.await;
+            policy.unpark(&request_id);
+            outcome
+        }
+    }
+
     /// Parks the request and owns the whole wait: the timer, the empty-option
     /// normalisation, and — through the guard — removing the pending entry on
     /// every exit, including the future being dropped by a session teardown.
-    pub async fn await_decision(
+    pub fn await_decision(
         self: &Arc<Self>,
         request_id: String,
         spec: PermissionRequestSpec,
-    ) -> ParkOutcome {
+    ) -> impl Future<Output = ParkOutcome> + Send + 'static {
         let receiver = self.park(request_id.clone(), spec);
-        let _guard = PendingGuard {
+        let guard = PendingGuard {
             engine: self.clone(),
             request_id,
         };
-
-        match tokio::time::timeout(PERMISSION_TIMEOUT, receiver).await {
-            // An empty option_id is the synthetic Deny for a prompt the agent
-            // offered no reject option for; there is nothing to answer with.
-            Ok(Ok(ParkedDecision::Selected {
-                option_id,
-                kind,
-                auto,
-            })) if !option_id.is_empty() => ParkOutcome::Selected {
-                option_id,
-                kind,
-                auto,
-            },
-            Ok(Ok(_)) | Ok(Err(_)) => ParkOutcome::Cancelled,
-            Err(_) => ParkOutcome::Timeout,
+        async move {
+            let _guard = guard;
+            wait_for_decision(receiver).await
         }
     }
 
@@ -501,6 +525,24 @@ impl PermissionEngine {
     }
 }
 
+async fn wait_for_decision(receiver: oneshot::Receiver<ParkedDecision>) -> ParkOutcome {
+    match tokio::time::timeout(PERMISSION_TIMEOUT, receiver).await {
+        // An empty option_id is the synthetic Deny for a prompt the agent
+        // offered no reject option for; there is nothing to answer with.
+        Ok(Ok(ParkedDecision::Selected {
+            option_id,
+            kind,
+            auto,
+        })) if !option_id.is_empty() => ParkOutcome::Selected {
+            option_id,
+            kind,
+            auto,
+        },
+        Ok(Ok(_)) | Ok(Err(_)) => ParkOutcome::Cancelled,
+        Err(_) => ParkOutcome::Timeout,
+    }
+}
+
 struct PendingGuard {
     engine: Arc<PermissionEngine>,
     request_id: String,
@@ -522,6 +564,9 @@ impl Drop for PendingGuard {
 fn preset_decision(policy: &SessionPolicy, spec: &PermissionRequestSpec) -> Evaluation {
     if policy.auto_approve() {
         return Evaluation::Allow;
+    }
+    if spec.reaches_web() {
+        return Evaluation::Prompt;
     }
     match spec.kind {
         ToolKind::Think => Evaluation::Allow,

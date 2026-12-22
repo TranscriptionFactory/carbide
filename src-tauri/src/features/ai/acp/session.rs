@@ -322,19 +322,17 @@ impl SessionState {
         }
     }
 
-    /// Waits for the user. The check, the event and the park happen before the
+    /// Waits for the user. The check, the park and the event happen before the
     /// first await, so a cancel sees either a parked request or none.
     async fn ask_user(&self, request_id: &str, spec: &PermissionRequestSpec) -> Option<String> {
         if self.phase() != TurnPhase::Running {
             return None;
         }
-        emit(&self.sink, spec.to_event(request_id.to_string()));
-        self.policy.park(request_id.to_string());
-        let outcome = self
+        let decision = self
             .permissions
-            .await_decision(request_id.to_string(), spec.clone())
-            .await;
-        self.policy.unpark(request_id);
+            .ask(&self.policy, request_id.to_string(), spec.clone());
+        emit(&self.sink, spec.to_event(request_id.to_string()));
+        let outcome = decision.await;
         settle_prompt(&self.sink, request_id, &self.policy, spec, outcome)
     }
 }
