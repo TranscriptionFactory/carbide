@@ -123,6 +123,146 @@ describe("RetrievalService.retrieve", () => {
     expect(search.search_blocks.mock.calls[0]?.[1]).toBe("metaboloformer");
   });
 
+  it.each([
+    ["What are my goals for this year?", "What are my goals for this year?"],
+    [
+      "What is the state of the art today?",
+      "What is the state of the art today?",
+    ],
+  ])("searches all dates for a topical date word: %s", async (query, text) => {
+    const search = {
+      search_blocks: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi.fn().mockResolvedValue([]),
+    };
+
+    await make_service({ search }).retrieve(request({ query }));
+
+    expect(search.hybrid_search.mock.calls[0]?.[1]).toMatchObject({ text });
+    expect(search.hybrid_search.mock.calls[0]?.[3]).toBeNull();
+    expect(search.search_blocks.mock.calls[0]?.[1]).toBe(text);
+    expect(search.search_blocks.mock.calls[0]?.[3]).toBeNull();
+  });
+
+  it("searches with the full question when only punctuation is left of the topic", async () => {
+    const search = {
+      search_blocks: vi.fn().mockResolvedValue([]),
+      hybrid_search: vi.fn().mockResolvedValue([]),
+    };
+    const query = "What did I write last week?";
+
+    await make_service({ search }).retrieve(request({ query }));
+
+    expect(search.hybrid_search.mock.calls[0]?.[1]).toMatchObject({
+      text: query,
+    });
+    expect(search.hybrid_search.mock.calls[0]?.[3]).not.toBeNull();
+  });
+
+  describe("date window", () => {
+    const query = "What did I write last week?";
+    const notes = {
+      read_note: vi.fn().mockResolvedValue({ markdown: "Body." }),
+    };
+
+    function search_with(
+      in_window: HybridSearchHit[],
+      all_dates: HybridSearchHit[],
+    ) {
+      return {
+        search_blocks: vi.fn().mockResolvedValue([]),
+        hybrid_search: vi.fn((...args: unknown[]) =>
+          Promise.resolve(args[3] === null ? all_dates : in_window),
+        ),
+        suggest_wiki_links: vi.fn().mockResolvedValue([
+          {
+            kind: "existing",
+            note: note_meta("notes/new.md", "New", "1"),
+            score: 1,
+          },
+        ]),
+      };
+    }
+
+    const recent = hit("notes/new.md", "New", "1", 0.9);
+    const older = hit("notes/old.md", "Old", "2", 0.9);
+
+    it("reports a window that it applied", async () => {
+      const search = search_with([recent], [recent, older]);
+
+      const outcome = await make_service({ search, notes }).retrieve(
+        request({ query }),
+      );
+
+      expect(outcome).toMatchObject({
+        status: "hits",
+        retrieved: [{ note_path: "notes/new.md" }],
+        date_window: { applied: true },
+      });
+      expect(search.hybrid_search).toHaveBeenCalledTimes(1);
+    });
+
+    it("searches all dates when the window has no note, and reports it", async () => {
+      const search = search_with([], [older]);
+
+      const outcome = await make_service({ search, notes }).retrieve(
+        request({ query }),
+      );
+
+      expect(outcome).toMatchObject({
+        status: "hits",
+        retrieved: [{ note_path: "notes/old.md" }],
+        date_window: { applied: false },
+      });
+    });
+
+    it("keeps the scope when it searches all dates", async () => {
+      const search = search_with([], [older]);
+
+      const outcome = await make_service({ search, notes }).retrieve(
+        request({ query, scope: { folders: ["notes"] } }),
+      );
+
+      expect(outcome.status).toBe("hits");
+      expect(search.hybrid_search.mock.calls[1]?.[5]).toEqual({
+        paths: [],
+        prefixes: ["notes/"],
+      });
+    });
+
+    it("keeps the window when its only note is a mentioned one", async () => {
+      const search = search_with([recent], [recent, older]);
+
+      const outcome = await make_service({ search, notes }).retrieve(
+        request({ query, pinned_titles: ["New"] }),
+      );
+
+      expect(outcome).toMatchObject({
+        status: "hits",
+        retrieved: [],
+        date_window: { applied: true },
+      });
+    });
+
+    it("reports empty when no date has a match", async () => {
+      const search = search_with([], []);
+
+      expect(
+        await make_service({ search, notes }).retrieve(request({ query })),
+      ).toEqual({ status: "empty" });
+    });
+
+    it("reports no window for a question without one", async () => {
+      const search = search_with([], [older]);
+
+      const outcome = await make_service({ search, notes }).retrieve(
+        request({ query: "what is old?" }),
+      );
+
+      expect(outcome).not.toHaveProperty("date_window");
+      expect(search.hybrid_search).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("asks the backend to rerank context retrieval", async () => {
     const search = {
       search_blocks: vi.fn().mockResolvedValue([]),

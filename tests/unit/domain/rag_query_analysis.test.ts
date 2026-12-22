@@ -73,7 +73,7 @@ describe("analyze_query date ranges", () => {
   });
 
   it("resolves an explicit 'last N days' window", () => {
-    const range = range_of("anything about rag in the last 3 days");
+    const range = range_of("anything I wrote about rag in the last 3 days");
     expect(range).toEqual({ start_ms: NOW - 3 * DAY_MS, end_ms: NOW });
   });
 
@@ -95,7 +95,63 @@ describe("analyze_query date ranges", () => {
   });
 
   it("removes the date phrase from the extracted topic", () => {
-    const { topic } = analyze_query("metaboloformer training this week", NOW);
+    const { topic } = analyze_query(
+      "what did I write about metaboloformer training this week",
+      NOW,
+    );
     expect(topic).toBe("metaboloformer training");
+  });
+});
+
+describe("analyze_query date words that are not a time of writing", () => {
+  it.each([
+    "What is the state of the art today?",
+    "What are my goals for this year?",
+    "How does last month's budget compare to the plan?",
+    "Which books did I finish recently?",
+    "What did I change in my diet last month?",
+    "What should I write this week?",
+    "What did I write about last month's budget?",
+    "What do my notes say about sleep in the last 3 days?",
+    "Who wrote the report we got yesterday?",
+  ])("does not filter and keeps the words of: %s", (question) => {
+    const { topic, date_range } = analyze_query(question, NOW);
+    const date_words =
+      question.match(
+        /today|this year|last month|recently|this week|last 3 days|yesterday/,
+      )?.[0] ?? "";
+
+    expect(date_range).toBeNull();
+    expect(date_words).not.toBe("");
+    expect(topic).toContain(date_words);
+  });
+});
+
+describe("analyze_query date words that are a time of writing", () => {
+  it.each([
+    "What did I write last week?",
+    "what have I written about rag this month",
+    "What I’ve edited today",
+    "which notes did I update yesterday",
+    "notes edited in the last 2 weeks",
+    "show me my notes about rag from last month",
+    "last week's notes on rag",
+    "what have I noted recently",
+  ])("filters: %s", (question) => {
+    expect(analyze_query(question, NOW).date_range).not.toBeNull();
+  });
+
+  it("yields an empty topic when only punctuation remains", () => {
+    expect(analyze_query("What did I write last week?", NOW).topic).toBe("");
+  });
+
+  it("keeps a topic that is not in the Latin script", () => {
+    expect(
+      analyze_query("what did I write about 睡眠 last week?", NOW).topic,
+    ).toContain("睡眠");
+  });
+
+  it("removes a possessive date from the topic", () => {
+    expect(analyze_query("last week's notes on rag", NOW).topic).toBe("rag");
   });
 });

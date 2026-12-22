@@ -129,6 +129,31 @@ describe("AssistantMessage Ask retrieval budget meter", () => {
   });
 });
 
+describe("AssistantMessage dropped mentions", () => {
+  it("names each mentioned note that was not sent", () => {
+    const target = render_message(
+      make_message({
+        context_stats: {
+          retrieved: 3,
+          used: 1,
+          truncated: 1,
+          dropped_mentions: ["Budget", "Plan"],
+        },
+      }),
+    );
+
+    expect(text(target)).toContain("Mentioned but not sent: Budget, Plan");
+  });
+
+  it("says nothing when every mentioned note was sent", () => {
+    const target = render_message(
+      make_message({ context_stats: { retrieved: 3, used: 1, truncated: 1 } }),
+    );
+
+    expect(text(target)).not.toContain("Mentioned but not sent");
+  });
+});
+
 describe("AssistantMessage without a retrieval budget", () => {
   it("shows no meter for an agent turn, which carries no assembled context", () => {
     const target = render_message(

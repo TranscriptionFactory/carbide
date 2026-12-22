@@ -1,10 +1,16 @@
 import type { AssistantMessage } from "$lib/features/assistant/types/session";
 import type { ResolvedAttachment } from "$lib/features/assistant/types/attachment";
 import type { AssistantRetrievedContext } from "$lib/features/assistant/types/chat_stream";
+import type { RetrievalDateWindow } from "$lib/features/assistant/types/retrieval";
 import type { AiMessage } from "$lib/features/ai";
-import { estimate_tokens } from "$lib/features/assistant/domain/context_assembler";
+import {
+  DEFAULT_CHARS_PER_TOKEN,
+  shorten_to,
+} from "$lib/features/assistant/domain/context_assembler";
 
 const DEFAULT_HISTORY_TOKEN_BUDGET = 1500;
+const MAX_TURN_SHARE = 0.75;
+const MIN_SHORTENED_TURN_CHARS = 100;
 const CITATION_MARKER = /\s*\[\d+\]/g;
 
 export function section(label: string, value: string): string {
@@ -27,6 +33,21 @@ const SYSTEM_PROMPT = [
 const ATTACHMENT_SYSTEM_LINE =
   "The user has attached a document, provided in <attached_document>. Treat it as first-party evidence alongside any retrieved notes. It has no source number — do not cite it with brackets.";
 
+function format_day(ms: number): string {
+  const day = new Date(ms);
+  return [day.getFullYear(), day.getMonth() + 1, day.getDate()]
+    .map((part) => String(part).padStart(2, "0"))
+    .join("-");
+}
+
+// `end_ms` is exclusive: "yesterday" ends at the midnight that starts today.
+function date_window_line(window: RetrievalDateWindow): string {
+  const days = `from ${format_day(window.start_ms)} to ${format_day(window.end_ms - 1)}`;
+  return window.applied
+    ? `The vault search was limited to notes last modified ${days}. Mentioned notes and memories can be from other dates.`
+    : `The vault search found no matching note last modified ${days}. That date limit was removed, so the retrieved notes are from other dates. Say this in your answer.`;
+}
+
 function format_source(context: AssistantRetrievedContext): string {
   const attrs = `index="${context.index}" path="${context.note_path}" title="${context.title}"`;
   return `<source ${attrs}>\n${context.text}\n</source>`;
@@ -40,20 +61,29 @@ function drop_leading_assistant(turns: AiMessage[]): AiMessage[] {
   return turns.slice(start);
 }
 
+// Newest first. A message that is too long is shortened to a share of what is
+// left, so the messages before it still have room. Until the newest question
+// is in, no answer may take more than that share.
 function build_history(
   history: AssistantMessage[],
   token_budget: number,
 ): AiMessage[] {
   const kept: AiMessage[] = [];
-  let used = 0;
-  for (const message of [...history].reverse()) {
-    if (message.role !== "user" && message.role !== "assistant") continue;
-    const content = message.content.replace(CITATION_MARKER, "").trim();
+  let remaining = token_budget * DEFAULT_CHARS_PER_TOKEN;
+  let has_question = false;
+  for (const { role, content: raw } of [...history].reverse()) {
+    if (role !== "user" && role !== "assistant") continue;
+    let content = raw.replace(CITATION_MARKER, "").trim();
     if (content === "") continue;
-    const cost = estimate_tokens(content);
-    if (used + cost > token_budget) break;
-    kept.unshift({ role: message.role, content });
-    used += cost;
+    const share = Math.floor(remaining * MAX_TURN_SHARE);
+    const is_last_answer = role === "assistant" && !has_question;
+    if (content.length > (is_last_answer ? share : remaining)) {
+      if (share < MIN_SHORTENED_TURN_CHARS) break;
+      content = shorten_to(content, share);
+    }
+    kept.unshift({ role, content });
+    remaining -= content.length;
+    has_question ||= role === "user";
   }
   return drop_leading_assistant(kept);
 }
@@ -64,6 +94,7 @@ export function build_chat_prompt(input: {
   history?: AssistantMessage[];
   history_token_budget?: number;
   attachment?: ResolvedAttachment;
+  date_window?: RetrievalDateWindow;
 }): { system_prompt: string; history: AiMessage[]; user_prompt: string } {
   const parts: string[] = [];
   if (input.attachment) {
@@ -82,9 +113,11 @@ export function build_chat_prompt(input: {
   parts.push(section("question", input.question.trim()));
 
   return {
-    system_prompt: input.attachment
-      ? `${SYSTEM_PROMPT}\n${ATTACHMENT_SYSTEM_LINE}`
-      : SYSTEM_PROMPT,
+    system_prompt: [
+      SYSTEM_PROMPT,
+      ...(input.attachment ? [ATTACHMENT_SYSTEM_LINE] : []),
+      ...(input.date_window ? [date_window_line(input.date_window)] : []),
+    ].join("\n"),
     history: build_history(
       input.history ?? [],
       input.history_token_budget ?? DEFAULT_HISTORY_TOKEN_BUDGET,

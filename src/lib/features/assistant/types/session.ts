@@ -67,6 +67,7 @@ export type AssistantContextStats = {
   truncated: number;
   chars_used?: number;
   chars_available?: number;
+  dropped_mentions?: string[];
 };
 
 // id/kind/locations/content are optional so sessions persisted before the

@@ -354,6 +354,93 @@ describe("assemble_context truncation", () => {
   });
 });
 
+describe("assemble_context pinned shares", () => {
+  function pin(id: string, length: number): ContextBlock {
+    return block({
+      id,
+      note_path: `${id}.md`,
+      text: id.slice(0, 1).repeat(length),
+      pinned: true,
+    });
+  }
+
+  function lengths(blocks: { id: string; text: string }[]) {
+    return Object.fromEntries(blocks.map((b) => [b.id, b.text.length]));
+  }
+
+  it("keeps a small pinned block whole next to one larger than the budget", () => {
+    const result = assemble_context(
+      [source("s1", [pin("a_big", 5000), pin("b_small", 30)])],
+      budget(),
+    );
+
+    expect(lengths(result.blocks)).toEqual({ a_big: 70, b_small: 30 });
+    expect(result.blocks.map((b) => b.truncated)).toEqual([true, false]);
+    expect(result.dropped).toEqual([]);
+  });
+
+  it("divides the budget equally between pinned blocks that are all too large", () => {
+    const result = assemble_context(
+      [source("s1", [pin("a", 500), pin("b", 900)])],
+      budget(),
+    );
+
+    expect(lengths(result.blocks)).toEqual({ a: 50, b: 50 });
+  });
+
+  it("does not shorten pinned blocks that fit together", () => {
+    const result = assemble_context(
+      [source("s1", [pin("a", 80), pin("b", 15), pin("c", 5)])],
+      budget(),
+    );
+
+    expect(lengths(result.blocks)).toEqual({ a: 80, b: 15, c: 5 });
+    expect(result.stats.truncated).toBe(0);
+  });
+
+  it("drops the last large pinned block, not a small one, when the shares fall under the floor", () => {
+    const result = assemble_context(
+      [
+        source("s1", [
+          pin("a", 500),
+          pin("b", 500),
+          pin("c", 500),
+          pin("d", 10),
+        ]),
+      ],
+      budget({ min_block_chars: 20 }),
+    );
+
+    expect(lengths(result.blocks)).toEqual({ a: 45, b: 45, d: 10 });
+    expect(result.dropped.map((d) => [d.id, d.reason])).toEqual([
+      ["c", "budget_exhausted"],
+    ]);
+  });
+
+  it("shares the budget between pinned blocks of different sources", () => {
+    const result = assemble_context(
+      [source("s1", [pin("a", 500)]), source("s2", [pin("b", 40)])],
+      budget(),
+    );
+
+    expect(lengths(result.blocks)).toEqual({ a: 60, b: 40 });
+  });
+
+  it("gives unpinned blocks only what the pinned blocks leave", () => {
+    const result = assemble_context(
+      [
+        source("s1", [pin("a", 40), pin("b", 30)]),
+        source("s2", [
+          block({ id: "r", note_path: "r.md", text: "r".repeat(25) }),
+        ]),
+      ],
+      budget(),
+    );
+
+    expect(lengths(result.blocks)).toEqual({ a: 40, b: 30, r: 25 });
+  });
+});
+
 describe("assemble_context dedup", () => {
   it("keeps the duplicate that sorts first in the total order", () => {
     const result = assemble_context(
