@@ -6,7 +6,9 @@ use crate::features::ai::agent_stream::ToolSelector;
 use crate::features::ai::permissions::SessionPolicy;
 use crate::features::mcp::auth::TokenScope;
 use crate::features::mcp::http::handle_scoped_request;
-use crate::features::mcp::router::McpRouter;
+use crate::features::mcp::router::{
+    call_tool_for_plugin, mcp_list_tool_definitions_inner, McpRouter,
+};
 use crate::features::mcp::types::{ContentBlock, JsonRpcRequest, ToolDefinition, ToolResult};
 
 // A router with no app answers this for each call that it does dispatch.
@@ -47,10 +49,7 @@ fn edit_note_def(defs: Vec<ToolDefinition>) -> ToolDefinition {
         .expect("edit_note is defined")
 }
 
-#[test]
-fn tool_list_over_http_offers_no_typed_operation() {
-    let mut list = over_http("tools/list", json!({}));
-    let tools = list["tools"].take();
+fn assert_offers_only_text_edits(tools: &Value) {
     let edit_note = tools
         .as_array()
         .expect("tools")
@@ -65,16 +64,44 @@ fn tool_list_over_http_offers_no_typed_operation() {
     }
 }
 
-#[test]
-fn typed_operation_over_http_is_refused_before_the_tool_runs() {
-    let result = call_edit_note(typed_edit());
-
+fn assert_typed_edit_refused(result: &ToolResult) {
     assert!(result.is_error);
     assert!(result.proposals.is_empty());
-    let message = text(&result);
-    assert!(message.contains("no proposal was made"), "{message}");
-    assert!(message.contains("no file changed"), "{message}");
-    assert!(message.contains("old_string"), "{message}");
+    let message = text(result);
+    for part in ["no proposal was made", "no file changed", "old_string"] {
+        assert!(message.contains(part), "{message}");
+    }
+}
+
+fn call_as_plugin(arguments: Value) -> ToolResult {
+    let result = call_tool_for_plugin(&McpRouter::new(), "edit_note", Some(&arguments));
+    serde_json::from_value(result.expect("result")).expect("tool result")
+}
+
+#[test]
+fn tool_list_over_http_offers_no_typed_operation() {
+    assert_offers_only_text_edits(&over_http("tools/list", json!({}))["tools"]);
+}
+
+#[test]
+fn tool_list_for_a_plugin_offers_no_typed_operation() {
+    assert_offers_only_text_edits(&mcp_list_tool_definitions_inner().expect("list"));
+}
+
+#[test]
+fn typed_operation_over_http_is_refused_before_the_tool_runs() {
+    assert_typed_edit_refused(&call_edit_note(typed_edit()));
+}
+
+#[test]
+fn typed_operation_from_a_plugin_is_refused_before_the_tool_runs() {
+    assert_typed_edit_refused(&call_as_plugin(typed_edit()));
+}
+
+#[test]
+fn text_edit_from_a_plugin_reaches_the_tool() {
+    let result = call_as_plugin(json!({"path": "a.md", "old_string": "a", "new_string": "b"}));
+    assert_eq!(text(&result), DISPATCHED);
 }
 
 #[test]

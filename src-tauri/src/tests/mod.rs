@@ -431,5 +431,5 @@ mod mcp_note_guard_gaps;
 #[path = "../../tests/mcp_property_existence.rs"]
 mod mcp_property_existence;
 
-#[path = "../../tests/mcp_edit_note_over_http.rs"]
-mod mcp_edit_note_over_http;
+#[path = "../../tests/mcp_edit_note_clients.rs"]
+mod mcp_edit_note_clients;
