@@ -315,6 +315,7 @@ export class AssistantChatService {
           // The kernel humanized this already; it is the single choke point.
           const { message, detail } = event.outcome.error;
           log.warn("Chat stream failed", { error: message, detail });
+          yield* parser.flush();
           yield {
             type: "error",
             error: message,

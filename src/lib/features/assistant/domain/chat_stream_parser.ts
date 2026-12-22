@@ -1,30 +1,46 @@
 import { MarkdownJoiner } from "$lib/features/ai";
-import { match_citation_markers } from "$lib/features/assistant/domain/chat_citations";
+import { resolve_citations } from "$lib/features/assistant/domain/chat_citations";
 import type { AssistantCitation } from "$lib/features/assistant/types/session";
 import type { AssistantChatStreamEvent } from "$lib/features/assistant/types/chat_stream";
+
+const COMPLETE_PARAGRAPHS = /^[\s\S]*\n[ \t\r]*\n/;
 
 export class ChatStreamParser {
   private readonly joiner = new MarkdownJoiner();
   private readonly seen = new Set<number>();
+  private answer = "";
+  private settled_length = 0;
 
   constructor(private readonly citation_map: Map<number, AssistantCitation>) {}
 
   push(chunk: string): AssistantChatStreamEvent[] {
-    return this.emit(this.joiner.process_chunk(chunk));
+    const text_events = this.emit_text(this.joiner.process_chunk(chunk));
+    // Later text can still turn a marker into code or a link until its
+    // paragraph ends, and an emitted citation cannot be taken back.
+    const settled = COMPLETE_PARAGRAPHS.exec(this.answer)?.[0] ?? "";
+    if (settled.length === this.settled_length) return text_events;
+    this.settled_length = settled.length;
+    return [...text_events, ...this.emit_citations(settled)];
   }
 
   flush(): AssistantChatStreamEvent[] {
-    return this.emit(this.joiner.flush());
+    return [
+      ...this.emit_text(this.joiner.flush()),
+      ...this.emit_citations(this.answer),
+    ];
   }
 
-  private emit(text: string): AssistantChatStreamEvent[] {
+  private emit_text(text: string): AssistantChatStreamEvent[] {
     if (text === "") return [];
-    const events: AssistantChatStreamEvent[] = [{ type: "text", text }];
-    for (const index of match_citation_markers(text)) {
-      if (this.seen.has(index)) continue;
-      const citation = this.citation_map.get(index);
-      if (!citation) continue;
-      this.seen.add(index);
+    this.answer += text;
+    return [{ type: "text", text }];
+  }
+
+  private emit_citations(text: string): AssistantChatStreamEvent[] {
+    const events: AssistantChatStreamEvent[] = [];
+    for (const citation of resolve_citations(text, this.citation_map)) {
+      if (this.seen.has(citation.index)) continue;
+      this.seen.add(citation.index);
       events.push({ type: "citation", citation });
     }
     return events;

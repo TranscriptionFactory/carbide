@@ -1,6 +1,16 @@
+import MarkdownIt from "markdown-it";
+import type StateBlock from "markdown-it/lib/rules_block/state_block.mjs";
+import type StateCore from "markdown-it/lib/rules_core/state_core.mjs";
+import type Token from "markdown-it/lib/token.mjs";
 import type { AssistantCitation } from "$lib/features/assistant/types/session";
 
+type CitationMap = Map<number, AssistantCitation>;
+type CitationEnv = { citations: CitationMap };
+
 const CITATION_MARKER = /\[(\d+)\]/g;
+const CITATION_DEFINITION = /^\[\s*(\d+)\s*\]:/;
+
+export const CITATION_TOKEN = "citation";
 
 export function match_citation_markers(text: string): number[] {
   const indices: number[] = [];
@@ -10,24 +20,103 @@ export function match_citation_markers(text: string): number[] {
   return indices;
 }
 
+function split_citations(
+  token: Token,
+  state: StateCore,
+  citations: CitationMap,
+): Token[] {
+  const parts: Token[] = [];
+  let end = 0;
+
+  const push_text = (content: string) => {
+    if (content === "") return;
+    const text = new state.Token("text", "", 0);
+    text.content = content;
+    text.level = token.level;
+    parts.push(text);
+  };
+
+  for (const match of token.content.matchAll(CITATION_MARKER)) {
+    const citation = citations.get(Number(match[1]));
+    if (!citation) continue;
+    push_text(token.content.slice(end, match.index));
+    const chip = new state.Token(CITATION_TOKEN, "", 0);
+    chip.meta = citation;
+    chip.level = token.level;
+    parts.push(chip);
+    end = match.index + match[0].length;
+  }
+  push_text(token.content.slice(end));
+  return parts;
+}
+
+function citation_rule(state: StateCore): void {
+  const { citations } = state.env as CitationEnv;
+  for (const block of state.tokens) {
+    if (block.type !== "inline" || !block.children) continue;
+    let in_bare_url = false;
+    block.children = block.children.flatMap((token) => {
+      if (token.info === "auto") in_bare_url = token.type === "link_open";
+      return token.type === "text" && !in_bare_url
+        ? split_citations(token, state, citations)
+        : [token];
+    });
+  }
+}
+
+// Without this rule, markdown-it reads a source list line ("[1]: notes/a.md")
+// as a link definition: the line disappears and each [1] becomes a link.
+function citation_definition_rule(
+  state: StateBlock,
+  start_line: number,
+  end_line: number,
+  silent: boolean,
+): boolean {
+  const { citations } = state.env as CitationEnv;
+  const line = state
+    .getLines(start_line, start_line + 1, state.blkIndent, false)
+    .trimStart();
+  const index = CITATION_DEFINITION.exec(line)?.[1];
+  if (index === undefined || !citations.has(Number(index))) return false;
+  const paragraph_rule = state.md.block.ruler.getRules("").at(-1);
+  return paragraph_rule?.(state, start_line, end_line, silent) ?? false;
+}
+
+// The one Markdown grammar for answers: the display and the stored source list
+// both read their citations from its tokens.
+export function create_citation_markdown(): MarkdownIt {
+  const md = new MarkdownIt({
+    html: false,
+    linkify: true,
+    typographer: false,
+  }).enable(["table", "strikethrough"]);
+  md.block.ruler.before(
+    "reference",
+    "citation_definition",
+    citation_definition_rule,
+  );
+  // After text_join, an escaped marker looks the same as a citation marker
+  md.core.ruler.before("text_join", CITATION_TOKEN, citation_rule);
+  return md;
+}
+
+const md = create_citation_markdown();
+
 export function resolve_citations(
   text: string,
-  citation_map: Map<number, AssistantCitation>,
+  citation_map: CitationMap,
 ): AssistantCitation[] {
-  const resolved: AssistantCitation[] = [];
-  const seen = new Set<number>();
-  for (const index of match_citation_markers(text)) {
-    if (seen.has(index)) continue;
-    const citation = citation_map.get(index);
-    if (!citation) continue;
-    seen.add(index);
-    resolved.push(citation);
-  }
-  return resolved;
+  const env: CitationEnv = { citations: citation_map };
+  const cited = md
+    .parse(text, env)
+    .flatMap((block) => block.children ?? [])
+    .filter((token) => token.type === CITATION_TOKEN)
+    .map((token) => token.meta as AssistantCitation);
+  return [...new Set(cited)];
 }
 
 export function build_citation_map(
   citations: AssistantCitation[],
-): Map<number, AssistantCitation> {
+): CitationMap {
   return new Map(citations.map((c) => [c.index, c]));
 }
