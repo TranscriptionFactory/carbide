@@ -76,4 +76,27 @@ describe("sanitize_generated_title", () => {
     expect(sanitize_generated_title("x".repeat(61))).toBeNull();
     expect(sanitize_generated_title("x".repeat(60))).toBe("x".repeat(60));
   });
+
+  it.each([
+    ["**Budget plan**", "Budget plan"],
+    ["# Budget plan", "Budget plan"],
+    ['"**Budget plan**"', "Budget plan"],
+    ['**"Budget plan"**', "Budget plan"],
+    ["## *Budget* plan", "Budget plan"],
+    ["Fix `parse_args` crash", "Fix parse_args crash"],
+    ["**予算計画**", "予算計画"],
+  ])("removes the Markdown of %s", (raw, title) => {
+    expect(sanitize_generated_title(raw)).toBe(title);
+  });
+
+  it.each(["C# and F# basics", "Issue #42", "2 * 3 * 4", "snake_case names"])(
+    "keeps %s, which is not Markdown",
+    (title) => {
+      expect(sanitize_generated_title(title)).toBe(title);
+    },
+  );
+
+  it("rejects a title that is only Markdown marks", () => {
+    expect(sanitize_generated_title("****")).toBeNull();
+  });
 });
