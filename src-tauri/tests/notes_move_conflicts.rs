@@ -1,5 +1,5 @@
 use crate::features::notes::service::{
-    move_items_in_vault, MoveConflictPolicy, MoveItem, MoveItemResult, MoveItemsArgs,
+    ensure_free_rename_target, move_items_in_vault, MoveConflictPolicy, MoveItem, MoveItemResult, MoveItemsArgs,
 };
 use crate::features::notes::trash::restore_from_trash;
 use std::fs;
@@ -374,6 +374,36 @@ fn keeping_both_keeps_the_target_of_a_moved_link() {
 
 #[cfg(unix)]
 #[test]
+fn moving_a_note_onto_a_link_to_that_note_keeps_the_link() {
+    let vault = Vault::with_files(&[("a/x.md", "real")]);
+    link_to(&vault, "../a/x.md", "b/x.md");
+
+    let kept = only(vault.move_into("b", &[("a/x.md", false)], MoveConflictPolicy::KeepBoth));
+
+    assert_eq!(kept.new_path, "b/x-2.md");
+    assert!(vault.root.join("b/x.md").is_symlink());
+    assert_eq!(vault.read("b/x-2.md"), "real");
+}
+
+#[cfg(unix)]
+#[test]
+fn replacing_a_link_to_the_moved_note_is_refused_and_changes_nothing() {
+    let vault = Vault::with_files(&[("a/x.md", "real")]);
+    link_to(&vault, "../a/x.md", "b/x.md");
+
+    let refused = only(vault.move_into("b", &[("a/x.md", false)], MoveConflictPolicy::Replace));
+
+    assert!(!refused.success);
+    assert_eq!(
+        refused.error.as_deref(),
+        Some("cannot replace an item with a link to the same item")
+    );
+    assert!(vault.root.join("b/x.md").is_symlink());
+    assert_eq!(vault.read("a/x.md"), "real");
+}
+
+#[cfg(unix)]
+#[test]
 fn replacing_the_target_of_a_moved_link_is_refused_and_changes_nothing() {
     let vault = Vault::with_files(&[("b/x.md", "real"), ("b/foo/in.md", "inside")]);
     link_to(&vault, "../b/x.md", "a/x.md");
@@ -516,4 +546,17 @@ fn a_name_taken_by_an_item_of_the_same_move_is_not_an_existing_target() {
     );
     assert_eq!(vault.read("in/a.md"), "from x");
     assert_eq!(vault.read("y/a.md"), "from y");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rename_onto_a_link_to_the_same_note_is_refused() {
+    let vault = Vault::with_files(&[("a.md", "real")]);
+    link_to(&vault, "a.md", "b.md");
+    let (note, link) = (vault.root.join("a.md"), vault.root.join("b.md"));
+
+    assert!(ensure_free_rename_target(&note, &link).is_err());
+    assert!(ensure_free_rename_target(&link, &note).is_err());
+    assert!(ensure_free_rename_target(&note, &vault.root.join("free.md")).is_ok());
+    assert!(ensure_free_rename_target(&note, &note).is_ok());
 }

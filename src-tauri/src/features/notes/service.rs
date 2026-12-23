@@ -1175,6 +1175,20 @@ pub async fn rename_note(args: NoteRenameArgs, app: AppHandle) -> Result<(), Str
     .await
 }
 
+pub(crate) fn ensure_free_rename_target(from_abs: &Path, to_abs: &Path) -> Result<(), String> {
+    let is_case_change = || {
+        from_abs.to_string_lossy().to_lowercase() == to_abs.to_string_lossy().to_lowercase()
+            && from_abs.canonicalize().ok() == to_abs.canonicalize().ok()
+    };
+    if std::fs::symlink_metadata(to_abs).is_err()
+        || is_same_entry(from_abs, to_abs)
+        || is_case_change()
+    {
+        return Ok(());
+    }
+    Err("note already exists".to_string())
+}
+
 pub fn rename_note_inner(args: NoteRenameArgs, app: AppHandle) -> Result<(), String> {
     log::info!(
         "Renaming note vault_id={} from={} to={}",
@@ -1185,13 +1199,7 @@ pub fn rename_note_inner(args: NoteRenameArgs, app: AppHandle) -> Result<(), Str
     let root = storage::vault_path(&app, &args.vault_id)?;
     let from_abs = safe_vault_abs(&root, &args.from)?;
     let to_abs = safe_vault_rename_target_abs(&root, &args.to)?;
-    if to_abs.exists() {
-        let from_canon = from_abs.canonicalize().map_err(|e| e.to_string())?;
-        let to_canon = to_abs.canonicalize().map_err(|e| e.to_string())?;
-        if from_canon != to_canon {
-            return Err("note already exists".to_string());
-        }
-    }
+    ensure_free_rename_target(&from_abs, &to_abs)?;
     let dir = to_abs.parent().ok_or("invalid destination path")?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     rename_with_temp_path(&from_abs, &to_abs)?;
@@ -1690,6 +1698,7 @@ fn is_descendant_path(path: &str, parent: &str) -> bool {
 // the target destroys the target.
 fn is_same_entry(source_abs: &Path, target_abs: &Path) -> bool {
     !source_abs.is_symlink()
+        && !target_abs.is_symlink()
         && matches!(
             (source_abs.canonicalize(), target_abs.canonicalize()),
             (Ok(source), Ok(target)) if source == target
