@@ -328,3 +328,34 @@ async fn an_invalid_byte_does_not_empty_a_one_shot_reply() {
     let (_, output, _) = cli.one_shot("p", &["{output_file}"]).await;
     assert_eq!(output, "tw\u{fffd}o");
 }
+
+#[tokio::test]
+async fn a_one_shot_reply_keeps_the_indentation_of_its_first_line() {
+    const REPLY: &str = "printf '\\n  \\n    if x:\\n        y()\\n\\n'";
+
+    let cli = Cli::new(&format!("cat >/dev/null\n{REPLY}"));
+    let (_, output, _) = cli.one_shot("p", &[]).await;
+    assert_eq!(output, "    if x:\n        y()");
+
+    let cli = Cli::new(&format!("cat >/dev/null\necho progress\n{REPLY} > \"$1\""));
+    let (_, output, _) = cli.one_shot("p", &["{output_file}"]).await;
+    assert_eq!(output, "    if x:\n        y()");
+}
+
+#[tokio::test]
+async fn the_echo_of_an_indented_prompt_is_not_part_of_the_error() {
+    let cli = Cli::new("echo user >&2; cat >&2; echo >&2; echo 'ERROR: quota' >&2; exit 1");
+
+    let (_, _, error) = cli.one_shot("    let x = 1;\n    let y = 2;", &[]).await;
+
+    assert_eq!(error.as_deref(), Some("user\n\nERROR: quota"));
+}
+
+#[tokio::test]
+async fn the_echo_of_an_indented_prompt_that_the_cli_trimmed_is_not_part_of_the_error() {
+    let cli = Cli::new("printf 'user\\nlet x = 1;\\nERROR: quota\\n' >&2; exit 1");
+
+    let (_, _, error) = cli.one_shot("    let x = 1;", &[]).await;
+
+    assert_eq!(error.as_deref(), Some("user\n\nERROR: quota"));
+}

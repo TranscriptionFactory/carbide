@@ -459,9 +459,14 @@ pub fn clean_cli_line(line: &str) -> String {
     resolve_carriage_returns(&strip_ansi(line))
 }
 
+/// Drops the blank lines around a whole output. The indentation of the first
+/// text line stays, because it is part of a code block or of a nested list.
 pub fn clean_cli_output(input: &str) -> String {
-    let cleaned = strip_ansi(input);
-    resolve_carriage_returns(&cleaned).trim().to_string()
+    let cleaned = resolve_carriage_returns(&strip_ansi(input));
+    let text = cleaned.trim_end();
+    let indentation = text.len() - text.trim_start().len();
+    let first_line = text[..indentation].rfind('\n').map_or(0, |at| at + 1);
+    text[first_line..].to_string()
 }
 
 pub fn resolve_cli_output(stdout_clean: &str, output_path: Option<&PathBuf>) -> String {
@@ -712,8 +717,15 @@ mod tests {
     }
 
     #[test]
-    fn clean_cli_output_no_cr_unchanged() {
-        assert_eq!(clean_cli_output("  hello world  "), "hello world");
+    fn clean_cli_output_no_cr_keeps_only_the_indentation() {
+        assert_eq!(clean_cli_output("  hello world  "), "  hello world");
+    }
+
+    #[test]
+    fn clean_cli_output_drops_the_blank_lines_around_the_text() {
+        assert_eq!(clean_cli_output("\n \t\r\n\t- a\n  - b\n \n"), "\t- a\n  - b");
+        assert_eq!(clean_cli_output(" \n\t\n"), "");
+        assert_eq!(clean_cli_output(""), "");
     }
 
     #[test]

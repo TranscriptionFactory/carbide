@@ -986,11 +986,16 @@ async fn collect_stderr_detail(
 // `codex exec` echoes its whole prompt, note included, to stderr. Kept, that
 // echo would be shown as the error and scanned by the error classifier. Both
 // sides go through clean_cli_output so they compare in the same form, and only
-// whole lines are removed, so a short prompt cannot cut a word out.
+// whole lines are removed, so a short prompt cannot cut a word out. A CLI can
+// trim the prompt before it echoes it, so the first line also matches without
+// its indentation.
 pub(crate) fn stderr_detail(stderr: &str, prompt: &str) -> String {
     let echo = pipeline::clean_cli_output(prompt);
     let lines = format!("\n{}\n", pipeline::clean_cli_output(stderr));
-    clamp_stderr(&lines.replace(&format!("\n{echo}\n"), "\n\n"))
+    let without_echo = lines
+        .replace(&format!("\n{echo}\n"), "\n\n")
+        .replace(&format!("\n{}\n", echo.trim_start()), "\n\n");
+    clamp_stderr(&without_echo)
 }
 
 pub(crate) fn clamp_stderr(raw: &str) -> String {
