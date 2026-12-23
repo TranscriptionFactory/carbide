@@ -25,6 +25,10 @@ import {
   type SmartBlockScaffoldType,
 } from "$lib/features/smart_blocks";
 import { PREVIEW_BUILDERS, build_preview } from "./slash_command_previews";
+import {
+  are_inline_properties_shown,
+  mark_frontmatter_inserted,
+} from "./frontmatter_view_plugin";
 import { code_block_from_inline } from "./inline_source_text";
 import { pick_image_payload } from "./formatting_toolbar_commands";
 import type { PastedImagePayload } from "$lib/shared/types/editor";
@@ -383,12 +387,10 @@ function make_frontmatter_insert() {
     if (!fm_type) return;
     if (state.doc.firstChild?.type.name === "frontmatter") return;
 
-    const fm_node = fm_type.create(null);
-    const { tr, start } = replace_line(state, from, [
-      fm_node,
-      block_after_cursor(state),
-    ]);
-    dispatch_with_cursor_after(view, tr, start + fm_node.nodeSize + 1);
+    const tr = state.tr
+      .delete(from, state.selection.from)
+      .insert(0, fm_type.create());
+    view.dispatch(mark_frontmatter_inserted(tr).scrollIntoView());
   };
 }
 
@@ -720,7 +722,8 @@ export function create_commands(
       keywords: ["frontmatter", "properties", "metadata", "yaml", "tags"],
       insert: make_frontmatter_insert(),
       is_available: (state) =>
-        state.doc.firstChild?.type.name !== "frontmatter",
+        state.doc.firstChild?.type.name !== "frontmatter" &&
+        are_inline_properties_shown(state),
     },
   ];
 
