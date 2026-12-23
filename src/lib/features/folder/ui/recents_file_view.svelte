@@ -47,7 +47,6 @@
     on_open_to_side?: (note: NoteMeta) => void;
     on_open_in_new_window?: (note: NoteMeta) => void;
     on_reveal_in_finder?: (note: NoteMeta) => void;
-    on_open_in_default_app?: (note: NoteMeta) => void;
     on_rename?: (note: NoteMeta) => void;
     on_delete?: (note: NoteMeta) => void;
   };
@@ -69,7 +68,6 @@
     on_open_to_side,
     on_open_in_new_window,
     on_reveal_in_finder,
-    on_open_in_default_app,
     on_rename,
     on_delete,
   }: Props = $props();
@@ -163,10 +161,6 @@
     });
   }
 
-  function day_key(date: DateValue): string {
-    return `${String(date.year)}-${String(date.month).padStart(2, "0")}-${String(date.day).padStart(2, "0")}`;
-  }
-
   /* bits-ui reports the first click as {start, end: undefined}; committing
      that would flow back into the calendar and reset the selection on the
      second click, so the half-finished range lives here until both ends are
@@ -175,7 +169,7 @@
   let draft_range = $state<DateRange>({ start: undefined, end: undefined });
 
   function commit_range(start: DateValue, end: DateValue) {
-    on_change_period(custom_recents_period(day_key(start), day_key(end)));
+    on_change_period(custom_recents_period(start.toString(), end.toString()));
   }
 
   function on_popover_open_change(open: boolean) {
@@ -409,10 +403,6 @@
                     row.note,
                   )}
                   on_reveal_in_finder={bind_note(on_reveal_in_finder, row.note)}
-                  on_open_in_default_app={bind_note(
-                    on_open_in_default_app,
-                    row.note,
-                  )}
                   on_rename={bind_note(on_rename, row.note)}
                   on_delete={bind_note(on_delete, row.note)}
                 />

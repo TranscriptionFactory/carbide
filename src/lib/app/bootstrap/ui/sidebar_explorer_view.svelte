@@ -12,9 +12,11 @@
   import { TypesRailSection, build_type_sections } from "$lib/features/types";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import { ACTION_IDS } from "$lib/app";
+  import { reveal_in_file_manager } from "$lib/app/bootstrap/ui/reveal_in_file_manager";
   import type { NoteMeta } from "$lib/shared/types/note";
 
-  const { stores, action_registry } = use_app_context();
+  const app_context = use_app_context();
+  const { stores, action_registry } = app_context;
 
   $effect(() => {
     if (stores.ui.editor_settings.file_tree_mode === "recents") {
@@ -84,15 +86,6 @@
       pagination: stores.ui.filetree.pagination,
     }),
   );
-  function reveal_in_file_manager(path: string) {
-    const vault_path = stores.vault.vault?.path;
-    if (!vault_path) return;
-    const absolute = path.startsWith("/") ? path : `${vault_path}/${path}`;
-    void action_registry.execute(
-      ACTION_IDS.shell_reveal_in_file_manager,
-      absolute,
-    );
-  }
 </script>
 
 <div
@@ -212,7 +205,7 @@
       on_open_in_new_window={(note: NoteMeta) =>
         void action_registry.execute(ACTION_IDS.window_open_viewer, note.path)}
       on_reveal_in_finder={(note: NoteMeta) =>
-        reveal_in_file_manager(note.path)}
+        reveal_in_file_manager(app_context, note.path)}
       on_rename={(note: NoteMeta) =>
         void action_registry.execute(ACTION_IDS.note_request_rename, note)}
       on_delete={(note: NoteMeta) =>
@@ -249,7 +242,8 @@
         )}
       on_open_to_side={(path: string) =>
         void action_registry.execute(ACTION_IDS.tab_open_to_side, path)}
-      on_reveal_in_finder={reveal_in_file_manager}
+      on_reveal_in_finder={(path: string) =>
+        reveal_in_file_manager(app_context, path)}
       on_rename={(path: string) =>
         execute_sidebar_entry_action(
           path,

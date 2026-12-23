@@ -30,7 +30,6 @@
     Columns2,
     AppWindow,
     FolderOpen,
-    ExternalLink,
     Bot,
     Palette,
     Smile,
@@ -92,7 +91,6 @@
     on_open_to_side?: ((path: string) => void) | undefined;
     on_open_in_new_window?: ((file_path: string) => void) | undefined;
     on_reveal_in_finder?: ((path: string) => void) | undefined;
-    on_open_in_default_app?: ((path: string) => void) | undefined;
     on_generate_description?: ((path: string) => void) | undefined;
     on_retry_load: (path: string) => void;
     on_retry_load_more: (folder_path: string) => void;
@@ -138,7 +136,6 @@
     on_open_to_side,
     on_open_in_new_window,
     on_reveal_in_finder,
-    on_open_in_default_app,
     on_generate_description,
     on_retry_load,
     on_retry_load_more,
@@ -695,12 +692,6 @@
           <ContextMenu.Item onSelect={() => on_reveal_in_finder(node.path)}>
             <FolderOpen class="mr-2 h-4 w-4" />
             <span>Reveal in File Manager</span>
-          </ContextMenu.Item>
-        {/if}
-        {#if on_open_in_default_app}
-          <ContextMenu.Item onSelect={() => on_open_in_default_app(node.path)}>
-            <ExternalLink class="mr-2 h-4 w-4" />
-            <span>Open in Default App</span>
           </ContextMenu.Item>
         {/if}
       </ContextMenu.Content>

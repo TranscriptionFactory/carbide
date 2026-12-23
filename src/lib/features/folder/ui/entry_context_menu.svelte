@@ -7,7 +7,6 @@
     Pencil,
     Trash2,
     FolderOpen,
-    ExternalLink,
     Columns2,
     AppWindow,
   } from "@lucide/svelte";
@@ -20,7 +19,6 @@
     on_open_to_side,
     on_open_in_new_window,
     on_reveal_in_finder,
-    on_open_in_default_app,
     on_rename,
     on_delete,
   }: {
@@ -30,7 +28,6 @@
     on_open_to_side?: ((path: string) => void) | undefined;
     on_open_in_new_window?: ((path: string) => void) | undefined;
     on_reveal_in_finder?: ((path: string) => void) | undefined;
-    on_open_in_default_app?: ((path: string) => void) | undefined;
     on_rename?: ((path: string) => void) | undefined;
     on_delete?: ((path: string) => void) | undefined;
   } = $props();
@@ -79,12 +76,6 @@
       <ContextMenu.Item onSelect={() => on_reveal_in_finder(path)}>
         <FolderOpen class="mr-2 h-4 w-4" />
         <span>Reveal in File Manager</span>
-      </ContextMenu.Item>
-    {/if}
-    {#if on_open_in_default_app}
-      <ContextMenu.Item onSelect={() => on_open_in_default_app(path)}>
-        <ExternalLink class="mr-2 h-4 w-4" />
-        <span>Open in Default App</span>
       </ContextMenu.Item>
     {/if}
     {#if on_rename || on_delete}

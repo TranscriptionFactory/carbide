@@ -223,14 +223,14 @@ export function register_folder_actions(input: ActionRegistrationInput) {
   function open_refused_moves_dialog(
     items: MoveItem[],
     target_folder: string,
-    refused: MoveItemResult[],
+    conflicts: ReturnType<typeof to_conflict_entry>[],
   ) {
-    const refused_paths = new Set(refused.map((result) => result.path));
+    const refused_paths = new Set(conflicts.map((entry) => entry.path));
     stores.ui.filetree_move_conflict_dialog = {
       open: true,
       target_folder,
       items: items.filter((item) => refused_paths.has(item.path)),
-      conflicts: refused.map(to_conflict_entry),
+      conflicts,
     };
   }
 
@@ -284,7 +284,11 @@ export function register_folder_actions(input: ActionRegistrationInput) {
     close_move_conflict_dialog();
     const conflicts = results.filter((entry) => entry.target_exists);
     if (conflicts.length > 0) {
-      open_refused_moves_dialog(items, target_folder, conflicts);
+      open_refused_moves_dialog(
+        items,
+        target_folder,
+        conflicts.map(to_conflict_entry),
+      );
     }
     report_failed_moves(results.filter((entry) => !entry.target_exists));
     announce_moved_items(items, target_folder, results);
@@ -452,16 +456,10 @@ export function register_folder_actions(input: ActionRegistrationInput) {
       announce_moved_items(unlisted, target_folder, results);
       if (results.some((result) => !result.success)) {
         const refused = results.filter((entry) => entry.target_exists);
-        const refused_paths = new Set(refused.map((entry) => entry.path));
-        stores.ui.filetree_move_conflict_dialog = {
-          open: true,
-          target_folder,
-          items: [
-            ...listed,
-            ...unlisted.filter((item) => refused_paths.has(item.path)),
-          ],
-          conflicts: [...conflicts, ...refused.map(to_conflict_entry)],
-        };
+        open_refused_moves_dialog([...listed, ...unlisted], target_folder, [
+          ...conflicts,
+          ...refused.map(to_conflict_entry),
+        ]);
         return;
       }
     }

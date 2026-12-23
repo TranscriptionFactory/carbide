@@ -38,7 +38,6 @@
     on_toggle_star,
     on_open_to_side,
     on_reveal_in_finder,
-    on_open_in_default_app,
     is_starred,
     on_import_external_files,
   }: {
@@ -55,7 +54,6 @@
     on_toggle_star?: ((path: string) => void) | undefined;
     on_open_to_side?: ((path: string) => void) | undefined;
     on_reveal_in_finder?: ((path: string) => void) | undefined;
-    on_open_in_default_app?: ((path: string) => void) | undefined;
     is_starred?: ((path: string) => boolean) | undefined;
     on_import_external_files?:
       | ((files: File[], target_folder: string) => void)
@@ -238,7 +236,6 @@
             {on_toggle_star}
             on_open_to_side={entry.is_folder ? undefined : on_open_to_side}
             {on_reveal_in_finder}
-            {on_open_in_default_app}
             {on_rename}
             {on_delete}
           />
