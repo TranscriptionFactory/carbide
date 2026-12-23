@@ -116,6 +116,18 @@ describe("create_graph_remark_adapter", () => {
     expect(snapshot.stats.orphan_count).toBe(1);
   });
 
+  it("counts a note one time when both link kinds name it", async () => {
+    const docs = [make_doc("a.md", "[[b]] [b](b)"), make_doc("b.md", "")];
+    const adapter = create_graph_remark_adapter(
+      make_notes_port(docs),
+      make_read_raw(docs),
+    );
+    const snapshot = await adapter.load_note_neighborhood(VAULT_ID, "a.md");
+
+    expect(snapshot.outlinks.map((note) => note.path)).toEqual(["b.md"]);
+    expect(snapshot.stats.edge_count).toBe(1);
+  });
+
   it("resolves wikilinks without .md extension", async () => {
     const docs = [
       make_doc("a.md", "Links to [[b]]"),

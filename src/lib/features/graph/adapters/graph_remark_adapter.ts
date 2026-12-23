@@ -7,7 +7,7 @@ import type {
 import type { NotesPort } from "$lib/features/note";
 import type { VaultId, NotePath } from "$lib/shared/types/ids";
 import type { NoteMeta } from "$lib/shared/types/note";
-import { extract_local_links } from "$lib/features/links";
+import { extract_local_links, type LocalOutlink } from "$lib/features/links";
 import { extract_metadata } from "$lib/features/metadata";
 import { folder_from_path } from "$lib/features/graph/domain/graph_grouping";
 import { create_logger } from "$lib/shared/utils/logger";
@@ -20,7 +20,7 @@ type VaultIndex = {
   vault_id: VaultId;
   notes: Map<string, NoteMeta>;
   outlinks: Map<string, string[]>;
-  raw_outlinks: Map<string, string[]>;
+  raw_outlinks: Map<string, LocalOutlink[]>;
   tags: Map<string, string[]>;
   built_at: number;
 };
@@ -43,6 +43,16 @@ function resolve_wikilink(
   return null;
 }
 
+function resolve_outlinks(
+  links: LocalOutlink[],
+  notes: Map<string, NoteMeta>,
+): string[] {
+  const paths = links
+    .map(({ target }) => resolve_wikilink(target, notes))
+    .filter((path) => path !== null);
+  return [...new Set(paths)];
+}
+
 async function build_vault_index(
   notes_port: NotesPort,
   vault_id: VaultId,
@@ -55,7 +65,7 @@ async function build_vault_index(
   }
 
   const outlinks = new Map<string, string[]>();
-  const raw_outlinks = new Map<string, string[]>();
+  const raw_outlinks = new Map<string, LocalOutlink[]>();
   const tags = new Map<string, string[]>();
   const unreadable_note_paths: string[] = [];
 
@@ -78,16 +88,13 @@ async function build_vault_index(
 
     for (const result of results) {
       if (!result) continue;
-      const { outlink_paths } = extract_local_links(result.markdown);
-      raw_outlinks.set(result.path, outlink_paths);
+      const { outlinks: raw } = extract_local_links(result.markdown);
+      raw_outlinks.set(result.path, raw);
       tags.set(
         result.path,
         extract_metadata(result.markdown).tags.map((t) => t.tag),
       );
-      const resolved = outlink_paths
-        .map((p) => resolve_wikilink(p, notes))
-        .filter((p): p is string => p !== null);
-      outlinks.set(result.path, resolved);
+      outlinks.set(result.path, resolve_outlinks(raw, notes));
     }
   }
 
@@ -138,7 +145,6 @@ export function create_graph_remark_adapter(
       }
 
       const backlinks: NoteMeta[] = [];
-      const orphan_counts = new Map<string, number>();
 
       for (const [source, targets] of index.outlinks) {
         if (source === note_path) continue;
@@ -148,17 +154,13 @@ export function create_graph_remark_adapter(
         }
       }
 
-      const raw_targets = index.raw_outlinks.get(note_path) ?? [];
-      for (const target of raw_targets) {
-        const resolved = resolve_wikilink(target, index.notes);
-        if (!resolved) {
-          orphan_counts.set(target, (orphan_counts.get(target) ?? 0) + 1);
-        }
-      }
-
-      const orphan_links = [...orphan_counts.entries()].map(
-        ([target_path, ref_count]) => ({ target_path, ref_count }),
-      );
+      const orphan_links = (index.raw_outlinks.get(note_path) ?? [])
+        .filter(({ target }) => !resolve_wikilink(target, index.notes))
+        .map(({ target, source }) => ({
+          target_path: target,
+          ref_count: 1,
+          source,
+        }));
 
       const bidirectional = outlinks.filter((o) =>
         (index.outlinks.get(o.path) ?? []).includes(note_path),
@@ -241,18 +243,13 @@ export function create_graph_remark_adapter(
         }
         index.notes.set(note_id, meta);
 
-        const { outlink_paths } = extract_local_links(markdown);
-        index.raw_outlinks.set(note_id, outlink_paths);
+        const { outlinks: raw } = extract_local_links(markdown);
+        index.raw_outlinks.set(note_id, raw);
         index.tags.set(
           note_id,
           extract_metadata(markdown).tags.map((t) => t.tag),
         );
-        index.outlinks.set(
-          note_id,
-          outlink_paths
-            .map((p) => resolve_wikilink(p, index.notes))
-            .filter((p): p is string => p !== null),
-        );
+        index.outlinks.set(note_id, resolve_outlinks(raw, index.notes));
       } catch {
         cached_index = null;
       }

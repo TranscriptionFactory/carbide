@@ -1,4 +1,7 @@
-import type { GraphNeighborhoodSnapshot } from "$lib/features/graph/ports";
+import type {
+  GraphNeighborhoodSnapshot,
+  GraphOrphanLink,
+} from "$lib/features/graph/ports";
 import type { NoteMeta } from "$lib/shared/types/note";
 
 export type GraphVisualNodeKind =
@@ -20,7 +23,7 @@ export type GraphVisualNode = {
   height: number;
   selected: boolean;
   hovered: boolean;
-  existing: boolean;
+  orphan_link: GraphOrphanLink | null;
 };
 
 export type GraphVisualEdge = {
@@ -55,6 +58,10 @@ function title_from_path(path: string): string {
 
 function format_note_meta(note: NoteMeta): string {
   return note.path;
+}
+
+function orphan_node_id(link: GraphOrphanLink): string {
+  return `${link.source}:${link.target_path}`;
 }
 
 function matches_query(query: string, value: string): boolean {
@@ -245,7 +252,7 @@ export function resolve_graph_canvas_view(input: {
     height: NODE_HEIGHT,
     selected: selected.has(input.snapshot.center.path),
     hovered: input.hovered_node_id === input.snapshot.center.path,
-    existing: true,
+    orphan_link: null,
   };
 
   const top_nodes = layout_row(
@@ -262,7 +269,7 @@ export function resolve_graph_canvas_view(input: {
       height: NODE_HEIGHT,
       selected: selected.has(entry.note.path),
       hovered: input.hovered_node_id === entry.note.path,
-      existing: true,
+      orphan_link: null,
       x: 0,
       y: 0,
       id: entry.note.path,
@@ -279,7 +286,7 @@ export function resolve_graph_canvas_view(input: {
     height: NODE_HEIGHT,
     selected: selected.has(entry.note.path),
     hovered: input.hovered_node_id === entry.note.path,
-    existing: true,
+    orphan_link: null,
     x: 0,
     y: 0,
   }));
@@ -294,7 +301,7 @@ export function resolve_graph_canvas_view(input: {
     height: NODE_HEIGHT,
     selected: selected.has(entry.note.path),
     hovered: input.hovered_node_id === entry.note.path,
-    existing: true,
+    orphan_link: null,
     x: 0,
     y: 0,
   }));
@@ -303,18 +310,18 @@ export function resolve_graph_canvas_view(input: {
     orphan_links,
     BOTTOM_Y,
     canvas_width,
-    (entry) => entry.target_path,
+    orphan_node_id,
     (entry) => ({
-      id: entry.target_path,
+      id: orphan_node_id(entry),
       label: title_from_path(entry.target_path),
       path: entry.target_path,
       meta: `${String(entry.ref_count)} refs`,
       kind: "orphan",
       width: NODE_WIDTH,
       height: NODE_HEIGHT,
-      selected: selected.has(entry.target_path),
-      hovered: input.hovered_node_id === entry.target_path,
-      existing: false,
+      selected: selected.has(orphan_node_id(entry)),
+      hovered: input.hovered_node_id === orphan_node_id(entry),
+      orphan_link: entry,
       x: 0,
       y: 0,
     }),
