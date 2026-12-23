@@ -29,6 +29,7 @@ import type {
 import {
   AgentRunner,
   type AgentCheckpointOutcome,
+  type AgentNoteSnapshot,
 } from "$lib/features/assistant/application/agent_runner";
 import type { ProviderAvailability } from "$lib/features/assistant/types/run";
 import type {
@@ -223,14 +224,16 @@ export function register_chat_actions(
 
   // Disk, not the editor store: a note that has been through "Keep my changes"
   // carries a stored mtime of 0, which resolves to no guard at all.
-  async function read_note_mtime(note_path: string): Promise<number | null> {
+  async function read_note_snapshot(
+    note_path: string,
+  ): Promise<AgentNoteSnapshot | null> {
     const vault_id = stores.vault.active_vault_id;
     if (!vault_id) return null;
     const doc = await services.note.read_note(
       vault_id,
       as_note_path(note_path),
     );
-    return doc.meta.mtime_ms;
+    return { mtime_ms: doc.meta.mtime_ms, markdown: String(doc.markdown) };
   }
 
   // A failed commit refreshes the git status first, so the store tells whether
@@ -265,7 +268,7 @@ export function register_chat_actions(
     () => registry.execute(ACTION_IDS.folder_refresh_tree),
     sync_changed_notes,
     agent_proposals,
-    read_note_mtime,
+    read_note_snapshot,
     { proposals: assistant_proposals, ops: stores.op },
     push_auto_approve,
   );
@@ -318,6 +321,7 @@ export function register_chat_actions(
   function stop_turn(session_id: string | null) {
     const run_id = chat_store.request_stop(session_id);
     if (run_id !== null) assistant_kernel.stop(run_id);
+    if (session_id !== null) agent_runner.stop_waiting(session_id);
   }
 
   // The mode the composer shows says nothing about the run in flight, so each
@@ -591,7 +595,7 @@ export function register_chat_actions(
     chat_store.set_loading_stage("generating", session_id);
 
     const result = await agent_runner
-      .run_turn(provider, prompt, backend)
+      .run_turn(provider, prompt, backend, is_live)
       .catch((err: unknown) => {
         const message = error_message(err);
         chat_store.fail_streaming(message, undefined, session_id);

@@ -26,6 +26,8 @@ import { dismiss_open_permissions } from "$lib/features/assistant/types/tool_eve
 const CHAT_KIND = "chat";
 const NO_VAULT_DRAFT_KEY = "new:";
 
+export type ChatLoadingStage = "searching" | "waiting" | "generating";
+
 type TurnView = {
   // Set from the start of a turn until its caller ends it, which is later than
   // the last streamed token: an agent turn still has proposals to produce.
@@ -36,7 +38,7 @@ type TurnView = {
   // and because the backend confirms the end later.
   is_stopping: boolean;
   is_loading: boolean;
-  loading_stage: "searching" | "generating";
+  loading_stage: ChatLoadingStage;
   streaming_id: string | null;
   error: string | null;
   error_detail: string | null;
@@ -116,7 +118,7 @@ export class AssistantChatStore {
     return this.turn_view().is_loading;
   }
 
-  get loading_stage(): "searching" | "generating" {
+  get loading_stage(): ChatLoadingStage {
     return this.turn_view().loading_stage;
   }
 
@@ -385,7 +387,7 @@ export class AssistantChatStore {
   }
 
   set_loading_stage(
-    stage: "searching" | "generating",
+    stage: ChatLoadingStage,
     session_id: string | null = this.active_id,
   ) {
     this.patch_turn(session_id, { loading_stage: stage });

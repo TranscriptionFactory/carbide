@@ -144,6 +144,7 @@ function create_vault(initial: Record<string, string>) {
     mutations,
     checkpoint,
     revert,
+    checkpoint_turn,
     propose,
     accept,
   };
@@ -292,5 +293,56 @@ describe("revert over the user's own edits", () => {
 
     expect(outcome.status).toBe("needs_confirmation");
     expect(h.checkpoint.create_checkpoint).not.toHaveBeenCalled();
+  });
+});
+
+describe("revert of an edit to a note that its turn renamed", () => {
+  async function accept_renamed_edit() {
+    const h = create_vault({ "old.md": BASE });
+    const origin = h.checkpoint_turn(1);
+    h.disk.delete("old.md");
+    h.disk.set("new.md", BASE);
+    const built = build_turn_proposals(
+      [{ renamed_to: "new.md", base_content: BASE, content: ACCEPTED }],
+      origin,
+      100,
+    );
+    h.proposals.add_many(built);
+    await h.accept(built.map((proposal) => proposal.id));
+    expect(h.disk.get("new.md")).toBe(ACCEPTED);
+    return h;
+  }
+
+  it("keeps the note under its new name with the text it had", async () => {
+    const h = await accept_renamed_edit();
+
+    const outcome = await h.revert.revert_turn("run-1", { confirmed: false });
+
+    expect(outcome.status).toBe("reverted");
+    expect([...h.disk]).toEqual([["new.md", BASE]]);
+  });
+
+  it("goes back past a later turn to the text it had", async () => {
+    const h = await accept_renamed_edit();
+    await h.accept(
+      h.propose(2, [{ path: "new.md", from: "tail", to: "TAIL" }]),
+    );
+
+    await h.revert.revert_turn("run-1", { confirmed: true });
+
+    expect([...h.disk]).toEqual([["new.md", BASE]]);
+  });
+
+  it("asks when the user edited the note after the accept", async () => {
+    const h = await accept_renamed_edit();
+    h.disk.set("new.md", `${ACCEPTED}mine\n`);
+
+    expect(
+      await h.revert.revert_turn("run-1", { confirmed: false }),
+    ).toMatchObject({
+      status: "needs_confirmation",
+      edited_note_paths: ["new.md"],
+    });
+    expect(h.disk.get("new.md")).toContain("mine");
   });
 });

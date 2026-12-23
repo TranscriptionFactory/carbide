@@ -126,8 +126,8 @@ function files_from_tools(
 }
 
 // Refresh scope, deliberately permissive: a mutating tool that failed halfway
-// still left the vault stale, so the tree refresh and the session's
-// changed-files record must see it.
+// still left the vault stale, so the tree refresh and the resync of open notes
+// must see it.
 export function changed_files_from_tools(
   calls: AgentToolCall[],
   vault_path: string,

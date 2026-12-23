@@ -6,6 +6,8 @@ import {
   to_vault_relative_path,
   type AgentToolCall,
 } from "$lib/features/assistant/domain/agent_file_ops";
+import { operation_hunks } from "$lib/features/assistant/domain/edit_operations";
+import { build_proposal } from "$lib/features/ai";
 import type { GitDiff } from "$lib/features/git";
 import {
   compute_note_revision,
@@ -32,8 +34,11 @@ export type AgentTurnFileDiff = {
   hunks: GitDiffHunk[];
 };
 
+export type RenamedNoteEdit = NoteRename & { hunks: GitDiffHunk[] };
+
 export type AgentTurnDiffTriage = {
   renames: NoteRename[];
+  renamed_edits: RenamedNoteEdit[];
   modified: AgentTurnFileDiff[];
   created_paths: string[];
   deleted_paths: string[];
@@ -48,19 +53,26 @@ export type AgentNoteMoves = {
   renames: NoteRename[];
   approved_deletions: string[];
   unapproved_deletions: string[];
+  // Paths at the checkpoint of the notes that a call other than a rename or a
+  // delete wrote.
+  edited: string[];
 };
+
+const MAX_LINE_DIFF_CELLS = 4_000_000;
 
 const NO_MOVES: AgentNoteMoves = {
   renames: [],
   approved_deletions: [],
   unapproved_deletions: [],
+  edited: [],
 };
 
 // Folded in call order and keyed by the path at the checkpoint, so a chain of
 // renames is one rename. A rename needs no approval to stand: it loses no text,
 // and restoring its old path alone would leave two notes. A delete does, and an
 // unapproved delete of a renamed note drops the rename, so that the original is
-// restored.
+// restored. A note that the turn wrote at the old path of a rename has no path at
+// the checkpoint, so its own rename or delete changes no other note.
 export function note_moves_from_tools(
   calls: readonly AgentToolCall[],
   vault_path: string,
@@ -68,8 +80,10 @@ export function note_moves_from_tools(
   const renamed = new Map<string, string>();
   const deleted = new Set<string>();
   const deleted_unapproved = new Set<string>();
+  const edited = new Set<string>();
   const origin_of = (path: string) =>
-    [...renamed].find(([, current]) => current === path)?.[0] ?? path;
+    [...renamed].find(([, current]) => current === path)?.[0] ??
+    (renamed.has(path) ? null : path);
 
   for (const call of calls) {
     if (!is_successful_mutating_call(call)) continue;
@@ -81,12 +95,17 @@ export function note_moves_from_tools(
     const origin = origin_of(path);
     if (tool === "rename_note" && to) {
       deleted.delete(to);
+      if (origin === null) continue;
       if (origin === to) renamed.delete(origin);
       else renamed.set(origin, to);
+    } else if (origin === null) {
+      continue;
     } else if (tool === "delete_note") {
       renamed.delete(origin);
       if (!call.approved) deleted_unapproved.add(origin);
       deleted.add(origin);
+    } else {
+      edited.add(origin);
     }
   }
 
@@ -96,6 +115,7 @@ export function note_moves_from_tools(
       (path) => !deleted_unapproved.has(path),
     ),
     unapproved_deletions: [...deleted_unapproved],
+    edited: [...edited],
   };
 }
 
@@ -126,9 +146,30 @@ function standing_renames(
   );
 }
 
-function is_new_file(hunks: readonly GitDiffHunk[]): boolean {
+export function is_new_file(hunks: readonly GitDiffHunk[]): boolean {
   const lines = hunks.flatMap(content_lines);
   return lines.length > 0 && lines.every((line) => line.old_line === null);
+}
+
+// A rename source with no text at the checkpoint is a note that the turn
+// created, so there is no earlier text to propose its edits against.
+function renamed_edits(
+  files: ReadonlyMap<string, GitDiffHunk[]>,
+  renames: readonly NoteRename[],
+  moves: AgentNoteMoves,
+): RenamedNoteEdit[] {
+  const edited = new Set(moves.edited);
+  return renames
+    .filter(({ from, to }) => {
+      const source = files.get(from);
+      return (
+        edited.has(from) &&
+        is_note_path(to) &&
+        source !== undefined &&
+        !is_new_file(source)
+      );
+    })
+    .map((rename) => ({ ...rename, hunks: files.get(rename.to) ?? [] }));
 }
 
 // I-i, the lane's load-bearing safety property. The turn's checkpoint stages
@@ -151,6 +192,7 @@ export function triage_turn_diff(
   const approved_deletions = new Set(moves.approved_deletions);
   const triage: AgentTurnDiffTriage = {
     renames,
+    renamed_edits: renamed_edits(files, renames, moves),
     modified: [],
     created_paths: [],
     deleted_paths: [],
@@ -191,10 +233,28 @@ export function triage_turn_diff(
   return triage;
 }
 
-export type AgentTurnProposalInput = {
-  file: AgentTurnFileDiff;
-  base_content: string;
-};
+export type AgentTurnProposalInput = { base_content: string } & (
+  | { file: AgentTurnFileDiff }
+  | { renamed_to: string; content: string }
+);
+
+// The text that the turn left at a path. `at_checkpoint` is the text of the note
+// that the path held at the checkpoint, empty when it held none.
+export function content_after_turn(
+  hunks: readonly GitDiffHunk[],
+  at_checkpoint: string,
+): string {
+  if (is_new_file(hunks)) {
+    return hunks
+      .flatMap(content_lines)
+      .map((line) => line.content)
+      .join("");
+  }
+  return apply_proposal_hunks(
+    at_checkpoint,
+    hunks.map((hunk, index) => to_proposal_hunk(hunk, "", index, false)),
+  );
+}
 
 // `base_revision` is derived from the same bytes the caller writes back to
 // disk during rollback, never from a re-read, so there is no window in which
@@ -204,49 +264,34 @@ export function build_turn_proposals(
   origin: ProposalOrigin,
   created_at: number,
 ): Proposal[] {
-  return inputs.flatMap(({ file, base_content }) => {
-    const id = proposal_id(origin, created_at, file.note_path);
-    const is_crlf = has_only_crlf_endings(base_content);
-    const hunks = file.hunks
-      .map((hunk, index) => to_proposal_hunk(hunk, id, index, is_crlf))
-      .filter(
-        (hunk) => apply_proposal_hunks(base_content, [hunk]) !== base_content,
-      );
+  return inputs.flatMap((input) => {
+    const { base_content } = input;
+    const note_path = "file" in input ? input.file.note_path : input.renamed_to;
+    const id = proposal_id(origin, created_at, note_path);
+    const hunks = (
+      "file" in input
+        ? git_hunks(input.file, base_content, id)
+        : text_hunks(base_content, input.content, id)
+    ).filter(
+      (hunk) => apply_proposal_hunks(base_content, [hunk]) !== base_content,
+    );
     if (hunks.length === 0) return [];
     const base_revision = compute_note_revision(base_content);
     const proposal: Proposal = {
       id,
-      target: { kind: "note" as const, note_path: file.note_path },
+      target: { kind: "note" as const, note_path },
       base_revision,
       base_content,
       conversion: "best_effort",
-      operations: hunks.map((hunk) => {
-        const next = apply_proposal_hunks(base_content, [hunk]);
-        let start = 0;
-        while (
-          start < Math.min(base_content.length, next.length) &&
-          base_content[start] === next[start]
-        )
-          start++;
-        let end = base_content.length;
-        let next_end = next.length;
-        while (
-          end > start &&
-          next_end > start &&
-          base_content[end - 1] === next[next_end - 1]
-        ) {
-          end--;
-          next_end--;
-        }
-        return {
-          kind: "replace_span" as const,
-          base_revision,
-          hunk_id: hunk.id,
-          start,
-          end,
-          text: next.slice(start, next_end),
-        };
-      }),
+      operations: hunks.map((hunk) => ({
+        kind: "replace_span" as const,
+        base_revision,
+        hunk_id: hunk.id,
+        ...changed_span(
+          base_content,
+          apply_proposal_hunks(base_content, [hunk]),
+        ),
+      })),
       hunks,
       origin,
       status: "pending",
@@ -254,6 +299,89 @@ export function build_turn_proposals(
     };
     return [proposal];
   });
+}
+
+function git_hunks(
+  file: AgentTurnFileDiff,
+  base_content: string,
+  proposal: string,
+): ProposalHunk[] {
+  const is_crlf = has_only_crlf_endings(base_content);
+  return file.hunks.map((hunk, index) =>
+    to_proposal_hunk(hunk, proposal, index, is_crlf),
+  );
+}
+
+// Git sees a renamed note as one deleted and one new file, so its edits are the
+// difference of the two texts.
+function text_hunks(
+  before: string,
+  after: string,
+  proposal: string,
+): ProposalHunk[] {
+  const next = has_only_crlf_endings(before)
+    ? after.replace(/\r?\n/g, "\r\n")
+    : after;
+  return diff_texts(before, next).map((hunk, index) => ({
+    ...hunk,
+    id: `${proposal}#${String(index)}`,
+  }));
+}
+
+// The line diff holds a table of both notes' lines, so a large pair becomes one
+// hunk from its first change to its last.
+function diff_texts(before: string, after: string): ProposalHunk[] {
+  if (before === after) return [];
+  const cells = before.split("\n").length * after.split("\n").length;
+  if (cells > MAX_LINE_DIFF_CELLS) {
+    return operation_hunks(before, [
+      {
+        kind: "replace_span",
+        base_revision: "",
+        hunk_id: "",
+        ...changed_span(before, after),
+      },
+    ]);
+  }
+  return build_proposal({
+    target: { kind: "note", note_path: "" },
+    original_text: before,
+    draft_text: after,
+    span: "full_note",
+    origin: { session_id: "", run_id: null },
+  }).hunks;
+}
+
+// The span must not start or end inside a surrogate pair: two emoji often share
+// one half.
+function changed_span(
+  before: string,
+  after: string,
+): { start: number; end: number; text: string } {
+  const shortest = Math.min(before.length, after.length);
+  let start = 0;
+  while (start < shortest && before[start] === after[start]) start++;
+  if (splits_pair(before, start) || splits_pair(after, start)) start--;
+  let kept = 0;
+  while (
+    kept < shortest - start &&
+    before[before.length - kept - 1] === after[after.length - kept - 1]
+  )
+    kept++;
+  if (
+    splits_pair(before, before.length - kept) ||
+    splits_pair(after, after.length - kept)
+  )
+    kept--;
+  return {
+    start,
+    end: before.length - kept,
+    text: after.slice(start, after.length - kept),
+  };
+}
+
+function splits_pair(text: string, offset: number): boolean {
+  return offset > 0 && (text.codePointAt(offset - 1) ?? 0) > 0xffff;
 }
 
 function proposal_id(

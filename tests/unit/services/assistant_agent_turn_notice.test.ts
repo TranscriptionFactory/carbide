@@ -81,7 +81,7 @@ async function run_turn_with_report(result: AgentTurnProposalReport) {
     vi.fn(),
     vi.fn(),
     { produce },
-    vi.fn(() => Promise.resolve(1_000)),
+    vi.fn(() => Promise.resolve({ mtime_ms: 1_000, markdown: "" })),
     { proposals: new AssistantProposalStore(), ops: new OpStore() },
     () => Promise.resolve(),
   );

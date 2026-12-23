@@ -67,7 +67,7 @@ function make_harness(events: RunEvent[]) {
   const read_note_mtime = vi.fn((note_path: string) => {
     calls.push(`mtime:${note_path}`);
     next_mtime += 1;
-    return Promise.resolve(next_mtime);
+    return Promise.resolve({ mtime_ms: next_mtime, markdown: "" });
   });
   const mutations = {
     proposals: new AssistantProposalStore(),
@@ -318,7 +318,7 @@ describe("AgentRunner.run_turn", () => {
       refresh_vault,
       vi.fn(),
       create_test_proposal_producer(),
-      () => Promise.resolve(1_000),
+      () => Promise.resolve({ mtime_ms: 1_000, markdown: "" }),
       { proposals: new AssistantProposalStore(), ops: new OpStore() },
       () => Promise.resolve(),
     );
@@ -466,7 +466,7 @@ describe("AgentRunner.run_turn", () => {
       vi.fn(),
       vi.fn(),
       create_test_proposal_producer(),
-      () => Promise.resolve(1_000),
+      () => Promise.resolve({ mtime_ms: 1_000, markdown: "" }),
       { proposals: new AssistantProposalStore(), ops: new OpStore() },
       () => Promise.resolve(),
     );
@@ -671,7 +671,7 @@ describe("AgentRunner end-of-turn proposals", () => {
 
     expect(refresh_vault).toHaveBeenCalledTimes(1);
     expect(sync_changed_notes).toHaveBeenCalledWith(["notes/a.md"]);
-    expect(rag_store.active?.changed_files).toEqual(["notes/a.md"]);
+    expect(rag_store.active?.changed_files).toEqual([]);
   });
 
   it("reads the guard mtime at the writing tool call, before the turn ends", async () => {
@@ -725,7 +725,7 @@ describe("AgentRunner end-of-turn proposals", () => {
       vi.fn(),
       vi.fn(),
       proposals,
-      () => Promise.resolve(disk_mtime),
+      () => Promise.resolve({ mtime_ms: disk_mtime, markdown: "" }),
       { proposals: new AssistantProposalStore(), ops: new OpStore() },
       () => Promise.resolve(),
     );

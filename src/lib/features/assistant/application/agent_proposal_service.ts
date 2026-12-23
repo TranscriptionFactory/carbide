@@ -7,10 +7,13 @@ import { proposal_path } from "$lib/features/assistant";
 import type { Proposal, ProposalOrigin } from "$lib/features/assistant";
 import {
   build_turn_proposals,
+  content_after_turn,
+  is_new_file,
   triage_turn_diff,
   type AgentNoteMoves,
   type AgentTurnProposalInput,
   type NoteRename,
+  type RenamedNoteEdit,
 } from "$lib/features/assistant/domain/agent_turn_proposals";
 
 const log = create_logger("agent_proposal_service");
@@ -27,6 +30,11 @@ type RestoreOutcome =
   | { status: "stale" }
   | { status: "failed" }
   | { status: "vault_changed" };
+
+type RenamedRestoreOutcome =
+  | Exclude<RestoreOutcome, { status: "restored" }>
+  | { status: "restored"; content: string; edited_content: string }
+  | { status: "unchanged" };
 
 // Narrow structural dependencies rather than the concrete services, following
 // AgentCheckpointGit's precedent in agent_runner.ts.
@@ -240,6 +248,31 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       inputs.push({ file, base_content: restored.content });
     }
 
+    for (const edit of triage.renamed_edits) {
+      const rolled_back = await this.roll_back_renamed(
+        request,
+        edit,
+        request.anchor,
+      );
+      if (rolled_back.status === "vault_changed") return this.abandon(report);
+      if (rolled_back.status === "unchanged") continue;
+      if (rolled_back.status !== "restored") {
+        report.failed.push({
+          note_path: edit.to,
+          error:
+            rolled_back.status === "stale"
+              ? STALE_ERROR
+              : "could not roll the renamed note back to its checkpoint text",
+        });
+        continue;
+      }
+      inputs.push({
+        renamed_to: edit.to,
+        base_content: rolled_back.content,
+        content: rolled_back.edited_content,
+      });
+    }
+
     const proposals = build_turn_proposals(inputs, request.origin, created_at);
     if (this.vault_changed(request)) return this.abandon(report);
     // One add_many for the whole turn — the store's contract is that a
@@ -267,6 +300,31 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     return { ...report, status: "vault_changed", proposed: [] };
   }
 
+  // The rename stands, so the text of the old path goes back under the new name.
+  private async roll_back_renamed(
+    request: AgentTurnProposalRequest,
+    { from, to, hunks }: RenamedNoteEdit,
+    anchor: string,
+  ): Promise<RenamedRestoreOutcome> {
+    const at_checkpoint = is_new_file(hunks)
+      ? ""
+      : await this.read_at_anchor(to, anchor);
+    const content = await this.read_at_anchor(from, anchor);
+    if (at_checkpoint === null || content === null) return { status: "failed" };
+
+    const edited_content = content_after_turn(hunks, at_checkpoint);
+    if (edited_content === content) return { status: "unchanged" };
+    const written = await this.write_restored(
+      request,
+      to,
+      content,
+      request.expected_mtimes[to],
+    );
+    return written.status === "restored"
+      ? { ...written, edited_content }
+      : written;
+  }
+
   // Carries back the content written, which is also the content the caller
   // hashes into base_revision — one read, no second read to disagree with.
   // "stale" is separated from "failed" because it is not an error: the note
@@ -280,16 +338,32 @@ export class AgentProposalService implements AgentTurnProposalProducer {
   ): Promise<RestoreOutcome> {
     if (this.vault_changed(request)) return { status: "vault_changed" };
 
-    let content: string;
+    const content = await this.read_at_anchor(note_path, anchor);
+    if (content === null) return { status: "failed" };
+    return this.write_restored(request, note_path, content, expected_mtime);
+  }
+
+  private async read_at_anchor(
+    note_path: string,
+    anchor: string,
+  ): Promise<string | null> {
     try {
-      content = await this.git.get_file_at_commit(note_path, anchor);
+      return await this.git.get_file_at_commit(note_path, anchor);
     } catch (err) {
       log.warn("Could not read the note at the turn checkpoint", {
         note_path,
         error: error_message(err),
       });
-      return { status: "failed" };
+      return null;
     }
+  }
+
+  private async write_restored(
+    request: AgentTurnProposalRequest,
+    note_path: string,
+    content: string,
+    expected_mtime: number | undefined,
+  ): Promise<RestoreOutcome> {
     // The checkpoint read is the last await before the write, and the write is
     // the point of no return: it lands on whichever vault is open now.
     if (this.vault_changed(request)) return { status: "vault_changed" };

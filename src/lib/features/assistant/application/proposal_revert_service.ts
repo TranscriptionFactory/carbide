@@ -152,9 +152,12 @@ export class ProposalRevertService {
           reason: "Structured restore support is unavailable.",
         };
       try {
-        restore_mutations = await this.deps.mutations.anchor_mutations(
-          plan.note_paths,
-          plan.anchor,
+        restore_mutations = keep_renamed_notes(
+          await this.deps.mutations.anchor_mutations(
+            plan.note_paths,
+            plan.anchor,
+          ),
+          plan,
         );
       } catch (error) {
         return { status: "refused", reason: error_message(error) };
@@ -278,4 +281,34 @@ function covers_plan(
   if (!confirmed_proposal_ids) return true;
   const named = new Set(confirmed_proposal_ids);
   return plan.proposals.every((proposal) => named.has(proposal.id));
+}
+
+// The checkpoint has no note at the new name of a note that its turn renamed. The
+// rename stands, so the note keeps that name and takes back the text that its
+// first proposal started from. A note whose first recorded write created it goes.
+function keep_renamed_notes(
+  mutations: readonly ProposalMutation[],
+  plan: ReadyTurnRevertPlan,
+): ProposalMutation[] {
+  return mutations
+    .map((mutation) =>
+      mutation.after === null
+        ? { ...mutation, after: text_before_plan(mutation.path, plan) }
+        : mutation,
+    )
+    .filter(({ before, after }) => before !== after);
+}
+
+function text_before_plan(
+  path: string,
+  plan: ReadyTurnRevertPlan,
+): string | null {
+  const first = plan.proposals.find((proposal) =>
+    proposal.mutations?.some((mutation) => mutation.path === path),
+  );
+  const write = first?.mutations?.find((mutation) => mutation.path === path);
+  if (!first || !write || write.before === null) return null;
+  return proposal_path(first.target) === path
+    ? (first.base_content ?? write.before)
+    : write.before;
 }

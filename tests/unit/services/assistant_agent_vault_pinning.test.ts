@@ -7,6 +7,7 @@ import {
   AssistantSessionStore,
 } from "$lib/features/assistant";
 import { AgentProposalService } from "$lib/features/assistant/application/agent_proposal_service";
+import type { AgentNoteSnapshot } from "$lib/features/assistant/application/agent_runner";
 import { OpStore } from "$lib/app/orchestration/op_store.svelte";
 import { VaultStore } from "$lib/features/vault";
 import type { GitDiff } from "$lib/features/git";
@@ -80,7 +81,7 @@ describe("run-pinned vault identity across awaits", () => {
     const notes = { write_note: vi.fn(() => Promise.resolve()) };
     const producer = new AgentProposalService(git, notes, queue, () => 1_700);
 
-    const mtime_gate = deferred<number | null>();
+    const mtime_gate = deferred<AgentNoteSnapshot | null>();
     const read_note_mtime = vi.fn(() => mtime_gate.promise);
 
     const starter = create_test_run_starter(() => [
@@ -152,7 +153,7 @@ describe("run-pinned vault identity across awaits", () => {
         path: as_vault_path("/test/vault-2"),
       }),
     );
-    mtime_gate.resolve(1_000);
+    mtime_gate.resolve({ mtime_ms: 1_000, markdown: "" });
 
     expect(await turn).toEqual({ status: "done" });
     expect(notes.write_note).not.toHaveBeenCalled();

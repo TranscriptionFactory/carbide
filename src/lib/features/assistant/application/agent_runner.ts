@@ -8,6 +8,7 @@ import type { VaultStore } from "$lib/features/vault";
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
 import type {
   AssistantChatStore,
+  AssistantSession,
   RunEvent,
   RunHandle,
   RunId,
@@ -19,6 +20,7 @@ import {
   changed_files_from_tools,
   is_mutating_call,
   is_successful_mutating_call,
+  MCP_TOOL_PREFIX,
   paths_from_call,
   rollback_files_from_tools,
   to_vault_relative_path,
@@ -29,6 +31,8 @@ import { session_messages_to_history } from "$lib/features/assistant";
 import type { AgentTurnProposalProducer } from "$lib/features/assistant/application/agent_proposal_service";
 import { classify_outcome } from "$lib/features/assistant/domain/permission_outcome";
 import { note_moves_from_tools } from "$lib/features/assistant/domain/agent_turn_proposals";
+import { is_link_repair } from "$lib/features/assistant/domain/link_repair_match";
+import { AgentRunQueue } from "$lib/features/assistant/application/agent_run_queue";
 import { create_session_run_sink } from "$lib/features/assistant/application/session_run_sink";
 import { build_turn_report_notice } from "$lib/features/assistant/application/agent_turn_report_notice";
 
@@ -59,13 +63,14 @@ const PULL_UNFINISHED =
   "The agent did not start because the last git pull is not finished. " +
   "Finish or cancel the pull first in Source Control.";
 
-// Reads the note's mtime from disk, null when it cannot be read. Disk, never
-// the editor store: skip_mtime_guard parks a note's stored mtime at 0, which
-// resolves to "no guard" and would reintroduce the unguarded rollback through
-// the back door.
-export type AgentNoteMtimeReader = (
+export type AgentNoteSnapshot = { mtime_ms: number; markdown: string };
+
+// Reads the note from disk, null when it cannot be read. Disk, never the editor
+// store: skip_mtime_guard parks a note's stored mtime at 0, which resolves to
+// "no guard" and would reintroduce the unguarded rollback through the back door.
+export type AgentNoteReader = (
   note_path: string,
-) => Promise<number | null>;
+) => Promise<AgentNoteSnapshot | null>;
 
 export type AutoApprovePush = (
   agent_session_id: string,
@@ -73,7 +78,7 @@ export type AutoApprovePush = (
 ) => Promise<unknown>;
 
 // Captured per turn, keyed by vault-relative path.
-type PendingMtimes = Map<string, Promise<number | null>>;
+type PendingSnapshots = Map<string, Promise<AgentNoteSnapshot | null>>;
 
 type TurnCheckpoint = { anchor: string | null } | "pull_unfinished";
 
@@ -83,7 +88,7 @@ type AgentTurn = {
   anchor: string | null;
   anchor_applied_ids: string[];
   tool_calls: AgentToolCall[];
-  mtimes: PendingMtimes;
+  snapshots: PendingSnapshots;
   auto_approve: { sent: boolean; is_synced: boolean };
   // The call that each open prompt asks about, by request id.
   prompted_calls: Map<string, string>;
@@ -91,6 +96,8 @@ type AgentTurn = {
 };
 
 export class AgentRunner {
+  private readonly queue = new AgentRunQueue();
+
   constructor(
     private readonly run_starter: RunStarter,
     private readonly chat_store: AssistantChatStore,
@@ -101,7 +108,7 @@ export class AgentRunner {
       paths: string[],
     ) => Promise<void> | void,
     private readonly proposals: AgentTurnProposalProducer,
-    private readonly read_note_mtime: AgentNoteMtimeReader,
+    private readonly read_note: AgentNoteReader,
     private readonly mutations: {
       proposals: AssistantProposalStore;
       ops: OpStore;
@@ -113,13 +120,51 @@ export class AgentRunner {
     provider_config: AiProviderConfig,
     prompt: string,
     backend: "acp" | "native",
+    is_live: () => boolean = () => true,
   ): Promise<AgentTurnResult> {
     const vault = this.vault_store.vault;
-    const session = this.chat_store.active;
+    const session_id = this.chat_store.active?.id;
     if (!vault) return this.fail("No active vault");
-    if (!session) return this.fail("No active chat session");
+    if (!session_id) return this.fail("No active chat session");
     const vault_id = String(vault.id);
 
+    if (this.queue.is_held(vault_id)) {
+      this.chat_store.set_loading_stage("waiting", session_id);
+    }
+    if (!(await this.queue.enter(vault_id, session_id))) {
+      this.chat_store.finish_streaming(session_id);
+      return { status: "done" };
+    }
+    try {
+      const session = this.chat_store.store.get(session_id);
+      if (!is_live() || !this.is_run_vault_active(vault_id) || !session) {
+        return { status: "done" };
+      }
+      this.chat_store.set_loading_stage("generating", session_id);
+      return await this.run_admitted(
+        session,
+        vault_id,
+        provider_config,
+        prompt,
+        backend,
+      );
+    } finally {
+      this.queue.release(vault_id);
+    }
+  }
+
+  // Ends the wait of a run that has not started. It has no kernel run to stop.
+  stop_waiting(session_id: string): void {
+    this.queue.stop_waiting(session_id);
+  }
+
+  private async run_admitted(
+    session: AssistantSession,
+    vault_id: string,
+    provider_config: AiProviderConfig,
+    prompt: string,
+    backend: "acp" | "native",
+  ): Promise<AgentTurnResult> {
     if (this.mutations.ops.is_pending(PROPOSAL_MUTATION_OP)) {
       return this.fail(
         "Another proposal operation is in progress.",
@@ -167,7 +212,7 @@ export class AgentRunner {
       anchor: checkpoint.anchor,
       anchor_applied_ids,
       tool_calls: [],
-      mtimes: new Map(),
+      snapshots: new Map(),
       // The user can withdraw consent while the checkpoint is made.
       auto_approve: { sent: current.auto_approve, is_synced: false },
       prompted_calls: new Map(),
@@ -275,7 +320,7 @@ export class AgentRunner {
 
   private collect_tool_call(
     event: RunEvent,
-    { tool_calls, mtimes, approved_calls }: AgentTurn,
+    { tool_calls, snapshots, approved_calls }: AgentTurn,
   ): void {
     if (event.type === "tool_start") {
       tool_calls.push({
@@ -303,7 +348,7 @@ export class AgentRunner {
     call.proposals = event.proposals ?? [];
     if (call.proposals.length > 0 && call.edit_operations.length === 0)
       call.mutating = false;
-    this.capture_mtimes(call, mtimes);
+    this.capture_snapshots(call, snapshots);
   }
 
   // Proposals are produced before the vault refresh, not after: producing them
@@ -353,30 +398,70 @@ export class AgentRunner {
   // would destroy exactly the bytes it exists to protect. So the read is issued
   // here, on the terminal event of the write that produced it, and the last one
   // per path wins.
-  private capture_mtimes(call: AgentToolCall, mtimes: PendingMtimes): void {
+  private capture_snapshots(
+    call: AgentToolCall,
+    snapshots: PendingSnapshots,
+  ): void {
     if (!is_successful_mutating_call(call)) return;
     const vault_path = String(this.vault_store.vault?.path ?? "");
-    for (const path of paths_from_call(call)) {
-      const relative = to_vault_relative_path(vault_path, path);
-      if (relative === "") continue;
-      mtimes.set(
-        relative,
-        this.read_note_mtime(relative).catch(() => null),
+    const paths = paths_from_call(call).map((path) =>
+      to_vault_relative_path(vault_path, path),
+    );
+    const [from, to] = paths;
+    if (is_rename(call) && from && to) {
+      this.follow_rename({ from, to }, snapshots);
+      return;
+    }
+    for (const path of paths) {
+      if (path !== "") snapshots.set(path, this.read_snapshot(path));
+    }
+  }
+
+  private read_snapshot(path: string): Promise<AgentNoteSnapshot | null> {
+    return this.read_note(path).catch(() => null);
+  }
+
+  // A rename also repairs the links in other notes, which moves their mtime. A
+  // note that differs from its earlier snapshot in any other way holds an edit of
+  // the user, so it keeps that snapshot and its rollback is refused as stale.
+  private follow_rename(
+    rename: { from: string; to: string },
+    snapshots: PendingSnapshots,
+  ): void {
+    const moved = snapshots.get(rename.from);
+    snapshots.delete(rename.from);
+    if (moved) snapshots.set(rename.to, moved);
+    else snapshots.set(rename.to, this.read_snapshot(rename.to));
+
+    for (const [path, earlier] of [...snapshots]) {
+      if (path === rename.to && !moved) continue;
+      const current = this.read_snapshot(path);
+      snapshots.set(
+        path,
+        Promise.all([earlier, current]).then(([before, after]) =>
+          before &&
+          after &&
+          !is_link_repair(before.markdown, after.markdown, rename)
+            ? before
+            : (after ?? before),
+        ),
       );
     }
   }
 
   private async resolve_mtimes(
-    mtimes: PendingMtimes,
+    snapshots: PendingSnapshots,
   ): Promise<Record<string, number>> {
     const settled = await Promise.all(
-      [...mtimes].map(
+      [...snapshots].map(
         async ([note_path, pending]) => [note_path, await pending] as const,
       ),
     );
     const resolved: Record<string, number> = {};
-    for (const [note_path, mtime] of settled) {
-      if (mtime !== null && mtime > 0) resolved[note_path] = mtime;
+    for (const [note_path, snapshot] of settled) {
+      if (snapshot && snapshot.mtime_ms > 0) {
+        resolved[note_path] = snapshot.mtime_ms;
+      }
     }
     return resolved;
   }
@@ -406,7 +491,7 @@ export class AgentRunner {
       // is re-checked here rather than inside the producer's request, because
       // the producer must never be handed the current vault as if it were the
       // one these paths and payloads came from.
-      const expected_mtimes = await this.resolve_mtimes(turn.mtimes);
+      const expected_mtimes = await this.resolve_mtimes(turn.snapshots);
       if (!this.is_run_vault_active(vault_id)) {
         log.warn(
           "The active vault changed while reading note mtimes; turn proposals were not queued.",
@@ -438,19 +523,23 @@ export class AgentRunner {
   // Edits a turn made before failing are still on disk; the vault tree and the
   // session's changed-files record have to reflect them either way. A mutating
   // tool whose paths could not be resolved still means the vault is stale, so
-  // the refresh is driven by the tool set, not by the resolved paths.
+  // the refresh is driven by the tool set, not by the resolved paths. The record
+  // is a claim to the user, so it holds only the calls that reported success: a
+  // denied or refused call names its paths too.
   private async record_file_changes({
     session_id,
     tool_calls,
   }: AgentTurn): Promise<void> {
     if (!tool_calls.some(is_mutating_call)) return;
     const vault_path = String(this.vault_store.vault?.path ?? "");
-    const changed = changed_files_from_tools(tool_calls, vault_path);
-    if (changed.length > 0) {
-      this.chat_store.add_changed_files(changed, session_id);
+    const written = rollback_files_from_tools(tool_calls, vault_path);
+    if (written.length > 0) {
+      this.chat_store.add_changed_files(written, session_id);
     }
     await this.refresh_vault();
-    await this.sync_changed_notes(changed);
+    await this.sync_changed_notes(
+      changed_files_from_tools(tool_calls, vault_path),
+    );
   }
 
   private fail(
@@ -488,4 +577,8 @@ export class AgentRunner {
       return { anchor: null };
     }
   }
+}
+
+function is_rename(call: AgentToolCall): boolean {
+  return call.name.replace(MCP_TOOL_PREFIX, "") === "rename_note";
 }
