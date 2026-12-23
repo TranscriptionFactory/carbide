@@ -111,6 +111,7 @@ import {
   build_copy_blocks_payload,
   build_copy_selection_payload,
 } from "$lib/features/editor/adapters/copy_blocks_payload";
+import { create_editor_dom_parser } from "$lib/features/editor/adapters/editor_dom_parser";
 import type {
   ResolveAssetUrlForVault,
   ResolveVaultFilePath,
@@ -852,6 +853,7 @@ export function create_prosemirror_editor_port(args?: {
             log.error("Transaction dispatch failed", { error });
           }
         },
+        domParser: create_editor_dom_parser(state.schema),
         clipboardTextSerializer: serialize_clipboard_text,
       });
 
