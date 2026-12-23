@@ -29,6 +29,7 @@ import {
 import { merge_paths as merge_tool_paths } from "$lib/features/assistant/types/tool_event_fold";
 import { session_messages_to_history } from "$lib/features/assistant";
 import type { AgentTurnProposalProducer } from "$lib/features/assistant/application/agent_proposal_service";
+import { early_stop_notice } from "$lib/features/assistant/domain/early_stop_notice";
 import { classify_outcome } from "$lib/features/assistant/domain/permission_outcome";
 import { note_moves_from_tools } from "$lib/features/assistant/domain/agent_turn_proposals";
 import { is_link_repair } from "$lib/features/assistant/domain/link_repair_match";
@@ -245,7 +246,7 @@ export class AgentRunner {
 
       this.chat_store.set_turn_run(session.id, handle.id);
       const outcome = await handle.outcome;
-      this.report_step_cap(turn, outcome);
+      this.report_early_stop(turn, outcome);
       await this.finish_turn(turn, handle.id);
       if (outcome.status === "error") {
         return { status: "error", message: outcome.error.message };
@@ -370,15 +371,11 @@ export class AgentRunner {
     await this.record_file_changes(turn);
   }
 
-  private report_step_cap(turn: AgentTurn, outcome: RunOutcome): void {
-    if (outcome.status !== "done" || !outcome.stats?.stopped_at_cap) return;
+  private report_early_stop(turn: AgentTurn, outcome: RunOutcome): void {
+    if (outcome.status !== "done" || !outcome.stats) return;
     if (!this.is_run_vault_active(turn.vault_id)) return;
-    const { num_turns } = outcome.stats;
-    const steps = num_turns ? `${String(num_turns)} steps` : "the step limit";
-    this.add_notice(
-      `Stopped after ${steps}. The task may not be complete. Send "continue" to go on.`,
-      turn.session_id,
-    );
+    const notice = early_stop_notice(outcome.stats);
+    if (notice) this.add_notice(notice, turn.session_id);
   }
 
   private add_notice(content: string, session_id: string): void {

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use agent_client_protocol::schema::v1::{
     AgentCapabilities, CancelNotification, ClientCapabilities, ContentBlock,
     FileSystemCapabilities, HttpHeader, Implementation, InitializeRequest, LoadSessionRequest,
-    McpServer, McpServerHttp, NewSessionRequest, PromptRequest, RequestPermissionOutcome,
+    McpServer, McpServerHttp, NewSessionRequest, PromptRequest, PromptResponse, RequestPermissionOutcome,
     RequestPermissionRequest, RequestPermissionResponse, ResumeSessionRequest,
     SelectedPermissionOutcome, SessionId, SessionNotification, StopReason, TextContent,
 };
@@ -17,7 +17,9 @@ use agent_client_protocol::{
 };
 use tokio::sync::mpsc;
 
-use crate::features::ai::agent_stream::{AgentEvent, AgentRunStats, PermissionOptionKind};
+use crate::features::ai::agent_stream::{
+    AgentEvent, AgentRunStats, PermissionOptionKind, RunStopReason,
+};
 use crate::features::ai::harness::MutatingToolSet;
 use crate::features::ai::native_agent::evict_history;
 use crate::features::ai::permissions::{
@@ -149,12 +151,21 @@ pub struct SessionHandle {
 }
 
 impl SessionHandle {
-    pub fn prompt(&self, turn_id: String, text: String, sink: EventSink) -> Result<(), String> {
+    /// `history` holds the messages before this one. Only a session that the
+    /// agent could not continue gets them.
+    pub fn prompt(
+        &self,
+        turn_id: String,
+        text: String,
+        history: Vec<AiMessage>,
+        sink: EventSink,
+    ) -> Result<(), String> {
         self.clock.start_turn();
         let ended = Arc::new(AtomicBool::new(false));
         let turn = QueuedTurn {
             turn_id,
             text,
+            history,
             sink: ending_once(sink, self.clock.clone(), ended.clone()),
         };
         self.cmd_tx
@@ -233,6 +244,7 @@ impl Drop for TurnEvents {
 struct QueuedTurn {
     turn_id: String,
     text: String,
+    history: Vec<AiMessage>,
     sink: EventSink,
 }
 
@@ -594,27 +606,22 @@ async fn run_commands(
     state.translator.lock().unwrap().clear_open_calls();
 
     let session_id = session.id;
-    let mut history = None;
-    let mut notice = None;
-    if !session.continued {
-        history = history_text(earlier.history.clone());
-        if earlier.had_agent_session && !earlier.history.is_empty() {
-            notice = Some(match history {
-                Some(_) => RESTARTED_WITH_HISTORY,
-                None => RESTARTED_WITHOUT_HISTORY,
-            });
-        }
-    }
-
+    let mut needs_history = !session.continued;
     let mut announced = false;
     loop {
         let turn = tokio::select! {
             turn = queue.next_turn() => turn,
             () = cx.incoming_closed() => None,
         };
-        let Some(turn) = turn else {
+        let Some(mut turn) = turn else {
             return Ok(SessionEnd::Stopped);
         };
+        let earlier_messages = std::mem::take(&mut turn.history);
+        let lost_context =
+            needs_history && earlier.had_agent_session && !earlier_messages.is_empty();
+        let history = needs_history
+            .then(|| history_text(earlier_messages))
+            .flatten();
         state.begin_turn(turn.sink.clone());
         if !announced {
             (turn.sink)(AgentEvent::Init {
@@ -625,7 +632,11 @@ async fn run_commands(
                 }
                 .encode(),
             });
-            if let Some(notice) = notice {
+            if lost_context {
+                let notice = match history {
+                    Some(_) => RESTARTED_WITH_HISTORY,
+                    None => RESTARTED_WITHOUT_HISTORY,
+                };
                 (turn.sink)(AgentEvent::Text {
                     delta: notice.to_string(),
                 });
@@ -634,7 +645,7 @@ async fn run_commands(
         }
         match run_turn(&cx, &session_id, history.as_deref(), turn, queue, state, *limits).await? {
             TurnEnd::Accepted => {
-                history = None;
+                needs_history = false;
                 earlier.failed_resumes.remove(chat_key);
             }
             TurnEnd::Refused => {}
@@ -683,6 +694,10 @@ async fn open_session(
     )
     .block_task()
     .await?;
+
+    if agent.protocol_version != ProtocolVersion::V1 {
+        return Err(other_protocol_version(agent.protocol_version));
+    }
 
     if let Some(id) = &request.provider_session_id {
         let id = SessionId::new(id.as_str());
@@ -782,7 +797,8 @@ fn history_line(message: &AiMessage) -> Option<String> {
 
 enum TurnEnd {
     Accepted,
-    /// The agent answered the prompt with an error, so it may not have read it.
+    /// The agent answered with an error, so it may not have read the prompt, or
+    /// with a refusal, after which it keeps nothing of the prompt.
     Refused,
     /// The caller ends the current turn, after the agent process is gone.
     SessionOver(SessionEnd),
@@ -830,7 +846,9 @@ async fn run_turn(
     };
 
     let cancelled = cancel_deadline.is_some();
-    let end = if response.is_err() && !cancelled {
+    let stop_reason = response.as_ref().ok().and_then(early_stop_reason);
+    let refused = response.is_err() || stop_reason == Some(RunStopReason::Refusal);
+    let end = if refused && !cancelled {
         TurnEnd::Refused
     } else {
         TurnEnd::Accepted
@@ -853,6 +871,7 @@ async fn run_turn(
                 total_cost_usd: 0.0,
                 // ACP runs are not iteration-capped by us; the agent decides.
                 stopped_at_cap: false,
+                stop_reason,
             },
         },
         Err(error) => AgentEvent::Error {
@@ -861,6 +880,15 @@ async fn run_turn(
     };
     state.end_turn(event);
     Ok(end)
+}
+
+fn early_stop_reason(response: &PromptResponse) -> Option<RunStopReason> {
+    match response.stop_reason {
+        StopReason::MaxTokens => Some(RunStopReason::MaxTokens),
+        StopReason::MaxTurnRequests => Some(RunStopReason::MaxTurnRequests),
+        StopReason::Refusal => Some(RunStopReason::Refusal),
+        _ => None,
+    }
 }
 
 fn aborted() -> AgentEvent {
@@ -886,14 +914,21 @@ async fn after_exit_status(error: agent_client_protocol::Error) -> agent_client_
 }
 
 fn handshake_timeout(limit: Duration) -> agent_client_protocol::Error {
-    timeout_error(format!("The agent did not start within {limit:?}."))
+    session_error(format!("The agent did not start within {limit:?}."))
 }
 
 fn resume_timeout(limit: Duration) -> agent_client_protocol::Error {
-    timeout_error(format!("The agent did not continue its session within {limit:?}."))
+    session_error(format!("The agent did not continue its session within {limit:?}."))
 }
 
-fn timeout_error(message: String) -> agent_client_protocol::Error {
+fn other_protocol_version(version: ProtocolVersion) -> agent_client_protocol::Error {
+    session_error(format!(
+        "The agent uses version {version} of the Agent Client Protocol, but Carbide supports only version {}. Install a release of the agent that supports it.",
+        ProtocolVersion::V1
+    ))
+}
+
+fn session_error(message: String) -> agent_client_protocol::Error {
     let mut error = agent_client_protocol::Error::internal_error();
     error.message = message;
     error

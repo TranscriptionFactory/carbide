@@ -69,6 +69,17 @@ pub struct AgentRunStats {
     /// because the model was finished.
     #[serde(default)]
     pub stopped_at_cap: bool,
+    /// Why the agent ended the turn early. `None` when it finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<RunStopReason>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStopReason {
+    MaxTokens,
+    MaxTurnRequests,
+    Refusal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -467,7 +478,6 @@ async fn acquire_acp_session(
         earlier: super::acp::EarlierContext::new(
             spec.resume_session_id.as_deref(),
             &agent_id,
-            spec.history.clone(),
         ),
         launch,
         cwd: spec.vault_path.clone(),
@@ -518,7 +528,12 @@ async fn start_acp_turn(
     policy.set_auto_approve(spec.auto_approve);
 
     let sink = acp_event_sink(app, event_name, request_id);
-    if let Err(message) = handle.prompt(request_id.to_string(), spec.prompt.clone(), sink) {
+    if let Err(message) = handle.prompt(
+        request_id.to_string(),
+        spec.prompt.clone(),
+        spec.history.clone(),
+        sink,
+    ) {
         app.state::<super::acp::AcpSessionManager>()
             .remove(&session_key);
         return Err(message);

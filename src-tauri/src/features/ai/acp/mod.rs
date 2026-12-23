@@ -10,7 +10,6 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::features::ai::permissions::SessionPolicy;
-use crate::features::ai::stream::AiMessage;
 
 pub use agent_def::{resolve_acp_launch, AcpAgentSpec, AcpPresetId};
 pub use session::{AcpSessionConfig, EventSink, SessionHandle, SessionLimits};
@@ -74,19 +73,17 @@ pub struct EarlierContext {
     pub provider_session_id: Option<String>,
     /// An agent already answered in this chat, so a new session loses context.
     pub had_agent_session: bool,
-    pub history: Vec<AiMessage>,
     pub failed_resumes: FailedResumes,
 }
 
 impl EarlierContext {
-    pub fn new(session_id: Option<&str>, agent_id: &str, history: Vec<AiMessage>) -> Self {
+    pub fn new(session_id: Option<&str>, agent_id: &str) -> Self {
         Self {
             provider_session_id: session_id
                 .and_then(ChatSessionRef::decode)
                 .filter(|found| found.agent_id == agent_id)
                 .map(|found| found.provider_session_id),
             had_agent_session: session_id.is_some(),
-            history,
             failed_resumes: FailedResumes::default(),
         }
     }

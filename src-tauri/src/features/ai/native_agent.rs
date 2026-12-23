@@ -682,6 +682,7 @@ pub async fn run_native_turn<C, D, E, A>(
             num_turns,
             total_cost_usd: 0.0,
             stopped_at_cap,
+            stop_reason: None,
         },
     });
 }
