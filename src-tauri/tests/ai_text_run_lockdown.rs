@@ -3,8 +3,8 @@
 use crate::features::ai::service::{execute_cli, AiExecState, AiProviderConfig, AiTransport};
 use crate::features::ai::stream::streamed_text_command;
 use crate::features::pipeline::service::pipeline_execute;
+use crate::tests::executable_script::write_executable_script;
 use serde_json::Value;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const PRINT_PERMISSION: &str = "printf '%s' \"${OPENCODE_PERMISSION:-unset}\"";
@@ -83,8 +83,7 @@ async fn streamed_output(command: &str, args: &[String]) -> String {
 
 fn write_args_printer(dir: &Path, name: &str) -> String {
     let path = dir.join(name);
-    std::fs::write(&path, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable_script(&path, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n");
     path.to_string_lossy().to_string()
 }
 

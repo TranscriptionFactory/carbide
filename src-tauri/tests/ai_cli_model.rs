@@ -159,7 +159,7 @@ fn a_model_reaches_the_command_line_of_the_iwe_config() {
 mod one_shot {
     use super::{list, AiProviderConfig, AiTransport};
     use crate::features::ai::service::{execute_cli, AiExecState};
-    use std::os::unix::fs::PermissionsExt;
+    use crate::tests::executable_script::write_executable_script;
 
     const CODEX_ARGS: [&str; 8] = [
         "exec",
@@ -175,8 +175,7 @@ mod one_shot {
     async fn codex_argv(args: &[&str], model: Option<&str>) -> Vec<String> {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("codex");
-        std::fs::write(&program, "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\"\n").unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable_script(&program, "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' \"$@\"\n");
 
         let config = AiProviderConfig {
             id: "codex".to_string(),
