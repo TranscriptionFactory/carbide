@@ -18,6 +18,9 @@ import type { PluginSettingsService } from "./plugin_settings_service";
 import type { PluginService } from "./plugin_service";
 import type { Diagnostic, DiagnosticSeverity } from "$lib/features/diagnostics";
 import type { ExternalMcpAdapter } from "../adapters/external_mcp_tauri_adapter";
+import { create_logger } from "$lib/shared/utils/logger";
+
+const log = create_logger("plugin_rpc_handler");
 
 export interface RpcRequest {
   id: string;
@@ -117,17 +120,13 @@ type PluginRpcSectionsBackend = {
 type McpToolDefinition = {
   name: string;
   description: string;
+  mutating?: boolean;
   inputSchema: unknown;
 };
 
 type McpToolResult = {
   content: Array<{ type: string; text: string }>;
   isError: boolean;
-};
-
-type PluginRegisteredTool = {
-  plugin_id: string;
-  definition: McpToolDefinition;
 };
 
 type PluginRpcMcpBackend = {
@@ -549,13 +548,9 @@ function read_settings_tab_properties(
 export class PluginRpcHandler {
   private event_bus: PluginEventBus | null = null;
   private settings_service: PluginSettingsService | null = null;
-  private registered_tools: Map<string, PluginRegisteredTool> = new Map();
+  private sidecar_servers: Map<string, Set<string>> = new Map();
 
   constructor(private readonly context: PluginRpcContext) {}
-
-  get_registered_tools(): PluginRegisteredTool[] {
-    return [...this.registered_tools.values()];
-  }
 
   set_event_bus(event_bus: PluginEventBus) {
     this.event_bus = event_bus;
@@ -1152,13 +1147,8 @@ export class PluginRpcHandler {
     }
 
     switch (action) {
-      case "list_tools": {
-        const native_tools = await this.context.mcp.list_tool_definitions();
-        const plugin_tools = this.get_registered_tools().map(
-          (t) => t.definition,
-        );
-        return [...native_tools, ...plugin_tools];
-      }
+      case "list_tools":
+        return this.context.mcp.list_tool_definitions();
       case "call_tool": {
         const tool_name = read_param_string(params, 0, "tool name");
         const args =
@@ -1168,35 +1158,25 @@ export class PluginRpcHandler {
                 unknown
               >)
             : undefined;
+        await this.require_mcp_tool_permission(plugin_id, tool_name);
         return this.context.mcp.call_tool(tool_name, args);
-      }
-      case "register_tool": {
-        this.require_permission(plugin_id, "mcp:register");
-        const raw_def = read_record(params[0], "tool definition");
-        const name = read_string(raw_def.name, "tool name");
-        const description = read_string(
-          raw_def.description,
-          "tool description",
-        );
-        const namespaced_name = `${plugin_id}:${name}`;
-        const definition: McpToolDefinition = {
-          name: namespaced_name,
-          description,
-          inputSchema: raw_def.inputSchema ??
-            raw_def.input_schema ?? {
-              type: "object",
-              properties: {},
-              required: [],
-            },
-        };
-        this.registered_tools.set(namespaced_name, {
-          plugin_id,
-          definition,
-        });
-        return { success: true, name: namespaced_name };
       }
       default:
         throw new Error(`Unknown mcp action: ${action}`);
+    }
+  }
+
+  private async require_mcp_tool_permission(
+    plugin_id: string,
+    tool_name: string,
+  ) {
+    const definitions = await this.context.mcp?.list_tool_definitions();
+    const definition = definitions?.find((tool) => tool.name === tool_name);
+    if (!definition) {
+      throw new Error(`Unknown tool: ${tool_name}`);
+    }
+    if (definition.mutating !== false) {
+      this.require_permission(plugin_id, "fs:write");
     }
   }
 
@@ -1306,6 +1286,30 @@ export class PluginRpcHandler {
         throw new Error(`Unknown actions action: ${action}`);
     }
   }
+
+  // Returns before the servers have stopped: a stop can take seconds, and an
+  // unload must not wait for it.
+  stop_sidecars(plugin_id: string) {
+    const server_ids = this.sidecar_servers.get(plugin_id) ?? [];
+    this.sidecar_servers.delete(plugin_id);
+    for (const server_id of server_ids) void this.stop_sidecar(server_id);
+  }
+
+  private async stop_sidecar(server_id: string) {
+    try {
+      await this.context.sidecar?.stop(server_id);
+    } catch (error) {
+      log.warn("Failed to stop a plugin sidecar", { server_id, error });
+    }
+  }
+
+  private track_sidecar(plugin_id: string, server_id: string): Set<string> {
+    const servers = this.sidecar_servers.get(plugin_id) ?? new Set<string>();
+    servers.add(server_id);
+    this.sidecar_servers.set(plugin_id, servers);
+    return servers;
+  }
+
   private async handle_sidecar(
     plugin_id: string,
     action: string,
@@ -1321,7 +1325,9 @@ export class PluginRpcHandler {
 
     switch (action) {
       case "start": {
-        const server_id = read_param_string(params, 0, "server id");
+        const server_id = namespace_server_id(
+          read_param_string(params, 0, "server id"),
+        );
         const binary = read_param_string(params, 1, "binary path");
         const args = Array.isArray(params[2])
           ? read_string_array(params[2], "args")
@@ -1330,18 +1336,27 @@ export class PluginRpcHandler {
           ? read_string_record(params[3], "env vars")
           : {};
         const working_dir = read_optional_string(params[4]);
+        const servers = this.track_sidecar(plugin_id, server_id);
         await this.context.sidecar.start(
-          namespace_server_id(server_id),
+          server_id,
           binary,
           args,
           env_vars,
           working_dir,
         );
+        // The stop of an unload can reach the backend before this start does.
+        if (this.sidecar_servers.get(plugin_id) !== servers) {
+          await this.stop_sidecar(server_id);
+          throw new Error(`${plugin_id} was unloaded during sidecar.start`);
+        }
         return { success: true };
       }
       case "stop": {
-        const server_id = read_param_string(params, 0, "server id");
-        await this.context.sidecar.stop(namespace_server_id(server_id));
+        const server_id = namespace_server_id(
+          read_param_string(params, 0, "server id"),
+        );
+        this.sidecar_servers.get(plugin_id)?.delete(server_id);
+        await this.context.sidecar.stop(server_id);
         return { success: true };
       }
       case "call_tool": {

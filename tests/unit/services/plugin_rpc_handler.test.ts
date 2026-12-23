@@ -1557,6 +1557,13 @@ describe("PluginRpcHandler", () => {
         {
           name: "list_notes",
           description: "List notes",
+          mutating: false,
+          inputSchema: { type: "object", properties: {}, required: [] },
+        },
+        {
+          name: "delete_note",
+          description: "Delete a note",
+          mutating: true,
           inputSchema: { type: "object", properties: {}, required: [] },
         },
       ]);
@@ -1581,8 +1588,11 @@ describe("PluginRpcHandler", () => {
 
       expect(response.error).toBeUndefined();
       expect(list_tool_definitions).toHaveBeenCalled();
-      const result = response.result as unknown[];
-      expect(result).toHaveLength(1);
+      const result = response.result as Array<{ name: string }>;
+      expect(result.map((tool) => tool.name)).toEqual([
+        "list_notes",
+        "delete_note",
+      ]);
     });
 
     it("calls a tool via mcp.call_tool", async () => {
@@ -1602,66 +1612,54 @@ describe("PluginRpcHandler", () => {
       });
     });
 
-    it("registers a plugin tool via mcp.register_tool", async () => {
-      grant_permissions("mcp:access", "mcp:register");
-      setup_mcp();
+    it("refuses a tool that writes when the plugin has no fs:write", async () => {
+      grant_permissions("mcp:access", "fs:read");
+      const { call_tool } = setup_mcp();
 
-      const manifest = make_manifest(["mcp:access", "mcp:register"]);
-      const response = await handler.handle_request(PLUGIN_ID, manifest, {
-        id: "m3",
-        method: "mcp.register_tool",
-        params: [
-          {
-            name: "my_tool",
-            description: "A plugin tool",
-            inputSchema: {
-              type: "object",
-              properties: {},
-              required: [],
-            },
-          },
-        ],
-      });
+      const response = await handler.handle_request(
+        PLUGIN_ID,
+        make_manifest(["mcp:access", "fs:read"]),
+        {
+          id: "m3",
+          method: "mcp.call_tool",
+          params: ["delete_note", { path: "a.md" }],
+        },
+      );
 
-      expect(response.error).toBeUndefined();
-      const result = response.result as { success: boolean; name: string };
-      expect(result.success).toBe(true);
-      expect(result.name).toBe("test-plugin:my_tool");
-
-      const tools = handler.get_registered_tools();
-      expect(tools).toHaveLength(1);
-      const first_tool = tools[0]!;
-      expect(first_tool.plugin_id).toBe("test-plugin");
-      expect(first_tool.definition.name).toBe("test-plugin:my_tool");
+      expect(response.error).toBe("Missing fs:write permission");
+      expect(call_tool).not.toHaveBeenCalled();
     });
 
-    it("includes registered plugin tools in list_tools", async () => {
-      grant_permissions("mcp:access", "mcp:register");
-      setup_mcp();
+    it("calls a tool that writes when the plugin has fs:write", async () => {
+      grant_permissions("mcp:access", "fs:write");
+      const { call_tool } = setup_mcp();
 
-      const manifest = make_manifest(["mcp:access", "mcp:register"]);
-      await handler.handle_request(PLUGIN_ID, manifest, {
-        id: "m4a",
-        method: "mcp.register_tool",
-        params: [
-          {
-            name: "plugin_tool",
-            description: "From plugin",
-            inputSchema: { type: "object", properties: {}, required: [] },
-          },
-        ],
-      });
-
-      const response = await handler.handle_request(PLUGIN_ID, manifest, {
-        id: "m4b",
-        method: "mcp.list_tools",
-        params: [],
-      });
+      const response = await handler.handle_request(
+        PLUGIN_ID,
+        make_manifest(["mcp:access", "fs:write"]),
+        {
+          id: "m4",
+          method: "mcp.call_tool",
+          params: ["delete_note", { path: "a.md" }],
+        },
+      );
 
       expect(response.error).toBeUndefined();
-      const result = response.result as Array<{ name: string }>;
-      expect(result).toHaveLength(2);
-      expect(result.map((t) => t.name)).toContain("test-plugin:plugin_tool");
+      expect(call_tool).toHaveBeenCalledWith("delete_note", { path: "a.md" });
+    });
+
+    it("refuses a tool that has no definition", async () => {
+      grant_permissions("mcp:access", "fs:write");
+      const { call_tool } = setup_mcp();
+
+      const response = await handler.handle_request(
+        PLUGIN_ID,
+        make_manifest(["mcp:access", "fs:write"]),
+        { id: "m8", method: "mcp.call_tool", params: ["hidden_tool"] },
+      );
+
+      expect(response.error).toBe("Unknown tool: hidden_tool");
+      expect(call_tool).not.toHaveBeenCalled();
     });
 
     it("blocks mcp access without permission", async () => {
@@ -1678,23 +1676,21 @@ describe("PluginRpcHandler", () => {
       expect(response.error).toMatch(/Missing mcp:access permission/);
     });
 
-    it("blocks register_tool without mcp:register permission", async () => {
-      grant_permissions("mcp:access");
+    it("offers no register_tool, because no call can reach a plugin tool", async () => {
+      grant_permissions("mcp:access", "mcp:register");
       setup_mcp();
 
-      const manifest = make_manifest(["mcp:access"]);
-      const response = await handler.handle_request(PLUGIN_ID, manifest, {
-        id: "m6",
-        method: "mcp.register_tool",
-        params: [
-          {
-            name: "blocked_tool",
-            description: "Should fail",
-          },
-        ],
-      });
+      const response = await handler.handle_request(
+        PLUGIN_ID,
+        make_manifest(["mcp:access", "mcp:register"]),
+        {
+          id: "m6",
+          method: "mcp.register_tool",
+          params: [{ name: "my_tool", description: "A plugin tool" }],
+        },
+      );
 
-      expect(response.error).toMatch(/Missing mcp:register permission/);
+      expect(response.error).toBe("Unknown mcp action: register_tool");
     });
 
     it("errors when mcp backend not initialized", async () => {
