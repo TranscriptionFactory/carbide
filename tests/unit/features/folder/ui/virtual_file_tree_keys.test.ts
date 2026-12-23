@@ -323,6 +323,104 @@ describe("file tree rename and delete keys", () => {
   );
 });
 
+describe("file tree focus when the rows change", () => {
+  const without = (...paths: string[]) =>
+    NODES.filter((node) => !paths.includes(node.path));
+
+  it.each([
+    ["docs/a.md", "docs/sub"],
+    ["readme.md", "zoo/b.md"],
+  ])(
+    "keeps the ring and the active row on one row after %s is deleted",
+    async (path, neighbor) => {
+      const tree = render_tree({ nodes: NODES });
+      await tree.focus(path);
+      await tree.press("Delete");
+
+      await tree.update({ nodes: without(path) });
+
+      expect(tree.focused()).toBe(neighbor);
+      expect(tree.tab_stops()).toEqual([neighbor]);
+      tree.cleanup();
+    },
+  );
+
+  it("Enter and the next Delete act on the row with the ring", async () => {
+    const nodes = ["a.md", "b.md", "c.md", "d.md"].map((path) =>
+      make_tree_node(path),
+    );
+    const tree = render_tree({ nodes });
+    await tree.focus("a.md");
+    await tree.press("Delete");
+    await tree.update({ nodes: nodes.slice(1) });
+
+    await tree.press("Enter");
+    await tree.press("Delete");
+    await tree.update({ nodes: nodes.slice(2) });
+
+    expect(tree.props.on_select_note.mock.calls).toEqual([["b.md"]]);
+    expect(
+      tree.props.on_request_delete.mock.calls.map(([note]) => note.path),
+    ).toEqual(["a.md", "b.md"]);
+    expect(tree.focused()).toBe("c.md");
+    tree.cleanup();
+  });
+
+  it("follows its row when rows appear and go away above it", async () => {
+    const tree = render_tree({ nodes: without("docs/a.md") });
+    await tree.focus("zoo/b.md");
+
+    await tree.update({ nodes: NODES });
+    expect(tree.focused()).toBe("zoo/b.md");
+
+    await tree.update({ nodes: without("docs/a.md", "docs/sub") });
+    expect(tree.focused()).toBe("zoo/b.md");
+    expect(tree.tab_stops()).toEqual(["zoo/b.md"]);
+    tree.cleanup();
+  });
+
+  it("follows its row when one row replaces another above it", async () => {
+    const tree = render_tree({ nodes: NODES });
+    await tree.focus("zoo/b.md");
+
+    await tree.update({
+      nodes: [make_tree_node("aaa.md"), ...without("docs/sub")],
+    });
+
+    expect(tree.focused()).toBe("zoo/b.md");
+    tree.cleanup();
+  });
+
+  it.each([
+    ["docs/a.md", "docs/sub"],
+    ["readme.md", "zoo/b.md"],
+  ])(
+    "moves to a neighbor when the focused row %s goes away",
+    async (path, neighbor) => {
+      const tree = render_tree({ nodes: NODES });
+      await tree.focus(path);
+
+      await tree.update({ nodes: without(path) });
+
+      expect(tree.focused()).toBe(neighbor);
+      expect(tree.tab_stops()).toEqual([neighbor]);
+      tree.cleanup();
+    },
+  );
+
+  it("does not take the focus from outside the tree", async () => {
+    const tree = render_tree({ nodes: NODES });
+    await tree.focus("docs/a.md");
+    const outside = document.body.appendChild(document.createElement("input"));
+    outside.focus();
+
+    await tree.update({ nodes: without("docs/a.md") });
+
+    expect(document.activeElement).toBe(outside);
+    tree.cleanup();
+  });
+});
+
 describe("file tree filter as type-ahead", () => {
   it("ArrowDown goes to the first match, and Escape shows each row again", async () => {
     const tree = render_tree({ nodes: NODES });
@@ -382,6 +480,31 @@ describe("file tree reveal", () => {
     await tree.update({ revealed_note_path: "n-300.md" });
     expect(tree.is_in_view("n-300.md")).toBe(true);
     tree.cleanup();
+  });
+
+  it("does not scroll to an old revealed note when the tree is shown again", async () => {
+    const nodes = make_note_nodes(500);
+    const first = render_tree({ nodes });
+    first.ui.set_filetree_revealed_note_path("n-300.md");
+    await first.update({ revealed_note_path: "n-300.md" });
+    expect(first.is_in_view("n-300.md")).toBe(true);
+    expect(first.ui.filetree_revealed_note_path).toBe("n-300.md");
+
+    first.cleanup();
+
+    expect(first.ui.filetree_revealed_note_path).toBe("");
+  });
+
+  it("keeps a reveal that the tree did not show yet", () => {
+    const tree = render_tree({
+      nodes: make_note_nodes(10),
+      revealed_note_path: "n-300.md",
+    });
+    tree.ui.set_filetree_revealed_note_path("n-300.md");
+
+    tree.cleanup();
+
+    expect(tree.ui.filetree_revealed_note_path).toBe("n-300.md");
   });
 
   it("clears a filter that hides the revealed note", async () => {

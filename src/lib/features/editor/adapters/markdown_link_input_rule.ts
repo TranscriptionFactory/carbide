@@ -4,21 +4,70 @@ import { inline_text } from "./inline_text";
 import { CLOSING_DELIMITER_TYPED_META } from "./paired_delimiter_plugin";
 
 const MARKDOWN_LINK_REGEX =
-  /\[([^\]\ufffc]+)\]\(([^)\n\ufffc]+?\.md|[^)\s\ufffc]+)\)/i;
+  /\[([^\]\ufffc]+)\]\(([^)\n\ufffc]+?\.md|[^)\s\ufffc]+)\)/gi;
 const ZERO_WIDTH_SPACE = "\u200B";
 
-function is_unlinked_text(
+function is_convertible(
   text_block: ProseNode,
   from: number,
+  text_length: number,
   to: number,
   link_type: MarkType,
 ): boolean {
+  const text_start = from + 1;
+  const text_end = text_start + text_length;
   let result = true;
-  text_block.nodesBetween(from, to, (node) => {
-    if (!node.isText || link_type.isInSet(node.marks)) result = false;
+  text_block.nodesBetween(from, to, (node, pos) => {
+    const is_in_link_text =
+      pos >= text_start && pos + node.nodeSize <= text_end;
+    const has_code_syntax =
+      !is_in_link_text &&
+      node.marks.some(({ type }) => type.name === "code_inline");
+    if (!node.isText || link_type.isInSet(node.marks) || has_code_syntax)
+      result = false;
     return false;
   });
   return result;
+}
+
+type TypedLink = {
+  full_match: string;
+  link_text: string;
+  normalized_href: string;
+  match_start_index: number;
+};
+
+function find_typed_link(
+  text_block: ProseNode,
+  combined: string,
+  window_start: number,
+  anchor: number,
+  link_type: MarkType,
+): TypedLink | null {
+  const window_text = combined.slice(window_start, anchor);
+  for (const match of window_text.matchAll(MARKDOWN_LINK_REGEX)) {
+    const [full_match, link_text, href] = match;
+    const normalized_href = href?.trim();
+    if (!link_text || !normalized_href) continue;
+
+    const match_start_index = window_start + match.index;
+    if (combined[match_start_index - 1] === "!") continue;
+
+    const match_end_index = match_start_index + full_match.length;
+    if (
+      !is_convertible(
+        text_block,
+        match_start_index,
+        link_text.length,
+        match_end_index,
+        link_type,
+      )
+    )
+      continue;
+
+    return { full_match, link_text, normalized_href, match_start_index };
+  }
+  return null;
 }
 
 export function create_markdown_link_input_rule_prose_plugin(input: {
@@ -43,35 +92,19 @@ export function create_markdown_link_input_rule_prose_plugin(input: {
       if (combined === "") return null;
 
       const window_before = 256;
-      const window_after = 64;
       const anchor = from.parentOffset;
       const window_start = Math.max(0, anchor - window_before);
-      const window_end = Math.min(combined.length, anchor + window_after);
-      const window_text = combined.slice(window_start, window_end);
 
-      const match = MARKDOWN_LINK_REGEX.exec(window_text);
-      if (!match) return null;
-
-      const [full_match, link_text, href] = match;
-      if (!link_text || !href) return null;
-      const normalized_href = href.trim();
-      if (normalized_href === "") return null;
-
-      const match_start_index = window_start + match.index;
-      if (match_start_index > 0 && combined[match_start_index - 1] === "!")
-        return null;
-
-      const match_end_index = match_start_index + full_match.length;
-      if (anchor < match_end_index) return null;
-      if (
-        !is_unlinked_text(
-          text_block,
-          match_start_index,
-          match_end_index,
-          input.link_type,
-        )
-      )
-        return null;
+      const link = find_typed_link(
+        text_block,
+        combined,
+        window_start,
+        anchor,
+        input.link_type,
+      );
+      if (!link) return null;
+      const { full_match, link_text, normalized_href, match_start_index } =
+        link;
 
       const start = from.start() + match_start_index;
 

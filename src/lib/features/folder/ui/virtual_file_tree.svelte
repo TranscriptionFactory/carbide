@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, untrack } from "svelte";
+  import { onDestroy, tick, untrack } from "svelte";
   import {
     createVirtualizer,
     defaultRangeExtractor,
@@ -365,6 +365,15 @@
     void tick().then(() => $virtualizer.scrollToIndex(index));
   });
 
+  onDestroy(() => {
+    if (
+      handled_reveal_path &&
+      stores.ui.filetree_revealed_note_path === handled_reveal_path
+    ) {
+      stores.ui.set_filetree_revealed_note_path("");
+    }
+  });
+
   let was_renaming = false;
 
   $effect(() => {
@@ -723,6 +732,20 @@
     debounced_filter = "";
   }
 
+  // The element of the focused row goes away with its node. The focus then goes
+  // to the row that takes its place, before the browser moves it to the body.
+  $effect.pre(() => {
+    const next_nodes = filtered_nodes;
+    untrack(() => {
+      const row = scroll_container?.contains(document.activeElement)
+        ? document.activeElement?.closest<HTMLElement>("[data-tree-index]")
+        : null;
+      if (!row || next_nodes.some((node) => node.id === active_id)) return;
+      const index = Math.min(Number(row.dataset.treeIndex), next_nodes.length);
+      void focus_row(row_step(index - 1, 1));
+    });
+  });
+
   function handle_tree_keydown(event: KeyboardEvent) {
     if (event.defaultPrevented) return;
     if (event.key === "Escape" && filter_query) {
@@ -800,7 +823,7 @@
   }}
 >
   <div class="relative w-full" style="height: {total_size}px">
-    {#each virtual_items as virtual_row (virtual_row.key)}
+    {#each virtual_items as virtual_row (filtered_nodes[virtual_row.index]?.id ?? virtual_row.key)}
       {@const node = filtered_nodes[virtual_row.index]}
       {#if node}
         <div

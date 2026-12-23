@@ -2,6 +2,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { search_languages } from "$lib/features/editor/adapters/language_registry";
 import {
+  parse_markdown,
+  serialize_markdown,
+} from "$lib/features/editor/adapters/markdown_pipeline";
+import {
   start_typed_session,
   type TypedEditorSession,
 } from "../helpers/typed_editor_session";
@@ -121,6 +125,27 @@ describe("the code fence picker", () => {
     editor.type("x");
 
     expect(editor.markdown()).toBe("> ```javascript\n> x\n> ```\n");
+  });
+
+  it.each([
+    ["a bullet list", "- old\n"],
+    ["a task list", "- [ ] old\n"],
+    ["a list item with a nested list", "- old\n  - nested\n"],
+    ["a list item in a quote", "> - old\n"],
+  ])("puts the cursor in the block in %s", async (_name, markdown) => {
+    const editor = await open(markdown);
+    editor.select_text("old");
+    editor.view.dispatch(editor.view.state.tr.deleteSelection());
+
+    editor.type("```js");
+    editor.press("Enter");
+    editor.type("x");
+
+    const { parent } = editor.view.state.selection.$from;
+    expect(parent.type.name).toBe("code_block");
+    expect(parent.textContent).toBe("x");
+    const saved = editor.markdown();
+    expect(serialize_markdown(parse_markdown(saved))).toBe(saved);
   });
 
   it("keeps the text after the cursor in the block", async () => {

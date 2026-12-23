@@ -47,6 +47,10 @@ export function register_find_in_file_actions(input: ActionRegistrationInput) {
   }
 
   function move_selection(step: 1 | -1) {
+    if (!stores.ui.find_in_file.open) {
+      open_find();
+      return;
+    }
     const total_matches = stores.search.find_match_count;
     if (total_matches === 0) {
       return;

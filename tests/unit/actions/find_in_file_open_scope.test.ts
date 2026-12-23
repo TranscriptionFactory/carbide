@@ -152,3 +152,45 @@ describe("find in file open capture", () => {
     expect(harness.ui.find_in_file.show_replace).toBe(false);
   });
 });
+
+describe("find next and find previous", () => {
+  const STEPS = [ACTION_IDS.find_in_file_next, ACTION_IDS.find_in_file_prev];
+
+  it.each(STEPS)("%s opens the find bar when it is closed", (action_id) => {
+    const harness = create_harness(null);
+    harness.ui.find_in_file.query = "previous";
+
+    harness.run(action_id);
+
+    expect(harness.ui.find_in_file.open).toBe(true);
+    expect(harness.ui.find_in_file.query).toBe("previous");
+    expect(harness.ui.find_in_file.selected_match_index).toBe(0);
+  });
+
+  it.each(STEPS)(
+    "%s keeps an open find bar as it is when nothing matches",
+    (action_id) => {
+      const harness = create_harness(MULTILINE);
+      harness.run(ACTION_IDS.find_in_file_open);
+      harness.get_selection_range.mockClear();
+
+      harness.run(action_id);
+
+      expect(harness.ui.find_in_file.open).toBe(true);
+      expect(harness.get_selection_range).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    [ACTION_IDS.find_in_file_next, 1],
+    [ACTION_IDS.find_in_file_prev, 2],
+  ])("%s moves through the matches of an open search", (action_id, index) => {
+    const harness = create_harness(null);
+    harness.run(ACTION_IDS.find_in_file_open);
+    harness.search.set_find_match_count(3);
+
+    harness.run(action_id);
+
+    expect(harness.ui.find_in_file.selected_match_index).toBe(index);
+  });
+});

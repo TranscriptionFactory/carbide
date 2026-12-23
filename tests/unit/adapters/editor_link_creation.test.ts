@@ -5,6 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NodeSelection, TextSelection } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import { create_prosemirror_editor_port } from "$lib/features/editor/adapters/prosemirror_adapter";
+import {
+  parse_markdown,
+  serialize_markdown,
+} from "$lib/features/editor/adapters/markdown_pipeline";
 import type { EditorSession } from "$lib/features/editor/ports";
 
 const URL_TEXT = "https://example.com/a?b=1";
@@ -223,6 +227,40 @@ describe("a link typed beside an inline node", () => {
   });
 });
 
+describe("inline code that shows a link", () => {
+  it.each([["plain text", "one "], ...INLINE_NODES])(
+    "stays code when text is typed after it, beside %s",
+    async (_name, source) => {
+      await start(note(`${source}\`[text](url)\` end`));
+      const before = first_block();
+      caret_at_end();
+      type("s");
+
+      expect(links()).toEqual([]);
+      expect(first_block()).toBe(`${before}s`);
+    },
+  );
+
+  it("does not block a link that is typed after it", async () => {
+    await start("`[text](url)` see\n");
+    caret_at_end();
+    type(" [docs](x.md)");
+
+    expect(links()).toEqual([{ text: "docs", href: "x.md" }]);
+    expect(session.get_markdown()).toBe("`[text](url)` see [docs](x.md)\n");
+  });
+
+  it("still converts a link with code in its text", async () => {
+    await start("`text` end\n");
+    view.dispatch(view.state.tr.insertText("[", 1).removeMark(1, 2));
+    select(position_of(" end"));
+    view.dispatch(view.state.tr.setStoredMarks([]));
+    type("](x.md)");
+
+    expect(links()).toEqual([{ text: "text", href: "x.md" }]);
+  });
+});
+
 describe("a URL pasted over selected text", () => {
   it("links the text and puts the caret after it", async () => {
     await start("read the docs now\n");
@@ -287,6 +325,53 @@ describe("a URL pasted over selected text", () => {
     await vi.runAllTimersAsync();
 
     expect(session.get_markdown()).toBe(`read the [docs](${URL_TEXT}) now\n`);
+  });
+
+  const OLD_URL = "https://old.example/a";
+
+  it.each([
+    ["plain text", { "text/plain": URL_TEXT }],
+    [
+      "HTML from a browser",
+      {
+        "text/plain": URL_TEXT,
+        "text/html": `<a href="${URL_TEXT}">Example</a>`,
+      },
+    ],
+    ["an autolink", { "text/plain": `<${URL_TEXT}>` }],
+  ])("replaces a selected URL, from %s", async (_name, data) => {
+    await start(`see ${OLD_URL} now\n`);
+    select_text(OLD_URL);
+    paste(data);
+
+    expect(links()).toEqual([{ text: URL_TEXT, href: URL_TEXT }]);
+    expect(view.state.doc.textContent).toBe(`see ${URL_TEXT} now`);
+    expect(view.state.selection.from).toBe(position_of(" now"));
+    const saved = session.get_markdown();
+    expect(serialize_markdown(parse_markdown(saved))).toBe(saved);
+  });
+
+  it("replaces a selected URL when only the clipboard API gives the new one", async () => {
+    vi.stubGlobal("navigator", {
+      clipboard: { readText: () => Promise.resolve(URL_TEXT) },
+    });
+    await start(`see ${OLD_URL} now\n`);
+    select_text(OLD_URL);
+    paste({});
+    await vi.runAllTimersAsync();
+
+    expect(links()).toEqual([{ text: URL_TEXT, href: URL_TEXT }]);
+  });
+
+  it("links a selection that holds more than a URL", async () => {
+    await start(`see ${OLD_URL} now\n`);
+    select(1, 5 + OLD_URL.length);
+    paste({ "text/plain": URL_TEXT });
+
+    expect(view.state.doc.textContent).toBe(`see ${OLD_URL} now`);
+    expect(new Set(links().map(({ href }) => href))).toEqual(
+      new Set([URL_TEXT]),
+    );
   });
 
   it("inserts the URL as a link when nothing is selected", async () => {

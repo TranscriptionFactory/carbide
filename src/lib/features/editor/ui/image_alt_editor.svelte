@@ -20,6 +20,7 @@
     on_close: () => void;
   } = $props();
 
+  let editor_el: HTMLElement | undefined;
   let input_el: HTMLInputElement | undefined;
   // svelte-ignore state_referenced_locally
   let value = $state(current_alt);
@@ -56,6 +57,13 @@
     finish(true);
   }
 
+  // A press in the note closes the image menu before the focus moves, so the
+  // text is saved in the capture phase.
+  function save_on_press_outside(e: MouseEvent) {
+    if (e.target instanceof Node && editor_el?.contains(e.target)) return;
+    finish(true);
+  }
+
   function save_on_enter(e: KeyboardEvent) {
     if (e.key !== "Enter") return;
     e.preventDefault();
@@ -69,9 +77,12 @@
   }
 </script>
 
+<svelte:window onmousedowncapture={save_on_press_outside} />
+
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
+  bind:this={editor_el}
   class="fixed rounded-md border bg-popover p-3 shadow-md"
   style="left: min({x}px, calc(100vw - 19rem)); top: min({y}px, calc(100vh - 7rem)); z-index: 70; width: 280px"
   role="dialog"

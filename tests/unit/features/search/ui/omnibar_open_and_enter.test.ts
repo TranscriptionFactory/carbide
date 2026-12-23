@@ -162,3 +162,24 @@ describe("omnibar command list without a query", () => {
     },
   );
 });
+
+describe("omnibar kind filter chips", () => {
+  const chips = (target: HTMLElement) =>
+    [...target.querySelectorAll(".Omnibar__active-chip")].map((chip) =>
+      chip.textContent?.trim(),
+    );
+
+  it("shows the filter for notes, and hides it in the command palette", () => {
+    const notes = render_omnibar({ query: "a", kind_filters: ["notes"] });
+    expect(chips(notes.target)).toEqual(["Notes"]);
+    cleanup?.();
+
+    const palette = render_omnibar({
+      query: ">",
+      kind_filters: ["notes"],
+      items: [command_item("git_push", "Git Push")],
+    });
+    expect(chips(palette.target)).toEqual([]);
+    expect(titles(palette.target)).toEqual(["Git Push"]);
+  });
+});
