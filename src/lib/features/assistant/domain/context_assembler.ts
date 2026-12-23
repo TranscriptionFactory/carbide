@@ -55,6 +55,17 @@ export const DEFAULT_CONTEXT_BUDGET: ContextBudget = {
 export const DEFAULT_CHARS_PER_TOKEN = 4;
 const TRUNCATION_MARKER = "\n…[middle truncated]\n";
 const TRUNCATION_HEAD_RATIO = 0.75;
+const CJK =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303F\uFF00-\uFFEF]/gu;
+
+// The size of a text in budget characters. A tokenizer spends about one token
+// on a CJK character, which is the price of four Latin ones.
+export function text_cost(text: string): number {
+  return (text.match(CJK) ?? []).reduce(
+    (cost, char) => cost + DEFAULT_CHARS_PER_TOKEN - char.length,
+    text.length,
+  );
+}
 
 export function available_chars(budget: ContextBudget): number {
   return Math.max(
@@ -134,12 +145,33 @@ function drop_duplicates(candidates: Candidate[]): void {
 
 function truncate_middle(text: string, keep: number): string {
   const head = Math.floor(keep * TRUNCATION_HEAD_RATIO);
-  const tail = keep - head;
   return (
-    text.slice(0, head) +
-    TRUNCATION_MARKER +
-    (tail > 0 ? text.slice(-tail) : "")
+    take_start(text, head) + TRUNCATION_MARKER + take_end(text, keep - head)
   );
+}
+
+// Both walk whole code points, so a cut never leaves half of an emoji.
+function take_start(text: string, max_cost: number): string {
+  let cost = 0;
+  let end = 0;
+  for (const char of text) {
+    cost += text_cost(char);
+    if (cost > max_cost) break;
+    end += char.length;
+  }
+  return text.slice(0, end);
+}
+
+function take_end(text: string, max_cost: number): string {
+  const chars = Array.from(text.slice(Math.max(0, text.length - max_cost - 1)));
+  let cost = 0;
+  let start = text.length;
+  for (const char of chars.reverse()) {
+    cost += text_cost(char);
+    if (cost > max_cost) break;
+    start -= char.length;
+  }
+  return text.slice(start);
 }
 
 export function shorten_to(text: string, max_chars: number): string {
@@ -154,7 +186,10 @@ export function shorten_to(text: string, max_chars: number): string {
 // are exempt — the question named them.
 function cap_blocks(candidates: Candidate[], max_block_chars: number): void {
   for (const candidate of candidates) {
-    if (candidate.block.pinned || candidate.text.length <= max_block_chars) {
+    if (
+      candidate.block.pinned ||
+      text_cost(candidate.text) <= max_block_chars
+    ) {
       continue;
     }
     candidate.text = shorten_to(candidate.text, max_block_chars);
@@ -184,8 +219,9 @@ function fill(
       exhausted = true;
       continue;
     }
-    if (candidate.text.length <= remaining) {
-      spent += candidate.text.length;
+    const cost = text_cost(candidate.text);
+    if (cost <= remaining) {
+      spent += cost;
       continue;
     }
     const keep = remaining - TRUNCATION_MARKER.length;
@@ -224,10 +260,12 @@ function share_between_pinned(
   let held = pinned;
   while (held.length > 0) {
     const limit = share_limit(
-      held.map((candidate) => candidate.text.length),
+      held.map((candidate) => text_cost(candidate.text)),
       available,
     );
-    const oversized = held.filter((candidate) => candidate.text.length > limit);
+    const oversized = held.filter(
+      (candidate) => text_cost(candidate.text) > limit,
+    );
     const last = oversized.at(-1);
     if (last && limit - TRUNCATION_MARKER.length < min_block_chars) {
       last.drop_reason = "budget_exhausted";
@@ -240,7 +278,7 @@ function share_between_pinned(
     }
     break;
   }
-  return held.reduce((sum, candidate) => sum + candidate.text.length, 0);
+  return held.reduce((sum, candidate) => sum + text_cost(candidate.text), 0);
 }
 
 // Pinned blocks reserve budget first so retrieval cannot starve them, but they
@@ -296,6 +334,9 @@ export function assemble_context(
     });
   }
 
+  const chars_used = blocks.reduce((sum, b) => sum + b.text.length, 0);
+  const cost_used = blocks.reduce((sum, b) => sum + text_cost(b.text), 0);
+
   return {
     blocks,
     dropped,
@@ -304,8 +345,13 @@ export function assemble_context(
       used: blocks.length,
       truncated: blocks.filter((b) => b.truncated).length,
       dropped: dropped.length,
-      chars_used: blocks.reduce((sum, b) => sum + b.text.length, 0),
-      chars_available,
+      chars_used,
+      // In characters of the text that was used, so that used / available is
+      // the share of the token budget.
+      chars_available:
+        chars_available === null || cost_used === 0
+          ? chars_available
+          : Math.round((chars_available * chars_used) / cost_used),
     },
   };
 }
