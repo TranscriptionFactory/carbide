@@ -264,7 +264,7 @@ describe("two runs in two chats", () => {
     const h = create_assistant_run_harness();
     const first = await h.start_turn("job one", "agent");
     await h.registry.execute(ACTION_IDS.rag_new_chat);
-    const second = await h.start_turn("job two", "agent");
+    const second = await h.start_turn("job two", "ask");
 
     await h.channel(0).emit(text("one "));
     await h.channel(1).emit(text("two "));
