@@ -7,7 +7,6 @@ import type {
   HotkeyConfig,
   HotkeyConflict,
   HotkeyOverride,
-  HotkeyPhase,
 } from "$lib/features/hotkey/types/hotkey_config";
 import { migrate_hotkey_overrides } from "$lib/features/hotkey/domain/hotkey_overrides_migration";
 import { error_message } from "$lib/shared/utils/error_message";
@@ -120,15 +119,12 @@ export class HotkeyService {
 
   detect_conflict(
     key: string,
-    phase: HotkeyPhase,
     exclude_action_id: string,
     config: HotkeyConfig,
   ): HotkeyConflict | null {
     const conflicting_binding = config.bindings.find(
       (binding) =>
-        binding.key === key &&
-        binding.phase === phase &&
-        binding.action_id !== exclude_action_id,
+        binding.key === key && binding.action_id !== exclude_action_id,
     );
     if (!conflicting_binding) return null;
 

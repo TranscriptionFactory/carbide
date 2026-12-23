@@ -662,28 +662,18 @@
   on_record={(key: string) => {
     const recorder = stores.ui.hotkey_recorder;
     if (recorder.action_id) {
-      const binding =
-        stores.ui.settings_dialog.hotkey_draft_config.bindings.find(
-          (b) => b.action_id === recorder.action_id,
-        );
       void action_registry.execute(ACTION_IDS.hotkey_set_binding, {
         action_id: recorder.action_id,
         key,
-        phase: binding?.phase ?? "capture",
       });
     }
   }}
   on_save={() => {
     const recorder = stores.ui.hotkey_recorder;
     if (recorder.action_id && recorder.pending_key) {
-      const binding =
-        stores.ui.settings_dialog.hotkey_draft_config.bindings.find(
-          (b) => b.action_id === recorder.action_id,
-        );
       void action_registry.execute(ACTION_IDS.hotkey_set_binding, {
         action_id: recorder.action_id,
         key: recorder.pending_key,
-        phase: binding?.phase ?? "capture",
         force: true,
       });
     }
