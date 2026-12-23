@@ -204,11 +204,18 @@ impl NoteReads {
         if result.is_error {
             return result;
         }
-        let page = page_note(&tool_result_text(&result), offset, Some(limit));
+        // Only the first block is note text. The others are data about the note.
+        let mut blocks = result.content.into_iter();
+        let Some(ContentBlock::Text { text }) = blocks.next() else {
+            return ToolResult::error("read_note gave no text".into());
+        };
+        let page = page_note(&text, offset, Some(limit));
         if let Some(key) = note_key(vault, args, "path") {
             self.record_page(key, offset, page.end, page.total);
         }
-        ToolResult::text(page.text)
+        let mut shown = ToolResult::text(page.text);
+        shown.content.extend(blocks);
+        shown
     }
 
     fn after_change(&mut self, name: &str, before: Option<NoteKey>, after: Option<NoteKey>) {

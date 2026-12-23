@@ -10,7 +10,7 @@ use crate::features::ai::native_agent::{run_native_turn, ModelClient, NativeGate
 use crate::features::ai::stream::{AiMessage, AiMessageContent, AiStreamEvent};
 use crate::features::ai::tool_paths::VaultRoot;
 use crate::features::mcp::router::McpRouter;
-use crate::features::mcp::tools::notes::{note_page_result, page_note};
+use crate::features::mcp::tools::notes::{note_page_result, page_note, with_mtime};
 use crate::features::mcp::types::{ToolDefinition, ToolResult};
 
 const NOTE_CHARS: usize = 50_000;
@@ -63,11 +63,18 @@ fn read_from(note: &str, args: Option<&Value>) -> ToolResult {
 }
 
 async fn run(vault: &str, note: &str, calls: Vec<(&'static str, Value)>) -> Turn {
+    run_with(vault, |args| read_from(note, args), calls).await
+}
+
+async fn run_with(
+    vault: &str,
+    read_note: impl Fn(Option<&Value>) -> ToolResult + Send,
+    calls: Vec<(&'static str, Value)>,
+) -> Turn {
     let catalog = McpRouter::new().tool_definitions_public();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let dispatched = Arc::new(Mutex::new(Vec::new()));
     let log = dispatched.clone();
-    let note = note.to_string();
     let (_tx, abort_rx) = oneshot::channel();
     run_native_turn(
         ScriptedClient {
@@ -78,7 +85,7 @@ async fn run(vault: &str, note: &str, calls: Vec<(&'static str, Value)>) -> Turn
         move |name: &str, args: Option<&Value>| {
             log.lock().unwrap().push(name.to_string());
             match name {
-                "read_note" => read_from(&note, args),
+                "read_note" => read_note(args),
                 _ => ToolResult::text("done".into()),
             }
         },
@@ -292,4 +299,19 @@ fn an_offset_past_the_end_is_an_error_that_gives_the_length() {
     let result = note_page_result("abc", 3, None);
     assert!(result.is_error);
     assert!(page_text(&result).contains("3 characters"));
+}
+
+#[tokio::test]
+async fn the_time_of_a_note_is_shown_and_is_not_counted_as_note_text() {
+    let note = "a short note";
+    let page = |args: Option<&Value>| with_mtime(read_from(note, args), 1_700_000_000_123);
+
+    let turn = run_with("/vault", page, vec![read("short.md", 0)]).await;
+    assert!(turn.results[0].starts_with("a short note\n[mtime=1700000000123"), "{}", turn.results[0]);
+
+    let limited = ("read_note", json!({ "vault_id": "v", "path": "short.md", "limit": 5 }));
+    let turn = run_with("/vault", page, vec![limited]).await;
+    let result = &turn.results[0];
+    assert!(result.contains(&format!("characters 0-5 of {}.", note.len())), "{result}");
+    assert!(result.contains("mtime=1700000000123"), "{result}");
 }

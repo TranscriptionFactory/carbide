@@ -21,24 +21,25 @@
 //! rather than blocking on a full reindex.
 
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 use walkdir::WalkDir;
 
+use crate::features::notes::edit_operation::{replacement_operations, NativeEditOperation};
 use crate::features::notes::service::{
     self as notes_service, safe_vault_abs, MoveItem, MoveItemsArgs,
     NoteCreateArgs, NoteDeleteArgs, NoteMeta, NoteRenameArgs,
 };
+use crate::features::notes::trash;
 use crate::features::search::db as search_db;
 use crate::features::search::model::SearchScope;
 use crate::features::search::service as search_service;
 use crate::features::search::service::SearchQueryInput;
 use crate::features::search::text_extractor::{classify_file, FileCategory};
 use crate::features::vault::service as vault_service;
+use crate::shared::note_lock::{lock_every_note, lock_note};
 use crate::shared::{io_utils, storage};
 
 #[derive(Debug)]
@@ -117,42 +118,6 @@ fn resolve_note_path(app: &AppHandle, vault_id: &str, path: &str) -> Result<Path
     resolve_note_abs(&root, path)
 }
 
-// --- Note locks ---
-
-const NOTE_LOCK_STRIPES: usize = 64;
-
-// Tool calls run in parallel, and a change of a note is a read and then a
-// write. The lock covers both, so that no other change falls between them.
-// Take a note lock before any other lock, and never two with `lock_note`: two
-// notes can share a stripe.
-static NOTE_LOCKS: LazyLock<[Mutex<()>; NOTE_LOCK_STRIPES]> =
-    LazyLock::new(|| std::array::from_fn(|_| Mutex::new(())));
-
-pub(crate) fn lock_note(abs: &Path) -> MutexGuard<'static, ()> {
-    let mut hasher = DefaultHasher::new();
-    lock_key(abs).hash(&mut hasher);
-    lock_stripe(&NOTE_LOCKS[(hasher.finish() as usize) % NOTE_LOCK_STRIPES])
-}
-
-/// For a rename or a move, which also changes the notes that link to it.
-pub(crate) fn lock_every_note() -> Vec<MutexGuard<'static, ()>> {
-    NOTE_LOCKS.iter().map(lock_stripe).collect()
-}
-
-fn lock_stripe(stripe: &'static Mutex<()>) -> MutexGuard<'static, ()> {
-    stripe.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// One file has one key, also when a path goes through a symbolic link.
-fn lock_key(abs: &Path) -> PathBuf {
-    abs.canonicalize()
-        .or_else(|_| {
-            let parent = abs.parent().unwrap_or(abs).canonicalize()?;
-            Ok::<_, std::io::Error>(parent.join(abs.file_name().unwrap_or_default()))
-        })
-        .unwrap_or_else(|_| abs.to_path_buf())
-}
-
 // --- Shared arg structs ---
 
 #[derive(Default, Serialize, Deserialize)]
@@ -203,6 +168,8 @@ pub struct CreateNoteArgs {
     pub content: String,
     #[serde(default)]
     pub overwrite: bool,
+    #[serde(default)]
+    pub expected_mtime: Option<i64>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -210,6 +177,8 @@ pub struct WriteNoteArgs {
     pub vault_id: String,
     pub path: String,
     pub content: String,
+    #[serde(default)]
+    pub expected_mtime: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -234,46 +203,28 @@ pub struct NotesForTagArgs {
 
 // --- Service wrappers ---
 
-pub fn read_note(app: &AppHandle, vault_id: &str, path: &str) -> Result<(String, String), OpError> {
-    let abs = resolve_note_path(app, vault_id, path)?;
-    Ok((path.to_string(), read_existing(&abs)?))
+pub struct NoteText {
+    pub content: String,
+    pub mtime_ms: i64,
 }
 
-pub fn write_note(
-    app: &AppHandle,
-    vault_id: &str,
-    path: &str,
-    content: &str,
-) -> Result<String, OpError> {
-    let abs = resolve_note_path(app, vault_id, path)?;
-    let _lock = lock_note(&abs);
-    if !abs.exists() {
-        return Err(OpError::NotFound("note not found".into()));
-    }
-    io_utils::atomic_write(&abs, content.as_bytes()).map_err(OpError::Internal)?;
-    Ok(path.to_string())
+pub fn read_note(app: &AppHandle, vault_id: &str, path: &str) -> Result<NoteText, OpError> {
+    read_note_at(&resolve_note_path(app, vault_id, path)?)
 }
 
-/// Replaces a note only when `check` accepts its current text.
-pub fn replace_note(
-    app: &AppHandle,
-    vault_id: &str,
-    path: &str,
-    content: &str,
-    check: impl FnOnce(&str) -> Result<(), OpError>,
-) -> Result<String, OpError> {
-    replace_note_at(&resolve_note_path(app, vault_id, path)?, content, check)?;
-    Ok(path.to_string())
-}
-
-pub(crate) fn replace_note_at(
-    abs: &Path,
-    content: &str,
-    check: impl FnOnce(&str) -> Result<(), OpError>,
-) -> Result<(), OpError> {
+/// Takes the time before the text: if a different program writes the note
+/// between the two, the time is too old and the next change is refused.
+pub(crate) fn read_note_at(abs: &Path) -> Result<NoteText, OpError> {
     let _lock = lock_note(abs);
-    check(&read_existing(abs)?)?;
-    io_utils::atomic_write(abs, content.as_bytes()).map_err(OpError::Internal)
+    let mtime_ms = note_mtime(abs)?;
+    let content = read_existing(abs)?;
+    Ok(NoteText { content, mtime_ms })
+}
+
+fn note_mtime(abs: &Path) -> Result<i64, OpError> {
+    notes_service::file_meta(abs)
+        .map(|(mtime_ms, _, _)| mtime_ms)
+        .map_err(|e| OpError::NotFound(format!("Failed to read note: {e}")))
 }
 
 fn read_existing(abs: &Path) -> Result<String, OpError> {
@@ -281,25 +232,218 @@ fn read_existing(abs: &Path) -> Result<String, OpError> {
         .map_err(|e| OpError::NotFound(format!("Failed to read note: {}", e)))
 }
 
+pub(crate) fn ensure_unchanged(
+    path: &str,
+    expected_mtime: Option<i64>,
+    current_mtime: i64,
+) -> Result<(), OpError> {
+    match expected_mtime {
+        Some(expected) if expected != current_mtime => Err(OpError::Conflict(format!(
+            "cannot change \"{path}\": the note changed after you read it (expected_mtime {expected}, current mtime {current_mtime}). Nothing was written. Call read_note to get the current text, then make the change again."
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// The changes that the note tools make in one vault. Each change goes through
+/// `change`, which holds the note lock over the check, the read and the write,
+/// and calls `index` when the lock is free.
+pub(crate) struct NoteChanges<Index: Fn(&str)> {
+    pub root: PathBuf,
+    pub trash_root: PathBuf,
+    pub index: Index,
+}
+
+fn note_changes<'a>(
+    app: &'a AppHandle,
+    vault_id: &'a str,
+) -> Result<NoteChanges<impl Fn(&str) + 'a>, OpError> {
+    let (root, trash_root) =
+        notes_service::vault_and_trash_roots(app, vault_id).map_err(OpError::Internal)?;
+    Ok(NoteChanges {
+        root,
+        trash_root,
+        index: move |path: &str| index_note(app, vault_id, path),
+    })
+}
+
+/// The write is complete at this point, so a failure of the index is not a
+/// failure of the tool. The next sync of the vault repairs the index.
+fn index_note(app: &AppHandle, vault_id: &str, path: &str) {
+    let indexed = search_service::index_upsert_note_inner(
+        app.clone(),
+        vault_id.to_string(),
+        path.to_string(),
+    );
+    if let Err(error) = indexed {
+        log::warn!("cannot index {path} of vault {vault_id} after a note tool changed it: {error}");
+    }
+}
+
+impl<Index: Fn(&str)> NoteChanges<Index> {
+    pub(crate) fn change<T>(
+        &self,
+        path: &str,
+        expected_mtime: Option<i64>,
+        apply: impl FnOnce(&Path) -> Result<T, OpError>,
+    ) -> Result<T, OpError> {
+        let abs = resolve_note_abs(&self.root, path)?;
+        let lock = lock_note(&abs);
+        if expected_mtime.is_some() {
+            ensure_unchanged(path, expected_mtime, note_mtime(&abs)?)?;
+        }
+        let result = apply(&abs)?;
+        drop(lock);
+        (self.index)(path);
+        Ok(result)
+    }
+
+    pub(crate) fn replace(
+        &self,
+        path: &str,
+        content: &str,
+        expected_mtime: Option<i64>,
+    ) -> Result<i64, OpError> {
+        self.change(path, expected_mtime, |abs| {
+            if !abs.exists() {
+                return Err(OpError::NotFound("note not found".into()));
+            }
+            self.write_over(abs, path, content)
+        })
+    }
+
+    /// Replaces a note only when `check` accepts its current text.
+    pub(crate) fn replace_checked(
+        &self,
+        path: &str,
+        content: &str,
+        check: impl FnOnce(&str) -> Result<(), OpError>,
+    ) -> Result<i64, OpError> {
+        self.change(path, None, |abs| {
+            check(&read_existing(abs)?)?;
+            self.write_over(abs, path, content)
+        })
+    }
+
+    pub(crate) fn create_or_overwrite(
+        &self,
+        args: &CreateNoteArgs,
+        create: impl FnOnce() -> Result<NoteMeta, OpError>,
+    ) -> Result<CreateResult, OpError> {
+        self.change(&args.path, args.expected_mtime, |abs| {
+            if !abs.exists() {
+                return create().map(CreateResult::Created);
+            }
+            if !args.overwrite {
+                return Err(OpError::Conflict("note already exists".into()));
+            }
+            Ok(CreateResult::Overwritten {
+                path: args.path.clone(),
+                mtime_ms: self.write_over(abs, &args.path, &args.content)?,
+            })
+        })
+    }
+
+    pub(crate) fn append(
+        &self,
+        path: &str,
+        content: &str,
+        expected_mtime: Option<i64>,
+    ) -> Result<i64, OpError> {
+        self.change(path, expected_mtime, |abs| {
+            let mut new_content = read_existing(abs)?;
+            if !new_content.ends_with('\n') && !new_content.is_empty() {
+                new_content.push('\n');
+            }
+            new_content.push_str(content);
+            write_text(abs, &new_content)
+        })
+    }
+
+    pub(crate) fn prepend(
+        &self,
+        path: &str,
+        content: &str,
+        expected_mtime: Option<i64>,
+    ) -> Result<i64, OpError> {
+        self.change(path, expected_mtime, |abs| {
+            write_text(abs, &prepend_after_frontmatter(&read_existing(abs)?, content))
+        })
+    }
+
+    pub(crate) fn edit(&self, args: &NoteEdit) -> Result<AppliedEdit, OpError> {
+        let NoteEdit { path, old_string, new_string, replace_all, expected_mtime } = *args;
+        self.change(path, expected_mtime, |abs| {
+            let existing = read_existing(abs)?;
+            let replacements = if replace_all {
+                existing.matches(old_string).count().max(1)
+            } else {
+                1
+            };
+            let updated = apply_edit(&existing, old_string, new_string, replace_all)?;
+            let operations =
+                replacement_operations(path, &existing, old_string, new_string, replace_all)
+                    .map_err(OpError::BadRequest)?;
+            let mtime_ms = self.write_over(abs, path, &updated)?;
+            Ok(AppliedEdit { replacements, operations, mtime_ms })
+        })
+    }
+
+    pub(crate) fn ensure_frontmatter(&self, path: &str) -> Result<(), OpError> {
+        self.change(path, None, add_missing_frontmatter)
+    }
+
+    /// Writes text that removes old text. The old text goes to the trash first,
+    /// so that the user can get it back.
+    fn write_over(&self, abs: &Path, path: &str, content: &str) -> Result<i64, OpError> {
+        let current = std::fs::read(abs).map_err(|e| {
+            OpError::Internal(format!("cannot change {path}: cannot read the current text: {e}"))
+        })?;
+        if current != content.as_bytes() {
+            trash::copy_to_trash(&self.trash_root, abs, path, storage::now_ms())
+                .map_err(OpError::Internal)?;
+        }
+        write_text(abs, content)
+    }
+}
+
+fn write_text(abs: &Path, content: &str) -> Result<i64, OpError> {
+    io_utils::atomic_write(abs, content.as_bytes()).map_err(OpError::Internal)?;
+    note_mtime(abs)
+}
+
+pub fn write_note(app: &AppHandle, args: &WriteNoteArgs) -> Result<i64, OpError> {
+    note_changes(app, &args.vault_id)?.replace(&args.path, &args.content, args.expected_mtime)
+}
+
+pub fn replace_note(
+    app: &AppHandle,
+    vault_id: &str,
+    path: &str,
+    content: &str,
+    check: impl FnOnce(&str) -> Result<(), OpError>,
+) -> Result<i64, OpError> {
+    note_changes(app, vault_id)?.replace_checked(path, content, check)
+}
+
 pub fn append_to_note(
     app: &AppHandle,
     vault_id: &str,
     path: &str,
     content: &str,
-) -> Result<String, OpError> {
-    append_at(&resolve_note_path(app, vault_id, path)?, content)?;
-    Ok(path.to_string())
+    expected_mtime: Option<i64>,
+) -> Result<i64, OpError> {
+    note_changes(app, vault_id)?.append(path, content, expected_mtime)
 }
 
-pub(crate) fn append_at(abs: &Path, content: &str) -> Result<(), OpError> {
-    let _lock = lock_note(abs);
-    let mut new_content = read_existing(abs)?;
-    if !new_content.ends_with('\n') && !new_content.is_empty() {
-        new_content.push('\n');
-    }
-    new_content.push_str(content);
-
-    io_utils::atomic_write(abs, new_content.as_bytes()).map_err(OpError::Internal)
+pub fn prepend_to_note(
+    app: &AppHandle,
+    vault_id: &str,
+    path: &str,
+    content: &str,
+    expected_mtime: Option<i64>,
+) -> Result<i64, OpError> {
+    note_changes(app, vault_id)?.prepend(path, content, expected_mtime)
 }
 
 pub(crate) fn prepend_after_frontmatter(existing: &str, content: &str) -> String {
@@ -317,50 +461,24 @@ pub(crate) fn prepend_after_frontmatter(existing: &str, content: &str) -> String
     result
 }
 
-pub fn prepend_to_note(
-    app: &AppHandle,
-    vault_id: &str,
-    path: &str,
-    content: &str,
-) -> Result<String, OpError> {
-    prepend_at(&resolve_note_path(app, vault_id, path)?, content)?;
-    Ok(path.to_string())
-}
-
-pub(crate) fn prepend_at(abs: &Path, content: &str) -> Result<(), OpError> {
-    let _lock = lock_note(abs);
-    let new_content = prepend_after_frontmatter(&read_existing(abs)?, content);
-    io_utils::atomic_write(abs, new_content.as_bytes()).map_err(OpError::Internal)
-}
-
 pub enum CreateResult {
     Created(NoteMeta),
-    Overwritten(String),
+    Overwritten { path: String, mtime_ms: i64 },
 }
 
 pub fn create_note(app: &AppHandle, args: &CreateNoteArgs) -> Result<CreateResult, OpError> {
-    let abs = resolve_note_path(app, &args.vault_id, &args.path)?;
-    let _lock = lock_note(&abs);
-
-    if abs.exists() && !args.overwrite {
-        return Err(OpError::Conflict("note already exists".into()));
-    }
-
-    if args.overwrite && abs.exists() {
-        io_utils::atomic_write(&abs, args.content.as_bytes()).map_err(OpError::Internal)?;
-        return Ok(CreateResult::Overwritten(args.path.clone()));
-    }
-
-    notes_service::create_note_inner(
-        NoteCreateArgs {
-            vault_id: args.vault_id.clone(),
-            note_path: args.path.clone(),
-            initial_markdown: args.content.clone(),
-        },
-        app.clone(),
-    )
-    .map(CreateResult::Created)
-    .map_err(OpError::Internal)
+    let create = || {
+        notes_service::create_note_inner(
+            NoteCreateArgs {
+                vault_id: args.vault_id.clone(),
+                note_path: args.path.clone(),
+                initial_markdown: args.content.clone(),
+            },
+            app.clone(),
+        )
+        .map_err(OpError::Internal)
+    };
+    note_changes(app, &args.vault_id)?.create_or_overwrite(args, create)
 }
 
 /// Apply a unique-match string edit, mirroring the standard Edit contract:
@@ -616,39 +734,23 @@ fn describe_match_lines(content: &str, needle: &str) -> String {
     }
 }
 
-pub fn edit_note(
-    app: &AppHandle,
-    vault_id: &str,
-    path: &str,
-    old_string: &str,
-    new_string: &str,
-    replace_all: bool,
-) -> Result<(String, usize, Vec<crate::features::notes::edit_operation::NativeEditOperation>), OpError> {
-    let abs = resolve_note_path(app, vault_id, path)?;
-    let (replacements, operations) = edit_at(&abs, path, old_string, new_string, replace_all)?;
-    Ok((path.to_string(), replacements, operations))
+pub struct NoteEdit<'a> {
+    pub path: &'a str,
+    pub old_string: &'a str,
+    pub new_string: &'a str,
+    pub replace_all: bool,
+    pub expected_mtime: Option<i64>,
 }
 
-pub(crate) fn edit_at(
-    abs: &Path,
-    path: &str,
-    old_string: &str,
-    new_string: &str,
-    replace_all: bool,
-) -> Result<(usize, Vec<crate::features::notes::edit_operation::NativeEditOperation>), OpError> {
-    let _lock = lock_note(abs);
-    let existing = read_existing(abs)?;
+#[derive(Debug)]
+pub struct AppliedEdit {
+    pub replacements: usize,
+    pub operations: Vec<NativeEditOperation>,
+    pub mtime_ms: i64,
+}
 
-    let replacements = if replace_all {
-        existing.matches(old_string).count().max(1)
-    } else {
-        1
-    };
-    let updated = apply_edit(&existing, old_string, new_string, replace_all)?;
-
-    let operations = crate::features::notes::edit_operation::replacement_operations(path, &existing, old_string, new_string, replace_all).map_err(OpError::BadRequest)?;
-    io_utils::atomic_write(abs, updated.as_bytes()).map_err(OpError::Internal)?;
-    Ok((replacements, operations))
+pub fn edit_note(app: &AppHandle, vault_id: &str, edit: &NoteEdit) -> Result<AppliedEdit, OpError> {
+    note_changes(app, vault_id)?.edit(edit)
 }
 
 pub fn move_note(
@@ -742,16 +844,17 @@ fn build_folder_move_path_map(
 }
 
 pub fn delete_note(app: &AppHandle, vault_id: &str, path: &str) -> Result<(), OpError> {
-    let _lock = lock_note(&resolve_note_path(app, vault_id, path)?);
-    notes_service::delete_note_inner(
-        NoteDeleteArgs {
-            vault_id: vault_id.to_string(),
-            note_id: path.to_string(),
-        },
-        app.clone(),
-    )
-    .map(|_| ())
-    .map_err(OpError::Internal)
+    note_changes(app, vault_id)?.change(path, None, |_| {
+        notes_service::delete_note_inner(
+            NoteDeleteArgs {
+                vault_id: vault_id.to_string(),
+                note_id: path.to_string(),
+            },
+            app.clone(),
+        )
+        .map(|_| ())
+        .map_err(OpError::Internal)
+    })
 }
 
 pub(crate) fn listable_notes(
@@ -987,17 +1090,11 @@ pub(crate) fn render_frontmatter(title: &str, date: &str) -> String {
     format!("---\ntitle: {}\ndate_created: {}\n---\n\n", yaml_quote(title), date)
 }
 
-pub fn ensure_frontmatter(
-    app: &AppHandle,
-    vault_id: &str,
-    path: &str,
-) -> Result<String, OpError> {
-    ensure_frontmatter_at(&resolve_note_path(app, vault_id, path)?)?;
-    Ok(path.to_string())
+pub fn ensure_frontmatter(app: &AppHandle, vault_id: &str, path: &str) -> Result<(), OpError> {
+    note_changes(app, vault_id)?.ensure_frontmatter(path)
 }
 
-pub(crate) fn ensure_frontmatter_at(abs: &Path) -> Result<(), OpError> {
-    let _lock = lock_note(abs);
+fn add_missing_frontmatter(abs: &Path) -> Result<(), OpError> {
     let existing = read_existing(abs)?;
 
     if find_frontmatter_end(&existing).is_some() {

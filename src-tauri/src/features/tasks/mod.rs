@@ -4,7 +4,8 @@ pub mod types;
 use crate::features::notes::service as notes_service;
 use crate::features::search::db::open_search_db;
 use crate::features::tasks::service::{
-    get_tasks_for_path, query_tasks, update_task_due_date_in_file, update_task_state_in_file,
+    add_task_to_file, get_tasks_for_path, query_tasks, update_task_due_date_in_file,
+    update_task_state_in_file,
 };
 use crate::features::tasks::types::{Task, TaskDueDateUpdate, TaskQuery, TaskUpdate};
 use crate::shared::blocking::blocking;
@@ -155,19 +156,7 @@ pub fn tasks_create_inner(
     let vault_root = storage::vault_path(&app, &vault_id)?;
     let abs_path = notes_service::safe_vault_abs_for_write(&vault_root, &path)?;
 
-    let mut content = if abs_path.exists() {
-        io_utils::read_file_to_string(&abs_path)?
-    } else {
-        String::new()
-    };
-
-    if !content.is_empty() && !content.ends_with('\n') {
-        content.push('\n');
-    }
-
-    content.push_str(&format!("- [ ] {}\n", text));
-
-    io_utils::atomic_write(&abs_path, content.as_bytes())?;
+    add_task_to_file(&abs_path, &text)?;
 
     let updated_content = io_utils::read_file_to_string(&abs_path)?;
     let tasks = service::extract_tasks(&path, &updated_content);

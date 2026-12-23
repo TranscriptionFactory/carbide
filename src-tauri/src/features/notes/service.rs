@@ -5,6 +5,7 @@ use super::trash::{self, RestoredEntry, TrashedEntry};
 use crate::shared::buffer::BufferManager;
 use crate::shared::constants;
 use crate::shared::io_utils;
+use crate::shared::note_lock::{lock_every_note, lock_note};
 use crate::shared::storage;
 use crate::shared::vault_ignore;
 use serde::{Deserialize, Serialize};
@@ -626,6 +627,28 @@ pub async fn write_note(args: NoteWriteArgs, app: AppHandle) -> Result<i64, Stri
     crate::shared::blocking::blocking("write_note", move || write_note_inner(args, app)).await
 }
 
+/// Holds the note lock over the time check and the write, and returns the new time.
+pub(crate) fn save_if_unchanged(
+    abs: &Path,
+    expected_mtime_ms: Option<i64>,
+    save: impl FnOnce() -> Result<(), String>,
+) -> Result<i64, String> {
+    let _lock = lock_note(abs);
+    if let Some(expected) = expected_mtime_ms {
+        match file_meta(abs) {
+            Ok((disk_mtime, _, _)) if disk_mtime != expected => {
+                return Err("conflict:mtime_mismatch".to_string());
+            }
+            Err(_) => {
+                return Err("conflict:file_missing".to_string());
+            }
+            _ => {}
+        }
+    }
+    save()?;
+    file_meta(abs).map(|(mtime_ms, _, _)| mtime_ms)
+}
+
 pub fn write_note_inner(args: NoteWriteArgs, app: AppHandle) -> Result<i64, String> {
     let buffer_manager = app.state::<BufferManager>();
     log::debug!(
@@ -636,28 +659,15 @@ pub fn write_note_inner(args: NoteWriteArgs, app: AppHandle) -> Result<i64, Stri
     let root = storage::vault_path(&app, &args.vault_id)?;
     let abs = safe_vault_abs_for_write(&root, &args.note_id)?;
 
-    if let Some(expected) = args.expected_mtime_ms {
-        match file_meta(&abs) {
-            Ok((disk_mtime, _, _)) if disk_mtime != expected => {
-                return Err("conflict:mtime_mismatch".to_string());
-            }
-            Err(_) => {
-                return Err("conflict:file_missing".to_string());
-            }
-            _ => {}
-        }
-    }
-
-    buffer_manager.save_note(
-        &app.state::<WatchedBoard>(),
-        &args.vault_id,
-        &args.note_id,
-        &abs,
-        &args.markdown,
-    )?;
-
-    let (new_mtime, _, _) = file_meta(&abs)?;
-    Ok(new_mtime)
+    save_if_unchanged(&abs, args.expected_mtime_ms, || {
+        buffer_manager.save_note(
+            &app.state::<WatchedBoard>(),
+            &args.vault_id,
+            &args.note_id,
+            &abs,
+            &args.markdown,
+        )
+    })
 }
 
 #[derive(Serialize, Type)]
@@ -695,27 +705,15 @@ pub fn write_and_index_note_inner(
     let root = storage::vault_path(&app, &args.vault_id)?;
     let abs = safe_vault_abs_for_write(&root, &args.note_id)?;
 
-    if let Some(expected) = args.expected_mtime_ms {
-        match file_meta(&abs) {
-            Ok((disk_mtime, _, _)) if disk_mtime != expected => {
-                return Err("conflict:mtime_mismatch".to_string());
-            }
-            Err(_) => {
-                return Err("conflict:file_missing".to_string());
-            }
-            _ => {}
-        }
-    }
-
-    buffer_manager.save_note(
-        &app.state::<WatchedBoard>(),
-        &args.vault_id,
-        &args.note_id,
-        &abs,
-        &args.markdown,
-    )?;
-
-    let (new_mtime, _, _) = file_meta(&abs)?;
+    let new_mtime = save_if_unchanged(&abs, args.expected_mtime_ms, || {
+        buffer_manager.save_note(
+            &app.state::<WatchedBoard>(),
+            &args.vault_id,
+            &args.note_id,
+            &abs,
+            &args.markdown,
+        )
+    })?;
     let blurb = extract_blurb_from_content(&args.markdown);
     let color = extract_frontmatter_str_field(&args.markdown, "color");
     let icon = extract_frontmatter_str_field(&args.markdown, "icon");
@@ -749,7 +747,12 @@ pub struct NoteCreateArgs {
 #[tauri::command]
 #[specta::specta]
 pub async fn create_note(args: NoteCreateArgs, app: AppHandle) -> Result<NoteMeta, String> {
-    crate::shared::blocking::blocking("create_note", move || create_note_inner(args, app)).await
+    crate::shared::blocking::blocking("create_note", move || {
+        let root = storage::vault_path(&app, &args.vault_id)?;
+        let _lock = lock_note(&safe_vault_abs(&root, &args.note_path)?);
+        create_note_inner(args, app)
+    })
+    .await
 }
 
 pub fn create_note_inner(args: NoteCreateArgs, app: AppHandle) -> Result<NoteMeta, String> {
@@ -1165,7 +1168,11 @@ pub async fn copy_file(
 #[tauri::command]
 #[specta::specta]
 pub async fn rename_note(args: NoteRenameArgs, app: AppHandle) -> Result<(), String> {
-    crate::shared::blocking::blocking("rename_note", move || rename_note_inner(args, app)).await
+    crate::shared::blocking::blocking("rename_note", move || {
+        let _locks = lock_every_note();
+        rename_note_inner(args, app)
+    })
+    .await
 }
 
 pub fn rename_note_inner(args: NoteRenameArgs, app: AppHandle) -> Result<(), String> {
@@ -1466,10 +1473,18 @@ pub struct FolderStats {
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_note(args: NoteDeleteArgs, app: AppHandle) -> Result<TrashedEntry, String> {
-    crate::shared::blocking::blocking("delete_note", move || delete_note_inner(args, app)).await
+    crate::shared::blocking::blocking("delete_note", move || {
+        let root = storage::vault_path(&app, &args.vault_id)?;
+        let _lock = lock_note(&safe_vault_abs(&root, &args.note_id)?);
+        delete_note_inner(args, app)
+    })
+    .await
 }
 
-fn vault_and_trash_roots(app: &AppHandle, vault_id: &str) -> Result<(PathBuf, PathBuf), String> {
+pub(crate) fn vault_and_trash_roots(
+    app: &AppHandle,
+    vault_id: &str,
+) -> Result<(PathBuf, PathBuf), String> {
     let store = storage::load_store(app)?;
     let entry = store
         .vaults
@@ -2001,7 +2016,11 @@ pub async fn move_items(
     args: MoveItemsArgs,
     app: AppHandle,
 ) -> Result<Vec<MoveItemResult>, String> {
-    crate::shared::blocking::blocking("move_items", move || move_items_inner(args, app)).await
+    crate::shared::blocking::blocking("move_items", move || {
+        let _locks = lock_every_note();
+        move_items_inner(args, app)
+    })
+    .await
 }
 
 pub fn move_items_inner(
@@ -2043,7 +2062,11 @@ pub(crate) fn move_items_in_vault(
 #[tauri::command]
 #[specta::specta]
 pub async fn rename_folder(args: FolderRenameArgs, app: AppHandle) -> Result<(), String> {
-    crate::shared::blocking::blocking("rename_folder", move || rename_folder_inner(args, app)).await
+    crate::shared::blocking::blocking("rename_folder", move || {
+        let _locks = lock_every_note();
+        rename_folder_inner(args, app)
+    })
+    .await
 }
 
 pub fn rename_folder_inner(args: FolderRenameArgs, app: AppHandle) -> Result<(), String> {
@@ -2084,7 +2107,11 @@ pub struct FolderDeleteArgs {
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_folder(args: FolderDeleteArgs, app: AppHandle) -> Result<TrashedEntry, String> {
-    crate::shared::blocking::blocking("delete_folder", move || delete_folder_inner(args, app)).await
+    crate::shared::blocking::blocking("delete_folder", move || {
+        let _locks = lock_every_note();
+        delete_folder_inner(args, app)
+    })
+    .await
 }
 
 pub fn delete_folder_inner(args: FolderDeleteArgs, app: AppHandle) -> Result<TrashedEntry, String> {
@@ -2121,6 +2148,7 @@ pub async fn restore_trashed_entry(
     app: AppHandle,
 ) -> Result<RestoredEntry, String> {
     crate::shared::blocking::blocking("restore_trashed_entry", move || {
+        let _locks = lock_every_note();
         restore_trashed_entry_inner(args, app)
     })
     .await

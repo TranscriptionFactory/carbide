@@ -528,6 +528,7 @@ pub(crate) fn write_note_property(
         ));
     }
     let abs = notes_service::safe_vault_abs_for_write(root, note_path)?;
+    let _lock = crate::shared::note_lock::lock_note(&abs);
     let content = crate::shared::io_utils::read_file_to_string(&abs)?;
     let updated = update_frontmatter_key(&content, key, value)?;
     crate::shared::io_utils::atomic_write(&abs, updated.as_bytes())?;

@@ -2,6 +2,7 @@ use crate::features::tasks::types::{
     FilterExpr, Task, TaskFilter, TaskQuery, TaskSort, TaskStatus,
 };
 use crate::shared::io_utils;
+use crate::shared::note_lock::lock_note;
 use lazy_static::lazy_static;
 use regex::Regex;
 use rusqlite::{params, Connection};
@@ -381,11 +382,29 @@ pub fn query_tasks(conn: &Connection, task_query: TaskQuery) -> Result<Vec<Task>
     Ok(tasks)
 }
 
+pub fn add_task_to_file(abs_path: &Path, text: &str) -> Result<(), String> {
+    let _lock = lock_note(abs_path);
+    let mut content = if abs_path.exists() {
+        io_utils::read_file_to_string(abs_path)?
+    } else {
+        String::new()
+    };
+
+    if !content.is_empty() && !content.ends_with('\n') {
+        content.push('\n');
+    }
+
+    content.push_str(&format!("- [ ] {}\n", text));
+
+    io_utils::atomic_write(abs_path, content.as_bytes())
+}
+
 pub fn update_task_state_in_file(
     abs_path: &Path,
     line_number: usize,
     status: TaskStatus,
 ) -> Result<(), String> {
+    let _lock = lock_note(abs_path);
     let content = io_utils::read_file_to_string(abs_path)?;
     let mut lines: Vec<String> = content.lines().map(|s| s.to_string()).collect();
 
@@ -425,6 +444,7 @@ pub fn update_task_due_date_in_file(
     line_number: usize,
     new_due_date: Option<&str>,
 ) -> Result<(), String> {
+    let _lock = lock_note(abs_path);
     let content = io_utils::read_file_to_string(abs_path)?;
     let mut lines: Vec<String> = content.lines().map(|s| s.to_string()).collect();
 

@@ -31,6 +31,7 @@ use crate::shared::{io_utils, storage};
 struct ReadResponse {
     path: String,
     content: String,
+    mtime: i64,
 }
 
 #[derive(Serialize)]
@@ -119,8 +120,13 @@ async fn cli_read(
     Json(params): Json<shared_ops::VaultPathArgs>,
 ) -> axum::response::Response {
     match shared_ops::read_note(state.app(), &params.vault_id, &params.path) {
-        Ok((path, content)) => {
-            (StatusCode::OK, Json(ReadResponse { path, content })).into_response()
+        Ok(note) => {
+            let response = ReadResponse {
+                path: params.path,
+                content: note.content,
+                mtime: note.mtime_ms,
+            };
+            (StatusCode::OK, Json(response)).into_response()
         }
         Err(e) => op_err_to_response(e),
     }
@@ -232,7 +238,7 @@ async fn cli_create(
 ) -> axum::response::Response {
     match shared_ops::create_note(state.app(), &params) {
         Ok(CreateResult::Created(meta)) => (StatusCode::CREATED, Json(meta)).into_response(),
-        Ok(CreateResult::Overwritten(path)) => mutation_ok(path),
+        Ok(CreateResult::Overwritten { path, .. }) => mutation_ok(path),
         Err(e) => op_err_to_response(e),
     }
 }
@@ -241,8 +247,8 @@ async fn cli_write(
     State(state): State<Arc<HttpAppState>>,
     Json(params): Json<shared_ops::WriteNoteArgs>,
 ) -> axum::response::Response {
-    match shared_ops::write_note(state.app(), &params.vault_id, &params.path, &params.content) {
-        Ok(path) => mutation_ok(path),
+    match shared_ops::write_note(state.app(), &params) {
+        Ok(_) => mutation_ok(params.path),
         Err(e) => op_err_to_response(e),
     }
 }
@@ -251,8 +257,14 @@ async fn cli_append(
     State(state): State<Arc<HttpAppState>>,
     Json(params): Json<shared_ops::WriteNoteArgs>,
 ) -> axum::response::Response {
-    match shared_ops::append_to_note(state.app(), &params.vault_id, &params.path, &params.content) {
-        Ok(path) => mutation_ok(path),
+    match shared_ops::append_to_note(
+        state.app(),
+        &params.vault_id,
+        &params.path,
+        &params.content,
+        params.expected_mtime,
+    ) {
+        Ok(_) => mutation_ok(params.path),
         Err(e) => op_err_to_response(e),
     }
 }
@@ -261,9 +273,14 @@ async fn cli_prepend(
     State(state): State<Arc<HttpAppState>>,
     Json(params): Json<shared_ops::WriteNoteArgs>,
 ) -> axum::response::Response {
-    match shared_ops::prepend_to_note(state.app(), &params.vault_id, &params.path, &params.content)
-    {
-        Ok(path) => mutation_ok(path),
+    match shared_ops::prepend_to_note(
+        state.app(),
+        &params.vault_id,
+        &params.path,
+        &params.content,
+        params.expected_mtime,
+    ) {
+        Ok(_) => mutation_ok(params.path),
         Err(e) => op_err_to_response(e),
     }
 }
@@ -331,7 +348,7 @@ async fn cli_ensure_frontmatter(
     Json(params): Json<shared_ops::VaultPathArgs>,
 ) -> axum::response::Response {
     match shared_ops::ensure_frontmatter(state.app(), &params.vault_id, &params.path) {
-        Ok(path) => mutation_ok(path),
+        Ok(()) => mutation_ok(params.path),
         Err(e) => op_err_to_response(e),
     }
 }
@@ -791,7 +808,6 @@ pub(crate) fn set_task_status(
     status: TaskStatus,
 ) -> Result<std::path::PathBuf, OpError> {
     let abs_path = shared_ops::resolve_note_abs(root, path)?;
-    let _lock = shared_ops::lock_note(&abs_path);
     tasks_service::update_task_state_in_file(&abs_path, line_number, status)
         .map_err(OpError::Internal)?;
     Ok(abs_path)
@@ -925,10 +941,12 @@ mod tests {
         let resp = ReadResponse {
             path: "test.md".into(),
             content: "# Hello".into(),
+            mtime: 1_700_000_000_123,
         };
         let json = serde_json::to_value(resp).unwrap();
         assert_eq!(json["path"], "test.md");
         assert_eq!(json["content"], "# Hello");
+        assert_eq!(json["mtime"], 1_700_000_000_123_i64);
     }
 
     #[test]
