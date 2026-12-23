@@ -16,7 +16,10 @@ function fake_vault(): Map<string, string> {
     const path = args.relativePath as string;
     if (cmd === "read_vault_file") {
       const content = files.get(path);
-      if (content === undefined) return Promise.reject(new Error("not found"));
+      if (content === undefined)
+        return Promise.reject(
+          new Error("No such file or directory (os error 2)"),
+        );
       return Promise.resolve(content);
     }
     if (cmd === "write_vault_file") {
@@ -65,11 +68,11 @@ describe("assistant proposal persistence tauri adapter", () => {
     expect(await adapter.load_proposals("v1")).toBeNull();
   });
 
-  it("returns null for a file that is not valid JSON", async () => {
+  it("rejects a file that is not valid JSON", async () => {
     const files = fake_vault();
     files.set(PROPOSALS_PATH, "{corrupt");
     const adapter = create_assistant_proposal_persistence_tauri_adapter();
 
-    expect(await adapter.load_proposals("v1")).toBeNull();
+    await expect(adapter.load_proposals("v1")).rejects.toThrow(/is damaged/);
   });
 });
