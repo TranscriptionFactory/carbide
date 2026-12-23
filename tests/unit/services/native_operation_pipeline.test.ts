@@ -7,6 +7,7 @@ import {
   AssistantSessionStore,
   AssistantProposalStore,
 } from "$lib/features/assistant";
+import { UNCHANGED_LINKS } from "../helpers/test_agent_proposals";
 import { AgentProposalService } from "$lib/features/assistant/application/agent_proposal_service";
 import { OpStore } from "$lib/app/orchestration/op_store.svelte";
 import { VaultStore } from "$lib/features/vault";
@@ -53,7 +54,13 @@ describe("native tool operations through the runner into the review queue", () =
       const queue = new AssistantProposalStore();
       const git = { get_working_diff: vi.fn(), get_file_at_commit: vi.fn() };
       const notes = { write_note: vi.fn() };
-      const producer = new AgentProposalService(git, notes, queue, () => 123);
+      const producer = new AgentProposalService(
+        git,
+        notes,
+        queue,
+        () => 123,
+        UNCHANGED_LINKS,
+      );
       const mtime = vi.fn();
       const starter = create_test_run_starter(() => [
         {

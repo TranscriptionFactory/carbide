@@ -11,6 +11,7 @@ import {
   is_new_file,
   triage_turn_diff,
   type AgentNoteMoves,
+  type AgentTurnDiffTriage,
   type AgentTurnProposalInput,
   type NoteRename,
   type RenamedNoteEdit,
@@ -54,6 +55,17 @@ export type AgentProposalNotes = {
     content: string,
     expected_mtime?: number,
   ): Promise<void>;
+};
+
+export type AgentProposalLinks = {
+  // The text with each link in the form that a rename gives it on disk.
+  rewrite_links_in_text(
+    vault_id: string,
+    markdown: string,
+    old_source_path: string,
+    new_source_path: string,
+    target_map: Readonly<Record<string, string>>,
+  ): Promise<string>;
 };
 
 export type AgentProposalQueue = {
@@ -121,6 +133,7 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     private readonly notes: AgentProposalNotes,
     private readonly queue: AgentProposalQueue,
     private readonly now_ms: () => number,
+    private readonly links: AgentProposalLinks,
   ) {}
 
   async produce(
@@ -203,6 +216,7 @@ export class AgentProposalService implements AgentTurnProposalProducer {
         note_path,
         request.anchor,
         request.expected_mtimes[note_path],
+        triage.renames,
       );
       if (restored.status === "vault_changed") return this.abandon(report);
       if (restored.status !== "restored") {
@@ -225,12 +239,26 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     report.kept_creations = triage.created_paths;
 
     const inputs: AgentTurnProposalInput[] = [];
-    for (const file of triage.modified) {
+    // The hunks of git fit only the checkpoint text. After a rename a note goes
+    // back with its links to the new name, so its edits are computed again.
+    const has_renames = triage.renames.length > 0;
+    const edits_after_renames = has_renames
+      ? [
+          ...triage.modified.map(({ note_path, hunks }) => ({
+            from: note_path,
+            to: note_path,
+            hunks,
+          })),
+          ...triage.renamed_edits,
+        ]
+      : [];
+    for (const file of has_renames ? [] : triage.modified) {
       const restored = await this.restore_to_anchor(
         request,
         file.note_path,
         request.anchor,
         request.expected_mtimes[file.note_path],
+        triage.renames,
       );
       if (restored.status === "vault_changed") return this.abandon(report);
       // Fail closed per note: proposing a note we could not roll back would
@@ -248,11 +276,12 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       inputs.push({ file, base_content: restored.content });
     }
 
-    for (const edit of triage.renamed_edits) {
-      const rolled_back = await this.roll_back_renamed(
+    for (const edit of edits_after_renames) {
+      const rolled_back = await this.roll_back_after_renames(
         request,
         edit,
         request.anchor,
+        triage,
       );
       if (rolled_back.status === "vault_changed") return this.abandon(report);
       if (rolled_back.status === "unchanged") continue;
@@ -262,7 +291,7 @@ export class AgentProposalService implements AgentTurnProposalProducer {
           error:
             rolled_back.status === "stale"
               ? STALE_ERROR
-              : "could not roll the renamed note back to its checkpoint text",
+              : "could not roll the note back to its checkpoint text",
         });
         continue;
       }
@@ -300,20 +329,39 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     return { ...report, status: "vault_changed", proposed: [] };
   }
 
-  // The rename stands, so the text of the old path goes back under the new name.
-  private async roll_back_renamed(
+  // The renames stand, so the checkpoint text goes back under the name that the
+  // note has now, with its links to the names that the other notes have now.
+  private async roll_back_after_renames(
     request: AgentTurnProposalRequest,
     { from, to, hunks }: RenamedNoteEdit,
     anchor: string,
+    { renames, vacated }: AgentTurnDiffTriage,
   ): Promise<RenamedRestoreOutcome> {
     const at_checkpoint = is_new_file(hunks)
       ? ""
       : await this.read_at_anchor(to, anchor);
-    const content = await this.read_at_anchor(from, anchor);
-    if (at_checkpoint === null || content === null) return { status: "failed" };
+    const original =
+      from === to ? at_checkpoint : await this.read_at_anchor(from, anchor);
+    if (at_checkpoint === null || original === null)
+      return { status: "failed" };
 
-    const edited_content = content_after_turn(hunks, at_checkpoint);
-    if (edited_content === content) return { status: "unchanged" };
+    const left_by_turn = content_after_turn(hunks, at_checkpoint);
+    const content = await this.follow_renames(
+      request,
+      original,
+      { from, to },
+      renames,
+    );
+    const edited_content = await this.follow_renames(
+      request,
+      left_by_turn,
+      { from: to, to },
+      vacated,
+    );
+    if (content === null || edited_content === null)
+      return { status: "failed" };
+    if (left_by_turn === content) return { status: "unchanged" };
+
     const written = await this.write_restored(
       request,
       to,
@@ -323,6 +371,31 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     return written.status === "restored"
       ? { ...written, edited_content }
       : written;
+  }
+
+  private async follow_renames(
+    request: AgentTurnProposalRequest,
+    markdown: string,
+    source: NoteRename,
+    renames: readonly NoteRename[],
+  ): Promise<string | null> {
+    if (renames.length === 0) return markdown;
+    try {
+      if (!request.vault_id) throw new Error("The turn names no vault");
+      return await this.links.rewrite_links_in_text(
+        request.vault_id,
+        markdown,
+        source.from,
+        source.to,
+        Object.fromEntries(renames.map(({ from, to }) => [from, to])),
+      );
+    } catch (err) {
+      log.warn("Could not rewrite the links of the checkpoint text", {
+        note_path: source.to,
+        error: error_message(err),
+      });
+      return null;
+    }
   }
 
   // Carries back the content written, which is also the content the caller
@@ -335,10 +408,18 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     note_path: string,
     anchor: string,
     expected_mtime: number | undefined,
+    renames: readonly NoteRename[],
   ): Promise<RestoreOutcome> {
     if (this.vault_changed(request)) return { status: "vault_changed" };
 
-    const content = await this.read_at_anchor(note_path, anchor);
+    const at_checkpoint = await this.read_at_anchor(note_path, anchor);
+    if (at_checkpoint === null) return { status: "failed" };
+    const content = await this.follow_renames(
+      request,
+      at_checkpoint,
+      { from: note_path, to: note_path },
+      renames,
+    );
     if (content === null) return { status: "failed" };
     return this.write_restored(request, note_path, content, expected_mtime);
   }

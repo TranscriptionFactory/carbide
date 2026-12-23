@@ -5,6 +5,7 @@ import type { TabStore } from "$lib/features/tab";
 import {
   as_markdown_text,
   as_note_path,
+  as_vault_id,
   type MarkdownText,
   type NotePath,
   type VaultId,
@@ -290,6 +291,24 @@ export class LinkRepairService {
       });
       return null;
     }
+  }
+
+  // For text that is not in a note, such as the text of a checkpoint.
+  async rewrite_links_in_text(
+    vault_id: string,
+    markdown: string,
+    old_source_path: string,
+    new_source_path: string,
+    target_map: Readonly<Record<string, string>>,
+  ): Promise<string> {
+    const result = await this.search_port.rewrite_note_links(
+      as_vault_id(vault_id),
+      markdown,
+      old_source_path,
+      new_source_path,
+      target_map,
+    );
+    return result.markdown;
   }
 
   async repair_links(
