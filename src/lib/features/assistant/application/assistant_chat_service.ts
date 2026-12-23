@@ -168,6 +168,7 @@ export class AssistantChatService {
     private readonly retrieval: RetrievalPort,
     private readonly memory_index: MemoryIndexPort,
     private readonly run_starter: RunStarter,
+    private readonly active_vault_id: () => string | null,
   ) {}
 
   check_readiness(): Promise<RetrievalReadiness> {
@@ -177,6 +178,7 @@ export class AssistantChatService {
   async *query(
     input: AssistantChatQueryInput,
   ): AsyncGenerator<AssistantChatStreamEvent> {
+    const vault_id = this.active_vault_id();
     const { mentions, cleaned_question } = parse_mentions(input.question);
 
     const rewrite = rewrite_query({
@@ -317,6 +319,10 @@ export class AssistantChatService {
     const parser = new ChatStreamParser(
       build_citation_map(contexts.map(to_citation)),
     );
+
+    // The kernel gives a run the path of the vault that is open when it starts,
+    // and these contexts belong to the vault the question was asked in.
+    if (this.active_vault_id() !== vault_id) return;
 
     const { handle, events } = await start_run_stream(this.run_starter, {
       kind: "chat",

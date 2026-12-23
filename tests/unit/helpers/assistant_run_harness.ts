@@ -126,6 +126,7 @@ export function create_assistant_run_harness(
     } as never,
     { list_memory_paths: () => Promise.resolve([]) },
     kernel,
+    () => vault.active_vault_id,
   );
 
   const save_session = vi.fn((_vault_id: string, _session: AssistantSession) =>

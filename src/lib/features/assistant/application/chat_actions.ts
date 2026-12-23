@@ -14,6 +14,7 @@ import type {
   AssistantTurnRun,
 } from "$lib/features/assistant/types/session";
 import { should_attach_open_note_images } from "$lib/features/assistant/domain/open_note_images";
+import { paths_changed_by } from "$lib/features/assistant/domain/agent_file_ops";
 import { should_autotitle } from "$lib/features/assistant";
 import type { AssistantChatService } from "$lib/features/assistant/application/assistant_chat_service";
 import { build_chat_query_input } from "$lib/features/assistant/application/chat_query_input";
@@ -58,11 +59,13 @@ type ChatTurn = {
 };
 
 export type ChatTurnClaim = {
-  readonly asked_in: string | null;
+  // The vault of the chat, which is not the open one while the chats of the
+  // next vault load.
   readonly vault_id: string | null;
   is_current(): boolean;
-  // Gives the slot back when no turn starts, with any prompt that waited for it.
-  release(): void;
+  // Gives the slot back when no turn starts, with the prompt that asked for it
+  // and any prompt that waited. A rerun has no prompt to give back.
+  refuse(prompt: string | null): void;
   // Starts the turn and moves the slot to the session that holds it, which the
   // prompt can create. A null prompt answers the last question again.
   begin(prompt: string | null, run: AssistantTurnRun): ChatTurn | null;
@@ -76,31 +79,33 @@ export function claim_chat_turn(
   stores: Pick<ActionRegistrationInput["stores"], "op" | "vault">,
 ): ChatTurnClaim | null {
   const asked_in = chat_store.active_id;
-  const vault_id = stores.vault.active_vault_id;
+  const vault_id = chat_store.store.vault_id ?? stores.vault.active_vault_id;
   const revision = chat_store.revision;
   const claimed_key = chat_op_key(asked_in);
   if (stores.op.is_pending(claimed_key)) return null;
   stores.op.start(claimed_key, Date.now());
 
-  const release = () => {
+  const refuse = (prompt: string | null) => {
     stores.op.reset(claimed_key);
+    if (prompt !== null) {
+      chat_store.return_prompt(prompt, { session_id: asked_in, vault_id });
+    }
     chat_store.restore_queued_prompt(asked_in);
   };
 
   return {
-    asked_in,
     vault_id,
     // The open vault changes before its sessions load, and the revision only
     // changes after.
     is_current: () =>
       revision === chat_store.revision &&
       vault_id === stores.vault.active_vault_id,
-    release,
+    refuse,
     begin: (prompt, run) => {
       if (prompt !== null) chat_store.add_user_message(prompt, run);
       const session_id = chat_store.active_id;
       if (!session_id) {
-        release();
+        refuse(null);
         return null;
       }
       const op_key = chat_op_key(session_id);
@@ -126,14 +131,15 @@ export function claim_chat_turn(
   };
 }
 
-export async function resolve_or_release<T>(
+export async function resolve_or_refuse<T>(
   claim: ChatTurnClaim,
+  prompt: string | null,
   resolving: Promise<T>,
 ): Promise<T> {
   try {
     return await resolving;
   } catch (error) {
-    claim.release();
+    claim.refuse(prompt);
     throw error;
   }
 }
@@ -337,17 +343,6 @@ export function register_chat_actions(
     return claim_chat_turn(chat_store, stores);
   }
 
-  // A regenerated question never came from the composer, so it has nothing to
-  // go back to.
-  function refuse_turn(
-    claim: ChatTurnClaim,
-    prompt: string,
-    is_rerun: boolean,
-  ) {
-    if (!is_rerun) chat_store.restore_to_composer(prompt, claim.asked_in);
-    claim.release();
-  }
-
   function settle_turn(session_id: string, vault_id: string | null) {
     chat_store.end_turn(session_id);
     persist_session(session_id, vault_id);
@@ -436,9 +431,14 @@ export function register_chat_actions(
     question: string,
     reuse_last_user: boolean,
   ): Promise<string | null> {
-    const provider = await resolve_or_release(claim, resolve_ask_provider());
+    const typed = reuse_last_user ? null : question;
+    const provider = await resolve_or_refuse(
+      claim,
+      typed,
+      resolve_ask_provider(),
+    );
     if (!provider || !claim.is_current()) {
-      refuse_turn(claim, question, reuse_last_user);
+      claim.refuse(typed);
       return null;
     }
 
@@ -450,7 +450,7 @@ export function register_chat_actions(
           messages.findLastIndex((m) => m.role === "user"),
         )
       : messages;
-    const turn = claim.begin(reuse_last_user ? null : question, {
+    const turn = claim.begin(typed, {
       kind: "ask",
     });
     if (!turn) return null;
@@ -577,16 +577,18 @@ export function register_chat_actions(
     prompt: string,
     reuse_last_user: boolean,
   ): Promise<string | null> {
-    const run = await resolve_or_release(claim, resolve_agent_run());
+    const typed = reuse_last_user ? null : prompt;
+    const run = await resolve_or_refuse(claim, typed, resolve_agent_run());
     if (!run || !claim.is_current()) {
-      refuse_turn(claim, prompt, reuse_last_user);
+      claim.refuse(typed);
       return null;
     }
     const { provider, backend } = run;
 
     const messages_before = chat_store.messages;
+    const agent_session_before = chat_store.active?.agent_session_id;
     if (reuse_last_user) chat_store.drop_last_reply();
-    const turn = claim.begin(reuse_last_user ? null : prompt, {
+    const turn = claim.begin(typed, {
       kind: "agent",
     });
     if (!turn) return null;
@@ -613,7 +615,10 @@ export function register_chat_actions(
       stores.op.reset(op_key);
       toast.error(result.message);
       assistant_sessions.replace_messages(session_id, messages_before);
-      if (!reuse_last_user) chat_store.restore_to_composer(prompt, session_id);
+      assistant_sessions.patch_session(session_id, {
+        agent_session_id: agent_session_before,
+      });
+      if (typed !== null) chat_store.restore_to_composer(typed, session_id);
       chat_store.restore_queued_prompt(session_id);
     } else {
       stores.op.fail(op_key, result.message);
@@ -679,12 +684,13 @@ export function register_chat_actions(
     }
     const claim = claim_turn();
     if (!claim) return;
-    const runnable = await resolve_or_release<unknown>(
+    const runnable = await resolve_or_refuse<unknown>(
       claim,
+      null,
       run.kind === "agent" ? resolve_agent_run() : resolve_ask_provider(),
     );
     if (!runnable || !claim.is_current()) {
-      claim.release();
+      claim.refuse(null);
       return;
     }
     await drain_queued_prompts(
@@ -820,8 +826,16 @@ export function register_chat_actions(
     execute: (...args: unknown[]) => {
       const id = typeof args[0] === "string" ? args[0] : "";
       if (!id) return;
+      const changed_files = chat_store.active?.changed_files ?? [];
       const new_id = chat_store.fork_session(id);
       if (!new_id) return;
+      const kept_calls = chat_store.messages.flatMap(
+        (m) => m.tool_events ?? [],
+      );
+      chat_store.add_changed_files(
+        paths_changed_by(kept_calls, changed_files),
+        new_id,
+      );
       persist_session(new_id);
     },
   });
@@ -872,7 +886,8 @@ export function register_chat_actions(
     execute: (...args: unknown[]) => {
       const id = typeof args[0] === "string" ? args[0] : "";
       if (!id) return;
-      const vault_id = stores.vault.active_vault_id;
+      const vault_id =
+        assistant_sessions.vault_id ?? stores.vault.active_vault_id;
       stop_turn(id);
       chat_store.delete_session(id);
       if (vault_id) void session_service.delete_session(vault_id, id);

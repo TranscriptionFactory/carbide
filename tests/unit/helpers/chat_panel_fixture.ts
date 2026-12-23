@@ -29,8 +29,10 @@ export function render_chat_panel(
   chat: AssistantChatStore = create_chat(),
   settings: Record<string, unknown> = {},
   proposals: AssistantProposalStore = new AssistantProposalStore(),
+  options: { vault_id?: string; folder_paths?: string[] } = {},
 ) {
   const execute = vi.fn((..._args: unknown[]) => Promise.resolve());
+  const save_session = vi.fn();
   const rendered = render_with_app_context(ChatPanel, {
     app_context: {
       stores: {
@@ -39,9 +41,11 @@ export function render_chat_panel(
         assistant_runs: new AssistantRunStore(),
         assistant_proposals: proposals,
         editor: { open_note: null },
-        vault: { vault: { id: "vault-a", path: "/vault/root" } },
+        vault: {
+          vault: { id: options.vault_id ?? "vault-a", path: "/vault/root" },
+        },
         tab: { active_tab: null, tabs: [] },
-        notes: { folder_paths: [] },
+        notes: { folder_paths: options.folder_paths ?? [] },
         tag: { promoted_tags: [] },
         bases: { saved_views: [] },
         ui: {
@@ -57,7 +61,7 @@ export function render_chat_panel(
       services: {
         document: { get_document_edit_target: () => null },
         search: { suggest_wiki_links: () => Promise.resolve({ results: [] }) },
-        assistant_sessions: { save_session: vi.fn() },
+        assistant_sessions: { save_session },
       },
       action_registry: { execute },
     } as unknown as Partial<AppContext>,
@@ -70,6 +74,7 @@ export function render_chat_panel(
   return {
     chat,
     execute,
+    save_session,
     target: rendered.target,
     cleanup: () => {
       rendered.cleanup();

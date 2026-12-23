@@ -349,7 +349,8 @@
   }
 
   function persist_active_session() {
-    const vault_id = stores.vault.vault?.id;
+    const vault_id =
+      stores.assistant_sessions.vault_id ?? stores.vault.vault?.id;
     const session = rag.active_id
       ? stores.assistant_sessions.get_loaded(rag.active_id)
       : null;

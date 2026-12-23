@@ -936,6 +936,7 @@ export function create_app_context(input: {
     retrieval,
     memory_index,
     assistant_kernel,
+    () => stores.vault.active_vault_id,
   );
 
   const bases_service = new BasesService(input.ports.bases, stores.bases);
