@@ -26,12 +26,15 @@ async function render() {
   document.body.appendChild(target);
   app = mount(IweConfigDialog, { target });
   flushSync();
-  store.ask_iwe_approval({
-    config_path: "/vault/.iwe/config.toml",
-    content: 'version = 3\n[commands.x]\nrun = "sh"',
-    content_hash: "h",
-    unknown_commands: ['[commands.x]\nrun = "sh"'],
-  });
+  store.ask_iwe_approval(
+    {
+      config_path: "/vault/.iwe/config.toml",
+      content: 'version = 3\n[commands.x]\nrun = "sh"',
+      content_hash: "h",
+      unknown_commands: ['[commands.x]\nrun = "sh"'],
+    },
+    "vault-1",
+  );
   flushSync();
   await vi.waitFor(() => {
     expect(document.activeElement).toBe(button("Cancel"));

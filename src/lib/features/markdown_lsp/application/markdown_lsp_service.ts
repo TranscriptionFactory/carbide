@@ -160,7 +160,11 @@ export class MarkdownLspService {
     try {
       const review = await this.port.iwe_config_review(vault_id);
       if (generation !== this.lifecycle_generation) return;
-      this.store.ask_iwe_approval(review);
+      if (vault_id !== this.vault_store.vault?.id) {
+        this.drop_iwe_question();
+        return;
+      }
+      this.store.ask_iwe_approval(review, vault_id);
     } catch (e) {
       if (generation !== this.lifecycle_generation) return;
       log.from_error("Failed to read the IWE config for the question", e);
@@ -171,8 +175,12 @@ export class MarkdownLspService {
 
   async approve_iwe_config(): Promise<void> {
     const review = this.store.iwe_config_review;
-    const vault_id = this.vault_store.vault?.id;
+    const vault_id = this.store.iwe_approval_vault_id;
     if (!review || !vault_id) return;
+    if (vault_id !== this.vault_store.vault?.id) {
+      this.drop_iwe_question();
+      return;
+    }
     this.store.close_iwe_config_review();
     try {
       await this.port.iwe_config_approve(vault_id, review.content_hash);
@@ -187,6 +195,11 @@ export class MarkdownLspService {
 
   decline_iwe_config(): void {
     this.store.close_iwe_config_review();
+  }
+
+  drop_iwe_question(): void {
+    this.store.clear_iwe_approval();
+    this.store.set_status("stopped");
   }
 
   private async start_again(reason: MarkdownLspStartReason): Promise<void> {
