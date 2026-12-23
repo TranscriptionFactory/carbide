@@ -41,15 +41,22 @@ export function to_stored(
   };
 }
 
+export function is_stored_proposals(raw: unknown): raw is StoredProposals {
+  return (
+    is_record(raw) &&
+    typeof raw.version === "number" &&
+    raw.version >= 1 &&
+    Array.isArray(raw.proposals)
+  );
+}
+
 // Non-throwing by contract: a corrupt file degrades to an empty queue, and a
 // single invalid entry drops alone rather than taking the file with it.
 // version > 1 is still read — refusing would let a downgrade destroy the
 // queue — and unknown fields written by a newer version survive the
 // round-trip because entries are validated in place, never rebuilt.
 export function parse_stored(raw: unknown): Proposal[] {
-  if (!is_record(raw)) return [];
-  if (typeof raw.version !== "number" || raw.version < 1) return [];
-  if (!Array.isArray(raw.proposals)) return [];
+  if (!is_stored_proposals(raw)) return [];
 
   const parsed: Proposal[] = [];
   for (const entry of raw.proposals) {

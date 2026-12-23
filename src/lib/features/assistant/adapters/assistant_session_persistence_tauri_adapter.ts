@@ -1,9 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { APP_DIR } from "$lib/shared/constants/special_folders";
 import {
+  create_vault_queue,
   read_json,
-  write_json,
+  read_json_or_set_aside,
+  to_json,
+  write_text,
 } from "$lib/features/assistant/adapters/vault_json";
+import { is_record } from "$lib/features/assistant/domain/proposal_storage";
 import { to_assistant_session_summary } from "$lib/features/assistant/types/session";
 import type { AssistantSessionPersistencePort } from "$lib/features/assistant/ports";
 import type {
@@ -30,6 +34,14 @@ type StoredSummary = Omit<AssistantSessionSummary, "kind"> &
 
 type StoredSession = Omit<AssistantSession, "kind"> &
   Partial<Pick<AssistantSession, "kind">>;
+
+function is_index(value: unknown): value is StoredSummary[] {
+  return Array.isArray(value);
+}
+
+function is_session(value: unknown): value is StoredSession {
+  return is_record(value);
+}
 
 function assert_safe_id(id: string): void {
   if (!SAFE_ID.test(id)) {
@@ -74,73 +86,84 @@ function stamp_kind<T extends { kind?: AssistantSessionKind }>(
 }
 
 export function create_assistant_session_persistence_tauri_adapter(): AssistantSessionPersistencePort {
+  // Each save rewrites a whole file, so the order on disk must be the call
+  // order. A load is in the queue too: it can write a legacy copy.
+  const in_order = create_vault_queue();
+
   async function read_index(
     vault_id: string,
   ): Promise<AssistantSessionSummary[]> {
     const stored =
-      (await read_json<StoredSummary[]>(vault_id, INDEX_PATH)) ??
-      (await read_json<StoredSummary[]>(vault_id, LEGACY_INDEX_PATH)) ??
+      (await read_json_or_set_aside(vault_id, INDEX_PATH, is_index, [])) ??
+      (await read_json(vault_id, LEGACY_INDEX_PATH, is_index)) ??
       [];
     return stored.map(stamp_kind);
   }
 
-  // Index updates are read-modify-write over one file; run them one at a time
-  // so a burst (hydration pruning) cannot drop another call's change.
-  let index_tail: Promise<unknown> = Promise.resolve();
-  function update_index(
+  async function update_index(
     vault_id: string,
     change: (index: AssistantSessionSummary[]) => AssistantSessionSummary[],
   ): Promise<void> {
-    const run = index_tail.then(async () => {
-      await write_json(
-        vault_id,
-        INDEX_PATH,
-        change(await read_index(vault_id)),
-      );
-    });
-    index_tail = run.catch(() => undefined);
-    return run;
+    const index = change(await read_index(vault_id));
+    await write_text(vault_id, INDEX_PATH, to_json(index));
+  }
+
+  async function read_session(
+    vault_id: string,
+    id: string,
+  ): Promise<AssistantSession | null> {
+    const current = await read_json(vault_id, session_path(id), is_session);
+    if (current) return stamp_kind(current);
+    const legacy = await read_json(
+      vault_id,
+      legacy_session_path(id),
+      is_session,
+    );
+    if (!legacy) return null;
+    const session = stamp_kind(legacy);
+    try {
+      await write_text(vault_id, session_path(id), to_json(session));
+    } catch {
+      // read-only vault: the body is still good, the copy retries next load
+    }
+    return session;
   }
 
   return {
     async list_sessions(vault_id) {
-      return sort_by_recency(await read_index(vault_id));
+      return sort_by_recency(
+        await in_order(vault_id, () => read_index(vault_id)),
+      );
     },
 
-    async load_session(vault_id, id) {
-      const current = await read_json<StoredSession>(
-        vault_id,
-        session_path(id),
-      );
-      if (current) return stamp_kind(current);
-      const legacy = await read_json<StoredSession>(
-        vault_id,
-        legacy_session_path(id),
-      );
-      if (!legacy) return null;
-      const session = stamp_kind(legacy);
-      try {
-        await write_json(vault_id, session_path(id), session);
-      } catch {
-        // read-only vault: the body is still good, the copy retries next load
-      }
-      return session;
+    load_session(vault_id, id) {
+      return in_order(vault_id, () => read_session(vault_id, id));
     },
 
+    // The caller's session is live state, so its text is taken before the wait.
     async save_session(vault_id, session) {
-      await write_json(vault_id, session_path(session.id), session);
-      await update_index(vault_id, (index) =>
-        sort_by_recency([
-          to_assistant_session_summary(session),
-          ...index.filter((s) => s.id !== session.id),
-        ]),
-      );
+      const path = session_path(session.id);
+      const content = to_json(session);
+      const summary = to_assistant_session_summary(session);
+      await in_order(vault_id, async () => {
+        await write_text(vault_id, path, content);
+        await update_index(vault_id, (index) =>
+          sort_by_recency([
+            summary,
+            ...index.filter((s) => s.id !== summary.id),
+          ]),
+        );
+      });
     },
 
     async delete_session(vault_id, id) {
-      await update_index(vault_id, (index) => index.filter((s) => s.id !== id));
-      await delete_file(vault_id, session_path(id));
-      await delete_file(vault_id, legacy_session_path(id));
+      await in_order(vault_id, async () => {
+        await update_index(vault_id, (index) =>
+          index.filter((s) => s.id !== id),
+        );
+        await delete_file(vault_id, session_path(id));
+        await delete_file(vault_id, legacy_session_path(id));
+      });
     },
   };
 }

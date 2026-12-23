@@ -1,28 +1,117 @@
 import { invoke } from "@tauri-apps/api/core";
+import { error_message } from "$lib/shared/utils/error_message";
+import { DamagedFileError } from "$lib/features/assistant/types/storage_problem";
 
-export async function read_json<T>(
-  vault_id: string,
-  relative_path: string,
-): Promise<T | null> {
+// read_vault_file passes the OS text through: 2 is a missing file, and 3 is a
+// missing folder on Windows.
+const NOT_FOUND = /\(os error [23]\)/;
+
+type ShapeCheck<T> = (value: unknown) => value is T;
+
+class InvalidContentError extends Error {
+  constructor(
+    relative_path: string,
+    readonly content: string,
+  ) {
+    super(`${relative_path}: the content is not valid`);
+  }
+}
+
+function parse<T>(content: string, is_valid: ShapeCheck<T>): T | null {
   try {
-    const content = await invoke<string>("read_vault_file", {
-      vaultId: vault_id,
-      relativePath: relative_path,
-    });
-    return JSON.parse(content) as T;
+    const value: unknown = JSON.parse(content);
+    return is_valid(value) ? value : null;
   } catch {
     return null;
   }
 }
 
-export async function write_json(
+// Null means that the file does not exist. Each other failure throws, because
+// a caller that takes it for an empty file writes over the content.
+export async function read_json<T>(
   vault_id: string,
   relative_path: string,
-  value: unknown,
+  is_valid: ShapeCheck<T>,
+): Promise<T | null> {
+  let content: string;
+  try {
+    content = await invoke<string>("read_vault_file", {
+      vaultId: vault_id,
+      relativePath: relative_path,
+      force: true,
+    });
+  } catch (err) {
+    const reason = error_message(err);
+    if (NOT_FOUND.test(reason)) return null;
+    throw new Error(`${relative_path}: ${reason}`);
+  }
+  const value = parse(content, is_valid);
+  if (value === null) throw new InvalidContentError(relative_path, content);
+  return value;
+}
+
+// For a file that the app rewrites as a whole. Damaged content is copied to a
+// new name before `empty` replaces it, and DamagedFileError names the copy; the
+// next read is then valid. If the copy fails, the file stays as it is.
+export async function read_json_or_set_aside<T>(
+  vault_id: string,
+  relative_path: string,
+  is_valid: ShapeCheck<T>,
+  empty: T,
+): Promise<T | null> {
+  try {
+    return await read_json(vault_id, relative_path, is_valid);
+  } catch (err) {
+    if (!(err instanceof InvalidContentError)) throw err;
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const copy_path = `${relative_path}.corrupt-${stamp}`;
+    try {
+      await invoke("write_vault_file", {
+        vaultId: vault_id,
+        relativePath: copy_path,
+        content: err.content,
+        createOnly: true,
+      });
+    } catch (copy_err) {
+      throw new Error(
+        `${relative_path} is damaged and could not be copied: ${error_message(copy_err)}`,
+      );
+    }
+    await write_text(vault_id, relative_path, to_json(empty));
+    throw new DamagedFileError(relative_path, copy_path);
+  }
+}
+
+export function to_json(value: unknown): string {
+  return JSON.stringify(value, null, 2);
+}
+
+export async function write_text(
+  vault_id: string,
+  relative_path: string,
+  content: string,
 ): Promise<void> {
   await invoke("write_vault_file", {
     vaultId: vault_id,
     relativePath: relative_path,
-    content: JSON.stringify(value, null, 2),
+    content,
   });
+}
+
+export type VaultQueue = <T>(
+  vault_id: string,
+  task: () => Promise<T>,
+) => Promise<T>;
+
+// Runs the tasks of one vault one at a time, in call order.
+export function create_vault_queue(): VaultQueue {
+  const tails = new Map<string, Promise<unknown>>();
+  return (vault_id, task) => {
+    const run = (tails.get(vault_id) ?? Promise.resolve()).then(task);
+    tails.set(
+      vault_id,
+      run.catch(() => undefined),
+    );
+    return run;
+  };
 }

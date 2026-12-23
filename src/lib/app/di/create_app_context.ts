@@ -61,6 +61,7 @@ import {
   DocumentEditService,
   ProposalApplyService,
   ProposalPersistenceService,
+  create_storage_problem_notice,
   ProposalRevertService,
   UnattendedRunService,
   build_unattended_prompt,
@@ -896,6 +897,7 @@ export function create_app_context(input: {
   const assistant_sessions_service = new AssistantSessionService(
     input.ports.assistant_persistence,
     assistant_kernel,
+    create_storage_problem_notice("chats"),
   );
 
   const assistant_proposal_persistence = new ProposalPersistenceService(

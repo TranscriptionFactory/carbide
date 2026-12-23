@@ -438,3 +438,5 @@ export {
 export { AssistantUnattendedStore } from "./state/assistant_unattended_store.svelte";
 export { stop_vault_turns } from "./application/assistant_sessions_load";
 export { is_note_path } from "./domain/agent_turn_proposals";
+export { create_storage_problem_notice } from "./application/storage_problem_notice";
+export { DamagedFileError } from "./types/storage_problem";
