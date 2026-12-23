@@ -3196,13 +3196,22 @@ const FUNCTION_WORDS: &[&str] = &[
     "s", "m", "re", "ve", "ll", "d",
 ];
 
+// A typed question has fewer content words than this, and each word adds the
+// notes that hold it to the ranking.
+const MAX_CONTENT_TERMS: usize = 32;
+
 fn content_terms(query: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
     query
         .replace('\u{2019}', "'")
         .split(|c: char| !c.is_alphanumeric() && c != '\'')
         .filter(|word| !word.to_lowercase().ends_with("n't"))
         .flat_map(fts_terms)
-        .filter(|term| !FUNCTION_WORDS.contains(&term.to_lowercase().as_str()))
+        .filter(|term| {
+            let word = term.to_lowercase();
+            !FUNCTION_WORDS.contains(&word.as_str()) && seen.insert(word)
+        })
+        .take(MAX_CONTENT_TERMS)
         .collect()
 }
 
