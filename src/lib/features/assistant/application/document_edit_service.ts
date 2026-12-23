@@ -1,4 +1,5 @@
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
+import { create_logger } from "$lib/shared/utils/logger";
 import type { RunHandle, RunStarter } from "$lib/features/assistant/types/run";
 import { start_run_stream } from "$lib/features/assistant/application/run_stream";
 import {
@@ -9,6 +10,8 @@ import {
   apply_edit_blocks,
   parse_edit_blocks,
 } from "$lib/features/assistant/domain/edit_blocks";
+
+const log = create_logger("document_edit_service");
 
 export type EditOpenTabTarget = {
   kind: "note" | "document";
@@ -33,7 +36,7 @@ export type EditOpenTabResult =
   | { status: "no_edits"; reply: string }
   | { status: "stopped" }
   | { status: "empty" }
-  | { status: "error"; message: string };
+  | { status: "error"; message: string; detail?: string };
 
 // Runs through start_run_stream so Stop and presence come for free (I1) —
 // no AbortController here.
@@ -74,12 +77,16 @@ export class DocumentEditService {
       for await (const event of events) {
         if (event.type === "text") {
           output += event.text;
-        } else if (event.type === "error") {
-          return { status: "error", message: event.message };
         } else if (event.type === "end") {
           if (event.outcome.status === "aborted") return { status: "stopped" };
           if (event.outcome.status === "error") {
-            return { status: "error", message: event.outcome.error.message };
+            const { message, detail } = event.outcome.error;
+            log.warn("AI edit failed", { error: message, detail });
+            return {
+              status: "error",
+              message,
+              ...(detail !== message ? { detail } : {}),
+            };
           }
         }
       }

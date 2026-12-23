@@ -1,4 +1,5 @@
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
+import { strip_invoke_prefix } from "$lib/shared/utils/error_message";
 
 export type AiUserError = { message: string; detail: string };
 
@@ -37,6 +38,70 @@ const CUT_REPLIES: Record<string, (name: string) => string> = {
 
 const LOST_CONNECTION = /^Stream error:/;
 
+// The format of an HTTP failure from the Rust stream (`consume_sse_response`).
+const HTTP_FAILURE = /^AI server returned (\d{3})[^:]*(?::\s*(.*))?$/s;
+// The Rust stream keeps the end of a long body, so the start can be missing.
+const HTML_BODY = /<\/?(?:html|body)\b/i;
+const MAX_CAUSE_CHARS = 300;
+
+function one_line(text: string): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > MAX_CAUSE_CHARS
+    ? `${line.slice(0, MAX_CAUSE_CHARS)}…`
+    : line;
+}
+
+type ServerErrorBody = {
+  error?: string | { message?: unknown } | null;
+  message?: unknown;
+};
+
+// Servers answer with `{error: {message}}`, `{error}`, `{message}` or text.
+function server_reason(body: string): string {
+  if (HTML_BODY.test(body)) return "";
+  try {
+    const parsed = JSON.parse(body) as ServerErrorBody | null;
+    const error = parsed?.error;
+    const reason =
+      typeof error === "object" ? error?.message : (error ?? parsed?.message);
+    return one_line(typeof reason === "string" ? reason : body);
+  } catch {
+    return one_line(body);
+  }
+}
+
+function explain_http_status(status: number, name: string): string | null {
+  if (status === 403) {
+    return `${name} refused the request (403) — check the model and the permissions of your API key.`;
+  }
+  if (status === 404) {
+    return `${name} did not find the model or the address (404) — check the model and the base URL in Settings.`;
+  }
+  if (status === 429) {
+    return `${name} is limiting requests (429) — wait a minute, then try again. If this continues, check the usage limit of your account.`;
+  }
+  if (status >= 500) {
+    return `${name} had a server error (${String(status)}) — wait a few minutes, then try again.`;
+  }
+  return null;
+}
+
+type HttpFailure = { status: number; message: string };
+
+// Null for a status that has no explanation here, such as 401.
+function read_http_failure(raw: string, name: string): HttpFailure | null {
+  const match = HTTP_FAILURE.exec(raw);
+  if (!match) return null;
+  const status = Number(match[1]);
+  const explanation = explain_http_status(status, name);
+  if (!explanation) return null;
+  const reason = server_reason(match[2] ?? "");
+  return {
+    status,
+    message: reason ? `${explanation} The server said: ${reason}` : explanation,
+  };
+}
+
 export type AiErrorRemedy = "settings" | "terminal";
 
 // Where the user can fix a known failure. Null when no place is certain.
@@ -44,6 +109,13 @@ export function ai_error_remedy(
   raw: string,
   provider: AiProviderConfig,
 ): AiErrorRemedy | null {
+  // Read first: the reply of the server can contain words such as "timeout".
+  const http_failure = read_http_failure(raw, provider.name);
+  if (http_failure) {
+    return http_failure.status === 403 || http_failure.status === 404
+      ? "settings"
+      : null;
+  }
   if (CLI_NOT_EXECUTABLE.test(raw)) return "terminal";
   if (CLI_NOT_FOUND.test(raw) || raw === TIMED_OUT_ERROR) return "settings";
   if (AUTH_FAILURE.test(raw) || UNREACHABLE.test(raw)) {
@@ -59,6 +131,8 @@ export function recognise_ai_error(
 ): string | null {
   const cut_reply = CUT_REPLIES[raw];
   if (cut_reply) return cut_reply(provider.name);
+  const http_failure = read_http_failure(raw, provider.name);
+  if (http_failure) return http_failure.message;
   if (CLI_NOT_EXECUTABLE.test(raw)) {
     return `${provider.name} CLI was found but is not executable — run chmod +x on it or reinstall.`;
   }
@@ -93,6 +167,11 @@ export function recognise_ai_error(
   return null;
 }
 
+function describe_unknown_failure(raw: string, name: string): string {
+  const cause = one_line(strip_invoke_prefix(raw));
+  return cause ? `${name} request failed: ${cause}` : `${name} request failed.`;
+}
+
 export function humanize_ai_error(
   raw: string,
   provider: AiProviderConfig,
@@ -100,7 +179,7 @@ export function humanize_ai_error(
   return {
     message:
       recognise_ai_error(raw, provider) ??
-      `${provider.name} request failed — see logs for details.`,
+      describe_unknown_failure(raw, provider.name),
     detail: raw,
   };
 }
