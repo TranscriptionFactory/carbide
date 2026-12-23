@@ -182,3 +182,45 @@ describe("analyze_query write verbs outside the clause of the date", () => {
     expect(analyze_query(question, NOW).date_range).not.toBeNull();
   });
 });
+
+describe("analyze_query topics with a conjunction or an abbreviation", () => {
+  it.each([
+    [
+      "What did I write about Rust and how it handles errors last week?",
+      "Rust and how it handles errors",
+    ],
+    ["What did I write about U.S. policy last week?", "U.S. policy"],
+    [
+      "What did I write about Rust and why people like it last week?",
+      "Rust and why people like it",
+    ],
+    [
+      "What did I write about Rust and what the compiler does last week?",
+      "Rust and what the compiler does",
+    ],
+    [
+      "What did I write about sleep, and when I wake up this month?",
+      "sleep, and when I wake up",
+    ],
+    ["What did I write about J. Smith last week?", "J. Smith"],
+    ["What did I write about Acme Inc. policy last week?", "Acme Inc. policy"],
+  ])("filters and keeps the topic of: %s", (question, topic) => {
+    const analysis = analyze_query(question, NOW);
+
+    expect(analysis.date_range).not.toBeNull();
+    expect(analysis.topic).toContain(topic);
+  });
+
+  it.each([
+    "What did I write about the budget and how do we pay for it this week?",
+    "What did I write about the budget and what's due this week?",
+    "What did I write about the budget and why isn't it done this week?",
+    "What did I write about the budget and what happened this week?",
+    "What did I write about the budget and which tasks are due this week?",
+    "What did I write about the budget and how many tasks are due this week?",
+    "I wrote about the U.S. What is due this week?",
+    "I edited plan B. Who is on call today?",
+  ])("does not filter by the date of a second question: %s", (question) => {
+    expect(analyze_query(question, NOW).date_range).toBeNull();
+  });
+});
