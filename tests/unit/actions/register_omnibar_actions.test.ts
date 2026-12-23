@@ -415,9 +415,11 @@ describe("register_omnibar_actions", () => {
       score: 3,
     });
 
-    expect(open_wiki_link).toHaveBeenCalledWith(
-      as_note_path("docs/planned/a.md"),
-    );
+    expect(open_wiki_link).toHaveBeenCalledWith({
+      raw_path: "docs/planned/a.md",
+      base_note_path: "",
+      source: "wiki",
+    });
     expect(stores.ui.omnibar.open).toBe(false);
   });
 
