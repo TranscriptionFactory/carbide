@@ -3156,6 +3156,71 @@ fn build_fts_match(query: &str, scope: SearchScope) -> String {
     scope_fts_expr(expr, scope)
 }
 
+/// Which notes a keyword search accepts: those that hold each word of the
+/// query, or those that hold at least one of its content words.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum KeywordRule {
+    EveryWord,
+    AnyContentWord,
+}
+
+impl KeywordRule {
+    pub fn terms(self, query: &str) -> Vec<String> {
+        match self {
+            Self::EveryWord => fts_terms(query),
+            Self::AnyContentWord => content_terms(query),
+        }
+    }
+
+    fn fts_match(self, query: &str, scope: SearchScope) -> String {
+        match self {
+            Self::EveryWord => build_fts_match(query, scope),
+            Self::AnyContentWord => build_any_content_word_match(query, scope),
+        }
+    }
+}
+
+const FUNCTION_WORDS: &[&str] = &[
+    // Questions
+    "what", "which", "who", "whom", "whose", "when", "where", "why", "how",
+    // Auxiliary verbs
+    "am", "is", "are", "was", "were", "be", "been", "being", "do", "does", "did", "have", "has",
+    "had", "can", "could", "will", "would", "shall", "should",
+    // Articles and pronouns
+    "a", "an", "the", "i", "me", "my", "we", "us", "our", "you", "your", "he", "him", "his", "she",
+    "her", "it", "its", "they", "them", "their", "this", "that", "these", "those", "there",
+    // Prepositions and conjunctions
+    "about", "at", "by", "for", "from", "in", "into", "of", "on", "to", "with", "and", "or", "but",
+    "if", "so", "than", "then", "as", "not", "no", "any", "all", "some",
+    // What an apostrophe leaves behind: what's, I'm, we're, I've, I'll, I'd
+    "s", "m", "re", "ve", "ll", "d",
+];
+
+fn content_terms(query: &str) -> Vec<String> {
+    query
+        .replace('\u{2019}', "'")
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|word| !word.to_lowercase().ends_with("n't"))
+        .flat_map(fts_terms)
+        .filter(|term| !FUNCTION_WORDS.contains(&term.to_lowercase().as_str()))
+        .collect()
+}
+
+// A single ASCII letter or digit matches only itself. As a prefix it would
+// accept nearly every note, because here one term is enough.
+fn build_any_content_word_match(query: &str, scope: SearchScope) -> String {
+    let terms = content_terms(query);
+    if terms.is_empty() {
+        return String::new();
+    }
+    let any = terms
+        .iter()
+        .map(|term| if term.len() == 1 { format!("\"{term}\"") } else { format!("\"{term}\"*") })
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    scope_fts_expr(any, scope)
+}
+
 fn fts_terms(query: &str) -> Vec<String> {
     query
         .split(|c: char| !c.is_alphanumeric())
@@ -3218,9 +3283,10 @@ pub fn matched_sections(
     conn: &Connection,
     query: &str,
     scope: SearchScope,
+    rule: KeywordRule,
     paths: &[&str],
 ) -> Result<HashMap<String, LineRange>, String> {
-    let match_expr = build_fts_match(query, scope);
+    let match_expr = rule.fts_match(query, scope);
     if match_expr.is_empty() || paths.is_empty() {
         return Ok(HashMap::new());
     }
@@ -3240,7 +3306,7 @@ pub fn matched_sections(
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
 
-    let terms: Vec<String> = fts_terms(query).iter().map(|t| t.to_lowercase()).collect();
+    let terms: Vec<String> = rule.terms(query).iter().map(|t| t.to_lowercase()).collect();
     let mut matched = HashMap::new();
     for (path, body) in marked_bodies {
         let matches = marked_matches(&body);
@@ -3416,12 +3482,35 @@ pub fn search(
     include_linked: bool,
     path_scope: Option<&ScopeFilter>,
 ) -> Result<Vec<SearchHit>, String> {
+    search_by_rule(
+        conn,
+        query,
+        scope,
+        KeywordRule::EveryWord,
+        limit,
+        date_range,
+        include_linked,
+        path_scope,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn search_by_rule(
+    conn: &Connection,
+    query: &str,
+    scope: SearchScope,
+    rule: KeywordRule,
+    limit: usize,
+    date_range: Option<(i64, i64)>,
+    include_linked: bool,
+    path_scope: Option<&ScopeFilter>,
+) -> Result<Vec<SearchHit>, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
 
-    let match_expr = build_fts_match(trimmed, scope);
+    let match_expr = rule.fts_match(trimmed, scope);
     if match_expr.is_empty() {
         return Ok(Vec::new());
     }

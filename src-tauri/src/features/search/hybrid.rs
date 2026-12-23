@@ -1,4 +1,4 @@
-use crate::features::search::db as search_db;
+use crate::features::search::db::{self as search_db, KeywordRule};
 use crate::features::search::embeddings::{usable_query_vector, EmbeddingService};
 use crate::features::search::hnsw_index::VectorIndex;
 use crate::features::search::model::{
@@ -195,7 +195,9 @@ pub fn hybrid_search(
 
 /// Retrieval for a reader that sees only the hits (the assistant, MCP). A name
 /// is weaker evidence than text here, and each text match says which section
-/// holds it. [`hybrid_search`] is the lookup for a person who types a name.
+/// holds it. A query that no text and no name matches as a whole, such as a
+/// question, matches on its content words. [`hybrid_search`] is the lookup for a
+/// person who types a name.
 #[allow(clippy::too_many_arguments)]
 pub fn context_search(
     conn: &Connection,
@@ -230,7 +232,7 @@ pub(crate) fn context_search_with_embedder(
     include_linked: bool,
     path_scope: Option<&ScopeFilter>,
 ) -> Result<Vec<HybridSearchHit>, String> {
-    let mut hits = fuse_legs(
+    let (mut hits, rule) = fuse_legs(
         conn,
         note_index,
         || Ok(embed_query().inspect_err(|e| log::warn!("context search: keywords only: {e}")).ok()),
@@ -239,15 +241,17 @@ pub(crate) fn context_search_with_embedder(
         date_range,
         include_linked,
         path_scope,
+        true,
         append_name_only_hits,
     )?;
-    attach_matched_sections(conn, query, &mut hits)?;
+    attach_matched_sections(conn, query, rule, &mut hits)?;
     Ok(hits)
 }
 
 fn attach_matched_sections(
     conn: &Connection,
     query: &SearchQueryInput,
+    rule: KeywordRule,
     hits: &mut [HybridSearchHit],
 ) -> Result<(), String> {
     let text_matches: Vec<&str> = hits
@@ -255,7 +259,7 @@ fn attach_matched_sections(
         .filter(|hit| hit.source != HitSource::Vector)
         .map(|hit| hit.note.path.as_str())
         .collect();
-    let sections = search_db::matched_sections(conn, &query.text, query.scope, &text_matches)?;
+    let sections = search_db::matched_sections(conn, &query.text, query.scope, rule, &text_matches)?;
     for hit in hits {
         hit.matched_section = sections.get(&hit.note.path).copied();
     }
@@ -282,8 +286,10 @@ pub(crate) fn search_with_embedder(
         date_range,
         include_linked,
         path_scope,
+        false,
         merge_filename_hits,
     )
+    .map(|(hits, _)| hits)
 }
 
 type MergeNames =
@@ -299,8 +305,9 @@ fn fuse_legs(
     date_range: Option<(i64, i64)>,
     include_linked: bool,
     path_scope: Option<&ScopeFilter>,
+    fall_back_to_content_words: bool,
     merge_names: MergeNames,
-) -> Result<Vec<HybridSearchHit>, String> {
+) -> Result<(Vec<HybridSearchHit>, KeywordRule), String> {
     let over_fetch = limit * 3;
     // FTS pushes the date and scope filters into SQL, but the vector index has
     // no filter API below FILTERED_EXACT_MAX, so both over-fetch and filter
@@ -321,7 +328,8 @@ fn fuse_legs(
     )?;
 
     if let Some(hits) = folder_listing(conn, query, allowed.as_ref(), limit, include_linked)? {
-        return Ok(hits.into_iter().map(listed_hybrid_hit).collect());
+        let listed = hits.into_iter().map(listed_hybrid_hit).collect();
+        return Ok((listed, KeywordRule::EveryWord));
     }
 
     let query_vec = embed_query()?;
@@ -343,16 +351,26 @@ fn fuse_legs(
         )
     });
 
-    let fts_hits = search_db::search(
-        conn,
-        &query.text,
-        query.scope,
-        over_fetch,
-        date_range,
-        include_linked,
-        folder_scope.as_ref().or(path_scope),
-    )
-    .unwrap_or_default();
+    let keyword_leg = |rule| {
+        search_db::search_by_rule(
+            conn,
+            &query.text,
+            query.scope,
+            rule,
+            over_fetch,
+            date_range,
+            include_linked,
+            folder_scope.as_ref().or(path_scope),
+        )
+        .unwrap_or_default()
+    };
+    let filenames = filename_hits(conn, query, allowed.as_ref(), include_linked)?;
+    let mut rule = KeywordRule::EveryWord;
+    let mut fts_hits = keyword_leg(rule);
+    if fall_back_to_content_words && fts_hits.is_empty() && !filenames.iter().any(names_the_query) {
+        rule = KeywordRule::AnyContentWord;
+        fts_hits = keyword_leg(rule);
+    }
 
     let fts_paths: Vec<&str> = fts_hits.iter().map(|h| h.note.path.as_str()).collect();
 
@@ -365,17 +383,20 @@ fn fuse_legs(
     let phrase_paths = search_db::paths_matching_phrase(conn, &query.text, query.scope, &fts_paths)
         .unwrap_or_default();
 
-    let filenames = filename_hits(conn, query, allowed.as_ref(), include_linked)?;
+    let ranked_text = match rule {
+        KeywordRule::EveryWord => query.text.clone(),
+        KeywordRule::AnyContentWord => rule.terms(&query.text).join(" "),
+    };
     let merged = rrf_merge(
         conn,
         &fts_hits,
         &vector_hits,
         &phrase_paths,
         usize::MAX,
-        &query.text,
+        &ranked_text,
     );
 
-    Ok(merge_names(merged, filenames, limit))
+    Ok((merge_names(merged, filenames, limit), rule))
 }
 
 fn normalize_filename(value: &str) -> String {
@@ -387,6 +408,10 @@ fn normalize_filename(value: &str) -> String {
 }
 
 const SUBSEQUENCE_SCORE: f32 = 0.45;
+
+fn names_the_query(name: &HybridSearchHit) -> bool {
+    name.score > SUBSEQUENCE_SCORE
+}
 
 fn filename_score(query: &str, target: &str) -> f32 {
     if query.is_empty() {
@@ -518,7 +543,7 @@ fn append_name_only_hits(
         .map(|(index, hit)| (hit.note.path.clone(), index))
         .collect();
 
-    names.retain(|name| name.score > SUBSEQUENCE_SCORE && !text_paths.contains(&name.note.path));
+    names.retain(|name| names_the_query(name) && !text_paths.contains(&name.note.path));
     names.sort_by(by_score_then_recency);
     for (rank, mut name) in names.into_iter().enumerate() {
         let score = (1.0 / (RRF_K + (text_paths.len() + rank) as f64 + 1.0)) as f32;
