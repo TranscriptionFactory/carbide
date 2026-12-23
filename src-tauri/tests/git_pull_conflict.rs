@@ -424,3 +424,179 @@ fn resolving_a_path_outside_the_conflict_changes_nothing() {
     }
     assert_eq!(vault.read("other.md"), "other\n");
 }
+
+fn committed(vault: &Diverged, name: &str) -> String {
+    run_git(Path::new(&vault.root), &["show", &format!("HEAD:{name}")])
+}
+
+fn rebase_with_two_conflicts() -> Diverged {
+    let vault = diverged_note();
+    commit_files(Path::new(&vault.root), &[("note.md", Some("local again\n"))], "local again");
+    vault.pull("rebase");
+    keep(&vault, "note.md", GitConflictVersion::Theirs);
+    vault
+}
+
+fn assert_cancel_keeps(vault: &Diverged, name: &str, text: &str) {
+    let error = git_cancel_pull_inner(vault.root.clone()).unwrap_err();
+    assert!(error.contains(name), "{error}");
+    assert_eq!(vault.read(name), text);
+    assert!(pull_in_progress(vault).is_some());
+}
+
+#[test]
+fn finish_of_a_rebase_leaves_edits_to_other_notes_uncommitted() {
+    let vault = diverge(
+        &[
+            ("note.md", Some("base\n")),
+            ("my día.md", Some("other\n")),
+            ("gone.md", Some("gone\n")),
+        ],
+        &[("note.md", Some("local\n"))],
+        &[("note.md", Some("remote\n"))],
+    );
+    vault.pull("rebase");
+    keep(&vault, "note.md", GitConflictVersion::Mine);
+    fs::write(vault.path("my día.md"), "edited\n").unwrap();
+    fs::remove_file(vault.path("gone.md")).unwrap();
+
+    git_finish_pull_inner(vault.root.clone()).unwrap();
+
+    assert_eq!(pull_in_progress(&vault), None);
+    assert_eq!(vault.read("my día.md"), "edited\n");
+    assert!(!vault.path("gone.md").exists());
+    assert_eq!(committed(&vault, "my día.md"), "other");
+    assert_eq!(committed(&vault, "gone.md"), "gone");
+    let mut changed: Vec<_> = git_status_inner(vault.root.clone())
+        .unwrap()
+        .files
+        .into_iter()
+        .map(|file| (file.path, file.status))
+        .collect();
+    changed.sort();
+    assert_eq!(
+        changed,
+        [("gone.md".into(), "deleted".into()), ("my día.md".into(), "modified".into())]
+    );
+}
+
+#[test]
+fn cancel_after_a_finish_that_met_the_next_conflict_keeps_the_edit() {
+    let vault = rebase_with_two_conflicts();
+    fs::write(vault.path("other.md"), "edited\n").unwrap();
+
+    let error = git_finish_pull_inner(vault.root.clone()).unwrap_err();
+
+    assert!(error.contains("Choose a version for each file"), "{error}");
+    assert_eq!(committed(&vault, "other.md"), "other");
+    assert_cancel_keeps(&vault, "other.md", "edited\n");
+    keep(&vault, "note.md", GitConflictVersion::Mine);
+    git_finish_pull_inner(vault.root.clone()).unwrap();
+    assert_eq!(vault.read("other.md"), "edited\n");
+    assert_eq!(committed(&vault, "other.md"), "other");
+}
+
+#[cfg(unix)]
+#[test]
+fn cancel_after_a_finish_that_a_hook_stopped_keeps_the_edit() {
+    use std::os::unix::fs::PermissionsExt;
+    let vault = diverged_note();
+    vault.pull("rebase");
+    keep(&vault, "note.md", GitConflictVersion::Mine);
+    fs::write(vault.path("other.md"), "edited\n").unwrap();
+    run_git(Path::new(&vault.root), &["config", "core.hooksPath", ".git/hooks"]);
+    let hook = vault.path(".git/hooks/prepare-commit-msg");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(&hook, "#!/bin/sh\necho refused by hook >&2\nexit 1\n").unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let error = git_finish_pull_inner(vault.root.clone()).unwrap_err();
+
+    assert!(error.contains("refused by hook"), "{error}");
+    assert_cancel_keeps(&vault, "other.md", "edited\n");
+}
+
+#[test]
+fn finish_of_a_rebase_stops_when_a_later_commit_changes_an_edited_note() {
+    let vault = diverged_note();
+    commit_files(Path::new(&vault.root), &[("other.md", Some("later\n"))], "later");
+    vault.pull("rebase");
+    keep(&vault, "note.md", GitConflictVersion::Mine);
+    let head = vault.head();
+    fs::write(vault.path("other.md"), "edited\n").unwrap();
+
+    let error = git_finish_pull_inner(vault.root.clone()).unwrap_err();
+
+    assert!(error.contains("other.md") && error.contains("new note"), "{error}");
+    assert_eq!(vault.head(), head);
+    assert_cancel_keeps(&vault, "other.md", "edited\n");
+    fs::write(vault.path("other.md"), "other\n").unwrap();
+    git_finish_pull_inner(vault.root.clone()).unwrap();
+    assert_eq!(vault.read("other.md"), "later\n");
+}
+
+#[test]
+fn an_edit_to_a_resolved_note_becomes_part_of_its_resolution() {
+    let vault = diverged_note();
+    vault.pull("rebase");
+    keep(&vault, "note.md", GitConflictVersion::Mine);
+    fs::write(vault.path("note.md"), "local and remote\n").unwrap();
+
+    git_finish_pull_inner(vault.root.clone()).unwrap();
+
+    assert_eq!(committed(&vault, "note.md"), "local and remote");
+    assert!(!git_status_inner(vault.root.clone()).unwrap().is_dirty);
+}
+
+#[test]
+fn cancel_sees_an_edit_that_an_interrupted_finish_left_hidden() {
+    let vault = diverged_note();
+    vault.pull("rebase");
+    keep(&vault, "note.md", GitConflictVersion::Mine);
+    fs::write(vault.path("other.md"), "edited\n").unwrap();
+    fs::write(vault.path(".git/carbide-held-edits"), "other.md").unwrap();
+    run_git(Path::new(&vault.root), &["update-index", "--assume-unchanged", "other.md"]);
+
+    assert_cancel_keeps(&vault, "other.md", "edited\n");
+}
+
+#[test]
+fn the_next_pull_shows_an_edit_that_an_interrupted_finish_left_hidden() {
+    let vault = diverged_note();
+    run_git(Path::new(&vault.root), &["config", "merge.autoStash", "false"]);
+    fs::write(vault.path("other.md"), "edited\n").unwrap();
+    fs::write(vault.path(".git/carbide-held-edits"), "other.md\0removed.md").unwrap();
+    run_git(Path::new(&vault.root), &["update-index", "--assume-unchanged", "other.md"]);
+    assert!(!git_status_inner(vault.root.clone()).unwrap().is_dirty);
+
+    vault.pull("merge");
+
+    let files = git_status_inner(vault.root.clone()).unwrap().files;
+    let shown: Vec<_> = files.iter().map(|file| (&file.path, &file.status)).collect();
+    assert!(files.iter().any(|file| file.path == "other.md" && file.status == "modified"), "{shown:?}");
+    assert_eq!(vault.read("other.md"), "edited\n");
+    assert!(!vault.path(".git/carbide-held-edits").exists());
+}
+
+#[test]
+fn cancel_keeps_a_new_note_at_the_path_of_a_note_that_the_pull_deleted() {
+    let vault = diverge(
+        &[("note.md", Some("base\n")), ("gone.md", Some("gone\n"))],
+        &[("note.md", Some("local\n"))],
+        &[("note.md", Some("remote\n")), ("gone.md", None)],
+    );
+    vault.pull("rebase");
+    assert!(!vault.path("gone.md").exists());
+    fs::write(vault.path("gone.md"), "written during the pull\n").unwrap();
+
+    assert_cancel_keeps(&vault, "gone.md", "written during the pull\n");
+}
+
+#[test]
+fn the_marker_message_names_each_marker_line() {
+    let vault = conflicted_note();
+    let error = git_mark_resolved_inner(vault.root.clone(), "note.md".into()).unwrap_err();
+    for marker in ["<<<<<<<", "|||||||", "=======", ">>>>>>>"] {
+        assert!(error.contains(marker), "{marker} is not in: {error}");
+    }
+}

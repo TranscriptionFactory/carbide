@@ -829,6 +829,57 @@ describe("register_git_actions", () => {
     });
   });
 
+  it.each(["mine", "theirs"] as const)(
+    "git_resolve_conflict asks before it drops unsaved text to keep %s",
+    async (version) => {
+      const { registry, stores, services } = create_harness();
+      const note = create_test_note("a", "A");
+      stores.editor.set_open_note({
+        ...create_open_note_state(note),
+        is_dirty: true,
+      });
+
+      await registry.execute(ACTION_IDS.git_resolve_conflict, {
+        file_path: note.path,
+        version,
+      });
+
+      expect(services.git.resolve_conflict).not.toHaveBeenCalled();
+      expect(services.editor.close_buffer).not.toHaveBeenCalled();
+      const [title, options] = vi.mocked(toast.warning).mock.calls[0] ?? [];
+      expect(title).toBe("a.md has unsaved text");
+      const action = options?.action as {
+        label: string;
+        onClick: (event: MouseEvent) => void;
+      };
+      expect(action.label).toBe(`Discard and keep ${version}`);
+
+      action.onClick({} as MouseEvent);
+
+      await vi.waitFor(() => {
+        expect(services.note.open_note).toHaveBeenCalled();
+      });
+      expect(services.git.resolve_conflict).toHaveBeenCalledWith(
+        note.path,
+        version,
+      );
+    },
+  );
+
+  it("git_resolve_conflict asks for a background tab with unsaved text", async () => {
+    const { registry, stores, services } = create_harness();
+    const tab = stores.tab.open_tab(as_note_path("a.md"), "a");
+    stores.tab.set_dirty(tab.id, true);
+
+    await registry.execute(ACTION_IDS.git_resolve_conflict, {
+      file_path: "a.md",
+      version: "mine",
+    });
+
+    expect(services.git.resolve_conflict).not.toHaveBeenCalled();
+    expect(toast.warning).toHaveBeenCalledTimes(1);
+  });
+
   it("git_resolve_conflict ignores an unknown version", async () => {
     const { registry, services } = create_harness();
     await registry.execute(ACTION_IDS.git_resolve_conflict, {

@@ -68,4 +68,70 @@ describe("SettingsService with no vault open", () => {
     expect(result.status).toBe("failed");
     expect(op_store.get("settings.save").status).toBe("error");
   });
+
+  it("writes nothing after a failed load and says so", async () => {
+    const { service, settings_port, op_store } = create_service();
+    settings_port.get_setting.mockRejectedValue(new Error("read failed"));
+    const { status, settings } = await service.load_settings({
+      ...DEFAULT_EDITOR_SETTINGS,
+    });
+    expect(status).toBe("failed");
+
+    const result = await service.save_settings({
+      ...settings,
+      terminal_font_size_px: 21,
+    });
+
+    expect(settings_port.set_setting).not.toHaveBeenCalled();
+    expect(result.status).toBe("failed");
+    expect(op_store.get("settings.save").error).toContain(
+      "The settings did not load",
+    );
+  });
+
+  it("writes nothing when a later load fails", async () => {
+    const { service, settings_port } = create_service();
+    await service.load_settings({ ...DEFAULT_EDITOR_SETTINGS });
+    settings_port.get_setting.mockRejectedValue(new Error("read failed"));
+    await service.load_settings({ ...DEFAULT_EDITOR_SETTINGS });
+
+    await service.save_settings({
+      ...DEFAULT_EDITOR_SETTINGS,
+      terminal_font_size_px: 21,
+    });
+
+    expect(settings_port.set_setting).not.toHaveBeenCalled();
+  });
+
+  it("saves again after a load succeeds", async () => {
+    const { service, settings_port } = create_service();
+    settings_port.get_setting.mockRejectedValueOnce(new Error("read failed"));
+    await service.load_settings({ ...DEFAULT_EDITOR_SETTINGS });
+    const { settings } = await service.load_settings({
+      ...DEFAULT_EDITOR_SETTINGS,
+    });
+
+    const result = await service.save_settings({
+      ...settings,
+      terminal_font_size_px: 21,
+    });
+
+    expect(result.status).toBe("success");
+    expect(settings_port.set_setting.mock.calls).toEqual([
+      ["terminal_font_size_px", 21],
+    ]);
+  });
+
+  it("skips a save that comes before any load", async () => {
+    const { service, settings_port, op_store } = create_service();
+
+    const result = await service.save_settings({
+      ...DEFAULT_EDITOR_SETTINGS,
+      source_editor_line_numbers: true,
+    });
+
+    expect(result.status).toBe("skipped");
+    expect(settings_port.set_setting).not.toHaveBeenCalled();
+    expect(op_store.get("settings.save").error).toBeNull();
+  });
 });

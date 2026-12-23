@@ -231,6 +231,28 @@ export function register_git_actions(
     );
   }
 
+  async function keep_version(path: string, version: GitConflictVersion) {
+    const result = await services.git.resolve_conflict(path, version);
+    if (result.status === "failed") {
+      toast_error("Couldn't resolve the conflict", result.error);
+      return;
+    }
+    await resync_open_note(path);
+  }
+
+  function ask_to_drop_unsaved_text(path: string, version: GitConflictVersion) {
+    toast.warning(`${path} has unsaved text`, {
+      description:
+        "To keep that text, save the file, then use Mark resolved. If you keep one version, the text is lost.",
+      action: {
+        label: `Discard and keep ${version}`,
+        onClick: () => {
+          void keep_version(path, version);
+        },
+      },
+    });
+  }
+
   // The visual editor can rewrite marker lines on save. A clean conflicted note
   // that is open in it changes mode with no flush, because a flush serializes it.
   async function show_source_mode(path: string) {
@@ -624,12 +646,11 @@ export function register_git_actions(
       const path = parse_file_path_payload(payload);
       const version = parse_conflict_version(payload);
       if (!path || !version) return;
-      const result = await services.git.resolve_conflict(path, version);
-      if (result.status === "failed") {
-        toast_error("Couldn't resolve the conflict", result.error);
+      if (has_unsaved_edits(path)) {
+        ask_to_drop_unsaved_text(path, version);
         return;
       }
-      await resync_open_note(path);
+      await keep_version(path, version);
     },
   });
 

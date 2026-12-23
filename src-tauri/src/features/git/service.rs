@@ -7,7 +7,7 @@ use git2::{
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{BTreeSet, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
@@ -1477,9 +1477,10 @@ pub async fn git_fetch(vault_path: String) -> GitRemoteResult {
 #[specta::specta]
 pub async fn git_pull(vault_path: String, strategy: Option<String>) -> GitRemoteResult {
     tauri::async_runtime::spawn_blocking(move || {
-        if let Err(error) =
-            open_repo(&vault_path).and_then(|repo| ensure_no_unfinished_pull(&repo))
-        {
+        if let Err(error) = open_repo(&vault_path).and_then(|repo| {
+            release_held_edits(&repo, &vault_path)?;
+            ensure_no_unfinished_pull(&repo)
+        }) {
             return remote_failure(error);
         }
         let selected_strategy = strategy.unwrap_or_else(|| "merge".to_string());
@@ -1600,6 +1601,10 @@ fn ensure_no_unfinished_pull(repo: &Repository) -> Result<(), String> {
 }
 
 fn run_git_step(vault_path: &str, args: &[&str]) -> Result<(), String> {
+    git_step_output(vault_path, args).map(|_| ())
+}
+
+fn git_step_output(vault_path: &str, args: &[&str]) -> Result<String, String> {
     let mut cmd = git_cmd(vault_path);
     cmd.arg("--literal-pathspecs");
     let has_identity = open_repo(vault_path)?.signature().is_ok();
@@ -1609,7 +1614,7 @@ fn run_git_step(vault_path: &str, args: &[&str]) -> Result<(), String> {
     cmd.args(args).env("GIT_EDITOR", "true");
     let output = run_with_timeout(cmd, Duration::from_secs(GIT_REMOTE_TIMEOUT_SECS))?;
     if output.status.success() {
-        return Ok(());
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     let detail = if stderr.is_empty() {
@@ -1639,7 +1644,7 @@ fn ensure_no_markers(vault_path: &str, file_path: &str) -> Result<(), String> {
     let bytes = std::fs::read(&abs).map_err(|e| format!("failed to read {}: {}", file_path, e))?;
     if String::from_utf8_lossy(&bytes).lines().any(is_conflict_marker) {
         return Err(format!(
-            "{} still has conflict markers. Remove the lines that start with <<<<<<< and >>>>>>>.",
+            "{} still has conflict markers. Remove the lines that start with <<<<<<<, |||||||, ======= and >>>>>>>.",
             file_path
         ));
     }
@@ -1733,14 +1738,132 @@ fn unstaged_edits(repo: &Repository) -> Result<Vec<String>, String> {
         .collect())
 }
 
-// A rebase starts from a clean tree and `--continue` refuses unstaged edits, so
-// edits made since the pull become part of the commit that it replays.
-fn continue_rebase(repo: &Repository, vault_path: &str) -> Result<(), String> {
-    for path in unstaged_edits(repo)? {
-        ensure_no_markers(vault_path, &path)?;
+// Git records the paths whose conflict was resolved since the last commit.
+fn resolved_paths(vault_path: &str) -> Result<BTreeSet<String>, String> {
+    let output = git_step_output(vault_path, &["ls-files", "--resolve-undo", "-z"])?;
+    Ok(output
+        .split('\0')
+        .filter_map(|record| record.split_once('\t'))
+        .map(|(_, path)| path.to_string())
+        .collect())
+}
+
+fn commits_to_replay(repo: &Repository) -> Result<Vec<String>, String> {
+    let todo = repo.path().join("rebase-merge/git-rebase-todo");
+    if !todo.exists() {
+        return Ok(Vec::new());
     }
-    run_git_step(vault_path, &["add", "--update"])?;
-    run_git_step(vault_path, &["rebase", "--continue"])
+    let steps = std::fs::read_to_string(&todo)
+        .map_err(|e| format!("failed to read {}: {}", todo.display(), e))?;
+    Ok(steps
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            matches!(words.next(), Some("pick" | "p")).then(|| words.next())?
+        })
+        .map(str::to_string)
+        .collect())
+}
+
+fn paths_to_replay(repo: &Repository, vault_path: &str) -> Result<BTreeSet<String>, String> {
+    let commits = commits_to_replay(repo)?;
+    if commits.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let mut args = vec!["log", "--no-walk", "--format=", "--name-only", "--no-renames", "-z"];
+    args.extend(commits.iter().map(String::as_str));
+    let output = git_step_output(vault_path, &args)?;
+    Ok(output
+        .split('\0')
+        .map(|path| path.trim_start_matches('\n').to_string())
+        .filter(|path| !path.is_empty())
+        .collect())
+}
+
+fn ensure_replay_keeps_edits(
+    repo: &Repository,
+    vault_path: &str,
+    edits: &[String],
+) -> Result<(), String> {
+    if edits.is_empty() {
+        return Ok(());
+    }
+    let replayed = paths_to_replay(repo, vault_path)?;
+    let blocked: Vec<&str> =
+        edits.iter().filter(|path| replayed.contains(*path)).map(String::as_str).collect();
+    if blocked.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "These notes changed after the pull started, and a commit of this pull also changes them: {}. \
+         Copy your changes to a new note, undo them in the original, then finish the pull.",
+        blocked.join(", ")
+    ))
+}
+
+fn run_git_on_paths(vault_path: &str, args: &[&str], paths: &[String]) -> Result<(), String> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut args = args.to_vec();
+    args.push("--");
+    args.extend(paths.iter().map(String::as_str));
+    run_git_step(vault_path, &args)
+}
+
+fn held_edits_file(repo: &Repository) -> PathBuf {
+    repo.path().join("carbide-held-edits")
+}
+
+// `rebase --continue` refuses unstaged edits. `assume-unchanged` hides them from
+// that check and leaves them on disk; git still refuses to overwrite them. The
+// mark also hides them from the status, so the file lists the paths to release
+// if this process stops before the rebase does.
+fn hold_edits(repo: &Repository, vault_path: &str, edits: &[String]) -> Result<(), String> {
+    if edits.is_empty() {
+        return Ok(());
+    }
+    let file = held_edits_file(repo);
+    std::fs::write(&file, edits.join("\0"))
+        .map_err(|e| format!("failed to write {}: {}", file.display(), e))?;
+    run_git_on_paths(vault_path, &["update-index", "--assume-unchanged"], edits)
+}
+
+fn release_held_edits(repo: &Repository, vault_path: &str) -> Result<(), String> {
+    let file = held_edits_file(repo);
+    if !file.exists() {
+        return Ok(());
+    }
+    let held = std::fs::read_to_string(&file)
+        .map_err(|e| format!("failed to read {}: {}", file.display(), e))?;
+    let mut index = repo_index(repo)?;
+    index
+        .read(true)
+        .map_err(|e| format!("failed to read index: {}", e))?;
+    let tracked: Vec<String> = held
+        .split('\0')
+        .filter(|path| index.get_path(Path::new(path), 0).is_some())
+        .map(str::to_string)
+        .collect();
+    run_git_on_paths(vault_path, &["update-index", "--no-assume-unchanged"], &tracked)?;
+    std::fs::remove_file(&file).map_err(|e| format!("failed to remove {}: {}", file.display(), e))
+}
+
+// An edit to a note that this step resolved is part of its resolution. Every
+// other edit stays on disk, outside the replayed commit.
+fn continue_rebase(repo: &Repository, vault_path: &str) -> Result<(), String> {
+    let resolved = resolved_paths(vault_path)?;
+    let (resolutions, edits): (Vec<String>, Vec<String>) =
+        unstaged_edits(repo)?.into_iter().partition(|path| resolved.contains(path));
+    ensure_replay_keeps_edits(repo, vault_path, &edits)?;
+    for path in &resolutions {
+        ensure_no_markers(vault_path, path)?;
+    }
+    run_git_on_paths(vault_path, &["add", "--update"], &resolutions)?;
+    let outcome = hold_edits(repo, vault_path, &edits)
+        .and_then(|()| run_git_step(vault_path, &["rebase", "--continue"]));
+    let released = release_held_edits(repo, vault_path);
+    outcome.and(released)
 }
 
 #[tauri::command]
@@ -1754,6 +1877,7 @@ pub async fn git_finish_pull(vault_path: String) -> Result<(), String> {
 
 pub fn git_finish_pull_inner(vault_path: String) -> Result<(), String> {
     let repo = open_repo(&vault_path)?;
+    release_held_edits(&repo, &vault_path)?;
     let pull = unfinished_pull(&repo).ok_or(NO_PULL_TO_FINISH)?;
     if has_conflicts(&repo)? {
         return Err(UNRESOLVED_CONFLICTS.to_string());
@@ -1779,6 +1903,7 @@ pub async fn git_cancel_pull(vault_path: String) -> Result<(), String> {
 
 pub fn git_cancel_pull_inner(vault_path: String) -> Result<(), String> {
     let repo = open_repo(&vault_path)?;
+    release_held_edits(&repo, &vault_path)?;
     match unfinished_pull(&repo).ok_or(NO_PULL_TO_FINISH)? {
         GitPullKind::Merge => run_git_step(&vault_path, &["merge", "--abort"]),
         GitPullKind::Rebase => abort_rebase(&repo, &vault_path),
