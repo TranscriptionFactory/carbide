@@ -8,7 +8,7 @@ import type { PastedImagePayload } from "$lib/shared/types/editor";
 import { normalize_source_in_place } from "./source_in_place_plugin";
 import {
   insert_after_closed_container,
-  list_kind_at,
+  selected_list_kind,
   toggle_blockquote,
   toggle_code_block,
   toggle_list,
@@ -269,8 +269,11 @@ export function is_block_command_active(
   view: EditorView,
 ): boolean {
   if (!block_active_commands.has(command)) return false;
-  const { $from } = view.state.selection;
-  if (list_commands.has(command)) return list_kind_at($from) === command;
+  const { selection } = view.state;
+  if (list_commands.has(command)) {
+    return selected_list_kind(selection) === command;
+  }
+  const { $from } = selection;
   for (let depth = $from.depth; depth >= 0; depth--) {
     const node = $from.node(depth);
     if (node_matches_command(command, node.type.name, node.attrs)) return true;
