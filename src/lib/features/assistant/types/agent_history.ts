@@ -96,12 +96,45 @@ function to_history_message(message: AssistantMessage): AgentHistoryMessage {
   return mapped;
 }
 
-function drop_orphan_tool_prefix(
-  messages: AgentHistoryMessage[],
-): AgentHistoryMessage[] {
-  let start = 0;
-  while (messages[start]?.role === "tool") start += 1;
-  return messages.slice(start);
+type HistoryTurn = { role: string; content: string; tool_calls?: unknown };
+
+const NO_REPLY = {
+  role: "assistant" as const,
+  content: "(No reply text was saved for this message.)",
+};
+
+function drop_until_user<T extends HistoryTurn>(turns: T[]): T[] {
+  const start = turns.findIndex((turn) => turn.role === "user");
+  return start === -1 ? [] : turns.slice(start);
+}
+
+// Providers can reject a history that opens on an assistant message or repeats
+// a role. The new prompt follows as a user message, so the last turn must not
+// be one.
+export function alternate_roles<T extends HistoryTurn>(
+  turns: T[],
+): (T | typeof NO_REPLY)[] {
+  const result: (T | typeof NO_REPLY)[] = [];
+  for (const turn of drop_until_user(turns)) {
+    const previous = result.at(-1);
+    const repeats = previous?.role === turn.role;
+    if (repeats && turn.role === "user") result.push(NO_REPLY);
+    if (
+      repeats &&
+      turn.role === "assistant" &&
+      !("tool_calls" in previous && previous.tool_calls)
+    ) {
+      result.pop();
+      result.push({
+        ...turn,
+        content: `${previous.content}\n\n${turn.content}`,
+      });
+      continue;
+    }
+    result.push(turn);
+  }
+  if (result.at(-1)?.role === "user") result.push(NO_REPLY);
+  return result;
 }
 
 export function session_messages_to_history(
@@ -110,5 +143,5 @@ export function session_messages_to_history(
   const mapped = messages
     .map(to_history_message)
     .filter((message) => !is_empty_reply(message));
-  return drop_orphan_tool_prefix(mapped.slice(-MAX_REPLAY_MESSAGES));
+  return drop_until_user(alternate_roles(mapped).slice(-MAX_REPLAY_MESSAGES));
 }
