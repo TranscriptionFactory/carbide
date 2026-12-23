@@ -176,6 +176,7 @@ mod specta_export {
                 crate::features::notes::service::get_folder_stats,
                 crate::features::notes::service::read_vault_file,
                 crate::features::notes::service::write_vault_file,
+                crate::features::notes::service::copy_vault_file_aside,
                 // Search commands (26)
                 crate::features::search::service::index_build,
                 crate::features::search::service::index_sync_paths,
@@ -501,3 +502,6 @@ mod cli_run_io;
 
 #[path = "../../tests/git_diff_many_files.rs"]
 mod git_diff_many_files;
+
+#[path = "../../tests/vault_file_copy_aside.rs"]
+mod vault_file_copy_aside;

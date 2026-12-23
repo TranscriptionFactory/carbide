@@ -2475,6 +2475,53 @@ fn write_vault_file_inner(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn copy_vault_file_aside(
+    app: AppHandle,
+    vault_id: String,
+    relative_path: String,
+    copy_path: String,
+) -> Result<(), String> {
+    crate::shared::blocking::blocking("copy_vault_file_aside", move || {
+        if storage::vault_mode_for_id(&app, &vault_id)? == storage::VaultMode::Browse {
+            return Err("cannot write to .carbide/ in browse mode".to_string());
+        }
+        copy_app_file_aside(
+            &storage::vault_path(&app, &vault_id)?,
+            &relative_path,
+            &copy_path,
+        )
+    })
+    .await
+}
+
+/// Copies the bytes of a file of the app folder to a new name in that folder.
+/// Both real paths must be in the folder, so a link cannot bring in a note.
+pub(crate) fn copy_app_file_aside(
+    vault_root: &Path,
+    relative_path: &str,
+    copy_path: &str,
+) -> Result<(), String> {
+    let app_dir = canonical_vault_root(&vault_root.join(constants::APP_DIR))?;
+    let source = safe_vault_abs(vault_root, relative_path)?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let copy = safe_vault_abs(vault_root, copy_path)?;
+    let copy_dir = copy
+        .parent()
+        .ok_or_else(|| format!("{copy_path}: the path has no folder"))?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    if !source.starts_with(&app_dir) || !copy_dir.starts_with(&app_dir) {
+        return Err(format!(
+            "cannot copy \"{relative_path}\" to \"{copy_path}\": the two paths must be in {}/",
+            constants::APP_DIR
+        ));
+    }
+    io_utils::copy_to_new_file(&source, &copy)
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn write_bytes_to_path(path: String, data: Vec<u8>) -> Result<(), String> {
     crate::shared::blocking::blocking("write_bytes_to_path", move || {
         write_bytes_to_path_inner(path, data)

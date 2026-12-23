@@ -6,13 +6,13 @@ import { DamagedFileError } from "$lib/features/assistant/types/storage_problem"
 // missing folder on Windows.
 const NOT_FOUND = /\(os error [23]\)/;
 
+// read_text_file in src-tauri shared/io_utils.rs ends its refusal with this text.
+const NOT_TEXT = /the file is not text$/;
+
 type ShapeCheck<T> = (value: unknown) => value is T;
 
 class InvalidContentError extends Error {
-  constructor(
-    relative_path: string,
-    readonly content: string,
-  ) {
+  constructor(relative_path: string) {
     super(`${relative_path}: the content is not valid`);
   }
 }
@@ -43,10 +43,11 @@ export async function read_json<T>(
   } catch (err) {
     const reason = error_message(err);
     if (NOT_FOUND.test(reason)) return null;
+    if (NOT_TEXT.test(reason)) throw new InvalidContentError(relative_path);
     throw new Error(`${relative_path}: ${reason}`);
   }
   const value = parse(content, is_valid);
-  if (value === null) throw new InvalidContentError(relative_path, content);
+  if (value === null) throw new InvalidContentError(relative_path);
   return value;
 }
 
@@ -63,23 +64,31 @@ export async function read_json_or_set_aside<T>(
     return await read_json(vault_id, relative_path, is_valid);
   } catch (err) {
     if (!(err instanceof InvalidContentError)) throw err;
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const copy_path = `${relative_path}.corrupt-${stamp}`;
-    try {
-      await invoke("write_vault_file", {
-        vaultId: vault_id,
-        relativePath: copy_path,
-        content: err.content,
-        createOnly: true,
-      });
-    } catch (copy_err) {
-      throw new Error(
-        `${relative_path} is damaged and could not be copied: ${error_message(copy_err)}`,
-      );
-    }
+    const copy_path = await copy_aside(vault_id, relative_path);
     await write_text(vault_id, relative_path, to_json(empty));
     throw new DamagedFileError(relative_path, copy_path);
   }
+}
+
+// Copies the bytes, because damaged content is not always text.
+export async function copy_aside(
+  vault_id: string,
+  relative_path: string,
+): Promise<string> {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const copy_path = `${relative_path}.corrupt-${stamp}`;
+  try {
+    await invoke("copy_vault_file_aside", {
+      vaultId: vault_id,
+      relativePath: relative_path,
+      copyPath: copy_path,
+    });
+  } catch (err) {
+    throw new Error(
+      `${relative_path} is damaged and could not be copied: ${error_message(err)}`,
+    );
+  }
+  return copy_path;
 }
 
 export function to_json(value: unknown): string {
@@ -90,11 +99,13 @@ export async function write_text(
   vault_id: string,
   relative_path: string,
   content: string,
+  { create_only = false }: { create_only?: boolean } = {},
 ): Promise<void> {
   await invoke("write_vault_file", {
     vaultId: vault_id,
     relativePath: relative_path,
     content,
+    ...(create_only && { createOnly: true }),
   });
 }
 

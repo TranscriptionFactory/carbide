@@ -47,4 +47,19 @@ describe("storage problem notice", () => {
       { description: "The file was damaged. A copy is at a.json.copy." },
     );
   });
+
+  it("says that only a part of a file was lost", () => {
+    const notice = create_storage_problem_notice("proposed edits");
+
+    notice.failed(
+      "read",
+      "v1",
+      new DamagedFileError("a.json", "a.json.copy", { is_partial: true }),
+    );
+
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+      "Some of your proposed edits could not be read",
+      { description: "The file was damaged. A copy is at a.json.copy." },
+    );
+  });
 });

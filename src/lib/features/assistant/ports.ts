@@ -70,8 +70,18 @@ export interface AssistantSessionPersistencePort {
 // like the session adapter beside it.
 export interface ProposalPersistencePort {
   load_proposals(vault_id: string): Promise<unknown>;
-  save_proposals(vault_id: string, stored: unknown): Promise<void>;
+  save_proposals(
+    vault_id: string,
+    stored: unknown,
+  ): Promise<ProposalSaveOutcome>;
+  // Copies the file to a new name, writes `remaining` in its place and rejects
+  // with a DamagedFileError that names the copy.
+  set_aside_proposals(vault_id: string, remaining: unknown): Promise<never>;
 }
+
+// "joined": the last load found no file, but the save did. The file then holds
+// its own proposals and the saved ones, and the caller must load it again.
+export type ProposalSaveOutcome = "saved" | "joined";
 
 // C3 contract. Retrieval says what it found and where; generation says how much
 // of it to spend. Declared structurally so `rag` never names this type: the

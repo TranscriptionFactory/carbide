@@ -1,4 +1,7 @@
-import { validate_edit_operations } from "$lib/features/assistant/domain/edit_operations";
+import {
+  refresh_frontmatter_hunks,
+  validate_edit_operations,
+} from "$lib/features/assistant/domain/edit_operations";
 import {
   is_reviewable,
   type Proposal,
@@ -56,15 +59,52 @@ export function is_stored_proposals(raw: unknown): raw is StoredProposals {
 // queue — and unknown fields written by a newer version survive the
 // round-trip because entries are validated in place, never rebuilt.
 export function parse_stored(raw: unknown): Proposal[] {
-  if (!is_stored_proposals(raw)) return [];
+  return read_stored(raw).proposals;
+}
 
-  const parsed: Proposal[] = [];
+// `has_invalid` tells the caller that a save of `proposals` removes an entry
+// that can hold work of the user.
+export function read_stored(raw: unknown): {
+  proposals: Proposal[];
+  has_invalid: boolean;
+} {
+  const proposals: Proposal[] = [];
+  let has_invalid = false;
+  if (!is_stored_proposals(raw)) return { proposals, has_invalid };
+
   for (const entry of raw.proposals) {
     const proposal = parse_entry(entry);
-    if (proposal) parsed.push(proposal);
-    if (parsed.length === PROPOSAL_STORAGE_CAP) break;
+    if (proposal) proposals.push(proposal);
+    else if (!is_finished(entry)) has_invalid = true;
+    if (proposals.length === PROPOSAL_STORAGE_CAP) break;
   }
-  return parsed;
+  return { proposals, has_invalid };
+}
+
+// The entries of `stored` win: they are newer than the file.
+export function join_stored(
+  stored: unknown,
+  found: StoredProposals,
+): StoredProposals {
+  const own = is_stored_proposals(stored) ? stored.proposals : [];
+  const own_ids = new Set(own.map(entry_id));
+  return {
+    ...found,
+    proposals: [
+      ...own,
+      ...found.proposals.filter((entry) => !own_ids.has(entry_id(entry))),
+    ],
+  };
+}
+
+function entry_id(entry: unknown): unknown {
+  return is_record(entry) ? entry.id : entry;
+}
+
+const FINISHED_STATUSES = new Set<unknown>(["applied", "rejected", "reverted"]);
+
+function is_finished(entry: unknown): boolean {
+  return is_record(entry) && FINISHED_STATUSES.has(entry.status);
 }
 
 function parse_entry(raw: unknown): Proposal | null {
@@ -93,12 +133,29 @@ function parse_entry(raw: unknown): Proposal | null {
     return null;
   if (!valid_hunks(raw.hunks)) return null;
 
+  return with_valid_operations(raw as Proposal);
+}
+
+// A hunk of a property holds the YAML text of the version that saved it, and
+// this version can write the same property in a different way. The operations
+// are the proposal; the hunk only shows them.
+function with_valid_operations(proposal: Proposal): Proposal | null {
+  if (are_operations_valid(proposal)) return proposal;
   try {
-    validate_edit_operations(raw as Proposal);
+    const refreshed = refresh_frontmatter_hunks(proposal);
+    return are_operations_valid(refreshed) ? refreshed : null;
   } catch {
     return null;
   }
-  return raw as Proposal;
+}
+
+function are_operations_valid(proposal: Proposal): boolean {
+  try {
+    validate_edit_operations(proposal);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function valid_conflict(raw: unknown): boolean {

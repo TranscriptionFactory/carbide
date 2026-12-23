@@ -5,7 +5,8 @@ import type { ProposalPersistenceService } from "$lib/features/assistant/applica
 // One hydration per vault switch, mirroring assistant_sessions_load. The
 // is_current guard runs AFTER the await: a slow read for the outgoing vault
 // must never land in the incoming vault's store. A proposal that arrived during
-// the read stays: it can be the only copy of an agent turn's work.
+// the read stays: it can be the only copy of an agent turn's work. The store
+// wins over the file, because its review state is newer.
 export async function load_assistant_proposals(
   proposals: AssistantProposalStore,
   persistence: ProposalPersistenceService,
@@ -14,10 +15,9 @@ export async function load_assistant_proposals(
 ): Promise<Proposal[]> {
   const loaded = await persistence.load_pending(vault_id);
   if (!is_current()) return loaded;
-  const loaded_ids = new Set(loaded.map((proposal) => proposal.id));
   proposals.hydrate([
-    ...loaded,
-    ...proposals.proposals.filter((proposal) => !loaded_ids.has(proposal.id)),
+    ...loaded.filter((proposal) => !proposals.get(proposal.id)),
+    ...proposals.proposals,
   ]);
   return loaded;
 }

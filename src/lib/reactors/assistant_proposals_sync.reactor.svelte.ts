@@ -57,8 +57,9 @@ export function create_assistant_proposals_sync_reactor(
         ]),
       ),
     save: ({ vault_id, reviewable }) =>
-      persistence.save_pending(vault_id, reviewable).then(() => {
+      persistence.save_pending(vault_id, reviewable).then((outcome) => {
         notice.recovered("save", vault_id);
+        if (outcome === "joined") load_joined_file(vault_id);
       }),
     retry: {
       delay_ms: STORAGE_RETRY_DELAY_MS,
@@ -74,35 +75,49 @@ export function create_assistant_proposals_sync_reactor(
     load_retry = null;
   }
 
-  function finish_load(vault_id: string, loaded: Proposal[]) {
+  // The file holds more than the store. A save that waits has only the store's
+  // part, so it is dropped, and the load saves the joined queue.
+  function load_joined_file(vault_id: string) {
+    if (vault_id !== hydrated_vault_id) return;
+    hydrated_vault_id = null;
+    persist.clear_pending();
+    load(vault_id, true);
+  }
+
+  function finish_load(
+    vault_id: string,
+    loaded: Proposal[],
+    must_save: boolean,
+  ) {
     hydrated_vault_id = vault_id;
     known_ids = new Set(loaded.map((p) => p.id));
     const reviewable = proposals.reviewable;
     const has_early = reviewable.some((p) => !known_ids.has(p.id));
-    if (has_early && vault_store.is_vault_mode) {
+    if ((must_save || has_early) && vault_store.is_vault_mode) {
       save_reviewable(vault_id, reviewable);
     }
   }
 
   // A file that cannot be read keeps the vault unhydrated, so no save replaces
-  // it. A damaged file already has a copy and an empty file in its place.
-  function load(vault_id: string) {
+  // it. A damaged file already has a copy and a valid file in its place, so the
+  // next load reads what is left.
+  function load(vault_id: string, must_save = false) {
     const generation = load_generation;
     const is_current = () => load_generation === generation;
     load_assistant_proposals(proposals, persistence, vault_id, is_current).then(
       (loaded) => {
         notice.recovered("read", vault_id);
-        if (is_current()) finish_load(vault_id, loaded);
+        if (is_current()) finish_load(vault_id, loaded, must_save);
       },
       (error: unknown) => {
         notice.failed("read", vault_id, error);
         if (!is_current()) return;
         if (error instanceof DamagedFileError) {
-          finish_load(vault_id, []);
+          load(vault_id, must_save);
           return;
         }
         load_retry = setTimeout(() => {
-          load(vault_id);
+          load(vault_id, must_save);
         }, STORAGE_RETRY_DELAY_MS);
       },
     );

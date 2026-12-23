@@ -83,7 +83,7 @@ pub fn register_close_to_tray(app: &tauri::App) {
             if close_to_tray_enabled(&handle) {
                 hide_main_window(&handle);
             } else {
-                let _ = handle.emit("window-close-requested", ());
+                let _ = handle.emit_to("main", "window-close-requested", ());
             }
         }
     });

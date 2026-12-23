@@ -50,6 +50,7 @@ describe("ProposalPersistenceService", () => {
       save_proposals: vi.fn(() =>
         Promise.reject(new Error("browse mode: read-only vault")),
       ),
+      set_aside_proposals: () => Promise.reject(new Error("unused")),
     };
     const service = make_service(port);
 
@@ -61,7 +62,8 @@ describe("ProposalPersistenceService", () => {
   it("rejects when the read fails, so the caller does not save over the file", async () => {
     const port: ProposalPersistencePort = {
       load_proposals: () => Promise.reject(new Error("io error")),
-      save_proposals: () => Promise.resolve(),
+      save_proposals: () => Promise.resolve("saved" as const),
+      set_aside_proposals: () => Promise.reject(new Error("unused")),
     };
     const service = make_service(port);
 
