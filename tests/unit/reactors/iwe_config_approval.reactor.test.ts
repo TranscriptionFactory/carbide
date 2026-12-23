@@ -191,6 +191,35 @@ describe("IWE config that the user did not approve", () => {
 });
 
 describe("IWE transform provider", () => {
+  it.each(["the approval", "Restart after Cancel and the approval"])(
+    "sends the provider with the start after %s",
+    async (path) => {
+      context = setup(vi.fn().mockRejectedValue(new Error(NOT_APPROVED)));
+      await advance(0);
+      if (path !== "the approval") {
+        context.service.decline_iwe_config();
+        await context.service.restart();
+      }
+      context.start.mockResolvedValue(RUNNING);
+
+      await context.service.approve_iwe_config();
+
+      expect(context.start.mock.calls.at(-1)?.[4]).toMatchObject({
+        id: "cli-a",
+      });
+      expect(context.store.status).toBe("running");
+    },
+  );
+
+  it("sends the new provider with the restart after a rewrite", async () => {
+    context = setup(vi.fn().mockResolvedValue(RUNNING));
+    await advance(0);
+
+    await context.service.rewrite_provider_and_restart(CLI_B);
+
+    expect(context.start.mock.calls.at(-1)?.[4]).toMatchObject({ id: "cli-b" });
+  });
+
   it("starts the server with an API provider", async () => {
     context = setup(vi.fn().mockResolvedValue(RUNNING));
     const api = make_provider({

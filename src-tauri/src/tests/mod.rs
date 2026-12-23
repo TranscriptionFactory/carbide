@@ -513,3 +513,6 @@ mod iwe_config_provider_change;
 
 #[path = "../../tests/iwe_config_approval.rs"]
 mod iwe_config_approval;
+
+#[path = "../../tests/iwe_vault_writes.rs"]
+mod iwe_vault_writes;

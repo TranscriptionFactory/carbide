@@ -1,6 +1,7 @@
 use crate::features::ai::service::{AiProviderConfig, AiTransport};
 use crate::features::ai::cli_model::with_model_flag;
 use crate::features::ai::text_run_lockdown::restrict_text_run_args;
+use crate::shared::lsp_client::provider::LspProvider;
 use crate::shared::lsp_client::{
     forwarding, uri_utils, LspClientError, LspSessionStatus, RestartableConfig,
     RestartableLspClient, ServerNotification, ServerRequest,
@@ -9,14 +10,18 @@ use crate::shared::lsp_client::restartable::StartCheck;
 use crate::shared::storage;
 use crate::shared::vault_path;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Mutex;
 
-use super::iwe_config_approval::{self, IweConfigApprovals, IWE_CONFIG_NOT_APPROVED};
-use super::provider::{provider_for, resolve_markdown_lsp_startup, IweStartup};
+use super::iwe_config_approval::{
+    self, iwe_config_path, locate_iwe_config, IweConfigApprovals, IWE_CONFIG_NOT_APPROVED,
+};
+use super::provider::{provider_for, resolve_markdown_lsp_startup, IweProvider, IweStartup};
 use super::types::*;
+use super::vault_write::{real_entry_in_vault, real_file_in_vault};
 
 pub struct MarkdownLspState {
     clients: Mutex<HashMap<String, RestartableLspClient>>,
@@ -301,8 +306,9 @@ pub async fn markdown_lsp_start(
     if matches!(effective_provider, MarkdownLspProvider::Iwes) {
         let approvals = iwe.approvals.clone();
         let checked_vault_id = vault_id.clone();
-        let config_path = iwe_config_path(&vault_path);
+        let checked_vault_path = vault_path.clone();
         restartable.start_check = Some(StartCheck::new(move || {
+            let config_path = locate_iwe_config(&checked_vault_path)?;
             iwe_config_approval::check_iwe_config(&approvals, &checked_vault_id, &config_path)
         }));
     }
@@ -1104,8 +1110,8 @@ fn percent_decode(s: &str) -> String {
     uri_utils::percent_decode(s)
 }
 
-async fn apply_workspace_edit(
-    _vault_path: &std::path::Path,
+pub(crate) async fn apply_workspace_edit(
+    vault_path: &Path,
     edit_response: &serde_json::Value,
 ) -> Result<MarkdownLspWorkspaceEditResult, String> {
     let mut result = MarkdownLspWorkspaceEditResult {
@@ -1133,21 +1139,21 @@ async fn apply_workspace_edit(
             if let Some(kind) = op.get("kind").and_then(|k| k.as_str()) {
                 match kind {
                     "create" => {
-                        if let Err(e) = apply_create_file(op).await {
+                        if let Err(e) = apply_create_file(vault_path, op).await {
                             result.errors.push(e);
                         } else if let Some(uri) = op.get("uri").and_then(|u| u.as_str()) {
                             result.files_created.push(uri.to_string());
                         }
                     }
                     "delete" => {
-                        if let Err(e) = apply_delete_file(op).await {
+                        if let Err(e) = apply_delete_file(vault_path, op).await {
                             result.errors.push(e);
                         } else if let Some(uri) = op.get("uri").and_then(|u| u.as_str()) {
                             result.files_deleted.push(uri.to_string());
                         }
                     }
                     "rename" => {
-                        if let Err(e) = apply_rename_file(op).await {
+                        if let Err(e) = apply_rename_file(vault_path, op).await {
                             result.errors.push(e);
                         } else {
                             if let Some(old) = op.get("oldUri").and_then(|u| u.as_str()) {
@@ -1161,7 +1167,7 @@ async fn apply_workspace_edit(
                     _ => {}
                 }
             } else if op.get("textDocument").is_some() {
-                if let Err(e) = apply_text_document_edit(op).await {
+                if let Err(e) = apply_text_document_edit(vault_path, op).await {
                     result.errors.push(e);
                 } else if let Some(uri) = op
                     .get("textDocument")
@@ -1178,7 +1184,7 @@ async fn apply_workspace_edit(
 
     if let Some(simple_changes) = edit.get("changes").and_then(|c| c.as_object()) {
         for (uri, edits) in simple_changes {
-            if let Err(e) = apply_simple_text_edits(uri, edits).await {
+            if let Err(e) = apply_simple_text_edits(vault_path, uri, edits).await {
                 result.errors.push(e);
             } else if !result.files_modified.contains(uri) {
                 result.files_modified.push(uri.clone());
@@ -1189,12 +1195,12 @@ async fn apply_workspace_edit(
     Ok(result)
 }
 
-async fn apply_create_file(op: &serde_json::Value) -> Result<(), String> {
+async fn apply_create_file(vault_path: &Path, op: &serde_json::Value) -> Result<(), String> {
     let uri = op
         .get("uri")
         .and_then(|u| u.as_str())
         .ok_or("missing uri in create")?;
-    let path = uri_to_path(uri)?;
+    let path = real_file_in_vault(vault_path, &uri_to_path(uri)?)?;
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent)
             .await
@@ -1205,12 +1211,12 @@ async fn apply_create_file(op: &serde_json::Value) -> Result<(), String> {
         .map_err(|e| format!("create file failed: {}", e))
 }
 
-async fn apply_delete_file(op: &serde_json::Value) -> Result<(), String> {
+async fn apply_delete_file(vault_path: &Path, op: &serde_json::Value) -> Result<(), String> {
     let uri = op
         .get("uri")
         .and_then(|u| u.as_str())
         .ok_or("missing uri in delete")?;
-    let path = uri_to_path(uri)?;
+    let path = real_entry_in_vault(vault_path, &uri_to_path(uri)?)?;
     if path.exists() {
         tokio::fs::remove_file(&path)
             .await
@@ -1219,7 +1225,7 @@ async fn apply_delete_file(op: &serde_json::Value) -> Result<(), String> {
     Ok(())
 }
 
-async fn apply_rename_file(op: &serde_json::Value) -> Result<(), String> {
+async fn apply_rename_file(vault_path: &Path, op: &serde_json::Value) -> Result<(), String> {
     let old_uri = op
         .get("oldUri")
         .and_then(|u| u.as_str())
@@ -1228,8 +1234,8 @@ async fn apply_rename_file(op: &serde_json::Value) -> Result<(), String> {
         .get("newUri")
         .and_then(|u| u.as_str())
         .ok_or("missing newUri in rename")?;
-    let old_path = uri_to_path(old_uri)?;
-    let new_path = uri_to_path(new_uri)?;
+    let old_path = real_entry_in_vault(vault_path, &uri_to_path(old_uri)?)?;
+    let new_path = real_entry_in_vault(vault_path, &uri_to_path(new_uri)?)?;
     if let Some(parent) = new_path.parent() {
         tokio::fs::create_dir_all(parent)
             .await
@@ -1240,7 +1246,7 @@ async fn apply_rename_file(op: &serde_json::Value) -> Result<(), String> {
         .map_err(|e| format!("rename file failed: {}", e))
 }
 
-async fn apply_text_document_edit(op: &serde_json::Value) -> Result<(), String> {
+async fn apply_text_document_edit(vault_path: &Path, op: &serde_json::Value) -> Result<(), String> {
     let uri = op
         .get("textDocument")
         .and_then(|td| td.get("uri"))
@@ -1250,16 +1256,24 @@ async fn apply_text_document_edit(op: &serde_json::Value) -> Result<(), String> 
         .get("edits")
         .and_then(|e| e.as_array())
         .ok_or("missing edits")?;
-    apply_edits_to_file(uri, edits).await
+    apply_edits_to_file(vault_path, uri, edits).await
 }
 
-async fn apply_simple_text_edits(uri: &str, edits: &serde_json::Value) -> Result<(), String> {
+async fn apply_simple_text_edits(
+    vault_path: &Path,
+    uri: &str,
+    edits: &serde_json::Value,
+) -> Result<(), String> {
     let edit_array = edits.as_array().ok_or("edits not an array")?;
-    apply_edits_to_file(uri, edit_array).await
+    apply_edits_to_file(vault_path, uri, edit_array).await
 }
 
-async fn apply_edits_to_file(uri: &str, edits: &[serde_json::Value]) -> Result<(), String> {
-    let path = uri_to_path(uri)?;
+async fn apply_edits_to_file(
+    vault_path: &Path,
+    uri: &str,
+    edits: &[serde_json::Value],
+) -> Result<(), String> {
+    let path = real_file_in_vault(vault_path, &uri_to_path(uri)?)?;
     let content = tokio::fs::read_to_string(&path).await.map_err(|e| {
         log::warn!(
             "apply_edits_to_file: read failed uri={} resolved_path={} error={}",
@@ -1323,7 +1337,7 @@ pub async fn iwe_config_status(
     vault_id: String,
 ) -> Result<IweConfigStatus, String> {
     let vault_path = storage::vault_path(&app, &vault_id)?;
-    let config_path = vault_path.join(".iwe").join("config.toml");
+    let config_path = iwe_config_path(&vault_path);
     let config_url = url::Url::from_file_path(&config_path)
         .map(|u| u.to_string())
         .unwrap_or_default();
@@ -1411,26 +1425,7 @@ pub async fn iwe_config_reset(app: AppHandle, vault_id: String) -> Result<(), St
     }
 
     let vault_path = storage::vault_path(&app, &vault_id)?;
-    let iwe_dir = vault_path.join(".iwe");
-    let config_path = iwe_dir.join("config.toml");
-
-    let default_config = app
-        .path()
-        .resolve(
-            "resources/iwe-default-config.toml",
-            tauri::path::BaseDirectory::Resource,
-        )
-        .map_err(|e| format!("Failed to resolve default config: {}", e))?;
-
-    tokio::fs::create_dir_all(&iwe_dir)
-        .await
-        .map_err(|e| format!("Failed to create .iwe directory: {}", e))?;
-    tokio::fs::copy(&default_config, &config_path)
-        .await
-        .map_err(|e| format!("Failed to copy default config: {}", e))?;
-
-    log::info!("Reset IWE config at {}", config_path.display());
-    Ok(())
+    IweProvider.reset_config(&app, &vault_path).await
 }
 
 #[tauri::command]
@@ -1720,10 +1715,6 @@ pub(crate) fn iwe_config_for_provider(
     ))
 }
 
-fn iwe_config_path(vault_path: &std::path::Path) -> std::path::PathBuf {
-    vault_path.join(".iwe").join("config.toml")
-}
-
 fn iwe_config_approvals(app: &AppHandle) -> Result<IweConfigApprovals, String> {
     let path = storage::store_path(app)?.with_file_name("iwe_config_approvals.json");
     Ok(IweConfigApprovals::new(path))
@@ -1762,7 +1753,7 @@ pub async fn iwe_config_rewrite_provider(
     let prepared = iwe_config_approval::prepare_iwe_config(
         &iwe_config_approvals(&app)?,
         &vault_id,
-        &iwe_config_path(&vault_path),
+        &locate_iwe_config(&vault_path)?,
         Some(&provider_config),
     );
     match prepared {

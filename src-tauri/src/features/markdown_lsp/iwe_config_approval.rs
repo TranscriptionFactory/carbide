@@ -4,6 +4,7 @@ use std::sync::{Mutex, PoisonError};
 
 use super::service::{carbide_command_sections, iwe_config_for_provider, MANAGED_TRANSFORMS};
 use super::types::IweConfigReview;
+use super::vault_write::{real_file_in_vault, replace_file};
 use crate::features::ai::service::AiProviderConfig;
 use crate::shared::io_utils::atomic_write;
 
@@ -52,6 +53,15 @@ impl IweConfigApprovals {
     }
 }
 
+pub fn iwe_config_path(vault_path: &Path) -> PathBuf {
+    vault_path.join(".iwe").join("config.toml")
+}
+
+/// The config file behind each link. An error if it is not in the vault.
+pub fn locate_iwe_config(vault_path: &Path) -> Result<PathBuf, String> {
+    real_file_in_vault(vault_path, &iwe_config_path(vault_path))
+}
+
 pub fn read_config(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path)
         .map_err(|e| format!("Failed to read the IWE config {}: {}", path.display(), e))
@@ -59,7 +69,8 @@ pub fn read_config(path: &Path) -> Result<String, String> {
 
 /// Puts the commands of the provider in the config. Fails with
 /// `IWE_CONFIG_NOT_APPROVED` when the result has a command that neither Carbide
-/// wrote nor the user approved. A rewrite by Carbide keeps an approval.
+/// wrote nor the user approved, and then does not change the file. A rewrite by
+/// Carbide keeps an approval. `config_path` is the result of `locate_iwe_config`.
 pub fn prepare_iwe_config(
     approvals: &IweConfigApprovals,
     vault_id: &str,
@@ -67,26 +78,37 @@ pub fn prepare_iwe_config(
     provider: Option<&AiProviderConfig>,
 ) -> Result<(), String> {
     let current = read_config(config_path)?;
-    let next = match provider {
+    let next = with_commands_table(match provider {
         Some(provider) => iwe_config_for_provider(&current, provider)?,
         None => current.clone(),
-    };
+    });
     let approved = approvals.approves(vault_id, &current)
         || approvals.approves(vault_id, &next)
         || unknown_commands(&next, provider).is_empty();
 
-    if next != current {
-        std::fs::write(config_path, &next)
-            .map_err(|e| format!("Failed to write IWE config: {}", e))?;
-        log::info!("Rewrote IWE config at {}", config_path.display());
-    }
     if !approved {
         return Err(IWE_CONFIG_NOT_APPROVED.to_string());
+    }
+    if next != current {
+        replace_file(config_path, &next)?;
+        log::info!("Rewrote IWE config at {}", config_path.display());
     }
     if !approvals.approves(vault_id, &next) {
         approvals.approve(vault_id, &content_hash(&next))?;
     }
     Ok(())
+}
+
+/// `iwes` can fail to start with a config that has no `commands` table.
+fn with_commands_table(mut content: String) -> String {
+    if content.contains("commands") || !unknown_commands(&content, None).is_empty() {
+        return content;
+    }
+    if !content.is_empty() && !content.ends_with('\n') {
+        content.push('\n');
+    }
+    content.push_str("\n[commands]\n");
+    content
 }
 
 /// The check right before each start of `iwes`, also after a crash.

@@ -69,6 +69,7 @@ export class MarkdownLspService {
   private unsubscribe_status: (() => void) | null = null;
   private last_provider: string | undefined = undefined;
   private last_custom_binary_path: string | undefined = undefined;
+  private last_iwe_provider_config: AiProviderConfig | undefined = undefined;
   private active_vault_id: string | null = null;
   private hover_gen = 0;
   private completion_gen = 0;
@@ -95,6 +96,7 @@ export class MarkdownLspService {
 
     this.last_provider = provider;
     this.last_custom_binary_path = custom_binary_path;
+    this.last_iwe_provider_config = options?.initial_iwe_provider_config;
     const startup_reason = options?.reason ?? "initial_start";
 
     const generation = ++this.lifecycle_generation;
@@ -180,20 +182,25 @@ export class MarkdownLspService {
       return;
     }
     if (this.vault_store.vault?.id !== vault_id) return;
-    await this.start(this.last_provider, this.last_custom_binary_path, {
-      reason: "explicit_action",
-    });
+    await this.start_again("explicit_action");
   }
 
   decline_iwe_config(): void {
     this.store.close_iwe_config_review();
   }
 
+  private async start_again(reason: MarkdownLspStartReason): Promise<void> {
+    await this.start(this.last_provider, this.last_custom_binary_path, {
+      reason,
+      ...(this.last_iwe_provider_config && {
+        initial_iwe_provider_config: this.last_iwe_provider_config,
+      }),
+    });
+  }
+
   async restart(): Promise<void> {
     await this.stop();
-    await this.start(this.last_provider, this.last_custom_binary_path, {
-      reason: "explicit_restart",
-    });
+    await this.start_again("explicit_restart");
   }
 
   async stop(): Promise<void> {
@@ -722,6 +729,7 @@ export class MarkdownLspService {
   ): Promise<void> {
     const ok = await this.iwe_config_rewrite_provider(provider_config);
     if (!ok) return;
+    this.last_iwe_provider_config = provider_config;
     if (this.store.status !== "running") {
       log.info("Rewrote IWE config without restart because LSP is idle", {
         provider: provider_config.name,
