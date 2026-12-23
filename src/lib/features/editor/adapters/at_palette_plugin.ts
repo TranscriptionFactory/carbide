@@ -17,9 +17,9 @@ import type {
 } from "./at_palette_types";
 import {
   parse_natural_date,
-  format_date,
   generate_date_presets,
 } from "../domain/parse_natural_date";
+import { local_date_key } from "$lib/shared/utils/local_date";
 import { format_wiki_display } from "../domain/wiki_link";
 
 type AtPaletteState = {
@@ -180,8 +180,8 @@ function resolve_date_items(query: string): AtPaletteDateItem[] {
     items.push({
       category: "dates",
       label: parsed.label,
-      date_str: format_date(parsed.date),
-      description: format_date(parsed.date),
+      date_str: local_date_key(parsed.date),
+      description: local_date_key(parsed.date),
     });
   }
 

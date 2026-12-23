@@ -1,9 +1,9 @@
 import { describe, it, expect } from "vitest";
 import {
   parse_natural_date,
-  format_date,
   generate_date_presets,
 } from "$lib/features/editor/domain/parse_natural_date";
+import { local_date_key as format_date } from "$lib/shared/utils/local_date";
 
 describe("format_date", () => {
   it("formats with zero-padded month and day", () => {
