@@ -1595,22 +1595,41 @@ describe("PluginRpcHandler", () => {
       ]);
     });
 
-    it("calls a tool via mcp.call_tool", async () => {
+    it("refuses a tool that reads when the plugin has no file permission", async () => {
       grant_permissions("mcp:access");
       const { call_tool } = setup_mcp();
 
-      const manifest = make_manifest(["mcp:access"]);
-      const response = await handler.handle_request(PLUGIN_ID, manifest, {
-        id: "m2",
-        method: "mcp.call_tool",
-        params: ["list_notes", { vault_id: "test" }],
-      });
+      const response = await handler.handle_request(
+        PLUGIN_ID,
+        make_manifest(["mcp:access"]),
+        { id: "m9", method: "mcp.call_tool", params: ["list_notes"] },
+      );
 
-      expect(response.error).toBeUndefined();
-      expect(call_tool).toHaveBeenCalledWith("list_notes", {
-        vault_id: "test",
-      });
+      expect(response.error).toBe(
+        "Missing one of required permissions: fs:read, fs:write",
+      );
+      expect(call_tool).not.toHaveBeenCalled();
     });
+
+    it.each(["fs:read", "fs:write"])(
+      "calls a tool that reads with %s",
+      async (permission) => {
+        grant_permissions("mcp:access", permission);
+        const { call_tool } = setup_mcp();
+
+        const manifest = make_manifest(["mcp:access", permission]);
+        const response = await handler.handle_request(PLUGIN_ID, manifest, {
+          id: "m2",
+          method: "mcp.call_tool",
+          params: ["list_notes", { vault_id: "test" }],
+        });
+
+        expect(response.error).toBeUndefined();
+        expect(call_tool).toHaveBeenCalledWith("list_notes", {
+          vault_id: "test",
+        });
+      },
+    );
 
     it("refuses a tool that writes when the plugin has no fs:write", async () => {
       grant_permissions("mcp:access", "fs:read");

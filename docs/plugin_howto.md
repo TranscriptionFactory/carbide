@@ -108,7 +108,7 @@ Declare all permissions your plugin needs in `manifest.json`. Users must approve
 | `search:read`       | Full-text search and tag queries                                              |
 | `network:fetch`     | Make HTTP requests to external URLs via host-side proxy (`network.fetch`)     |
 | `ai:execute`        | Run AI prompts through the configured provider (`ai.execute`)                 |
-| `mcp:access`        | List and call Carbide's MCP tools (`mcp.*`); see the section below            |
+| `mcp:access`        | List Carbide's MCP tools; a call also needs `fs:read` or `fs:write` (`mcp.*`) |
 | `sidecar:access`    | Start/stop/call external MCP servers as sidecar processes (`sidecar.*`)       |
 
 `settings.get`, `settings.set`, `settings.get_all`, and `ui.show_notice` require no permission.
@@ -646,8 +646,9 @@ const result = await rpc.send(
 
 The SDK calls are `carbide.mcp.listTools()` and `carbide.mcp.callTool(name, args)`.
 
-- `mcp:access` includes read access to the vault through tools such as `read_note` and `search_notes`. It does not need `fs:read`.
-- A tool with `mutating: true` also needs `fs:write`. Without it, the call fails with `Missing fs:write permission`.
+- `mcp.list_tools` needs only `mcp:access`.
+- A call to a tool with `mutating: false` also needs `fs:read` or `fs:write`.
+- A call to a tool with `mutating: true` also needs `fs:write`.
 - A plugin cannot add its own MCP tools.
 
 ### sidecar.\*

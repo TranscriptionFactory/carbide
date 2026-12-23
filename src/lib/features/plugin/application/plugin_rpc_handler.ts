@@ -1175,7 +1175,9 @@ export class PluginRpcHandler {
     if (!definition) {
       throw new Error(`Unknown tool: ${tool_name}`);
     }
-    if (definition.mutating !== false) {
+    if (definition.mutating === false) {
+      this.require_any_permission(plugin_id, ["fs:read", "fs:write"]);
+    } else {
       this.require_permission(plugin_id, "fs:write");
     }
   }
