@@ -30,6 +30,7 @@ import {
   type NoteAssetPathResolver,
 } from "$lib/features/document/domain/note_epub";
 import { to_xhtml_document } from "$lib/shared/html";
+import { error_message } from "$lib/shared/utils/error_message";
 import { paths_equal_ignore_case } from "$lib/shared/utils/path";
 import {
   pdf_page_dimensions,
@@ -63,6 +64,10 @@ function needs_text_content(file_type: DocumentFileType): boolean {
     file_type === "canvas" ||
     file_type === "excalidraw"
   );
+}
+
+function is_missing_file_error(error: unknown): boolean {
+  return /not found|no such file|os error [23]\b/i.test(error_message(error));
 }
 
 function derive_document_title(file_path: string): string {
@@ -214,7 +219,13 @@ export class DocumentService {
       const name = n === 1 ? "Untitled.csv" : `Untitled ${n}.csv`;
       const file_path = join_vault_path(folder_path, name);
       if (await this.file_exists(vault_id, file_path)) continue;
-      await this.document_port.write_file(vault_id, file_path, "");
+      await this.document_port.write_file(
+        vault_id,
+        file_path,
+        "",
+        undefined,
+        true,
+      );
       return file_path;
     }
     return null;
@@ -227,8 +238,8 @@ export class DocumentService {
     try {
       await this.document_port.read_file(vault_id, file_path);
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      return !is_missing_file_error(error);
     }
   }
 

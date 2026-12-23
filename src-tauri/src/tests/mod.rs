@@ -480,3 +480,6 @@ mod git_diff_no_final_newline;
 
 #[path = "../../tests/menu_recording_accelerators.rs"]
 mod menu_recording_accelerators;
+
+#[path = "../../tests/note_text_guard.rs"]
+mod note_text_guard;

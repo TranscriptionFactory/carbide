@@ -200,6 +200,12 @@ export function register_note_actions(input: ActionRegistrationInput) {
     if (result.status === "opened") {
       stores.ui.set_selected_folder_path(result.selected_folder_path);
     }
+    if (result.status === "failed") {
+      toast_error(
+        `Couldn't open ${note_name_from_path(note_path)}`,
+        result.error,
+      );
+    }
     return result;
   }
 
@@ -556,7 +562,15 @@ export function register_note_actions(input: ActionRegistrationInput) {
             await capture_active_tab_snapshot(input);
             stores.tab.activate_tab(existing_tab.id);
           }
-          await open_note_by_path(note_path, parsed.cleanup_if_missing);
+          const result = await open_note_by_path(
+            note_path,
+            parsed.cleanup_if_missing,
+          );
+          if (result.status === "failed") {
+            stores.editor.clear_open_note();
+            stores.outline.clear();
+            return;
+          }
           if (parsed.initial_fragment) {
             services.editor.scroll_to_heading_fragment(parsed.initial_fragment);
           }

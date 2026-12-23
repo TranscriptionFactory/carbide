@@ -133,3 +133,31 @@ pub fn read_file_to_string<P: AsRef<Path>>(path: P) -> Result<String, String> {
     let (decoded, _, _) = encoding.decode(&bytes);
     Ok(decoded.to_string())
 }
+
+/// Reads a text file as `read_file_to_string` does, and refuses a file whose
+/// bytes a later save of the text would destroy.
+pub fn read_text_file(path: &Path) -> Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let mut detector = chardetng::EncodingDetector::new();
+    detector.feed(&bytes, true);
+    let (text, _, had_errors) = detector.guess(None, true).decode(&bytes);
+
+    // The single-byte encodings map every byte, so a binary file can decode with
+    // no error. Its control characters give it away. The editor cannot keep NUL.
+    let is_utf8 = std::str::from_utf8(&bytes).is_ok();
+    let is_binary = had_errors
+        || text
+            .chars()
+            .any(|c| c == '\0' || (!is_utf8 && is_binary_control(c)));
+    if is_binary {
+        return Err(format!(
+            "cannot read \"{}\" as text: the file is not text",
+            path.display()
+        ));
+    }
+    Ok(text.into_owned())
+}
+
+fn is_binary_control(c: char) -> bool {
+    c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\x0c' | '\x1a' | '\x1b')
+}

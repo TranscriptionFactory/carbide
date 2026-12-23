@@ -12,6 +12,7 @@ export interface DocumentPort {
     relative_path: string,
     content: string,
     expected_content?: string,
+    create_only?: boolean,
   ): Promise<void>;
   delete_file(vault_id: string, relative_path: string): Promise<void>;
   resolve_asset_url(vault_id: string, file_path: string): string;
