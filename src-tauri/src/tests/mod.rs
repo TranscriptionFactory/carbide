@@ -483,3 +483,15 @@ mod menu_recording_accelerators;
 
 #[path = "../../tests/note_text_guard.rs"]
 mod note_text_guard;
+
+#[path = "../../tests/mcp_note_stale_writes.rs"]
+mod mcp_note_stale_writes;
+
+#[path = "../../tests/mcp_note_old_text.rs"]
+mod mcp_note_old_text;
+
+#[path = "../../tests/mcp_note_index_after_write.rs"]
+mod mcp_note_index_after_write;
+
+#[path = "../../tests/note_lock_app_writes.rs"]
+mod note_lock_app_writes;

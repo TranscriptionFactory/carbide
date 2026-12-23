@@ -7,6 +7,7 @@ pub mod epub;
 pub mod io_utils;
 pub mod live_html;
 pub mod lsp_client;
+pub mod note_lock;
 pub mod storage;
 pub mod vault_ignore;
 pub mod vault_path;

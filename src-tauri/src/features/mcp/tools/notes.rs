@@ -7,8 +7,7 @@ use tauri::AppHandle;
 
 use crate::features::mcp::shared_ops::{self, yaml_quote, CreateResult, OpError, VAULT_ID_OPTIONAL_DESC};
 use crate::features::mcp::tools::{op_err_to_tool_result, parse_args, prop};
-use crate::features::mcp::types::{InputSchema, PropertySchema, ToolDefinition, ToolResult};
-use crate::features::notes::service::file_meta;
+use crate::features::mcp::types::{ContentBlock, InputSchema, PropertySchema, ToolDefinition, ToolResult};
 use crate::features::search::db as search_db;
 use crate::features::search::model::{
     BaseFilter, BaseNoteRow, BaseQuery, BaseQueryResults, BaseSort,
@@ -28,6 +27,8 @@ pub(crate) struct NoteContentArgs {
     pub vault_id: Option<String>,
     pub path: String,
     pub content: String,
+    #[serde(default)]
+    pub expected_mtime: Option<i64>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -53,6 +54,8 @@ pub(crate) struct EditNoteArgs {
     pub operation: Option<crate::features::notes::edit_operation::StructuredEditOperation>,
     #[serde(default)]
     pub replace_all: bool,
+    #[serde(default)]
+    pub expected_mtime: Option<i64>,
 }
 
 pub fn tool_definitions() -> Vec<ToolDefinition> {
@@ -86,6 +89,13 @@ pub fn dispatch(app: &AppHandle, name: &str, arguments: Option<&Value>) -> Optio
         "save_memory" => Some(handle_save_memory(app, arguments)),
         _ => None,
     }
+}
+
+fn expected_mtime_prop() -> PropertySchema {
+    prop(
+        "integer",
+        "Optional, but always send it after read_note. The mtime that read_note or your last change of this note returned. If the note changed after that time, nothing is written and the tool returns an error.",
+    )
 }
 
 fn list_notes_def() -> ToolDefinition {
@@ -156,7 +166,7 @@ fn read_note_def() -> ToolDefinition {
     ToolDefinition {
         name: "read_note".into(),
         mutating: false,
-        description: "Read the markdown content of a note, including frontmatter. Returns raw markdown as a single text block. If the result stops before the end of the note, its last line gives the offset for the next call. Use get_note_metadata instead if you only need title, tags, properties, or stats.".into(),
+        description: "Read the markdown content of a note, including frontmatter. The first text block is the raw markdown. If it stops before the end of the note, its last line gives the offset for the next call. The second text block gives the mtime of the note: send it as expected_mtime when you change the note. Use get_note_metadata instead if you only need title, tags, properties, or stats.".into(),
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
@@ -187,10 +197,12 @@ fn create_note_def() -> ToolDefinition {
         },
     );
 
+    properties.insert("expected_mtime".into(), expected_mtime_prop());
+
     ToolDefinition {
         name: "create_note".into(),
         mutating: true,
-        description: "Create a new note. Fails with a conflict error if a note already exists at the given path, unless overwrite is true. Use update_note or edit_note to modify existing notes. Returns the created (or overwritten) path on success.".into(),
+        description: "Create a new note. Fails with a conflict error if a note already exists at the given path, unless overwrite is true. An overwrite keeps the old text in the trash of the app for 7 days. Use update_note or edit_note to modify existing notes. Returns the created (or overwritten) path on success.".into(),
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
@@ -211,10 +223,12 @@ fn update_note_def() -> ToolDefinition {
         prop("string", "New markdown content (replaces entire file, including frontmatter)"),
     );
 
+    properties.insert("expected_mtime".into(), expected_mtime_prop());
+
     ToolDefinition {
         name: "update_note".into(),
         mutating: true,
-        description: "Replace the full content of an existing note. Fails if the note does not exist — use create_note for new notes. Returns the updated path and modification timestamp.".into(),
+        description: "Replace the full content of an existing note. Fails if the note does not exist — use create_note for new notes. The old text stays in the trash of the app for 7 days. Returns the updated path and the new mtime.".into(),
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
@@ -253,10 +267,12 @@ fn edit_note_def() -> ToolDefinition {
     operation.schema.insert("anyOf".into(), crate::features::notes::edit_operation::operation_schema());
     properties.insert("operation".into(), operation);
 
+    properties.insert("expected_mtime".into(), expected_mtime_prop());
+
     ToolDefinition {
         name: "edit_note".into(),
         mutating: true,
-        description: "Make a targeted edit to an existing note by replacing old_string with new_string. Fails if old_string is not found, or if it matches more than once and replace_all is not set. Prefer this over update_note when changing part of a note. Returns the path and number of replacements.".into(),
+        description: "Make a targeted edit to an existing note by replacing old_string with new_string. Fails if old_string is not found, or if it matches more than once and replace_all is not set. Prefer this over update_note when changing part of a note. The old text stays in the trash of the app for 7 days. Returns the path, the number of replacements and the new mtime.".into(),
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
@@ -296,7 +312,7 @@ fn delete_note_def() -> ToolDefinition {
     ToolDefinition {
         name: "delete_note".into(),
         mutating: true,
-        description: "Permanently delete a note from the vault. Fails if the note does not exist. Returns the deleted path on success.".into(),
+        description: "Move a note from the vault to the trash of the app, which keeps it for 7 days. Fails if the note does not exist. Returns the deleted path on success.".into(),
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
@@ -346,9 +362,22 @@ fn handle_read_note(app: &AppHandle, arguments: Option<&Value>) -> ToolResult {
     };
 
     match shared_ops::read_note(app, &args.vault_id, &args.path) {
-        Ok((_, content)) => note_page_result(&content, args.offset.unwrap_or(0), args.limit),
+        Ok(note) => with_mtime(
+            note_page_result(&note.content, args.offset.unwrap_or(0), args.limit),
+            note.mtime_ms,
+        ),
         Err(e) => op_err_to_tool_result(e),
     }
+}
+
+/// A separate block, so that the time does not become part of the note text.
+pub(crate) fn with_mtime(mut result: ToolResult, mtime_ms: i64) -> ToolResult {
+    if !result.is_error {
+        result.content.push(ContentBlock::Text {
+            text: format!("[mtime={mtime_ms}. Send it as expected_mtime when you change this note.]"),
+        });
+    }
+    result
 }
 
 pub(crate) fn note_page_result(content: &str, offset: usize, limit: Option<usize>) -> ToolResult {
@@ -394,8 +423,12 @@ fn handle_create_note(app: &AppHandle, arguments: Option<&Value>) -> ToolResult 
     };
 
     match shared_ops::create_note(app, &args) {
-        Ok(CreateResult::Created(meta)) => ToolResult::text(format!("Created: {}", meta.path)),
-        Ok(CreateResult::Overwritten(path)) => ToolResult::text(format!("Overwritten: {}", path)),
+        Ok(CreateResult::Created(meta)) => {
+            ToolResult::text(format!("Created: {} (mtime={})", meta.path, meta.mtime_ms))
+        },
+        Ok(CreateResult::Overwritten { path, mtime_ms }) => {
+            ToolResult::text(format!("Overwritten: {} (mtime={})", path, mtime_ms))
+        }
         Err(e) => op_err_to_tool_result(e),
     }
 }
@@ -406,17 +439,8 @@ fn handle_update_note(app: &AppHandle, arguments: Option<&Value>) -> ToolResult 
         Err(e) => return e,
     };
 
-    match shared_ops::write_note(app, &args.vault_id, &args.path, &args.content) {
-        Ok(path) => {
-            let root = crate::shared::storage::vault_path(app, &args.vault_id);
-            let mtime = root
-                .ok()
-                .and_then(|r| crate::features::notes::service::safe_vault_abs(&r, &path).ok())
-                .and_then(|abs| file_meta(&abs).ok())
-                .map(|(m, _, _)| m)
-                .unwrap_or(0);
-            ToolResult::text(format!("Updated: {} (mtime={})", path, mtime))
-        }
+    match shared_ops::write_note(app, &args) {
+        Ok(mtime_ms) => ToolResult::text(format!("Updated: {} (mtime={})", args.path, mtime_ms)),
         Err(e) => op_err_to_tool_result(e),
     }
 }
@@ -436,8 +460,11 @@ fn handle_edit_note(app: &AppHandle, arguments: Option<&Value>) -> ToolResult {
         if !args.old_string.is_empty() || !args.new_string.is_empty() || args.replace_all {
             return ToolResult::error("typed operations cannot be combined with find/replace arguments".into());
         }
-        let (_, content) = match shared_ops::read_note(app, &vault_id, &args.path) {
-            Ok(note) => note,
+        let content = match shared_ops::read_note(app, &vault_id, &args.path).and_then(|note| {
+            shared_ops::ensure_unchanged(&args.path, args.expected_mtime, note.mtime_ms)?;
+            Ok(note.content)
+        }) {
+            Ok(content) => content,
             Err(error) => return op_err_to_tool_result(error),
         };
         return match crate::features::notes::edit_operation::prepare_native_proposal(vault_id, args.path, content, vec![operation]) {
@@ -453,14 +480,20 @@ fn handle_edit_note(app: &AppHandle, arguments: Option<&Value>) -> ToolResult {
     match shared_ops::edit_note(
         app,
         &vault_id,
-        &args.path,
-        &args.old_string,
-        &args.new_string,
-        args.replace_all,
+        &shared_ops::NoteEdit {
+            path: &args.path,
+            old_string: &args.old_string,
+            new_string: &args.new_string,
+            replace_all: args.replace_all,
+            expected_mtime: args.expected_mtime,
+        },
     ) {
-        Ok((path, replacements, operations)) => {
-            let mut result = ToolResult::text(format!("Edited: {} ({} replacement(s))", path, replacements));
-            result.edit_operations = operations;
+        Ok(edit) => {
+            let mut result = ToolResult::text(format!(
+                "Edited: {} ({} replacement(s), mtime={})",
+                args.path, edit.replacements, edit.mtime_ms
+            ));
+            result.edit_operations = edit.operations;
             result
         }
         Err(e) => op_err_to_tool_result(e),
@@ -491,6 +524,8 @@ fn append_note_def() -> ToolDefinition {
         prop("string", "Content to append at the end of the note"),
     );
 
+    properties.insert("expected_mtime".into(), expected_mtime_prop());
+
     ToolDefinition {
         name: "append_note".into(),
         mutating: true,
@@ -515,6 +550,8 @@ fn prepend_note_def() -> ToolDefinition {
         prop("string", "Content to insert after frontmatter (or at the start if no frontmatter)"),
     );
 
+    properties.insert("expected_mtime".into(), expected_mtime_prop());
+
     ToolDefinition {
         name: "prepend_note".into(),
         mutating: true,
@@ -538,8 +575,8 @@ fn handle_append_note(app: &AppHandle, arguments: Option<&Value>) -> ToolResult 
         Err(e) => return op_err_to_tool_result(e),
     };
 
-    match shared_ops::append_to_note(app, &vault_id, &args.path, &args.content) {
-        Ok(path) => ToolResult::text(format!("Appended to: {}", path)),
+    match shared_ops::append_to_note(app, &vault_id, &args.path, &args.content, args.expected_mtime) {
+        Ok(mtime_ms) => ToolResult::text(format!("Appended to: {} (mtime={})", args.path, mtime_ms)),
         Err(e) => op_err_to_tool_result(e),
     }
 }
@@ -555,8 +592,8 @@ fn handle_prepend_note(app: &AppHandle, arguments: Option<&Value>) -> ToolResult
         Err(e) => return op_err_to_tool_result(e),
     };
 
-    match shared_ops::prepend_to_note(app, &vault_id, &args.path, &args.content) {
-        Ok(path) => ToolResult::text(format!("Prepended to: {}", path)),
+    match shared_ops::prepend_to_note(app, &vault_id, &args.path, &args.content, args.expected_mtime) {
+        Ok(mtime_ms) => ToolResult::text(format!("Prepended to: {} (mtime={})", args.path, mtime_ms)),
         Err(e) => op_err_to_tool_result(e),
     }
 }
@@ -591,7 +628,7 @@ fn handle_ensure_frontmatter(app: &AppHandle, arguments: Option<&Value>) -> Tool
     };
 
     match shared_ops::ensure_frontmatter(app, &args.vault_id, &args.path) {
-        Ok(path) => ToolResult::text(format!("Frontmatter ensured: {}", path)),
+        Ok(()) => ToolResult::text(format!("Frontmatter ensured: {}", args.path)),
         Err(e) => op_err_to_tool_result(e),
     }
 }
@@ -881,7 +918,7 @@ fn handle_save_memory(app: &AppHandle, arguments: Option<&Value>) -> ToolResult 
         verify_memory_target(&path, current, title)
     });
     let written = match replaced {
-        Ok(path) => Ok((path, true)),
+        Ok(_) => Ok((path, true)),
         Err(OpError::NotFound(_)) if existing.is_none() => shared_ops::create_note(
             app,
             &shared_ops::CreateNoteArgs {
@@ -889,18 +926,18 @@ fn handle_save_memory(app: &AppHandle, arguments: Option<&Value>) -> ToolResult 
                 path,
                 content,
                 overwrite: false,
+                expected_mtime: None,
             },
         )
         .map(|result| match result {
             CreateResult::Created(meta) => (meta.path, false),
-            CreateResult::Overwritten(path) => (path, true),
+            CreateResult::Overwritten { path, .. } => (path, true),
         }),
         Err(error) => Err(error),
     };
 
     match written {
         Ok((path, updated)) => {
-            let _ = search_service::index_upsert_note_inner(app.clone(), vault_id, path.clone());
             let verb = if updated { "Updated memory" } else { "Saved memory" };
             ToolResult::text(format!("{}: {}", verb, path))
         }

@@ -16,6 +16,9 @@ struct TrashMeta {
     original_path: String,
     is_dir: bool,
     deleted_at_ms: i64,
+    // The note stayed in the vault with a new text, and this entry has the old text.
+    #[serde(default)]
+    is_copy: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -51,18 +54,51 @@ pub fn move_to_trash(
     let is_dir = std::fs::symlink_metadata(source_abs)
         .map_err(|e| format!("cannot delete {original_rel}: {e}"))?
         .is_dir();
-    ensure_trash_root(trash_root)?;
-    let (trash_id, entry_dir) = create_entry_dir(trash_root, now_ms)?;
     let meta = TrashMeta {
         original_path: original_rel.to_string(),
         is_dir,
         deleted_at_ms: now_ms,
+        is_copy: false,
     };
-    let moved = write_meta(&entry_dir, &meta)
-        .and_then(|()| move_path(source_abs, &entry_dir.join(PAYLOAD_NAME)));
-    if let Err(error) = moved {
+    add_entry(trash_root, &meta, |payload| move_path(source_abs, payload))
+        .map_err(|error| format!("cannot delete {original_rel}: {error}"))
+}
+
+/// Keeps the current text of a file that a caller is about to replace.
+pub fn copy_to_trash(
+    trash_root: &Path,
+    source_abs: &Path,
+    original_rel: &str,
+    now_ms: i64,
+) -> Result<TrashedEntry, String> {
+    let meta = TrashMeta {
+        original_path: original_rel.to_string(),
+        is_dir: false,
+        deleted_at_ms: now_ms,
+        is_copy: true,
+    };
+    add_entry(trash_root, &meta, |payload| {
+        std::fs::copy(source_abs, payload)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    })
+    .map_err(|error| {
+        format!("cannot change {original_rel}: cannot keep a copy of the old text: {error}")
+    })
+}
+
+fn add_entry(
+    trash_root: &Path,
+    meta: &TrashMeta,
+    place_payload: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<TrashedEntry, String> {
+    ensure_trash_root(trash_root)?;
+    let (trash_id, entry_dir) = create_entry_dir(trash_root, meta.deleted_at_ms)?;
+    let placed =
+        write_meta(&entry_dir, meta).and_then(|()| place_payload(&entry_dir.join(PAYLOAD_NAME)));
+    if let Err(error) = placed {
         let _ = std::fs::remove_dir_all(&entry_dir);
-        return Err(format!("cannot delete {original_rel}: {error}"));
+        return Err(error);
     }
     Ok(TrashedEntry { trash_id })
 }

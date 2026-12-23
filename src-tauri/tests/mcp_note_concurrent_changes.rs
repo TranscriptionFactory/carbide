@@ -7,11 +7,9 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 use crate::features::mcp::cli_routes::set_task_status;
-use crate::features::mcp::shared_ops::{
-    append_at, edit_at, ensure_frontmatter_at, lock_every_note, prepend_at, replace_note_at, rewrite_links_at,
-    OpError,
-};
+use crate::features::mcp::shared_ops::{rewrite_links_at, NoteChanges, NoteEdit, OpError};
 use crate::features::tasks::types::TaskStatus;
+use crate::shared::note_lock::lock_every_note;
 
 const CALLS: usize = 8;
 
@@ -20,6 +18,46 @@ fn note(content: &str) -> (TempDir, PathBuf) {
     let path = dir.path().join("note.md");
     std::fs::write(&path, content).unwrap();
     (dir, path)
+}
+
+fn changes(path: &Path) -> (NoteChanges<impl Fn(&str)>, String) {
+    let folder = path.parent().unwrap();
+    let changes = NoteChanges {
+        root: folder.to_path_buf(),
+        trash_root: folder.join(".carbide/trash"),
+        index: |_: &str| {},
+    };
+    (changes, path.file_name().unwrap().to_string_lossy().into_owned())
+}
+
+fn append_at(path: &Path, content: &str) -> Result<i64, OpError> {
+    let (changes, name) = changes(path);
+    changes.append(&name, content, None)
+}
+
+fn prepend_at(path: &Path, content: &str) -> Result<i64, OpError> {
+    let (changes, name) = changes(path);
+    changes.prepend(&name, content, None)
+}
+
+fn ensure_frontmatter_at(path: &Path) -> Result<(), OpError> {
+    let (changes, name) = changes(path);
+    changes.ensure_frontmatter(&name)
+}
+
+fn edit_at(path: &Path, old_string: &str, new_string: &str) -> Result<usize, OpError> {
+    let (changes, name) = changes(path);
+    let edit = NoteEdit { path: &name, old_string, new_string, replace_all: false, expected_mtime: None };
+    changes.edit(&edit).map(|edit| edit.replacements)
+}
+
+fn replace_note_at(
+    path: &Path,
+    content: &str,
+    check: impl FnOnce(&str) -> Result<(), OpError>,
+) -> Result<i64, OpError> {
+    let (changes, name) = changes(path);
+    changes.replace_checked(&name, content, check)
 }
 
 fn read(path: &Path) -> String {
@@ -52,7 +90,7 @@ fn edits_of_one_note_at_the_same_time_all_reach_the_file() {
     let (_dir, path) = note(&old);
 
     at_the_same_time(CALLS, |index| {
-        edit_at(&path, "note.md", &format!("old-{index}"), &format!("new-{index}"), false).unwrap();
+        edit_at(&path, &format!("old-{index}"), &format!("new-{index}")).unwrap();
     });
 
     assert_each_line_once(&read(&path), "new");
@@ -64,7 +102,7 @@ fn the_second_of_two_edits_of_the_same_text_gets_an_error() {
     let (results, received) = channel();
 
     at_the_same_time(2, |index| {
-        let result = edit_at(&path, "note.md", "draft", &format!("text-{index}"), false);
+        let result = edit_at(&path, "draft", &format!("text-{index}"));
         results.send(result.is_ok()).unwrap();
     });
 
@@ -78,12 +116,16 @@ fn different_changes_of_one_note_at_the_same_time_all_reach_the_file() {
     let renamed = HashMap::from([("target.md".to_string(), "moved.md".to_string())]);
 
     at_the_same_time(5, |index| match index {
-        0 => append_at(&path, "appended\n").unwrap(),
-        1 => prepend_at(&path, "prepended\n").unwrap(),
+        0 => {
+            append_at(&path, "appended\n").unwrap();
+        }
+        1 => {
+            prepend_at(&path, "prepended\n").unwrap();
+        }
         2 => ensure_frontmatter_at(&path).unwrap(),
         3 => assert!(rewrite_links_at(&path, "note.md", "note.md", &renamed)),
         _ => {
-            edit_at(&path, "note.md", "old", "new", false).unwrap();
+            edit_at(&path, "old", "new").unwrap();
         }
     });
 
@@ -165,14 +207,20 @@ fn a_rename_waits_for_a_change_and_a_change_waits_for_a_rename() {
 #[cfg(unix)]
 #[test]
 fn changes_through_a_symbolic_link_and_the_real_path_all_reach_the_file() {
-    let (dir, path) = note("");
-    let alias = tempfile::tempdir().unwrap();
-    let linked_folder = alias.path().join("linked");
-    std::os::unix::fs::symlink(dir.path(), &linked_folder).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("real")).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("real"), dir.path().join("linked")).unwrap();
+    let path = dir.path().join("real/note.md");
+    std::fs::write(&path, "").unwrap();
+    let vault = NoteChanges {
+        root: dir.path().to_path_buf(),
+        trash_root: dir.path().join(".carbide/trash"),
+        index: |_: &str| {},
+    };
 
     at_the_same_time(CALLS, |index| {
-        let target = if index % 2 == 0 { path.clone() } else { linked_folder.join("note.md") };
-        append_at(&target, &format!("line-{index}\n")).unwrap();
+        let target = if index % 2 == 0 { "real/note.md" } else { "linked/note.md" };
+        vault.append(target, &format!("line-{index}\n"), None).unwrap();
     });
 
     assert_each_line_once(&read(&path), "line");

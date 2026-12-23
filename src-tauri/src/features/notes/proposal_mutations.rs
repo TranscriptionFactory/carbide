@@ -1,10 +1,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::AppHandle;
-use crate::shared::{io_utils, storage};
+use crate::shared::{io_utils, note_lock::lock_every_note, storage};
 use super::service::safe_vault_abs_for_write;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -13,8 +12,6 @@ pub struct ProposalMutation {
     pub before: Option<String>,
     pub after: Option<String>,
 }
-
-static MUTATIONS: Mutex<()> = Mutex::new(());
 
 fn note_path(root: &Path, path: &str) -> Result<PathBuf, String> {
     if !path.to_lowercase().ends_with(".md") || path.contains('\\') || path.split('/').any(|part| part.is_empty() || part.starts_with('.')) {
@@ -92,7 +89,7 @@ fn roll_back(path: &Path, backup: &Path, rejected: &Path, mutation: &ProposalMut
 }
 
 pub(crate) fn apply_mutations_with(root: &Path, mutations: &[ProposalMutation], mut write: impl FnMut(&Path, &[u8]) -> Result<(), String>) -> Result<(), String> {
-    let _guard = MUTATIONS.lock().map_err(|error| error.to_string())?;
+    let _locks = lock_every_note();
     let mut seen = HashSet::new();
     let mut paths = Vec::new();
     for mutation in mutations {
