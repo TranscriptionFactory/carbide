@@ -79,6 +79,19 @@ function to_block_pos(payload: unknown): number | null {
   return typeof payload === "number" ? payload : null;
 }
 
+function parse_note_create_input(input: unknown): {
+  folder?: string;
+  title?: string;
+} {
+  if (typeof input === "string") return { folder: input };
+  if (!input || typeof input !== "object") return {};
+  const { folder, title } = input as Record<string, unknown>;
+  return {
+    ...(typeof folder === "string" && { folder }),
+    ...(typeof title === "string" && { title }),
+  };
+}
+
 function parse_wiki_link_payload(payload: unknown): WikiLinkPayload | null {
   if (!payload || typeof payload !== "object") {
     return null;
@@ -353,7 +366,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
     }
     const folder_path = suggested_save_folder(open_note);
     const filename = is_draft_note_path(open_note.meta.path)
-      ? `${open_note.meta.title || "Untitled"}.md`
+      ? `${open_note.meta.name || "Untitled"}.md`
       : filename_from_path(open_note.meta.path) || "Untitled";
     stores.ui.save_note_dialog = {
       open: true,
@@ -541,7 +554,8 @@ export function register_note_actions(input: ActionRegistrationInput) {
       label: "Create Note",
       shortcut: "CmdOrCtrl+N",
       when: when_vault_open,
-      execute: async (folder: unknown) => {
+      execute: async (payload: unknown) => {
+        const { folder, title } = parse_note_create_input(payload);
         if (!can_open_more_tabs()) {
           return;
         }
@@ -553,7 +567,8 @@ export function register_note_actions(input: ActionRegistrationInput) {
         services.note.create_new_note(
           open_titles,
           template || undefined,
-          typeof folder === "string" ? folder : undefined,
+          folder,
+          title,
         );
 
         const open_note = stores.editor.open_note;
