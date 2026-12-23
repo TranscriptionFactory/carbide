@@ -21,6 +21,7 @@
     AssistantMessage,
     AssistantToolEvent,
   } from "$lib/features/assistant/types/session";
+  import type { KeywordOnlyReason } from "$lib/shared/types/search";
   import type { PermissionResponse } from "$lib/features/assistant/domain/permission_outcome";
   import { citations_from_tools } from "$lib/features/assistant/domain/agent_citations";
   import {
@@ -69,6 +70,16 @@
     if (stats === undefined) return false;
     return stats.used < stats.retrieved || stats.truncated > 0;
   });
+
+  const KEYWORD_ONLY_CAUSES: Record<KeywordOnlyReason, string> = {
+    model_loading: "The search model is still loading.",
+    embeddings_disabled: "Embeddings are off.",
+    model_failed: "The search model did not load.",
+  };
+  const keyword_only_cause = $derived(
+    stats?.keyword_only ? KEYWORD_ONLY_CAUSES[stats.keyword_only] : null,
+  );
+  const dropped_mentions = $derived(stats?.dropped_mentions ?? []);
 
   // Ask-mode only: agent turns carry no assembled context, so they get no
   // meter rather than a token figure the transport never reports.
@@ -308,7 +319,7 @@
       </div>
     {/if}
 
-    {#if display_citations.length > 0 || show_stats || retrieval_budget}
+    {#if display_citations.length > 0 || show_stats || retrieval_budget || dropped_mentions.length > 0 || keyword_only_cause}
       <div class="flex flex-col gap-1 border-t pt-2">
         <span class="text-xs font-medium text-muted-foreground">Sources</span>
         {#if show_stats && stats}
@@ -318,11 +329,11 @@
               ? ` (${stats.truncated} truncated to fit)`
               : ""}</span
           >
-          {#if stats.dropped_mentions?.length}
-            <span class="text-xs text-muted-foreground"
-              >Mentioned but not sent: {stats.dropped_mentions.join(", ")}</span
-            >
-          {/if}
+        {/if}
+        {#if dropped_mentions.length > 0}
+          <span class="text-xs text-muted-foreground"
+            >Mentioned but not sent: {dropped_mentions.join(", ")}</span
+          >
         {/if}
         {#if retrieval_budget}
           <div
@@ -374,6 +385,11 @@
             </button>
           </div>
         {/each}
+        {#if keyword_only_cause}
+          <span class="text-xs text-muted-foreground"
+            >Answered from keyword matches. {keyword_only_cause}</span
+          >
+        {/if}
       </div>
     {/if}
 

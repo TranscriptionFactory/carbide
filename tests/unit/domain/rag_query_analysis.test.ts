@@ -155,3 +155,30 @@ describe("analyze_query date words that are a time of writing", () => {
     expect(analyze_query("last week's notes on rag", NOW).topic).toBe("rag");
   });
 });
+
+describe("analyze_query write verbs outside the clause of the date", () => {
+  it.each([
+    "What did I write about the budget? And what is due this week?",
+    "What is due this week? And what did I write about the budget?",
+    "what did I write about the budget and what is due this week",
+    "What is due this week, and what did I write about the budget?",
+    "I edited the plan. Who is on call today?",
+    "What do my notes say we changed last year?",
+    "Do any of my notes mention what we added last month?",
+    "My notes say that we changed the plan last year, why?",
+  ])("does not filter: %s", (question) => {
+    expect(analyze_query(question, NOW).date_range).toBeNull();
+  });
+
+  it.each([
+    "What did I write about the budget? And this week?",
+    "What did I write about the budget? What about last month?",
+    "What is due? And what did I write this week?",
+    "What did I write about Dr. Smith last week?",
+    "What did I write about v2.0 last week?",
+    "Which notes that mention rag did I change last week?",
+    "Which notes did I update last week that say draft?",
+  ])("still filters: %s", (question) => {
+    expect(analyze_query(question, NOW).date_range).not.toBeNull();
+  });
+});

@@ -94,6 +94,12 @@ function dropped_mention_titles(
     .map((block) => block.title);
 }
 
+function with_dropped_mentions(text: string, titles: string[]): string {
+  return titles.length === 0
+    ? text
+    : `${text}\n\nMentioned but not sent: ${titles.join(", ")}.`;
+}
+
 function to_citation(context: AssistantRetrievedContext): AssistantCitation {
   return {
     index: context.index,
@@ -219,6 +225,7 @@ export class AssistantChatService {
     }
 
     let contexts: AssistantRetrievedContext[] = [];
+    let has_retrieved_note = false;
     if (outcome.status === "hits") {
       const budget = { ...DEFAULT_CONTEXT_BUDGET, ...input.assembler_options };
       const pinned_blocks = to_blocks(outcome.pinned, true);
@@ -230,7 +237,7 @@ export class AssistantChatService {
           0 &&
         !input.attachment
       ) {
-        yield* this.no_results();
+        yield* this.no_results(outcome.unread_mentions);
         return;
       }
 
@@ -261,7 +268,13 @@ export class AssistantChatService {
         budget,
       );
       contexts = to_contexts(assembly.blocks);
-      const dropped_mentions = dropped_mention_titles(assembly, pinned_blocks);
+      has_retrieved_note = assembly.blocks.some(
+        (block) => block.source_id === RETRIEVED_SOURCE,
+      );
+      const dropped_mentions = [
+        ...(outcome.unread_mentions ?? []),
+        ...dropped_mention_titles(assembly, pinned_blocks),
+      ];
 
       yield {
         type: "sources",
@@ -274,6 +287,9 @@ export class AssistantChatService {
             ? {}
             : { chars_available: assembly.stats.chars_available }),
           ...(dropped_mentions.length > 0 ? { dropped_mentions } : {}),
+          ...(has_retrieved_note && outcome.keyword_only
+            ? { keyword_only: outcome.keyword_only }
+            : {}),
         },
         sources: contexts.map((c) => ({
           note_path: c.note_path,
@@ -289,7 +305,7 @@ export class AssistantChatService {
       question: cleaned_question,
       contexts,
       ...(outcome.status === "hits" && outcome.date_window
-        ? { date_window: outcome.date_window }
+        ? { date_window: outcome.date_window, has_retrieved_note }
         : {}),
       history: input.history ?? [],
       ...(input.history_token_budget === undefined
@@ -383,16 +399,15 @@ export class AssistantChatService {
     }
   }
 
-  private async *no_results(): AsyncGenerator<AssistantChatStreamEvent> {
+  private async *no_results(
+    unread_mentions: string[] = [],
+  ): AsyncGenerator<AssistantChatStreamEvent> {
     const readiness = await this.check_readiness();
-    if (readiness.state === "indexing") {
-      yield {
-        type: "text",
-        text: `I couldn't find anything yet — your vault is still being indexed (${readiness.embedded} of ${readiness.total} notes). Try again once indexing finishes.`,
-      };
-    } else {
-      yield { type: "text", text: NO_RESULTS_MESSAGE };
-    }
+    const text =
+      readiness.state === "indexing"
+        ? `I couldn't find anything yet — your vault is still being indexed (${readiness.embedded} of ${readiness.total} notes). Try again once indexing finishes.`
+        : NO_RESULTS_MESSAGE;
+    yield { type: "text", text: with_dropped_mentions(text, unread_mentions) };
     yield { type: "done" };
   }
 }

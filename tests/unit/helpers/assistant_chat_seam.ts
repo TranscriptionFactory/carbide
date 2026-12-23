@@ -50,7 +50,7 @@ export function create_chat_seam(input: {
     (input.tag ?? { get_notes_for_tag: () => Promise.resolve([]) }) as never,
     (input.bases ?? {
       load_view: () => Promise.resolve({}),
-      query: () => Promise.resolve({}),
+      query: () => Promise.resolve({ rows: [], total: 0 }),
     }) as never,
     input.include_linked_sources ??
       (() => DEFAULT_EDITOR_SETTINGS.reference_include_sources_in_search),

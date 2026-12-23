@@ -46,22 +46,27 @@ export type RetrievedNote = {
 };
 
 // The time of writing that the question asks for. `applied` is false when no
-// note matched inside it and the search ran over all dates.
+// note matched inside it and the search ran over all dates. `keyword_only` is
+// true when only words were compared inside it, so a miss there proves nothing.
 export type RetrievalDateWindow = {
   start_ms: number;
   end_ms: number;
   applied: boolean;
+  keyword_only: boolean;
 };
 
 // Discriminated rather than thrown: RagScopeError is a rag class, and an
 // exception crossing the port would make `assistant` name it. Retrieval reports
 // facts; the assistant owns every user-facing string.
-// `keyword_only` is absent when the embedding model took part in the search.
+// `keyword_only` is absent when the embedding model took part in the search, and
+// when the notes were listed by date because the question names no topic.
+// `unread_mentions` holds the titles of mentioned notes that gave no text.
 export type RetrievalOutcome =
   | {
       status: "hits";
       pinned: RetrievedNote[];
       retrieved: RetrievedNote[];
+      unread_mentions?: string[];
       date_window?: RetrievalDateWindow;
       keyword_only?: KeywordOnlyReason | undefined;
     }

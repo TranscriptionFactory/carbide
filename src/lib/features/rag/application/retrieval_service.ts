@@ -4,9 +4,9 @@ import type { VaultStore } from "$lib/features/vault";
 import type { SearchPort } from "$lib/features/search";
 import type { NotesPort } from "$lib/features/note";
 import type { TagPort } from "$lib/features/tags";
-import type { BasesPort } from "$lib/features/bases";
+import type { BaseFilter, BasesPort } from "$lib/features/bases";
 import type { NoteId, VaultId } from "$lib/shared/types/ids";
-import { is_linked_note_path } from "$lib/shared/types/note";
+import { is_linked_note_path, type NoteMeta } from "$lib/shared/types/note";
 import { analyze_query } from "$lib/features/rag/domain/rag_query_analysis";
 import { derive_rag_readiness } from "$lib/features/rag/domain/rag_readiness";
 import type { RagReadiness } from "$lib/features/rag/types/rag_readiness";
@@ -28,6 +28,8 @@ import type {
 const log = create_logger("retrieval_service");
 
 const DEFAULT_RETRIEVE_LIMIT = 15;
+// A scope cannot be part of the listing query, so it filters the listed rows.
+const SCOPED_LISTING_LIMIT = 10000;
 const CITED_NOTE_BOOST = 1.25;
 // The note leg already fuses FTS and note-level embeddings by Reciprocal Rank
 // Fusion with this K (hybrid.rs:78). Reusing it makes a block-derived term
@@ -59,6 +61,10 @@ type SearchResult = {
   keyword_only?: KeywordOnlyReason | undefined;
 };
 
+type WindowSearchResult = SearchResult & {
+  window?: { applied: boolean; keyword_only: boolean };
+};
+
 function note_to_hit(hit: HybridSearchHit): RetrievalHit {
   return {
     note_path: hit.note.path,
@@ -67,6 +73,16 @@ function note_to_hit(hit: HybridSearchHit): RetrievalHit {
     score: hit.score,
     source: hit.source,
     matched_section: hit.matched_section,
+  };
+}
+
+function listed_to_hit(note: NoteMeta, rank: number): RetrievalHit {
+  return {
+    note_path: note.path,
+    note_id: note.id,
+    title: note.title,
+    score: 1 / (RRF_K + rank + 1),
+    source: "both",
   };
 }
 
@@ -183,6 +199,20 @@ function take_top(hits: RetrievalHit[], limit: number): RetrievalHit[] {
     .slice(0, limit);
 }
 
+function titles_without_text(
+  mentioned: RetrievalHit[],
+  read: RetrievedNote[],
+): string[] {
+  const with_text = new Set(
+    read
+      .filter((note) => note.markdown.trim() !== "")
+      .map((note) => note.note_path),
+  );
+  return mentioned
+    .filter((hit) => !with_text.has(hit.note_path))
+    .map((hit) => hit.title);
+}
+
 export class RetrievalService {
   constructor(
     private readonly search_port: SearchPort,
@@ -250,20 +280,33 @@ export class RetrievalService {
         retrieve_limit,
         scope_filter,
       );
-    let found: SearchResult;
-    let window_applied = date_range !== null;
+    let found: WindowSearchResult;
     try {
-      found = empty_scope ? { hits: [] } : await search_dates(date_range);
-      if (found.hits.length === 0 && date_range !== null && !empty_scope) {
-        window_applied = false;
+      if (empty_scope) {
+        found = { hits: [] };
+      } else if (date_range === null) {
         found = await search_dates(null);
+      } else {
+        found = await this.search_window(
+          search_dates,
+          date_range,
+          analysis.topic === ""
+            ? () =>
+                this.list_window(
+                  vault.id,
+                  date_range,
+                  retrieve_limit,
+                  scope_filter,
+                )
+            : null,
+        );
       }
     } catch (err) {
       log.warn("RAG retrieval failed", { error: error_message(err) });
       return { status: "search_failed" };
     }
 
-    const { keyword_only } = found;
+    const { keyword_only, window } = found;
     const unscoped_hit_count = found.hits.length;
     let hits = this.apply_scope(found.hits, scope_filter);
     hits = hits.filter((hit) => !pinned_paths.has(hit.note_path));
@@ -285,12 +328,14 @@ export class RetrievalService {
       ),
     ]);
 
+    const unread_mentions = titles_without_text(pinned, pinned_notes);
     return {
       status: "hits",
       pinned: pinned_notes,
       retrieved: retrieved_notes,
-      ...(date_range && !empty_scope
-        ? { date_window: { ...date_range, applied: window_applied } }
+      ...(unread_mentions.length > 0 ? { unread_mentions } : {}),
+      ...(date_range && window
+        ? { date_window: { ...date_range, ...window } }
         : {}),
       keyword_only,
     };
@@ -348,6 +393,71 @@ export class RetrievalService {
         (scope.notes?.length ?? 0) >
       0
     );
+  }
+
+  // The window is removed only after each search that can fill it. The section
+  // search waits for a model that loads, so a second try can have the model that
+  // the first one did not. A question with no topic has no words to match: the
+  // window itself is the answer.
+  private async search_window(
+    search_dates: (range: DateRange | null) => Promise<SearchResult>,
+    date_range: DateRange,
+    list_window: (() => Promise<RetrievalHit[]>) | null,
+  ): Promise<WindowSearchResult> {
+    let found = await search_dates(date_range);
+    if (found.hits.length === 0 && found.keyword_only === "model_loading") {
+      found = await search_dates(date_range);
+    }
+
+    if (list_window && (found.hits.length === 0 || found.keyword_only)) {
+      found = { hits: await list_window() };
+    }
+
+    const keyword_only = found.keyword_only !== undefined;
+    if (found.hits.length > 0) {
+      return { ...found, window: { applied: true, keyword_only } };
+    }
+    return {
+      ...(await search_dates(null)),
+      window: { applied: false, keyword_only },
+    };
+  }
+
+  private async list_window(
+    vault_id: VaultId,
+    date_range: DateRange,
+    limit: number,
+    scope: ScopeFilter | null,
+  ): Promise<RetrievalHit[]> {
+    const include_linked = this.include_linked_sources();
+    const filters: BaseFilter[] = [
+      {
+        property: "modified",
+        operator: "gte",
+        value: String(date_range.start_ms),
+      },
+      {
+        property: "modified",
+        operator: "lt",
+        value: String(date_range.end_ms),
+      },
+      { property: "word_count", operator: "gt", value: "0" },
+    ];
+    if (!include_linked) {
+      filters.push({
+        property: "path",
+        operator: "not_contains",
+        value: "@linked/",
+      });
+    }
+    const { rows } = await this.bases_port.query(vault_id, {
+      filters,
+      sort: [{ property: "modified", descending: true }],
+      limit: scope ? SCOPED_LISTING_LIMIT : limit,
+      offset: 0,
+    });
+    const listed = rows.map((row, rank) => listed_to_hit(row.note, rank));
+    return this.apply_scope(listed, scope).slice(0, limit);
   }
 
   private async search(

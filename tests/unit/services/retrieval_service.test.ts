@@ -10,7 +10,10 @@ import type {
 } from "$lib/shared/types/search";
 
 const tag = { get_notes_for_tag: vi.fn().mockResolvedValue([]) };
-const bases = { load_view: vi.fn(), query: vi.fn() };
+const bases = {
+  load_view: vi.fn(),
+  query: vi.fn().mockResolvedValue({ rows: [], total: 0 }),
+};
 
 function note_meta(path: string, title: string, id: string) {
   return {
