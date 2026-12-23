@@ -57,6 +57,14 @@ function diff_against(anchor: Disk, disk: Disk): GitDiff {
       ],
     });
   }
+  for (const [file_path, content] of disk) {
+    if (anchor.has(file_path)) continue;
+    hunks.push({
+      file_path,
+      header: "@@ @@",
+      lines: [{ type: "addition", content, old_line: null, new_line: 1 }],
+    });
+  }
   return { additions: 0, deletions: 0, hunks };
 }
 
@@ -194,6 +202,10 @@ function update(path: string, content: string): Step {
   };
 }
 
+function create(path: string, content: string): Step {
+  return { ...update(path, content), tool: "mcp__carbide__create_note" };
+}
+
 describe("notes an agent renamed or deleted during a turn", () => {
   it.each([false, true])(
     "keeps a rename and leaves one note (auto-approve: %s)",
@@ -324,6 +336,40 @@ describe("notes an agent renamed or deleted during a turn", () => {
     expect(turn.proposals.pending.map((p) => p.target)).toEqual([
       { kind: "note", note_path: "a.md" },
     ]);
+  });
+
+  it("keeps a rename onto a path the agent created and deleted", async () => {
+    const turn = await run_turn(
+      { "b.md": "body\n" },
+      [create("x.md", "draft\n"), remove("x.md"), rename("b.md", "x.md")],
+      true,
+    );
+
+    expect(turn.files).toEqual({ "x.md": "body\n" });
+    expect(turn.notice).toContain("b.md → x.md");
+    expect(turn.notice).not.toContain("restored from the checkpoint");
+  });
+
+  it("restores both notes when the agent overwrote the target before it deleted it", async () => {
+    const turn = await run_turn(
+      { "x.md": "old text\n", "b.md": "body\n" },
+      [create("x.md", "draft\n"), remove("x.md"), rename("b.md", "x.md")],
+      true,
+    );
+
+    expect(turn.files).toEqual({ "x.md": "old text\n", "b.md": "body\n" });
+    expect(turn.notice).not.toContain("→");
+  });
+
+  it("restores the source when the replaced note had the same text", async () => {
+    const turn = await run_turn(
+      { "a.md": "body\n", "b.md": "body\n" },
+      [remove("a.md"), rename("b.md", "a.md")],
+      true,
+    );
+
+    expect(turn.files).toEqual({ "a.md": "body\n", "b.md": "body\n" });
+    expect(turn.notice).not.toContain("→");
   });
 
   it("restores the replaced note when the rename chain starts elsewhere", async () => {

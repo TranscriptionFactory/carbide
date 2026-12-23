@@ -2,7 +2,6 @@ import { Plugin, TextSelection } from "prosemirror-state";
 import { Slice } from "prosemirror-model";
 import type { Node } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
-import { INLINE_NODE_PLACEHOLDER } from "./inline_text";
 import { is_bare_url, pick_paste_mode } from "./markdown_paste_utils";
 import { detect_clipboard_source } from "$lib/features/editor/domain/detect_clipboard_source";
 import { html_to_markdown } from "$lib/shared/html";
@@ -95,6 +94,16 @@ export function insert_parsed_content(
 
 const AUTOLINK_REGEX = /^<(https?:[^\s<>]+)>$/;
 
+function is_only_a_url({ content }: Slice): boolean {
+  let text = "";
+  let has_other_nodes = false;
+  content.forEach((node) => {
+    text += node.text ?? "";
+    if (!node.isText) has_other_nodes = true;
+  });
+  return !has_other_nodes && text === text.trim() && is_bare_url(text);
+}
+
 function link_selected_text(view: EditorView, clipboard_text: string): boolean {
   const { selection, schema, tr } = view.state;
   const link_type = schema.marks.link;
@@ -107,16 +116,7 @@ function link_selected_text(view: EditorView, clipboard_text: string): boolean {
     return false;
 
   const link = link_type.create({ href: url });
-  if (
-    is_bare_url(
-      $from.parent.textBetween(
-        $from.parentOffset,
-        $to.parentOffset,
-        null,
-        INLINE_NODE_PLACEHOLDER,
-      ),
-    )
-  ) {
+  if (is_only_a_url($from.parent.slice($from.parentOffset, $to.parentOffset))) {
     tr.replaceWith(from, to, schema.text(url, [link]));
   } else {
     tr.removeMark(from, to, link_type).addMark(from, to, link);

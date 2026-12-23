@@ -214,9 +214,31 @@ const PLANNED_FOR_AT_END = /\bfor\s*$/i;
 const POSSESSIVE_AT_START = /^['’]s\b/i;
 const POSSESSIVE_NOTES_AT_START = /^['’]s\s+notes?\b/i;
 
-// A period after a title or a short form does not end a sentence.
-const CLAUSE_END =
-  /[?!;]+\s+|(?<!\b(?:dr|mr|mrs|ms|prof|st|vs|e\.g|i\.e))\.\s+|,?\s+(?:and|but|so|then|also)\s+(?=(?:what|when|where|which|who|why|how)\b)/i;
+const QUESTION_WORD = "what|when|where|which|who|why|how";
+const AUXILIARY =
+  "(?:is|are|was|were|am|do|does|did|has|have|had|can|could|will|would|wo|shall|should|may|might|must)(?:n['’]t)?";
+const SUBJECT_START =
+  "i|we|you|he|she|it|they|this|that|these|those|the|a|an|my|our|your|his|her|its|their";
+
+// "and how it works" continues the topic, "and how does it work" asks a new
+// question. After "what", "which", "who" and "how many", a new question can
+// also have the question word as its subject: "and what happened".
+const NEW_QUESTION = [
+  `(?:${QUESTION_WORD})(?:['’](?:s|re)|\\s+${AUXILIARY})\\b`,
+  `(?:what|which|who|how (?:many|much))\\s+(?!(?:${SUBJECT_START})\\b)`,
+].join("|");
+
+// A period after a title, a short form or one letter ("U.S.") does not end a
+// sentence. After one letter, a question word shows that it does.
+const CLAUSE_END = new RegExp(
+  [
+    "[?!;]+\\s+",
+    "(?<!\\b(?:dr|mr|mrs|ms|prof|st|vs|jr|sr|inc|ltd|corp|[a-z]))\\.\\s+",
+    `(?<=\\b[a-z])(?<!\\b(?:e\\.g|i\\.e))\\.\\s+(?=(?:${QUESTION_WORD})\\b)`,
+    `,?\\s+(?:and|but|so|then|also)\\s+(?=${NEW_QUESTION})`,
+  ].join("|"),
+  "i",
+);
 const NO_CLAUSE_OF_ITS_OWN =
   /^\W*(?:(?:and|but|so|then|also|or|what|when|how|about|only|just)\b\W*)*$/i;
 
