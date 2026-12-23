@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, unmount } from "../helpers/svelte_client_runtime";
 import type { EditorView as SourceEditorView } from "@codemirror/view";
 import { undo } from "@codemirror/commands";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
