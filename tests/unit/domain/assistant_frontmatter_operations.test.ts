@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import {
   apply_edit_operations,
   operation_hunks,
@@ -178,5 +179,121 @@ describe("several set_frontmatter operations in one proposal", () => {
     expect(() => {
       validate_edit_operations(p);
     }).toThrow("Overlapping");
+  });
+});
+
+describe("set_frontmatter changes only the lines of its key", () => {
+  const LONG = "a word ".repeat(30).trim();
+
+  it.each([
+    [
+      "a long value of another key",
+      `---\nsummary: ${LONG}\nx: 1\n---\nbody\n`,
+      "x",
+      2,
+      `---\nsummary: ${LONG}\nx: 2\n---\nbody\n`,
+    ],
+    [
+      "lists, quotes and comment spacing of other keys",
+      "---\ntags: [a,b]\ndate: 2026-01-02   # when\nq: 'x'\nl:\n- a\n- b\n---\nbody\n",
+      "x",
+      2,
+      "---\ntags: [a,b]\ndate: 2026-01-02   # when\nq: 'x'\nl:\n- a\n- b\nx: 2\n---\nbody\n",
+    ],
+    [
+      "CRLF line ends with a new key",
+      "---\r\na: 1\r\nb: 2\r\n---\r\nbody\r\n",
+      "c",
+      [1, 2],
+      "---\r\na: 1\r\nb: 2\r\nc:\r\n  - 1\r\n  - 2\r\n---\r\nbody\r\n",
+    ],
+    [
+      "CRLF line ends with a changed key",
+      "---\r\na: 1\r\nb: 2\r\n---\r\nbody\r\n",
+      "a",
+      3,
+      "---\r\na: 3\r\nb: 2\r\n---\r\nbody\r\n",
+    ],
+    [
+      "mixed line ends of other keys",
+      "---\r\na: 1\nb: 2\r\n---\r\n",
+      "b",
+      3,
+      "---\r\na: 1\nb: 3\r\n---\r\n",
+    ],
+    [
+      "a CRLF note without frontmatter",
+      "body\r\n",
+      "a",
+      1,
+      "---\r\na: 1\r\n---\r\nbody\r\n",
+    ],
+    [
+      "a list between two formatted keys",
+      "---\na: [x,y]\nl:\n- a\n- b\n# note\nz: [p,q]\n---\n",
+      "l",
+      ["c"],
+      "---\na: [x,y]\nl:\n  - c\n# note\nz: [p,q]\n---\n",
+    ],
+    [
+      "a block text before a formatted key",
+      "---\nt: |\n  one\n  two\nz: [p,q]\n---\n",
+      "t",
+      "three",
+      "---\nt: |-\n  three\nz: [p,q]\n---\n",
+    ],
+    [
+      "an empty value",
+      "---\na:\nz: [p,q]\n---\n",
+      "a",
+      1,
+      "---\na: 1\nz: [p,q]\n---\n",
+    ],
+    [
+      "a comment on the changed line",
+      "---\na: 1 # why\nz: [p,q]\n---\n",
+      "a",
+      2,
+      "---\na: 2 # why\nz: [p,q]\n---\n",
+    ],
+    [
+      "a value that is already set",
+      "---\na: [x,y]\n---\nbody\n",
+      "a",
+      ["x", "y"],
+      "---\na: [x,y]\n---\nbody\n",
+    ],
+  ])("keeps %s", (_case, base, key, value, expected) => {
+    const p = proposal(base, [set_property(base, key, value)]);
+
+    expect(apply_edit_operations(p, base)).toEqual({
+      content: expected,
+      conflict: null,
+    });
+  });
+
+  it("does not fold a long new value", () => {
+    const p = proposal(NOTE, [set_property(NOTE, "summary", LONG)]);
+
+    expect(apply_edit_operations(p, NOTE).content).toBe(
+      `---\ntitle: Hello\nsummary: ${LONG}\n---\nbody\n`,
+    );
+  });
+
+  it.each([
+    ["a flow mapping", "---\n{a: 1, b: 2}\n---\n", "a", { a: 5, b: 2 }],
+    [
+      "an anchor that another key uses",
+      "---\na: &v 1\nb: *v\n---\n",
+      "a",
+      { a: 5, b: 5 },
+    ],
+    ["an indented mapping", "---\n  a: 1\n---\n", "c", { a: 1, c: 5 }],
+    ["a quoted key", '---\n"a": 1\nb: 2\n---\n', "a", { a: 5, b: 2 }],
+  ])("still sets the property in %s", (_case, base, key, expected) => {
+    const p = proposal(base, [set_property(base, key, 5)]);
+    const { content } = apply_edit_operations(p, base);
+
+    expect(parse(content.split("---\n")[1] ?? "")).toEqual(expected);
   });
 });
