@@ -48,6 +48,7 @@ function create_harness(
 ) {
   const registry = new ActionRegistry();
   const assistant_sessions = new AssistantSessionStore();
+  assistant_sessions.hydrate_summaries([], "v1");
   const chat_store = new AssistantChatStore(assistant_sessions);
   const stores = {
     ui: new UIStore(),

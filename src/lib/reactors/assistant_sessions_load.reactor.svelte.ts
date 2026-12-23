@@ -36,6 +36,7 @@ export function create_assistant_sessions_load_reactor(
       }
       loaded_vault_id = vault_id;
       if (!vault_id) {
+        chat_store.move_waiting_text_to_drafts();
         sessions.hydrate_summaries([]);
         chat_store.reset_view_state();
         return;

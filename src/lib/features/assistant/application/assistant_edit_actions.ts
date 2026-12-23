@@ -2,6 +2,7 @@ import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { toast } from "$lib/shared/ui/toast";
 import { build_proposal } from "$lib/features/ai";
 import { build_document_attachment } from "$lib/features/assistant/domain/document_attachment";
+import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import type {
   AssistantDocumentPort,
@@ -21,7 +22,7 @@ import type { Proposal } from "$lib/features/assistant/types/proposal";
 // slot as ask.
 import {
   claim_chat_turn,
-  resolve_or_release,
+  resolve_or_refuse,
   take_sendable_prompt,
 } from "$lib/features/assistant/application/chat_actions";
 
@@ -137,6 +138,17 @@ export function register_assistant_edit_actions(
     },
   });
 
+  async function resolve_edit_provider(): Promise<AiProviderConfig | null> {
+    const requested_id =
+      chat_store.provider_id ||
+      stores.ui.editor_settings.ai_default_provider_id;
+    const provider = await assistant_kernel.resolve_provider(requested_id);
+    if (provider) return provider;
+    const check = await assistant_kernel.check_provider(requested_id);
+    if (check.status === "missing") toast.error(check.reason);
+    return null;
+  }
+
   // Returns the chat its turn ended in, or null when no turn ran to its end
   // there. A rerun names its target and never came from the composer, so its
   // text has nothing to go back to.
@@ -144,29 +156,20 @@ export function register_assistant_edit_actions(
     instructions: string,
     rerun_target: AssistantTurnTarget | null,
   ): Promise<string | null> {
+    const typed = rerun_target ? null : instructions;
     const claim = claim_chat_turn(chat_store, stores);
     if (!claim) {
-      if (!rerun_target) chat_store.restore_to_composer(instructions);
+      if (typed !== null) chat_store.restore_to_composer(typed);
       return null;
     }
 
-    const provider = await resolve_or_release(
+    const provider = await resolve_or_refuse(
       claim,
-      assistant_kernel.resolve_provider(
-        chat_store.provider_id ||
-          stores.ui.editor_settings.ai_default_provider_id,
-      ),
+      typed,
+      resolve_edit_provider(),
     );
-    if (!provider) {
-      toast.error("No AI provider configured");
-      claim.release();
-      return null;
-    }
-    if (!claim.is_current()) {
-      if (!rerun_target) {
-        chat_store.restore_to_composer(instructions, claim.asked_in);
-      }
-      claim.release();
+    if (!provider || !claim.is_current()) {
+      claim.refuse(typed);
       return null;
     }
 
@@ -179,13 +182,13 @@ export function register_assistant_edit_actions(
           ? `Open ${rerun_target.title} to run this edit again`
           : "Open a note or an editable document to edit it",
       );
-      claim.release();
+      claim.refuse(typed);
       return null;
     }
 
     if (rerun_target) chat_store.drop_last_reply();
     const { kind, path, title } = target;
-    const turn = claim.begin(rerun_target ? null : instructions, {
+    const turn = claim.begin(typed, {
       kind: "edit",
       target: { kind, path, title },
     });
@@ -202,8 +205,8 @@ export function register_assistant_edit_actions(
       stores.op.succeed(op_key);
     };
     // Neither a failed nor a stopped edit is consent to send what waited.
-    const fail = (message: string) => {
-      chat_store.fail_streaming(message, undefined, session_id);
+    const fail = (message: string, detail?: string) => {
+      chat_store.fail_streaming(message, detail, session_id);
       stores.op.fail(op_key, message);
       chat_store.restore_queued_prompt(session_id);
     };
@@ -226,7 +229,7 @@ export function register_assistant_edit_actions(
 
       switch (result.status) {
         case "error":
-          fail(result.message);
+          fail(result.message, result.detail);
           break;
         case "stopped":
           chat_store.finish_streaming(session_id);
@@ -286,11 +289,12 @@ export function register_assistant_edit_actions(
     execute: async (...args: unknown[]) => {
       const instructions = typeof args[0] === "string" ? args[0].trim() : "";
       if (!instructions) return;
+      const rerun_target = (args[1] ?? null) as AssistantTurnTarget | null;
       if (!stores.ui.editor_settings.ai_enabled) {
         toast.info("AI Assistant is disabled in settings");
+        if (!rerun_target) chat_store.restore_to_composer(instructions);
         return;
       }
-      const rerun_target = (args[1] ?? null) as AssistantTurnTarget | null;
       const ended_in = await run_edit(instructions, rerun_target);
       if (ended_in === null) return;
       const queued = take_sendable_prompt(chat_store, ended_in);

@@ -141,3 +141,18 @@ export function rollback_files_from_tools(
 ): string[] {
   return files_from_tools(calls, vault_path, is_successful_mutating_call);
 }
+
+// The entries of a session's changed-files record that these calls name. A
+// stored call keeps the path the agent reported, which can be absolute.
+export function paths_changed_by(
+  calls: (AgentToolCall & { kind?: string })[],
+  changed_files: string[],
+): string[] {
+  const named = calls
+    .filter((call) => call.kind !== "read" && call.kind !== "search")
+    .flatMap(paths_from_call)
+    .map((path) => to_vault_relative_path("", path));
+  return changed_files.filter((file) =>
+    named.some((path) => path === file || path.endsWith(`/${file}`)),
+  );
+}

@@ -33,7 +33,7 @@ export type EditOpenTabResult =
   | { status: "no_edits"; reply: string }
   | { status: "stopped" }
   | { status: "empty" }
-  | { status: "error"; message: string };
+  | { status: "error"; message: string; detail?: string };
 
 // Runs through start_run_stream so Stop and presence come for free (I1) —
 // no AbortController here.

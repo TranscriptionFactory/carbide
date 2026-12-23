@@ -66,7 +66,12 @@ export function create_chat_seam(input: {
   };
 
   return {
-    chat: new AssistantChatService(retrieval, memory_index, input.run_starter),
+    chat: new AssistantChatService(
+      retrieval,
+      memory_index,
+      input.run_starter,
+      () => vault_store.active_vault_id,
+    ),
     retrieval_service,
     retrieval,
     vault_store,

@@ -66,6 +66,12 @@ function join_prompts(waiting: string | null, text: string): string {
   return waiting === null ? text : `${waiting}\n${text}`;
 }
 
+function waiting_text(view: TurnView): string | null {
+  const { composer_restore, queued_prompt } = view;
+  if (queued_prompt === null) return composer_restore;
+  return join_prompts(composer_restore, queued_prompt.text);
+}
+
 function new_message(
   role: AssistantRole,
   content: string,
@@ -365,6 +371,7 @@ export class AssistantChatStore {
   // Closes every turn in flight, whatever chat it is in, and returns the
   // sessions that held one.
   stop_turns(): string[] {
+    this.move_waiting_text_to_drafts();
     const stopped: string[] = [];
     for (const [session_id, view] of [...this.turns]) {
       if (session_id === null || view.turn_id === null) continue;
@@ -408,8 +415,7 @@ export class AssistantChatStore {
   // gets it, not just the new-chat action.
   start_new_session() {
     this.show_session(null);
-    this.mode = "ask";
-    this.auto_approve = false;
+    this.start_in_ask();
   }
 
   switch_session(id: string) {
@@ -430,6 +436,9 @@ export class AssistantChatStore {
     this.store.rename(id, title, source);
   }
 
+  // A fork is a new conversation with the kept turns as its history. The
+  // provider session of the original also holds the turns that the fork left
+  // out, and consent is given to one conversation.
   fork_session(message_id: string): string | null {
     const session = this.active;
     if (!session) return null;
@@ -443,7 +452,6 @@ export class AssistantChatStore {
       origin: session.origin,
       scope: session.scope,
       mode: session.mode,
-      auto_approve: session.auto_approve,
     });
     // A fork of a chat the user named is still named, not up for autotitling.
     this.store.rename(fork.id, fork.title, session.title_source);
@@ -453,14 +461,9 @@ export class AssistantChatStore {
         JSON.stringify(session.messages.slice(0, idx + 1)),
       ) as AssistantMessage[],
     );
-    this.store.patch_session(fork.id, {
-      changed_files: session.changed_files,
-      ...(session.agent_session_id
-        ? { agent_session_id: session.agent_session_id }
-        : {}),
-    });
 
     this.show_session(fork.id);
+    this.auto_approve = false;
     return fork.id;
   }
 
@@ -473,11 +476,13 @@ export class AssistantChatStore {
     while (user_idx >= 0 && session.messages[user_idx]?.role !== "user") {
       user_idx -= 1;
     }
-    if (user_idx < 0) return;
+    if (user_idx < 0 || user_idx === session.messages.length - 1) return;
     this.store.replace_messages(
       session.id,
       session.messages.slice(0, user_idx + 1),
     );
+    // The provider session still holds the messages that are gone here.
+    this.store.patch_session(session.id, { agent_session_id: undefined });
   }
 
   // Clears the way for the last question to run again. A reply that ran tools
@@ -487,12 +492,17 @@ export class AssistantChatStore {
     if (asked && !this.last_turn_ran_tools) this.truncate_after(asked.id);
   }
 
+  // What the user typed into the chat and did not send moves to the new chat.
   delete_session(id: string) {
+    this.move_to_draft(id);
+    const unsent = this.drafts.get(id);
     this.store.delete_session(id);
     this.turns.delete(id);
     this.drafts.delete(id);
+    if (unsent !== undefined) this.add_to_draft(this.draft_key(null), unsent);
     if (this.active_id !== id) return;
     this.active_id = null;
+    this.start_in_ask();
     this.revision += 1;
   }
 
@@ -501,6 +511,8 @@ export class AssistantChatStore {
   // old vault's sessions.
   reset_view_state() {
     this.active_id = null;
+    this.scope = {};
+    this.start_in_ask();
     this.attached_document = null;
     this.turns.clear();
     this.adopt_early_draft();
@@ -514,6 +526,11 @@ export class AssistantChatStore {
     if (early === undefined || this.store.vault_id === null) return;
     this.drafts.delete(NO_VAULT_DRAFT_KEY);
     this.set_draft(join_prompts(this.draft || null, early));
+  }
+
+  private start_in_ask() {
+    this.mode = "ask";
+    this.auto_approve = false;
   }
 
   begin_turn(session_id: string | null = this.active_id): number {
@@ -588,15 +605,56 @@ export class AssistantChatStore {
     });
   }
 
+  // Gives back the prompt of a turn that never started. By then its chat can be
+  // deleted or its vault left, and no composer shows it: the text waits in a
+  // draft.
+  return_prompt(
+    text: string,
+    asked_in: { session_id: string | null; vault_id: string | null },
+  ) {
+    const { session_id, vault_id } = asked_in;
+    if (vault_id !== this.store.vault_id) {
+      this.add_to_draft(this.draft_key(session_id, vault_id), text);
+    } else if (session_id !== null && !this.store.get(session_id)) {
+      this.add_to_draft(this.draft_key(null), text);
+    } else {
+      this.restore_to_composer(text, session_id);
+    }
+  }
+
+  // Call before the sessions of another vault replace these. The turn views go
+  // with the sessions, and the drafts stay.
+  move_waiting_text_to_drafts() {
+    for (const session_id of [...this.turns.keys()]) {
+      this.move_to_draft(session_id);
+    }
+  }
+
+  private move_to_draft(session_id: string | null) {
+    const text = waiting_text(this.turn_view(session_id));
+    if (text === null) return;
+    this.add_to_draft(this.draft_key(session_id), text);
+    this.patch_turn(session_id, {
+      queued_prompt: null,
+      composer_restore: null,
+    });
+  }
+
+  private add_to_draft(key: string, text: string) {
+    const draft = this.drafts.get(key);
+    this.drafts.set(key, draft ? join_prompts(text, draft) : text);
+  }
+
   clear_composer_restore() {
     this.patch_turn(this.active_id, { composer_restore: null });
   }
 
   // A chat with no session has no id, and each vault has its own.
-  private draft_key(): string {
-    return (
-      this.active_id ?? `${NO_VAULT_DRAFT_KEY}${this.store.vault_id ?? ""}`
-    );
+  private draft_key(
+    session_id: string | null = this.active_id,
+    vault_id: string | null = this.store.vault_id,
+  ): string {
+    return session_id ?? `${NO_VAULT_DRAFT_KEY}${vault_id ?? ""}`;
   }
 
   private turn_view(session_id: string | null = this.active_id): TurnView {
@@ -610,12 +668,15 @@ export class AssistantChatStore {
   }
 
   // A live turn keeps its view while another chat is open. A finished one
-  // leaves nothing behind except text the composer has not taken back yet.
+  // leaves nothing behind except text the composer has not taken back yet, and
+  // a prompt that waits for a turn whose provider still resolves.
   private show_session(id: string | null) {
-    const { turn_id, composer_restore } = this.turn_view();
+    const { turn_id, composer_restore, queued_prompt } = this.turn_view();
     if (turn_id === null) {
       this.turns.delete(this.active_id);
-      if (composer_restore !== null) this.restore_to_composer(composer_restore);
+      if (composer_restore !== null || queued_prompt !== null) {
+        this.patch_turn(this.active_id, { composer_restore, queued_prompt });
+      }
     }
     this.active_id = id;
     this.revision += 1;

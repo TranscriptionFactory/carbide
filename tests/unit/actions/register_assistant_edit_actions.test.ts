@@ -93,6 +93,9 @@ function create_harness(options: HarnessOptions = {}) {
         options.provider === undefined ? provider : options.provider,
       ),
     ),
+    check_provider: vi.fn(() =>
+      Promise.resolve({ status: "missing", reason: "No provider" }),
+    ),
   } as unknown as AssistantKernelService;
 
   const edit = vi.fn<
@@ -311,6 +314,17 @@ describe("assistant.edit_open_tab", () => {
 
     expect(h.assistant_proposals.proposals).toEqual([]);
     expect(h.chat_store.error).toBeNull();
+  });
+
+  it("shows the detail of an errored run", async () => {
+    const h = create_harness({
+      open_document: DOCUMENT,
+      edit_result: { status: "error", message: "failed", detail: "HTTP 500" },
+    });
+
+    await h.registry.execute(ACTION_IDS.assistant_edit_open_tab, "modernize");
+
+    expect(h.chat_store.error_detail).toBe("HTTP 500");
   });
 
   it("an errored run produces NO proposal and surfaces the error", async () => {

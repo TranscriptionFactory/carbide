@@ -33,9 +33,8 @@ export type AssistantSessionPatch = Partial<
     | "mode"
     | "auto_approve"
     | "changed_files"
-    | "agent_session_id"
   >
->;
+> & { agent_session_id?: string | undefined };
 
 // I4: the one session store. RagStore's session ownership migrates here
 // (AU-010); surfaces keep their own view state but never their own copy of a
@@ -147,7 +146,10 @@ export class AssistantSessionStore {
 
   patch_session(id: string, changes: AssistantSessionPatch): void {
     if (Object.keys(changes).length === 0) return;
-    this.patch(id, (session) => ({ ...session, ...changes }));
+    this.patch(
+      id,
+      (session) => ({ ...session, ...changes }) as AssistantSession,
+    );
   }
 
   rename(
