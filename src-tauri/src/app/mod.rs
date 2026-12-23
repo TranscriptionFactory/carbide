@@ -118,6 +118,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(PendingFileOpen::default())
+        .manage(menu::MenuState::default())
         .manage(features::export::ExportHtmlState::default())
         .manage(features::watcher::service::WatcherState::default())
         .manage(features::search::service::SearchDbState::default())
@@ -170,6 +171,7 @@ pub fn run() {
                 )
                 .build(),
         )
+        .on_window_event(menu::handle_window_event)
         .setup(|app| {
             // Logged here, not before the builder: the log plugin is only
             // installed at .plugin(log_builder.build()) above, so anything
@@ -178,7 +180,7 @@ pub fn run() {
 
             // Accelerators arrive from the frontend once it has loaded the
             // user's hotkeys; until then the menu shows none.
-            menu::install_menu(app.handle(), &menu::MenuAccelerators::new())?;
+            menu::install_menu(app.handle())?;
             app.on_menu_event(|app, event| {
                 menu::handle_menu_event(app, event.id().0.as_str());
             });

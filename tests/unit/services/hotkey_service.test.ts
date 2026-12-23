@@ -50,6 +50,7 @@ describe("HotkeyService", () => {
     it("sends the default binding of every bound menu action", async () => {
       await service.sync_menu_accelerators(
         service.merge_config(DEFAULT_HOTKEYS, []),
+        false,
       );
 
       expect(set_menu_accelerators).toHaveBeenCalledWith(
@@ -59,6 +60,7 @@ describe("HotkeyService", () => {
           "omnibar.open_all_vaults": "CmdOrCtrl+Shift+O",
           "tab.toggle_split": "CmdOrCtrl+\\",
         }),
+        false,
       );
     });
 
@@ -68,7 +70,7 @@ describe("HotkeyService", () => {
         { action_id: "ui.toggle_sidebar", key: null },
       ]);
 
-      await service.sync_menu_accelerators(config);
+      await service.sync_menu_accelerators(config, false);
 
       const payload = set_menu_accelerators.mock.calls[0]?.[0];
       expect(payload?.["omnibar.toggle"]).toBe("CmdOrCtrl+P");
@@ -78,6 +80,7 @@ describe("HotkeyService", () => {
     it("never sends an accelerator for an action that is not in the menu", async () => {
       await service.sync_menu_accelerators(
         service.merge_config(DEFAULT_HOTKEYS, []),
+        false,
       );
 
       const payload = set_menu_accelerators.mock.calls[0]?.[0];
@@ -90,8 +93,54 @@ describe("HotkeyService", () => {
       await expect(
         service.sync_menu_accelerators(
           service.merge_config(DEFAULT_HOTKEYS, []),
+          false,
         ),
       ).resolves.toBeUndefined();
+    });
+  });
+
+  describe("sync_menu_accelerators while the recorder opens and closes", () => {
+    it("sends the recording state with the accelerators", async () => {
+      const config = service.merge_config(DEFAULT_HOTKEYS, []);
+      await service.sync_menu_accelerators(config, true);
+
+      expect(set_menu_accelerators).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ "tab.close": "CmdOrCtrl+W" }),
+        true,
+      );
+    });
+
+    it("sends a close only after the open has arrived", async () => {
+      let finish_open = () => {};
+      set_menu_accelerators.mockImplementationOnce(
+        () => new Promise<void>((resolve) => (finish_open = resolve)),
+      );
+      const config = service.merge_config(DEFAULT_HOTKEYS, []);
+
+      const opened = service.sync_menu_accelerators(config, true);
+      const closed = service.sync_menu_accelerators(config, false);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(set_menu_accelerators.mock.calls.map((c) => c[1])).toEqual([true]);
+
+      finish_open();
+      await Promise.all([opened, closed]);
+      expect(set_menu_accelerators.mock.calls.map((c) => c[1])).toEqual([
+        true,
+        false,
+      ]);
+    });
+
+    it("sends the close when the open failed", async () => {
+      set_menu_accelerators.mockRejectedValueOnce(new Error("no menu"));
+      const config = service.merge_config(DEFAULT_HOTKEYS, []);
+
+      await Promise.all([
+        service.sync_menu_accelerators(config, true),
+        service.sync_menu_accelerators(config, false),
+      ]);
+
+      expect(set_menu_accelerators.mock.lastCall?.[1]).toBe(false);
     });
   });
 

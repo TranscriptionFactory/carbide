@@ -28,6 +28,8 @@ function is_hotkey_override(entry: unknown): entry is HotkeyOverride {
 }
 
 export class HotkeyService {
+  private menu_sync: Promise<void> = Promise.resolve();
+
   constructor(
     private readonly settings_port: SettingsPort,
     private readonly op_store: OpStore,
@@ -35,10 +37,26 @@ export class HotkeyService {
     private readonly menu_port: MenuPort,
   ) {}
 
-  async sync_menu_accelerators(config: HotkeyConfig): Promise<void> {
+  // One call at a time: the backend can handle two pending calls in either
+  // order, and a late "recording" would leave the menu without accelerators.
+  sync_menu_accelerators(
+    config: HotkeyConfig,
+    recording: boolean,
+  ): Promise<void> {
+    this.menu_sync = this.menu_sync.then(() =>
+      this.push_menu_accelerators(config, recording),
+    );
+    return this.menu_sync;
+  }
+
+  private async push_menu_accelerators(
+    config: HotkeyConfig,
+    recording: boolean,
+  ): Promise<void> {
     try {
       await this.menu_port.set_menu_accelerators(
         build_menu_accelerators(config),
+        recording,
       );
     } catch (error) {
       log.error("Sync menu accelerators failed", {

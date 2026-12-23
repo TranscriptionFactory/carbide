@@ -477,3 +477,6 @@ mod bases_write_file_types;
 
 #[path = "../../tests/git_diff_no_final_newline.rs"]
 mod git_diff_no_final_newline;
+
+#[path = "../../tests/menu_recording_accelerators.rs"]
+mod menu_recording_accelerators;
