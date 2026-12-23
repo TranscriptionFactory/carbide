@@ -30,12 +30,14 @@ export function create_document_tauri_adapter(): DocumentPort {
       relative_path: string,
       content: string,
       expected_content?: string,
+      create_only?: boolean,
     ): Promise<void> {
       return invoke("write_vault_file", {
         vaultId: vault_id,
         relativePath: relative_path,
         content,
         expectedContent: expected_content,
+        createOnly: create_only,
       });
     },
     async delete_file(vault_id: string, relative_path: string): Promise<void> {

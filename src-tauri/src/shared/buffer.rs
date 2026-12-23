@@ -27,7 +27,7 @@ pub(crate) fn read_note_text(path: &Path) -> Result<String, String> {
             "cannot read \"{}\" as text: the file is a binary document",
             path.display()
         )),
-        _ => io_utils::read_file_to_string(path),
+        _ => io_utils::read_text_file(path),
     }
 }
 

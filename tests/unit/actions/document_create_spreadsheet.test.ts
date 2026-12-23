@@ -66,6 +66,8 @@ describe("document.create_spreadsheet", () => {
       expect.anything(),
       "data/Untitled.csv",
       "",
+      undefined,
+      true,
     );
     expect(tab.active_tab).toMatchObject({
       kind: "document",
@@ -90,6 +92,25 @@ describe("document.create_spreadsheet", () => {
       expect.anything(),
       "data/Untitled 3.csv",
       "",
+      undefined,
+      true,
+    );
+  });
+
+  it("does not write over a binary Untitled.csv", async () => {
+    const { registry, port } = create_harness(["data/Untitled.csv"]);
+    port.read_file.mockRejectedValueOnce(
+      new Error(
+        'cannot read "/vault/data/Untitled.csv" as text: the file is not text',
+      ),
+    );
+    await registry.execute(ACTION_IDS.document_create_spreadsheet, "data");
+    expect(port.write_file).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      "data/Untitled 2.csv",
+      "",
+      undefined,
+      true,
     );
   });
 
@@ -100,6 +121,8 @@ describe("document.create_spreadsheet", () => {
       expect.anything(),
       "notes/Untitled.csv",
       "",
+      undefined,
+      true,
     );
 
     const root = create_harness([]);
@@ -108,6 +131,8 @@ describe("document.create_spreadsheet", () => {
       expect.anything(),
       "Untitled.csv",
       "",
+      undefined,
+      true,
     );
   });
 });

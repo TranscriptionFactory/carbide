@@ -2361,17 +2361,19 @@ pub fn read_vault_file_inner(
         relative_path
     );
     let root = storage::vault_path(&app, &vault_id)?;
-    let abs = safe_vault_abs(&root, &relative_path)?;
+    read_vault_text(&safe_vault_abs(&root, &relative_path)?, force)
+}
 
-    let meta = std::fs::metadata(&abs).map_err(|e| e.to_string())?;
+pub(crate) fn read_vault_text(abs: &Path, force: Option<bool>) -> Result<String, String> {
+    let meta = std::fs::metadata(abs).map_err(|e| e.to_string())?;
     if !force.unwrap_or(false) && meta.len() > 5 * 1024 * 1024 {
         return Err(format!("file_too_large:{}", meta.len()));
     }
 
     if abs.extension().is_some_and(|ext| ext == "canvas") {
-        return std::fs::read_to_string(&abs).map_err(|e| format!("Cannot read UTF-8 board: {e}"));
+        return std::fs::read_to_string(abs).map_err(|e| format!("Cannot read UTF-8 board: {e}"));
     }
-    io_utils::read_file_to_string(&abs)
+    io_utils::read_text_file(abs)
 }
 
 #[tauri::command]
@@ -2392,7 +2394,7 @@ pub fn read_absolute_text_file_inner(path: String, force: Option<bool>) -> Resul
     if !force.unwrap_or(false) && meta.len() > 5 * 1024 * 1024 {
         return Err(format!("file_too_large:{}", meta.len()));
     }
-    io_utils::read_file_to_string(abs)
+    io_utils::read_text_file(abs)
 }
 
 #[tauri::command]
