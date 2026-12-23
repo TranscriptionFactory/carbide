@@ -1,6 +1,6 @@
 /** @vitest-environment jsdom */
 import { afterEach, expect, it, vi } from "vitest";
-import { flushSync, mount, unmount } from "svelte";
+import { flushSync, mount, unmount } from "../helpers/svelte_client_runtime";
 import { McpSettings, McpStore } from "$lib/features/mcp";
 import type { McpStatusInfo } from "$lib/features/mcp";
 
