@@ -468,3 +468,6 @@ mod note_buffers_per_vault;
 
 #[path = "../../tests/context_question_search.rs"]
 mod context_question_search;
+
+#[path = "../../tests/git_diff_no_final_newline.rs"]
+mod git_diff_no_final_newline;

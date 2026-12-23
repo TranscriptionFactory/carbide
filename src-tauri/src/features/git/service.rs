@@ -1,8 +1,9 @@
 use crate::features::canvas::watched_board::{parse_board, WatchedBoard};
 use crate::features::notes::service::safe_vault_abs;
 use git2::{
-    build::CheckoutBuilder, Delta, DiffFindOptions, DiffFormat, DiffOptions, IndexAddOption,
-    ObjectType, Repository, RepositoryState, Signature, Sort, StatusOptions, StatusShow,
+    build::CheckoutBuilder, Delta, DiffFindOptions, DiffFormat, DiffLineType, DiffOptions,
+    IndexAddOption, ObjectType, Repository, RepositoryState, Signature, Sort, StatusOptions,
+    StatusShow,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -840,11 +841,36 @@ fn build_diff_between_trees<'repo>(
         .map_err(|e| format!("failed to diff: {}", e))
 }
 
-fn line_type(origin: char) -> &'static str {
+fn line_type(origin: DiffLineType) -> &'static str {
     match origin {
-        '+' => "addition",
-        '-' => "deletion",
+        DiffLineType::Addition => "addition",
+        DiffLineType::Deletion => "deletion",
+        DiffLineType::ContextEOFNL | DiffLineType::AddEOFNL | DiffLineType::DeleteEOFNL => {
+            "no_newline"
+        }
         _ => "context",
+    }
+}
+
+// libgit2 gives the end-of-file marker as "\n\\ No newline at end of file\n",
+// with the line number of the line before it. The marker is not a line of the
+// file, so it goes out with no line ends and no line numbers.
+fn to_diff_line(line: &git2::DiffLine<'_>) -> GitDiffLine {
+    let line_type = line_type(line.origin_value());
+    let content = String::from_utf8_lossy(line.content());
+    if line_type == "no_newline" {
+        return GitDiffLine {
+            line_type: line_type.to_string(),
+            content: content.trim().to_string(),
+            old_line: None,
+            new_line: None,
+        };
+    }
+    GitDiffLine {
+        line_type: line_type.to_string(),
+        content: content.into_owned(),
+        old_line: line.old_lineno(),
+        new_line: line.new_lineno(),
     }
 }
 
@@ -905,15 +931,8 @@ fn collect_diff_hunks(diff: &git2::Diff<'_>) -> Result<Vec<GitDiffHunk>, String>
             }
         }
 
-        let content = String::from_utf8_lossy(line.content()).to_string();
-
         if let Some(current_hunk) = hunks.last_mut() {
-            current_hunk.lines.push(GitDiffLine {
-                line_type: line_type(line.origin()).to_string(),
-                content,
-                old_line: line.old_lineno(),
-                new_line: line.new_lineno(),
-            });
+            current_hunk.lines.push(to_diff_line(&line));
         }
 
         true

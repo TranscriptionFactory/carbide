@@ -4,6 +4,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import GitDiffView from "$lib/features/git/ui/git_diff_view.svelte";
 import type { GitDiff } from "$lib/features/git/types/git";
+import { require_fixture } from "../helpers/require_fixture";
 import { flushSync, mount, unmount } from "../helpers/svelte_client_runtime";
 
 let cleanup: (() => void) | null = null;
@@ -89,6 +90,35 @@ describe("GitDiffView", () => {
     expect(removed?.querySelector(".DiffView__content")?.textContent).toBe(
       "old line",
     );
+  });
+
+  it("shows the end-of-file marker as plain text with no line number", () => {
+    const target = render({
+      additions: 1,
+      deletions: 1,
+      hunks: [
+        {
+          file_path: "note.md",
+          header: "@@ -1 +1 @@",
+          lines: [
+            { type: "deletion", content: "one", old_line: 1, new_line: null },
+            {
+              type: "no_newline",
+              content: "\\ No newline at end of file",
+              old_line: null,
+              new_line: null,
+            },
+            { type: "addition", content: "one\n", old_line: null, new_line: 1 },
+          ],
+        },
+      ],
+    });
+    const marker = require_fixture(
+      target.querySelectorAll(".DiffView__line")[1],
+    );
+
+    expect(marker.className).not.toMatch(/--(addition|deletion)/);
+    expect(marker.textContent?.trim()).toBe("\\ No newline at end of file");
   });
 
   it("renders the hunk header", () => {
