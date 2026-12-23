@@ -483,3 +483,6 @@ mod menu_recording_accelerators;
 
 #[path = "../../tests/note_text_guard.rs"]
 mod note_text_guard;
+
+#[path = "../../tests/git_diff_many_files.rs"]
+mod git_diff_many_files;

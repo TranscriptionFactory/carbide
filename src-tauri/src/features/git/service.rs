@@ -927,19 +927,21 @@ fn collect_diff_hunks(diff: &git2::Diff<'_>) -> Result<Vec<GitDiffHunk>, String>
             return true;
         }
 
-        if let Some(hunk_header) = hunk {
-            let header = String::from_utf8_lossy(hunk_header.header()).to_string();
-            let starts_new_hunk = hunks
-                .last()
-                .map(|h| h.file_path != file_path || h.header != header)
-                .unwrap_or(true);
-            if starts_new_hunk {
-                hunks.push(GitDiffHunk {
-                    file_path,
-                    header,
-                    lines: Vec::new(),
-                });
-            }
+        // The header lines of a file come before its first hunk.
+        let Some(hunk_header) = hunk else {
+            return true;
+        };
+        let header = String::from_utf8_lossy(hunk_header.header()).to_string();
+        let starts_new_hunk = hunks
+            .last()
+            .map(|h| h.file_path != file_path || h.header != header)
+            .unwrap_or(true);
+        if starts_new_hunk {
+            hunks.push(GitDiffHunk {
+                file_path,
+                header,
+                lines: Vec::new(),
+            });
         }
 
         if let Some(current_hunk) = hunks.last_mut() {
