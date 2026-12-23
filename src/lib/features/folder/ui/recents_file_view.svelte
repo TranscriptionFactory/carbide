@@ -47,7 +47,6 @@
     on_open_to_side?: (note: NoteMeta) => void;
     on_open_in_new_window?: (note: NoteMeta) => void;
     on_reveal_in_finder?: (note: NoteMeta) => void;
-    on_open_in_default_app?: (note: NoteMeta) => void;
     on_rename?: (note: NoteMeta) => void;
     on_delete?: (note: NoteMeta) => void;
   };
@@ -69,7 +68,6 @@
     on_open_to_side,
     on_open_in_new_window,
     on_reveal_in_finder,
-    on_open_in_default_app,
     on_rename,
     on_delete,
   }: Props = $props();
@@ -409,10 +407,6 @@
                     row.note,
                   )}
                   on_reveal_in_finder={bind_note(on_reveal_in_finder, row.note)}
-                  on_open_in_default_app={bind_note(
-                    on_open_in_default_app,
-                    row.note,
-                  )}
                   on_rename={bind_note(on_rename, row.note)}
                   on_delete={bind_note(on_delete, row.note)}
                 />
