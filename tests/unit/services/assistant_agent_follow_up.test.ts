@@ -36,7 +36,7 @@ function make_harness(script: () => RunEvent[]) {
     vi.fn(),
     vi.fn(),
     create_test_proposal_producer(),
-    () => Promise.resolve(1_000),
+    () => Promise.resolve({ mtime_ms: 1_000, markdown: "" }),
     { proposals: new AssistantProposalStore(), ops: new OpStore() },
     () => Promise.resolve(),
   );
