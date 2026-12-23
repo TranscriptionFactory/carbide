@@ -39,6 +39,7 @@ function render_prompt(options: {
   on_respond?: (choice: Choice) => void;
   on_allow_everything?: () => void;
   host?: HTMLElement;
+  is_plan?: boolean;
 }) {
   const target = document.createElement("div");
   (options.host ?? document.body).appendChild(target);
@@ -47,6 +48,7 @@ function render_prompt(options: {
     target,
     props: {
       options: options.options,
+      is_plan: options.is_plan ?? false,
       on_respond: options.on_respond ?? vi.fn(),
       on_allow_everything: options.on_allow_everything ?? vi.fn(),
     },
@@ -419,5 +421,98 @@ describe("permission_prompt.svelte", () => {
 
     view.cleanup();
     panel.remove();
+  });
+
+  describe("for a plan", () => {
+    // The options of claude-agent-acp for ExitPlanMode.
+    const PLAN_OPTIONS: PermissionOptionSpec[] = [
+      {
+        option_id: "auto",
+        label: 'Yes, and use "auto" mode',
+        kind: "allow_always",
+      },
+      {
+        option_id: "acceptEdits",
+        label: "Yes, and auto-accept edits",
+        kind: "allow_always",
+      },
+      {
+        option_id: "default",
+        label: "Yes, and manually approve edits",
+        kind: "allow_once",
+      },
+      { option_id: "plan", label: "No, keep planning", kind: "reject_once" },
+    ];
+
+    function labels(target: HTMLElement): string[] {
+      return buttons(target).map((el) => el.textContent?.trim() ?? "");
+    }
+
+    function click_label(target: HTMLElement, label: string): void {
+      const button = buttons(target).find(
+        (el) => el.textContent?.trim() === label,
+      );
+      if (!button) throw new Error(`no button "${label}"`);
+      click(button);
+    }
+
+    it("shows each option of the agent as its own button", () => {
+      const view = render_prompt({ options: PLAN_OPTIONS, is_plan: true });
+
+      expect(labels(view.target)).toEqual([
+        "No, keep planning",
+        'Yes, and use "auto" mode',
+        "Yes, and auto-accept edits",
+        "Yes, and manually approve edits",
+      ]);
+      view.cleanup();
+    });
+
+    it("answers once, with the option that the user picks", () => {
+      const on_respond = vi.fn();
+      const view = render_prompt({
+        options: PLAN_OPTIONS,
+        is_plan: true,
+        on_respond,
+      });
+
+      click_label(view.target, "Yes, and auto-accept edits");
+      click_label(view.target, "Yes, and manually approve edits");
+
+      expect(on_respond).toHaveBeenCalledTimes(1);
+      expect(on_respond).toHaveBeenCalledWith({
+        option_id: "acceptEdits",
+        kind: "allow_always",
+      });
+      for (const button of buttons(view.target))
+        expect(button.disabled).toBe(true);
+      view.cleanup();
+    });
+
+    it("offers no allow-everything, which does not answer a plan", () => {
+      const view = render_prompt({ options: PLAN_OPTIONS, is_plan: true });
+
+      expect(
+        view.target.querySelector(
+          '[data-testid="permission-allow-everything"]',
+        ),
+      ).toBeNull();
+      view.cleanup();
+    });
+
+    it("can refuse a plan for which the agent offers no refusal", () => {
+      const on_respond = vi.fn();
+      const view = render_prompt({
+        options: PLAN_OPTIONS.slice(0, 2),
+        is_plan: true,
+        on_respond,
+      });
+
+      expect(labels(view.target)[0]).toBe("Deny");
+      click_label(view.target, "Deny");
+
+      expect(on_respond).toHaveBeenCalledWith({ kind: "cancelled" });
+      view.cleanup();
+    });
   });
 });

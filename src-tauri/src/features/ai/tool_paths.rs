@@ -85,6 +85,8 @@ pub struct ToolTarget {
     /// The other inputs of a command, such as `args` or a sandbox flag, as JSON.
     pub command_inputs: Option<String>,
     pub url: Option<String>,
+    /// What a search looks for: file names (`**/*.md`) or text, by the tool.
+    pub pattern: Option<String>,
     pub searches_web: bool,
     pub vault_id: Option<String>,
 }
@@ -98,6 +100,7 @@ pub fn extract_tool_target(input: &Value) -> ToolTarget {
         command: command.map(|(_, text)| text),
         command_dir: command_dir.map(|(_, text)| text),
         url: input.get("url").and_then(non_empty_text),
+        pattern: input.get("pattern").and_then(non_empty_text),
         searches_web: input.get("url").is_none()
             && input.get("query").and_then(non_empty_text).is_some(),
         vault_id: input.get("vault_id").and_then(non_empty_text),
@@ -137,6 +140,33 @@ pub fn is_shell_command(input: &Value) -> bool {
         && input.get("args").is_none()
         && !extract_tool_paths(input).is_empty();
     !is_editor_call
+}
+
+/// Inputs that only a call that changes a file has.
+const WRITE_KEYS: [&str; 12] = [
+    "content",
+    "file_text",
+    "old_string",
+    "new_string",
+    "old_str",
+    "new_str",
+    "oldString",
+    "newString",
+    "new_source",
+    "edits",
+    "changes",
+    "patch",
+];
+
+pub fn is_write_input(input: &Value) -> bool {
+    let has_write_verb = input
+        .get("command")
+        .and_then(Value::as_str)
+        .is_some_and(|verb| verb != "view" && EDITOR_VERBS.contains(&verb));
+    has_write_verb
+        || WRITE_KEYS
+            .iter()
+            .any(|key| input.get(key).is_some_and(|value| !value.is_null()))
 }
 
 /// An argument list stays JSON: joining it with spaces would make
@@ -186,6 +216,30 @@ impl VaultRoot {
             .is_some_and(|resolved| resolved.starts_with(&self.path))
     }
 
+    /// Whether each file that `pattern` can match is in the vault or in `dir`,
+    /// the folder that the call searches. The folder before the first wildcard
+    /// decides, if the rest of the pattern cannot go up or start again at `/`.
+    pub fn bounds_pattern(&self, dir: Option<&str>, pattern: &str) -> bool {
+        if pattern.starts_with('~') || pattern.contains("://") {
+            return false;
+        }
+        let folder = fixed_folder(pattern);
+        let rest = &pattern[folder.len()..];
+        let goes_up = rest.split(['/', '{', '}', ',']).any(|part| part == "..");
+        let restarts = rest.contains("{/") || (rest.contains('{') && rest.contains(",/"));
+        if goes_up || restarts {
+            return false;
+        }
+        let start = Path::new(dir.unwrap_or_default()).join(folder);
+        let Some(start) = self.resolve(&start.to_string_lossy()) else {
+            return false;
+        };
+        start.starts_with(&self.path)
+            || dir
+                .and_then(|dir| self.resolve(dir))
+                .is_some_and(|dir| start.starts_with(dir))
+    }
+
     /// The real location of a path from a tool call, below `path` when it is in
     /// the vault. `None` when only the agent knows the location (`~/x`,
     /// `file:///x`), or when the file system cannot tell it.
@@ -199,6 +253,14 @@ impl VaultRoot {
             Err(_) => real,
         })
     }
+}
+
+fn fixed_folder(pattern: &str) -> &str {
+    let Some(wildcard) = pattern.find(['*', '?', '[', '{']) else {
+        return pattern;
+    };
+    let end = pattern[..wildcard].rfind('/').map_or(0, |slash| slash + 1);
+    &pattern[..end]
 }
 
 /// Follows links the way the operating system does when it opens `path`, whose

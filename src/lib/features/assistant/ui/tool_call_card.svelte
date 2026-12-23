@@ -203,6 +203,7 @@
               on_respond={(choice) =>
                 on_permission_respond?.(permission.request_id, choice)}
               {on_allow_everything}
+              is_plan={event.kind === "switch_mode"}
             />
           </div>
         {:else}

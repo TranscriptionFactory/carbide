@@ -250,7 +250,7 @@ fn first_text(content: &[ToolContent]) -> Option<&str> {
     })
 }
 
-fn has_diff(blocks: &[ToolCallContent]) -> bool {
+pub(crate) fn has_diff(blocks: &[ToolCallContent]) -> bool {
     blocks
         .iter()
         .any(|block| matches!(block, ToolCallContent::Diff(_)))

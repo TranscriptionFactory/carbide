@@ -9,7 +9,7 @@ use crate::features::ai::agent_stream::{
     infer_tool_kind, AgentEvent, PermissionOptionKind, PermissionOptionSpec, ToolKind,
 };
 
-use crate::features::ai::tool_paths::{ToolTarget, VaultRoot};
+use crate::features::ai::tool_paths::{extract_tool_target, ToolTarget, VaultRoot};
 use crate::shared::storage::vault_id_for_path;
 
 const AGENT: &str = "claude-code";
@@ -121,7 +121,8 @@ fn preset_matrix_covers_every_kind_with_auto_approve_off_and_on() {
         (ToolKind::Delete, Evaluation::Prompt, Evaluation::Allow),
         (ToolKind::Execute, Evaluation::Prompt, Evaluation::Allow),
         (ToolKind::Other, Evaluation::Prompt, Evaluation::Allow),
-        (ToolKind::SwitchMode, Evaluation::Allow, Evaluation::Allow),
+        // A plan is the user's own decision, whatever the switch says.
+        (ToolKind::SwitchMode, Evaluation::Prompt, Evaluation::Prompt),
     ];
 
     for (kind, closed, open) in matrix {
@@ -155,13 +156,15 @@ fn a_flip_changes_the_answer_for_the_very_next_call() {
 }
 
 #[test]
-fn mutating_switch_mode_prompts_only_while_auto_approve_is_off() {
+fn a_plan_prompts_whatever_the_switch_and_the_mutating_flag_say() {
     let (_dir, engine) = temp_engine();
-    let mut request = spec("switch", ToolKind::SwitchMode, &[]);
-    request.mutating = true;
+    for mutating in [false, true] {
+        let mut request = spec("Ready to code?", ToolKind::SwitchMode, &[]);
+        request.mutating = mutating;
 
-    assert_eq!(engine.evaluate(&off(), &request), Evaluation::Prompt);
-    assert_eq!(engine.evaluate(&on(), &request), Evaluation::Allow);
+        assert_eq!(engine.evaluate(&off(), &request), Evaluation::Prompt, "{mutating}");
+        assert_eq!(engine.evaluate(&on(), &request), Evaluation::Prompt, "{mutating}");
+    }
 }
 
 #[test]
@@ -485,7 +488,8 @@ fn a_read_with_no_visible_path_is_allowed_for_carbide_tools_only() {
     let mut native = spec("list_memories", ToolKind::Read, &[]);
     native.agent_id = "native".to_string();
     let unknown = spec("Read File", ToolKind::Read, &[]);
-    let pathless_search = spec("grep \"todo\"", ToolKind::Search, &[]);
+    let mut pathless_search = spec("grep \"todo\"", ToolKind::Search, &[]);
+    pathless_search.target = extract_tool_target(&serde_json::json!({ "pattern": "todo" }));
 
     assert_eq!(engine.evaluate(&off(), &carbide), Evaluation::Allow);
     assert_eq!(engine.evaluate(&off(), &native), Evaluation::Allow);
@@ -893,9 +897,7 @@ async fn resolve_auto_is_none_for_an_unknown_request() {
 /// is polled: this is what `agent_run_set_auto_approve` does.
 fn flip_on(engine: &PermissionEngine, policy: &SessionPolicy) {
     policy.set_auto_approve(true);
-    for request_id in policy.take_parked() {
-        engine.resolve_auto(&request_id);
-    }
+    engine.resolve_parked(policy);
 }
 
 #[tokio::test]
@@ -930,6 +932,56 @@ async fn a_flip_just_before_or_just_after_the_park_answers_the_prompt() {
         );
         assert!(policy.take_parked().is_empty());
     }
+}
+
+#[tokio::test]
+async fn a_flip_leaves_a_plan_for_the_user_to_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = std::sync::Arc::new(engine(dir.path()));
+
+    for flips_first in [true, false] {
+        let policy = std::sync::Arc::new(off());
+        let plan = with_always(spec("Ready to code?", ToolKind::SwitchMode, &[]));
+        if flips_first {
+            flip_on(&engine, &policy);
+        }
+        let waiting = engine.ask(&policy, "perm-1".to_string(), plan);
+        if !flips_first {
+            flip_on(&engine, &policy);
+        }
+
+        assert!(
+            engine.resolve("perm-1", "allow-always", PermissionOptionKind::AllowAlways),
+            "the plan still waits, flips_first: {flips_first}"
+        );
+        assert_eq!(
+            waiting.await,
+            ParkOutcome::Selected {
+                option_id: "allow-always".to_string(),
+                kind: PermissionOptionKind::AllowAlways,
+                auto: false,
+            }
+        );
+        assert!(engine.grants().is_empty());
+    }
+}
+
+// A stopped turn cancels what the policy lists, so a plan must stay listed.
+#[tokio::test]
+async fn a_flip_answers_the_other_prompts_and_keeps_the_plan_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = std::sync::Arc::new(engine(dir.path()));
+    let policy = std::sync::Arc::new(off());
+    let plan = with_always(spec("Ready to code?", ToolKind::SwitchMode, &[]));
+    let edit = with_always(spec("Edit", ToolKind::Edit, &["/vault/a.md"]));
+    let _plan = engine.ask(&policy, "plan".to_string(), plan);
+    let edit = engine.ask(&policy, "edit".to_string(), edit);
+
+    flip_on(&engine, &policy);
+
+    assert!(matches!(edit.await, ParkOutcome::Selected { auto: true, .. }));
+    assert_eq!(policy.take_parked(), vec!["plan".to_string()]);
+    assert!(engine.cancel("plan"));
 }
 
 // --- recording choices ---------------------------------------------------

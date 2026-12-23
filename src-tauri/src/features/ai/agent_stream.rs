@@ -641,9 +641,9 @@ pub async fn agent_run_abort(
 /// the frontend holds, so a session with nothing in flight is simply unknown
 /// here — the store is authoritative and the next run carries the value in.
 ///
-/// Switching on decides whatever this session left parked: the flip IS the
-/// answer to a prompt the user is looking at, and leaving it standing would
-/// make the toggle a promise the run does not keep.
+/// Switching on decides whatever this session left parked, except a plan: the
+/// flip IS the answer to a prompt the user is looking at, and leaving it
+/// standing would make the toggle a promise the run does not keep.
 #[tauri::command]
 #[specta::specta]
 pub async fn agent_run_set_auto_approve(
@@ -664,11 +664,7 @@ pub async fn agent_run_set_auto_approve(
         return Ok(true);
     }
 
-    for request_id in policy.take_parked() {
-        if let Some(spec) = engine.resolve_auto(&request_id) {
-            policy.grant_for(&spec);
-        }
-    }
+    engine.resolve_parked(&policy);
     Ok(true)
 }
 

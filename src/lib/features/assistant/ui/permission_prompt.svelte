@@ -15,12 +15,16 @@
     // here is what answers this request: the backend decides every prompt the
     // session has parked, so there is nothing left for this button to resolve.
     on_allow_everything?: (() => void) | undefined;
+    // A plan's options are different ways to go on, so each one is shown. Only
+    // the user's own choice answers it, so the session-wide switch is not.
+    is_plan?: boolean;
   };
 
   let {
     options,
     on_respond,
     on_allow_everything = undefined,
+    is_plan = false,
   }: Props = $props();
 
   const choices = $derived(select_permission_options(options));
@@ -28,7 +32,11 @@
   const escalation = $derived(choices.escalation);
   const refusal = $derived(choices.refusal);
 
-  const agent_keeps_permission = $derived(primary?.kind === "allow_always");
+  const plan_options = $derived(options.filter((option) => option !== refusal));
+
+  const agent_keeps_permission = $derived(
+    !is_plan && primary?.kind === "allow_always",
+  );
 
   // One prompt, one answer: the parked request is gone after the first click,
   // so a second would resolve to nobody.
@@ -83,7 +91,19 @@
   </Button>
 
   <div class="PermissionPrompt__grants">
-    {#if primary}
+    {#if is_plan}
+      {#each plan_options as option, index (index)}
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={responded}
+          data-testid="permission-plan-option"
+          onclick={() => respond_with(option)}
+        >
+          {option.label}
+        </Button>
+      {/each}
+    {:else if primary}
       <Button
         bind:ref={primary_ref}
         variant="default"
@@ -98,7 +118,7 @@
 
     <!-- "Allow everything" is the session-wide escape hatch, so the cluster
          must survive an agent that offers no escalation of its own. -->
-    {#if escalation || on_allow_everything}
+    {#if !is_plan && (escalation || on_allow_everything)}
       <Popover.Root>
         <Popover.Trigger>
           {#snippet child({ props })}
@@ -168,6 +188,8 @@
 
   .PermissionPrompt__grants {
     display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
     align-items: center;
     gap: var(--space-1);
     margin-left: auto;

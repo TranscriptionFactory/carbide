@@ -320,6 +320,35 @@ describe("ToolCallCard", () => {
     expect(on_open_path).toHaveBeenCalledWith("notes/a.md");
   });
 
+  it("shows a plan prompt with each option of the agent", () => {
+    const { target } = render_card({
+      event: {
+        id: "plan-1",
+        name: "Ready to code?",
+        kind: "switch_mode",
+        input_summary: "",
+        permission: {
+          request_id: "perm-1",
+          options: [
+            { option_id: "auto", label: "Auto", kind: "allow_always" },
+            { option_id: "accept", label: "Accept", kind: "allow_always" },
+            { option_id: "default", label: "Ask me", kind: "allow_once" },
+            { option_id: "plan", label: "Keep planning", kind: "reject_once" },
+          ],
+        },
+      },
+      live: true,
+      on_permission_respond: vi.fn(),
+    });
+
+    const prompt = target.querySelector('[data-testid="permission-prompt"]');
+    expect(
+      [...(prompt?.querySelectorAll("button") ?? [])].map((button) =>
+        button.textContent?.trim(),
+      ),
+    ).toEqual(["Keep planning", "Auto", "Accept", "Ask me"]);
+  });
+
   it("auto-expands a live pending permission prompt and fires the response", () => {
     const on_permission_respond = vi.fn();
     const { target } = render_card({
