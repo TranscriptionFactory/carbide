@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount, untrack } from "svelte";
   import type { MetadataStore } from "../state/metadata_store.svelte";
   import ColorSwatchPicker from "./color_swatch_picker.svelte";
   import IconPicker from "./icon_picker.svelte";
@@ -23,6 +24,9 @@
     on_add: (key: string, value: string) => void;
     on_remove: (key: string) => void;
     on_load_suggestions: () => void;
+    start_adding?: boolean;
+    start_empty?: boolean;
+    on_cancel_add?: () => void;
   };
 
   let {
@@ -32,6 +36,9 @@
     on_add,
     on_remove,
     on_load_suggestions,
+    start_adding = false,
+    start_empty = false,
+    on_cancel_add,
   }: Props = $props();
 
   const enabled = $derived(is_enabled());
@@ -42,9 +49,18 @@
 
   let collapsed = $state(false);
   let edit_value = $state("");
-  let adding = $state(false);
+  let adding = $state(untrack(() => start_adding));
+  let block_empty = $state(untrack(() => start_empty));
   let new_key = $state("");
   let new_value = $state("");
+
+  export function set_block_empty(empty: boolean) {
+    block_empty = empty;
+  }
+
+  onMount(() => {
+    if (start_adding) load_suggestions();
+  });
 
   const registry = $derived(metadata_store?.property_registry ?? []);
   const existing_keys = $derived(properties.map((p) => p.key));
@@ -100,6 +116,7 @@
 
   function cancel_add() {
     adding = false;
+    on_cancel_add?.();
   }
 </script>
 
@@ -124,7 +141,7 @@
   </div>
 {/snippet}
 
-{#if enabled && has_content}
+{#if enabled && (has_content || block_empty)}
   <div class="FrontmatterInline" contenteditable="false">
     <div class="FrontmatterInline__header">
       <button

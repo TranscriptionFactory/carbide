@@ -16,6 +16,10 @@ import {
   type LanguageEntry,
 } from "./language_registry";
 import { code_block_from_inline } from "./inline_source_text";
+import {
+  in_closed_container,
+  insert_after_closed_container,
+} from "./block_transforms";
 import { schema } from "./schema";
 
 export const code_fence_language_plugin_key = new PluginKey<CodeFenceLangState>(
@@ -93,12 +97,32 @@ function first_code_block_pos(
   return found;
 }
 
+function add_code_block_after_container(
+  state: EditorState,
+  language: string,
+): Transaction | null {
+  const { $from } = state.selection;
+  const tr = state.tr.delete($from.start(), $from.pos);
+  const start = insert_after_closed_container(
+    tr,
+    $from.start(),
+    schema.nodes.code_block.create({ language }),
+  );
+  if (start === null) return null;
+  tr.setSelection(TextSelection.create(tr.doc, start + 1));
+  return tr.setMeta(code_fence_language_plugin_key, EMPTY_STATE);
+}
+
 export function replace_block_with_code_block(
   state: EditorState,
   language: string,
 ): Transaction | null {
   const { $from } = state.selection;
   if (!$from.parent.isTextblock) return null;
+
+  if (in_closed_container($from)) {
+    return add_code_block_after_container(state, language);
+  }
 
   const block_start = $from.before();
   const block_end = $from.after();

@@ -1,3 +1,4 @@
+import { isHistoryTransaction } from "prosemirror-history";
 import { Plugin, TextSelection } from "prosemirror-state";
 import type { Node as PmNode } from "prosemirror-model";
 
@@ -38,6 +39,7 @@ export function create_frontmatter_guard_plugin(): Plugin {
       if (!doc_has_frontmatter(state.doc)) return true;
       if (doc_has_frontmatter(tr.doc)) return true;
       if (tr.getMeta("addToHistory") === false) return true;
+      if (isHistoryTransaction(tr)) return true;
       if (tr.getMeta(SKIP_FRONTMATTER_GUARD) === true) return true;
       return false;
     },

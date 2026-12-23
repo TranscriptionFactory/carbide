@@ -1,9 +1,20 @@
 import type { EditorState, Transaction } from "prosemirror-state";
 import { Selection, TextSelection } from "prosemirror-state";
-import type { Node as ProseNode, NodeType } from "prosemirror-model";
+import type {
+  Node as ProseNode,
+  NodeRange,
+  ResolvedPos,
+} from "prosemirror-model";
 import { Fragment } from "prosemirror-model";
 import { wrapIn, setBlockType } from "prosemirror-commands";
+import { closeHistory } from "prosemirror-history";
+import { liftTarget } from "prosemirror-transform";
 import { wrapInList, liftListItem } from "prosemirror-schema-list";
+import {
+  CALLOUT_DIRECTIVE_RE,
+  parse_callout_directive,
+} from "$lib/features/editor/domain/callout";
+import { code_block_from_block } from "./inline_source_text";
 import { schema } from "./schema";
 import { compute_heading_ranges } from "./heading_fold_plugin";
 
@@ -57,6 +68,38 @@ function is_container_block(node: ProseNode): boolean {
   return (
     name === "callout" || name === "details_block" || is_wrapped_block(node)
   );
+}
+
+// A table cell, a callout title and a details summary hold inline content only.
+function closed_container_depth($pos: ResolvedPos): number | null {
+  const { parent, depth } = $pos;
+  if (
+    parent.type === schema.nodes.callout_title ||
+    parent.type === schema.nodes.details_summary
+  ) {
+    return depth - 1;
+  }
+  for (let d = depth - 1; d > 0; d--) {
+    if ($pos.node(d).type === schema.nodes.table) return d;
+  }
+  return null;
+}
+
+export function in_closed_container($pos: ResolvedPos): boolean {
+  return closed_container_depth($pos) !== null;
+}
+
+export function insert_after_closed_container(
+  tr: Transaction,
+  pos: number,
+  blocks: ProseNode | readonly ProseNode[],
+): number | null {
+  const $pos = tr.doc.resolve(pos);
+  const depth = closed_container_depth($pos);
+  if (depth === null) return null;
+  const start = $pos.after(depth);
+  tr.insert(start, blocks);
+  return start;
 }
 
 function collect_inline_content(node: ProseNode): Fragment {
@@ -204,17 +247,11 @@ export function create_turn_into_command(
     if (target === "code_block") {
       if (current_name === "code_block") return false;
       if (is_wrapped_block(block.node)) {
-        const text = block.node.textContent;
-        const cb = schema.nodes.code_block.create(
-          { language: "" },
-          text ? schema.text(text) : undefined,
-        );
-        return replace_block_with(state, dispatch, block, [cb]);
+        return replace_block_with(state, dispatch, block, [
+          code_block_from_block(block.node),
+        ]);
       }
-      return setBlockType(schema.nodes.code_block, { language: "" })(
-        state,
-        dispatch,
-      );
+      return set_code_block(state, dispatch);
     }
 
     if (target === "callout") {
@@ -239,27 +276,255 @@ function has_checked_items(node: ProseNode): boolean {
   return found;
 }
 
-function wrap_as_todo(state: EditorState, dispatch: Dispatch): boolean {
-  if (!dispatch) return wrapInList(schema.nodes.bullet_list)(state, undefined);
-  let current = state;
-  const wrapped = wrapInList(schema.nodes.bullet_list)(current, (tr) => {
-    current = state.apply(tr);
-  });
-  if (!wrapped) return false;
-  const block = resolve_block_at_cursor(current);
-  if (!block) return false;
-  const tr = current.tr;
-  block.node.forEach((child, offset) => {
-    if (child.type.name === "list_item" && child.attrs["checked"] == null) {
-      tr.setNodeMarkup(block.pos + 1 + offset, undefined, {
-        ...child.attrs,
-        checked: false,
-        task_status: "todo",
+function selected_list_range({
+  $from,
+  $to,
+}: Pick<Selection, "$from" | "$to">): NodeRange | null {
+  return $from.blockRange($to, is_list_node);
+}
+
+function set_selected_tasks(tr: Transaction, checked: false | null): void {
+  const range = selected_list_range(tr.selection);
+  if (!range) return;
+  let pos = range.start;
+  for (let i = range.startIndex; i < range.endIndex; i++) {
+    const item = range.parent.child(i);
+    if ((item.attrs["checked"] === null) !== (checked === null)) {
+      tr.setNodeMarkup(pos, undefined, {
+        ...item.attrs,
+        checked,
+        task_status: checked === null ? null : "todo",
       });
     }
-  });
-  dispatch(tr);
+    pos += item.nodeSize;
+  }
+}
+
+function wrap_as_todo(state: EditorState, dispatch: Dispatch): boolean {
+  return wrapInList(schema.nodes.bullet_list)(
+    state,
+    dispatch &&
+      ((tr) => {
+        set_selected_tasks(tr, false);
+        dispatch(tr);
+      }),
+  );
+}
+
+export type ListKind = "bullet_list" | "ordered_list" | "task_list";
+
+export function list_kind_at($pos: ResolvedPos): ListKind | null {
+  for (let depth = $pos.depth; depth > 0; depth--) {
+    const list = $pos.node(depth);
+    if (!is_list_node(list)) continue;
+    if (list.type === schema.nodes.ordered_list) return "ordered_list";
+    const item = list.child($pos.index(depth));
+    return item.attrs["checked"] === null ? "bullet_list" : "task_list";
+  }
+  return null;
+}
+
+function change_list_kind(
+  kind: ListKind,
+  state: EditorState,
+  dispatch: Dispatch,
+): boolean {
+  const range = selected_list_range(state.selection);
+  if (!range) return false;
+  if (!dispatch) return true;
+  const type =
+    kind === "ordered_list"
+      ? schema.nodes.ordered_list
+      : schema.nodes.bullet_list;
+  const tr = state.tr;
+  if (range.parent.type !== type) {
+    tr.setNodeMarkup(range.$from.before(range.depth), type);
+  }
+  set_selected_tasks(tr, kind === "task_list" ? false : null);
+  dispatch(tr.scrollIntoView());
   return true;
+}
+
+export function toggle_list(kind: ListKind): Command {
+  return (state, dispatch) => {
+    const current = list_kind_at(state.selection.$from);
+    if (current === kind) {
+      return liftListItem(schema.nodes.list_item)(state, dispatch);
+    }
+    if (current) return change_list_kind(kind, state, dispatch);
+    if (kind === "task_list") return wrap_as_todo(state, dispatch);
+    return wrapInList(schema.nodes[kind])(state, dispatch);
+  };
+}
+
+export function toggle_blockquote(
+  state: EditorState,
+  dispatch?: Dispatch,
+): boolean {
+  const { $from, $to } = state.selection;
+  const range = $from.blockRange(
+    $to,
+    (node) => node.type === schema.nodes.blockquote,
+  );
+  if (!range) return wrapIn(schema.nodes.blockquote)(state, dispatch);
+  const target = liftTarget(range);
+  if (target === null) return false;
+  dispatch?.(state.tr.lift(range, target).scrollIntoView());
+  return true;
+}
+
+function selected_textblocks(
+  state: EditorState,
+): { pos: number; node: ProseNode }[] {
+  const blocks: { pos: number; node: ProseNode }[] = [];
+  const { from, to } = state.selection;
+  state.doc.nodesBetween(from, to, (node, pos) => {
+    if (node.isTextblock) blocks.push({ pos, node });
+    return !node.isTextblock;
+  });
+  return blocks;
+}
+
+function set_code_block(state: EditorState, dispatch: Dispatch): boolean {
+  if (!setBlockType(schema.nodes.code_block)(state)) return false;
+  if (!dispatch) return true;
+  const tr = state.tr;
+  for (const { pos, node } of selected_textblocks(state)) {
+    const $pos = state.doc.resolve(pos);
+    const index = $pos.index();
+    if (
+      node.type === schema.nodes.code_block ||
+      !$pos.parent.canReplaceWith(index, index + 1, schema.nodes.code_block)
+    ) {
+      continue;
+    }
+    const start = tr.mapping.map(pos, -1);
+    tr.replaceWith(start, start + node.nodeSize, code_block_from_block(node));
+  }
+  const { $from } = state.selection;
+  const start = tr.mapping.map($from.before(), -1);
+  const size = tr.doc.nodeAt(start)?.content.size ?? 0;
+  tr.setSelection(
+    TextSelection.create(
+      tr.doc,
+      start + 1 + Math.min($from.parentOffset, size),
+    ),
+  );
+  dispatch(tr.scrollIntoView());
+  return true;
+}
+
+function paragraphs_from_code(code: ProseNode): ProseNode[] {
+  return code.textContent
+    .split(/\n{2,}/)
+    .map((text) =>
+      schema.nodes.paragraph.create(null, text ? schema.text(text) : null),
+    );
+}
+
+export function toggle_code_block(
+  state: EditorState,
+  dispatch?: Dispatch,
+): boolean {
+  const { $from } = state.selection;
+  if ($from.parent.type !== schema.nodes.code_block) {
+    return set_code_block(state, dispatch);
+  }
+  return replace_block_with(
+    state,
+    dispatch,
+    { pos: $from.before(), end: $from.after() },
+    paragraphs_from_code($from.parent),
+  );
+}
+
+function plain_text_before($pos: ResolvedPos): string | null {
+  const first = $pos.parent.firstChild;
+  if (!first?.isText || first.marks.length > 0) return null;
+  return (first.text ?? "").slice(0, $pos.parentOffset);
+}
+
+function hidden_line_break($pos: ResolvedPos): boolean {
+  return $pos.parent
+    .textBetween(0, $pos.parentOffset, null, (leaf) =>
+      leaf.type === schema.nodes.hardbreak ? "\n" : "",
+    )
+    .includes("\n");
+}
+
+function quote_marker_length($cursor: ResolvedPos): number | null {
+  if (
+    $cursor.parent.type !== schema.nodes.paragraph ||
+    $cursor.node(-1).type !== schema.nodes.blockquote ||
+    $cursor.index(-1) !== 0 ||
+    hidden_line_break($cursor)
+  ) {
+    return null;
+  }
+  const text = plain_text_before($cursor);
+  const match = text === null ? null : CALLOUT_DIRECTIVE_RE.exec(text);
+  if (!text || !match) return null;
+  return text.length - (match.groups?.["title"]?.length ?? 0);
+}
+
+// `title_to` splits the first line of the quote: the content before it is the
+// title, the content after it starts the body.
+export function callout_from_quote(
+  state: EditorState,
+  title_to: "cursor" | "line_end",
+): Transaction | null {
+  const { $from, empty } = state.selection;
+  if (!empty || $from.depth < 2) return null;
+  const marker_length = quote_marker_length($from);
+  if (marker_length === null) return null;
+
+  const line = $from.parent.content;
+  const data = parse_callout_directive(
+    $from.parent.textBetween(0, marker_length),
+  );
+  if (!data) return null;
+
+  const title_end = title_to === "cursor" ? $from.parentOffset : line.size;
+  const typed_title = line.cut(marker_length, title_end);
+  const has_title = typed_title.textBetween(0, typed_title.size).trim() !== "";
+  const title = has_title
+    ? typed_title
+    : Fragment.from(schema.text(data.title));
+
+  const quote = $from.node(-1);
+  const body = quote.content.cut(quote.child(0).nodeSize);
+  const first_block = schema.nodes.paragraph.create(null, line.cut(title_end));
+  const body_blocks =
+    title_to === "cursor" || body.childCount === 0
+      ? Fragment.from(first_block).append(body)
+      : body;
+
+  const folded = data.default_folded;
+  const callout = schema.nodes.callout.create(
+    {
+      callout_type: data.callout_type,
+      callout_color: data.color,
+      foldable: data.foldable,
+      default_folded: folded,
+      folded,
+    },
+    [
+      schema.nodes.callout_title.create(null, title),
+      schema.nodes.callout_body.create(null, body_blocks),
+    ],
+  );
+
+  const start = $from.before(-1);
+  const tr = state.tr.replaceWith(start, $from.after(-1), callout);
+  const title_start = start + 2;
+  tr.setSelection(
+    TextSelection.create(
+      tr.doc,
+      title_start,
+      has_title ? title_start : title_start + title.size,
+    ),
+  );
+  return closeHistory(tr).scrollIntoView();
 }
 
 function convert_to_details_block(
@@ -697,13 +962,7 @@ function build_turn_into_replacement(
 
   if (target === "code_block") {
     if (current_name === "code_block") return null;
-    const text = node.textContent;
-    return [
-      schema.nodes.code_block.create(
-        { language: "" },
-        text ? schema.text(text) : undefined,
-      ),
-    ];
+    return [code_block_from_block(node)];
   }
 
   if (target === "callout") {

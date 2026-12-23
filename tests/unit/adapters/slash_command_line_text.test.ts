@@ -65,7 +65,7 @@ describe("a slash command before the text of a line", () => {
     ["ordered", `1. ${LINE}\n`],
     ["todo", `- [ ] ${LINE}\n`],
     ["blockquote", `> ${LINE}\n`],
-    ["callout-note", `> [!note]+\n> ${LINE}\n`],
+    ["callout-note", `> [!note]\n> ${LINE}\n`],
     ["divider", `---\n\n${LINE}\n`],
     ["math", `$$\n$$\n\n${LINE}\n`],
     ["backlinks", `\`\`\`backlinks\n\`\`\`\n\n${LINE}\n`],

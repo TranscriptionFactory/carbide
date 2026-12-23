@@ -1,8 +1,9 @@
 import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
+import { keymap } from "prosemirror-keymap";
 import { type ResolvedPos } from "prosemirror-model";
 import { schema } from "./schema";
-import { unwrap_callout_at } from "./block_transforms";
+import { callout_from_quote, unwrap_callout_at } from "./block_transforms";
 import { is_mod_enter } from "$lib/shared/utils/keyboard";
 
 const callout_keymap_plugin_key = new PluginKey("callout-keymap");
@@ -130,6 +131,17 @@ function backspace_at_body_start(view: EditorView, $pos: ResolvedPos): boolean {
   const tr = state.tr.setSelection(TextSelection.create(state.doc, title_end));
   dispatch(tr.scrollIntoView());
   return true;
+}
+
+export function create_callout_enter_plugin(): Plugin {
+  return keymap({
+    Enter: (state, _dispatch, view) => {
+      const tr = callout_from_quote(state, "cursor");
+      if (!tr || !view) return false;
+      view.dispatch(tr);
+      return move_to_callout_body(view, view.state.selection.$from);
+    },
+  });
 }
 
 export function create_callout_keymap_prose_plugin(): Plugin {

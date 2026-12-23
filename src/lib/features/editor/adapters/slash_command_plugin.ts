@@ -5,7 +5,7 @@ import {
   type EditorState,
   type Transaction,
 } from "prosemirror-state";
-import type { Fragment, Node as PmNode } from "prosemirror-model";
+import { Fragment, type Node as PmNode } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
 import {
   create_cursor_anchor,
@@ -25,6 +25,14 @@ import {
   type SmartBlockScaffoldType,
 } from "$lib/features/smart_blocks";
 import { PREVIEW_BUILDERS, build_preview } from "./slash_command_previews";
+import {
+  in_closed_container,
+  insert_after_closed_container,
+} from "./block_transforms";
+import {
+  are_inline_properties_shown,
+  mark_frontmatter_inserted,
+} from "./frontmatter_view_plugin";
 import { code_block_from_inline } from "./inline_source_text";
 import { pick_image_payload } from "./formatting_toolbar_commands";
 import type { PastedImagePayload } from "$lib/shared/types/editor";
@@ -121,14 +129,15 @@ export function filter_commands(
     .map((entry) => entry.cmd);
 }
 
-function content_after_cursor(state: EditorState): Fragment {
+function content_for_block(state: EditorState): Fragment {
   const { $from } = state.selection;
+  if (in_closed_container($from)) return Fragment.empty;
   return $from.parent.content.cut($from.parentOffset);
 }
 
 function block_after_cursor(state: EditorState): PmNode {
   const { parent } = state.selection.$from;
-  const rest = content_after_cursor(state);
+  const rest = content_for_block(state);
   return parent.type.name === "heading" && rest.size > 0
     ? parent.copy(rest)
     : state.schema.node("paragraph", null, rest);
@@ -140,6 +149,11 @@ function replace_line(
   blocks: PmNode | PmNode[],
 ): { tr: Transaction; start: number } {
   const $pos = state.doc.resolve(from);
+  if (in_closed_container($pos)) {
+    const tr = state.tr.delete(from, state.selection.from);
+    const start = insert_after_closed_container(tr, from, blocks);
+    if (start !== null) return { tr, start };
+  }
   const start = $pos.before();
   return { tr: state.tr.replaceWith(start, $pos.after(), blocks), start };
 }
@@ -168,6 +182,10 @@ function make_heading_insert(level: number) {
     const { state } = view;
     const heading_type = state.schema.nodes["heading"];
     if (!heading_type) return;
+    if (in_closed_container(state.doc.resolve(from))) {
+      insert_in_place_of_line(view, from, heading_type.create({ level }));
+      return;
+    }
     const cursor = state.selection.from;
     const tr = state.tr
       .delete(from, cursor)
@@ -197,14 +215,17 @@ function make_code_block_insert() {
     const language = find_last_code_block_language(state.doc);
     const $from = state.doc.resolve(from);
     const index = $from.index(-1);
-    if (!$from.node(-1).canReplaceWith(index, index + 1, code_type)) {
+    if (
+      !in_closed_container($from) &&
+      !$from.node(-1).canReplaceWith(index, index + 1, code_type)
+    ) {
       view.dispatch(state.tr.delete(from, state.selection.from));
       return;
     }
     const code = code_block_from_inline(
       code_type,
       language,
-      content_after_cursor(state),
+      content_for_block(state),
     );
     const { tr, start } = replace_line(state, from, code);
     tr.setSelection(TextSelection.create(tr.doc, start + 1));
@@ -236,15 +257,10 @@ function make_callout_insert(callout_type: string) {
 
     const title_text =
       callout_type.charAt(0).toUpperCase() + callout_type.slice(1);
-    const rest = block_after_cursor(state);
-    const folded = rest.content.size === 0;
-    const node = callout.create(
-      { callout_type, foldable: true, default_folded: folded, folded },
-      [
-        callout_title.create(null, state.schema.text(title_text)),
-        callout_body.create(null, rest),
-      ],
-    );
+    const node = callout.create({ callout_type }, [
+      callout_title.create(null, state.schema.text(title_text)),
+      callout_body.create(null, block_after_cursor(state)),
+    ]);
     const { tr, start } = replace_line(state, from, node);
     const title_start = start + 2;
     tr.setSelection(
@@ -271,7 +287,7 @@ function make_list_insert(list_type_name: string) {
       from,
       list.create(
         null,
-        item.create(null, para.create(null, content_after_cursor(state))),
+        item.create(null, para.create(null, content_for_block(state))),
       ),
     );
   };
@@ -298,7 +314,7 @@ function make_todo_insert() {
       from,
       list.create(
         null,
-        item.create(item_attrs, para.create(null, content_after_cursor(state))),
+        item.create(item_attrs, para.create(null, content_for_block(state))),
       ),
     );
   };
@@ -383,12 +399,10 @@ function make_frontmatter_insert() {
     if (!fm_type) return;
     if (state.doc.firstChild?.type.name === "frontmatter") return;
 
-    const fm_node = fm_type.create(null);
-    const { tr, start } = replace_line(state, from, [
-      fm_node,
-      block_after_cursor(state),
-    ]);
-    dispatch_with_cursor_after(view, tr, start + fm_node.nodeSize + 1);
+    const tr = state.tr
+      .delete(from, state.selection.from)
+      .insert(0, fm_type.create());
+    view.dispatch(mark_frontmatter_inserted(tr).scrollIntoView());
   };
 }
 
@@ -720,7 +734,8 @@ export function create_commands(
       keywords: ["frontmatter", "properties", "metadata", "yaml", "tags"],
       insert: make_frontmatter_insert(),
       is_available: (state) =>
-        state.doc.firstChild?.type.name !== "frontmatter",
+        state.doc.firstChild?.type.name !== "frontmatter" &&
+        are_inline_properties_shown(state),
     },
   ];
 

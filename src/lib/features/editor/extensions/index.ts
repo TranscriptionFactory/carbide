@@ -12,6 +12,7 @@ import {
 import { create_task_list_extension } from "./task_list_extension";
 import { create_details_extension } from "./details_extension";
 import { create_callout_extension } from "./callout_extension";
+import { create_callout_enter_plugin } from "../adapters/callout_keymap_plugin";
 import { create_heading_extension } from "./heading_extension";
 import { create_marks_extension } from "./marks_extension";
 import { create_link_extension } from "./link_extension";
@@ -83,6 +84,7 @@ export function assemble_extensions(
     // Precedes core_extension because baseKeymap's Enter splits the cell
     // paragraph, and follows the menus so Enter still accepts a suggestion.
     { plugins: [create_table_enter_plugin()] },
+    { plugins: [create_callout_enter_plugin()] },
     create_core_extension(ctx),
     create_frontmatter_extension(ctx),
     create_code_block_extension({
