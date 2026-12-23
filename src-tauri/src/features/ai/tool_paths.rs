@@ -87,22 +87,36 @@ pub struct ToolTarget {
     pub url: Option<String>,
     /// What a search looks for: file names (`**/*.md`) or text, by the tool.
     pub pattern: Option<String>,
+    pub query: Option<String>,
     pub searches_web: bool,
     pub vault_id: Option<String>,
+    /// Each other text of the input, at any depth. A search can take its folder
+    /// under any key, so each one is a possible path.
+    pub texts: Vec<String>,
+    /// Whether the input has more than a read needs, so a call that is labelled
+    /// as a read can be something else.
+    pub exceeds_read: bool,
 }
 
 pub fn extract_tool_target(input: &Value) -> ToolTarget {
     let command = find_text(input, &COMMAND_KEYS, command_text);
     let command_dir = find_text(input, &COMMAND_DIR_KEYS, non_empty_text);
     let used_keys = [&command, &command_dir].map(|found| found.as_ref().map(|(key, _)| *key));
+    let url = input.get("url").and_then(non_empty_text);
+    let pattern = input.get("pattern").and_then(non_empty_text);
+    let query = input.get("query").and_then(non_empty_text);
+    let own_fields = [("url", &url), ("pattern", &pattern), ("query", &query)]
+        .map(|(key, value)| value.as_ref().map(|_| key));
     ToolTarget {
+        texts: other_texts(input, &own_fields),
+        exceeds_read: !is_read_input(input),
         command_inputs: command.as_ref().and_then(|_| other_inputs(input, &used_keys)),
         command: command.map(|(_, text)| text),
         command_dir: command_dir.map(|(_, text)| text),
-        url: input.get("url").and_then(non_empty_text),
-        pattern: input.get("pattern").and_then(non_empty_text),
-        searches_web: input.get("url").is_none()
-            && input.get("query").and_then(non_empty_text).is_some(),
+        searches_web: input.get("url").is_none() && query.is_some(),
+        url,
+        pattern,
+        query,
         vault_id: input.get("vault_id").and_then(non_empty_text),
     }
 }
@@ -130,16 +144,78 @@ fn other_inputs(input: &Value, used_keys: &[Option<&str>]) -> Option<String> {
     (!others.is_empty()).then(|| Value::Object(others).to_string())
 }
 
+fn other_texts(input: &Value, used_keys: &[Option<&str>]) -> Vec<String> {
+    let mut texts = Vec::new();
+    match input {
+        Value::Object(object) => object
+            .iter()
+            .filter(|(key, _)| !used_keys.contains(&Some(key.as_str())))
+            .for_each(|(_, value)| collect_texts(value, &mut texts)),
+        _ => collect_texts(input, &mut texts),
+    }
+    texts
+}
+
+fn collect_texts(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::String(text) => push_unique(out, text.clone()),
+        Value::Array(items) => items.iter().for_each(|item| collect_texts(item, out)),
+        Value::Object(object) => object.values().for_each(|item| collect_texts(item, out)),
+        _ => {}
+    }
+}
+
+/// The inputs that the read tools of the known agents take. `url` and `query`
+/// have a rule of their own.
+const READ_KEYS: [&str; 14] = [
+    "file_path",
+    "filePath",
+    "absolute_path",
+    "path",
+    "notebook_path",
+    "offset",
+    "limit",
+    "pages",
+    "start_line",
+    "end_line",
+    "view_range",
+    "pattern",
+    "url",
+    "query",
+];
+
+fn is_read_input(input: &Value) -> bool {
+    let Some(object) = input.as_object() else {
+        return input.is_null();
+    };
+    object.iter().all(|(key, value)| {
+        value.is_null()
+            || (READ_KEYS.contains(&key.as_str()) && is_flat(value))
+            || (COMMAND_KEYS.contains(&key.as_str()) && value.as_str() == Some("view"))
+    })
+}
+
+fn is_flat(value: &Value) -> bool {
+    match value {
+        Value::Object(_) => false,
+        Value::Array(items) => items.iter().all(Value::is_number),
+        _ => true,
+    }
+}
+
 /// Whether a call with a `command` runs it in a shell. The text editor tool also
 /// takes a `command`: one verb, next to the path that it acts on.
 pub fn is_shell_command(input: &Value) -> bool {
-    let Some((_, command)) = find_text(input, &COMMAND_KEYS, command_text) else {
-        return false;
-    };
-    let is_editor_call = EDITOR_VERBS.contains(&command.as_str())
+    let commands: Vec<String> = COMMAND_KEYS
+        .iter()
+        .filter_map(|key| command_text(input.get(key)?))
+        .collect();
+    let is_editor_call = commands
+        .iter()
+        .all(|command| EDITOR_VERBS.contains(&command.as_str()))
         && input.get("args").is_none()
         && !extract_tool_paths(input).is_empty();
-    !is_editor_call
+    !commands.is_empty() && !is_editor_call
 }
 
 /// Inputs that only a call that changes a file has.
@@ -159,10 +235,10 @@ const WRITE_KEYS: [&str; 12] = [
 ];
 
 pub fn is_write_input(input: &Value) -> bool {
-    let has_write_verb = input
-        .get("command")
-        .and_then(Value::as_str)
-        .is_some_and(|verb| verb != "view" && EDITOR_VERBS.contains(&verb));
+    let has_write_verb = COMMAND_KEYS
+        .iter()
+        .filter_map(|key| input.get(key)?.as_str())
+        .any(|verb| verb != "view" && EDITOR_VERBS.contains(&verb));
     has_write_verb
         || WRITE_KEYS
             .iter()
@@ -217,27 +293,57 @@ impl VaultRoot {
     }
 
     /// Whether each file that `pattern` can match is in the vault or in `dir`,
-    /// the folder that the call searches. The folder before the first wildcard
-    /// decides, if the rest of the pattern cannot go up or start again at `/`.
+    /// the folder that the call searches. Only a pattern of a simple form is
+    /// known to stay there, so each other form counts as one that leaves.
     pub fn bounds_pattern(&self, dir: Option<&str>, pattern: &str) -> bool {
-        if pattern.starts_with('~') || pattern.contains("://") {
-            return false;
-        }
-        let folder = fixed_folder(pattern);
-        let rest = &pattern[folder.len()..];
-        let goes_up = rest.split(['/', '{', '}', ',']).any(|part| part == "..");
-        let restarts = rest.contains("{/") || (rest.contains('{') && rest.contains(",/"));
-        if goes_up || restarts {
-            return false;
-        }
-        let start = Path::new(dir.unwrap_or_default()).join(folder);
-        let Some(start) = self.resolve(&start.to_string_lossy()) else {
+        let Some((base, relative)) = self.split_base(dir, pattern) else {
             return false;
         };
-        start.starts_with(&self.path)
-            || dir
-                .and_then(|dir| self.resolve(dir))
-                .is_some_and(|dir| start.starts_with(dir))
+        expand_braces(relative).is_some_and(|patterns| {
+            patterns
+                .iter()
+                .all(|pattern| is_simple_pattern(pattern) && self.bounds_simple(dir, base, pattern))
+        })
+    }
+
+    /// The folder that a pattern starts from, and the pattern below it. `None`
+    /// for an absolute pattern that starts at neither the vault nor `dir`.
+    fn split_base<'a>(
+        &'a self,
+        dir: Option<&'a str>,
+        pattern: &'a str,
+    ) -> Option<(&'a str, &'a str)> {
+        if !is_absolute(pattern) {
+            return Some((dir.unwrap_or_default(), pattern));
+        }
+        [self.path.to_str(), self.real_path.to_str(), dir]
+            .into_iter()
+            .flatten()
+            .filter(|root| is_absolute(root) && !has_wildcard(root))
+            .find_map(|root| {
+                let below = pattern.strip_prefix(root.trim_end_matches('/'))?;
+                (below.is_empty() || below.starts_with('/'))
+                    .then(|| (root, below.trim_start_matches('/')))
+            })
+    }
+
+    fn bounds_simple(&self, dir: Option<&str>, base: &str, pattern: &str) -> bool {
+        let folder = fixed_folder(pattern);
+        let Some(start) = self.resolve(&Path::new(base).join(folder).to_string_lossy()) else {
+            return false;
+        };
+        let limit = dir.and_then(|dir| self.resolve(dir));
+        let is_inside = |location: &Path| {
+            location.starts_with(&self.path)
+                || limit.as_ref().is_some_and(|limit| location.starts_with(limit))
+        };
+        is_inside(&start)
+            && linked_folders(&start, &pattern[folder.len()..])
+                .iter()
+                .all(|link| {
+                    self.resolve(&link.to_string_lossy())
+                        .is_some_and(|target| is_inside(&target))
+                })
     }
 
     /// The real location of a path from a tool call, below `path` when it is in
@@ -255,12 +361,114 @@ impl VaultRoot {
     }
 }
 
+pub fn is_absolute(path: &str) -> bool {
+    path.starts_with('/') || Path::new(path).is_absolute()
+}
+
+pub fn has_wildcard(text: &str) -> bool {
+    text.contains(['*', '?', '[', '{'])
+}
+
 fn fixed_folder(pattern: &str) -> &str {
-    let Some(wildcard) = pattern.find(['*', '?', '[', '{']) else {
+    let Some(wildcard) = pattern.find(['*', '?', '[']) else {
         return pattern;
     };
     let end = pattern[..wildcard].rfind('/').map_or(0, |slash| slash + 1);
     &pattern[..end]
+}
+
+/// The links to folders in `start` that the first segment of `rest` matches, if
+/// the pattern goes on below them. A link in a deeper folder, or below `**`, is
+/// not seen: that would need a walk of the tree.
+fn linked_folders(start: &Path, rest: &str) -> Vec<PathBuf> {
+    let Some((segment, _)) = rest.split_once('/').filter(|(first, _)| *first != "**") else {
+        return Vec::new();
+    };
+    let (Ok(matcher), Ok(entries)) = (glob::Pattern::new(segment), std::fs::read_dir(start)) else {
+        return Vec::new();
+    };
+    let options = glob::MatchOptions {
+        case_sensitive: false,
+        ..Default::default()
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_symlink()))
+        .filter(|entry| matcher.matches_with(&entry.file_name().to_string_lossy(), options))
+        .map(|entry| entry.path())
+        .filter(|link| link.is_dir())
+        .collect()
+}
+
+const MAX_BRACE_EXPANSIONS: usize = 256;
+
+/// Each pattern that the braces stand for. `None` if they do not match, if they
+/// hold a range such as `{a..z}`, or if they stand for too many patterns.
+fn expand_braces(pattern: &str) -> Option<Vec<String>> {
+    let mut done = Vec::new();
+    let mut open = vec![pattern.to_string()];
+    while let Some(next) = open.pop() {
+        if done.len() + open.len() >= MAX_BRACE_EXPANSIONS {
+            return None;
+        }
+        let Some(end) = next.find('}') else {
+            if next.contains('{') {
+                return None;
+            }
+            done.push(next);
+            continue;
+        };
+        let start = next[..end].rfind('{')?;
+        let parts = &next[start + 1..end];
+        if parts.contains("..") {
+            return None;
+        }
+        open.extend(
+            parts
+                .split(',')
+                .map(|part| format!("{}{part}{}", &next[..start], &next[end + 1..])),
+        );
+    }
+    Some(done)
+}
+
+/// A relative pattern with no braces, whose characters mean the same to each
+/// tool and whose segments cannot match `..`.
+fn is_simple_pattern(pattern: &str) -> bool {
+    !pattern.starts_with('/')
+        && pattern.chars().all(is_simple_char)
+        && pattern.split('/').all(is_simple_segment)
+}
+
+fn is_simple_char(c: char) -> bool {
+    !c.is_ascii() || c.is_ascii_alphanumeric() || " /._-+@#&'!=*?[]".contains(c)
+}
+
+fn is_simple_segment(segment: &str) -> bool {
+    let after_dots = segment.trim_start_matches('.');
+    let can_match_parent =
+        after_dots.len() < segment.len() && after_dots.starts_with(['*', '?', '[']);
+    !can_match_parent
+        && !segment.ends_with("..")
+        && !segment.starts_with(' ')
+        && !segment.ends_with(' ')
+        && has_simple_classes(segment)
+}
+
+/// Classes such as `[0-9]`, which cannot stand for a dot or a separator.
+fn has_simple_classes(segment: &str) -> bool {
+    let mut parts = segment.split('[');
+    let before = parts.next().unwrap_or_default();
+    !before.contains(']')
+        && parts.all(|part| {
+            part.split_once(']').is_some_and(|(class, after)| {
+                !after.contains(']')
+                    && !class.is_empty()
+                    && !class.starts_with('-')
+                    && !class.contains("--")
+                    && class.chars().all(|c| c.is_alphanumeric() || c == '-')
+            })
+        })
 }
 
 /// Follows links the way the operating system does when it opens `path`, whose

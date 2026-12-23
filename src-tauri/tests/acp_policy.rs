@@ -653,3 +653,255 @@ fn a_read_with_the_inputs_of_a_read_stays_a_read() {
         assert_eq!(evaluate(&request), Evaluation::Allow, "{input}");
     }
 }
+
+fn evaluate_in(vault: &std::path::Path, request: &RequestPermissionRequest) -> Evaluation {
+    let dir = tempfile::tempdir().unwrap();
+    let spec = build_request_spec(
+        "claude",
+        &VaultRoot::new(&vault.to_string_lossy()),
+        request,
+        &MutatingToolSet::from_catalog(&tool_definitions()),
+    );
+    PermissionEngine::new(dir.path()).evaluate(&SessionPolicy::default(), &spec)
+}
+
+#[test]
+fn a_file_pattern_that_has_no_simple_form_prompts() {
+    for pattern in [
+        r"C:\Users\me\.ssh\*",
+        "C:/Users/me/.ssh/*",
+        "C:*",
+        r"..\*",
+        r"\../*",
+        r"notes\*.md",
+        ".{.,x}/*",
+        "{.,x}./*",
+        ".{.}/*",
+        "{a,{b,.{.,c}}}/*",
+        "{a,~}/*",
+        "{a,C:}/*",
+        "{a,b/*",
+        "a}/*",
+        "{1..3}/*",
+        "@(..|a)/*",
+        ".*/a.md",
+        ".?/a.md",
+        "[.][.]/*",
+        "[+-0]./*",
+        "[a/*",
+        "$HOME/*",
+        "%USERPROFILE%/*",
+        "*.md,/etc/*",
+        "*.md ../*",
+        "a/~/*",
+        "file:///etc/*",
+    ] {
+        for input in [
+            json!({ "pattern": pattern }),
+            json!({ "pattern": pattern, "path": "/vault" }),
+            json!({ "pattern": "*.md", "glob": pattern }),
+        ] {
+            for kind in ["search", "read"] {
+                let request = tool_call(json!({ "title": "Find", "kind": kind, "rawInput": input }));
+                assert_eq!(evaluate(&request), Evaluation::Prompt, "{kind}: {input}");
+                assert_eq!(always_label(&request), None, "{kind}: {input}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_file_pattern_of_a_simple_form_does_not_prompt() {
+    for pattern in [
+        "**/*.md",
+        "src/**/*.{ts,svelte}",
+        "{src,tests}/**/*.{ts,{js,jsx}}",
+        "a.md",
+        "notes",
+        "./notes/*.md",
+        ".github/*.yml",
+        ".env*",
+        "notes/[0-9][0-9]*.md",
+        "Über uns/*.md",
+        "my notes/what?.md",
+        "!node_modules/**",
+        "/vault",
+        "/vault/a.md",
+        "/vault/{a,b}/*.md",
+    ] {
+        for input in [json!({ "pattern": pattern }), json!({ "pattern": pattern, "path": "/vault" })] {
+            assert_eq!(evaluate(&search("Find", input.clone())), Evaluation::Allow, "{input}");
+        }
+    }
+}
+
+#[test]
+fn a_pattern_below_a_vault_whose_path_has_no_simple_form_does_not_prompt() {
+    let vault = std::path::Path::new("/Users/me/iCloud~md~obsidian/Notes (old)");
+    for (pattern, expected) in [
+        ("/Users/me/iCloud~md~obsidian/Notes (old)/**/*.md", Evaluation::Allow),
+        ("/Users/me/iCloud~md~obsidian/Notes (old)-2/*.md", Evaluation::Prompt),
+        ("/Users/me/iCloud~md~obsidian/*", Evaluation::Prompt),
+    ] {
+        let request = search("Find", json!({ "pattern": pattern }));
+        assert_eq!(evaluate_in(vault, &request), expected, "{pattern}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pattern_that_can_match_a_link_out_of_the_vault_prompts() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    std::fs::create_dir_all(vault.join("notes")).unwrap();
+    std::fs::create_dir_all(dir.path().join("outside")).unwrap();
+    symlink(dir.path().join("outside"), vault.join("out")).unwrap();
+    symlink(vault.join("notes"), vault.join("near")).unwrap();
+
+    for (input, expected) in [
+        (json!({ "pattern": "out/passwd" }), Evaluation::Prompt),
+        (json!({ "pattern": "{notes,out}/passwd" }), Evaluation::Prompt),
+        (json!({ "pattern": "o*t/passwd" }), Evaluation::Prompt),
+        (json!({ "pattern": "*/passwd" }), Evaluation::Prompt),
+        (json!({ "pattern": "[n-p]ut/*" }), Evaluation::Prompt),
+        (json!({ "pattern": "../out/*", "cwd": "notes" }), Evaluation::Prompt),
+        (json!({ "pattern": "n*/a.md" }), Evaluation::Allow),
+        (json!({ "pattern": "**/*.md" }), Evaluation::Allow),
+        (json!({ "pattern": "o*" }), Evaluation::Allow),
+        (json!({ "pattern": "a.md", "dir_path": "out" }), Evaluation::Prompt),
+    ] {
+        assert_eq!(evaluate_in(&vault, &search("Find", input.clone())), expected, "{input}");
+    }
+}
+
+#[test]
+fn a_search_or_a_read_with_a_folder_outside_the_vault_in_any_input_prompts() {
+    for (key, value) in [
+        ("dir_path", json!("/etc")),
+        ("cwd", json!("/home/me/.ssh")),
+        ("directory", json!("/etc")),
+        ("workdir", json!("../other")),
+        ("root", json!("~/.ssh")),
+        ("roots", json!(["/vault", "/etc"])),
+        ("options", json!({ "deep": { "folder": "/etc" } })),
+        ("uri", json!("file:///etc")),
+    ] {
+        for title in ["Find", "Grep"] {
+            for kind in ["search", "read"] {
+                for mut input in [
+                    json!({ "pattern": "*.pem" }),
+                    json!({ "pattern": "*.pem", "path": "/vault" }),
+                ] {
+                    input[key] = value.clone();
+                    let request =
+                        tool_call(json!({ "title": title, "kind": kind, "rawInput": input }));
+                    assert_eq!(evaluate(&request), Evaluation::Prompt, "{title} {kind}: {input}");
+                    assert_eq!(always_label(&request), None, "{title} {kind}: {input}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_search_with_other_inputs_that_stay_in_the_vault_does_not_prompt() {
+    for (title, input) in [
+        ("Find", json!({ "pattern": "**/*", "dir_path": "/vault/notes" })),
+        ("Find", json!({ "pattern": "*.md", "cwd": "notes" })),
+        (
+            "Grep",
+            json!({ "pattern": "/api/(v1|v2)", "path": "/vault", "glob": "*.{ts,tsx}",
+                    "output_mode": "content", "-n": true, "head_limit": 20 }),
+        ),
+        ("Search notes", json!({ "query": "TODO: fix", "path": "/vault/notes" })),
+        ("mcp__carbide__search_notes", json!({ "query": "/etc/(a|b)*" })),
+    ] {
+        assert_eq!(evaluate(&search(title, input.clone())), Evaluation::Allow, "{input}");
+    }
+}
+
+#[test]
+fn a_folder_grant_for_a_search_outside_the_vault_still_covers_its_folder() {
+    let request = search("glob", json!({ "pattern": "*.md", "path": "/other/notes/a" }));
+
+    assert_eq!(evaluate(&request), Evaluation::Prompt);
+    assert!(always_label(&request).is_some());
+}
+
+#[test]
+fn a_read_with_an_unknown_input_prompts_with_no_always_option() {
+    for input in [
+        json!({ "path": "a.md", "text": "x" }),
+        json!({ "path": "a.md", "patchText": "x" }),
+        json!({ "path": "a.md", "input": { "content": "x" } }),
+        json!({ "path": "a.md", "offset": { "content": "x" } }),
+        json!({ "path": "a.md", "force": true }),
+        json!({ "path": "a.md", "command": "view", "insert_text": "x" }),
+    ] {
+        let request = tool_call(json!({ "title": "Read a.md", "kind": "read", "rawInput": input }));
+        assert_eq!(evaluate(&request), Evaluation::Prompt, "{input}");
+        assert_eq!(always_label(&request), None, "{input}");
+    }
+    let bare_text = tool_call(json!({
+        "title": "Read a.md",
+        "kind": "read",
+        "locations": [{ "path": "/vault/a.md" }],
+        "rawInput": "*** Begin Patch",
+    }));
+    assert_eq!(evaluate(&bare_text), Evaluation::Prompt);
+}
+
+#[test]
+fn a_write_verb_in_cmd_is_an_edit() {
+    for kind in ["read", "search", "think"] {
+        for input in [
+            json!({ "cmd": "undo_edit", "path": "a.md" }),
+            json!({ "command": "view", "cmd": "undo_edit", "path": "a.md" }),
+        ] {
+            let request = tool_call(json!({ "title": "Look", "kind": kind, "rawInput": input }));
+            assert_eq!(build_spec("claude", &request).kind, ToolKind::Edit, "{kind}: {input}");
+            assert_eq!(evaluate(&request), Evaluation::Prompt, "{kind}: {input}");
+        }
+    }
+}
+
+#[test]
+fn a_shell_command_next_to_an_editor_verb_is_a_shell_command() {
+    let request = search("Look", json!({ "command": "view", "cmd": "rm -r x", "path": "/vault" }));
+
+    assert_eq!(build_spec("claude", &request).kind, ToolKind::Execute);
+}
+
+#[test]
+fn a_read_with_known_inputs_does_not_prompt() {
+    for input in [
+        json!({ "file_path": "/vault/a.pdf", "offset": 1, "limit": 5, "pages": "1-5" }),
+        json!({ "path": "a.md", "start_line": 1, "end_line": 5 }),
+        json!({ "filePath": "/vault/a.md", "offset": 1, "limit": 5 }),
+        json!({ "absolute_path": "/vault/a.md" }),
+        json!({ "cmd": "view", "path": "a.md" }),
+        json!({ "path": "/vault", "pattern": "*.md" }),
+    ] {
+        let request = tool_call(json!({
+            "title": "Read a.md",
+            "kind": "read",
+            "locations": [{ "path": "/vault/a.md" }],
+            "rawInput": input,
+        }));
+        assert_eq!(evaluate(&request), Evaluation::Allow, "{input}");
+    }
+}
+
+#[test]
+fn a_read_outside_the_vault_with_known_inputs_can_be_granted_for_its_folder() {
+    let request = tool_call(json!({
+        "title": "Read a.md",
+        "kind": "read",
+        "locations": [{ "path": "/other/notes/a.md" }],
+        "rawInput": { "filePath": "/other/notes/a.md" },
+    }));
+
+    assert_eq!(evaluate(&request), Evaluation::Prompt);
+    assert!(always_label(&request).is_some());
+}

@@ -17,7 +17,7 @@ use super::native_agent::NATIVE_AGENT_ID;
 use super::permission_store::{
     default_store_dir, random_hex_id, Grant, GrantScope, GrantStore, GrantTool,
 };
-use super::tool_paths::{ToolTarget, VaultRoot};
+use super::tool_paths::{has_wildcard, is_absolute, ToolTarget, VaultRoot};
 
 /// How long a parked request may wait for the user before the engine gives up
 /// on it and answers Timeout.
@@ -209,7 +209,7 @@ impl PermissionRequestSpec {
     /// The narrowest standing grant that would answer this call, or `None`
     /// when nothing Carbide can see bounds it.
     pub fn grant_scope(&self) -> Option<GrantScope> {
-        if self.names_another_vault() || self.pattern_leaves_its_folder() {
+        if self.names_another_vault() || self.reads_beyond_its_paths() {
             return None;
         }
         match self.kind {
@@ -288,7 +288,7 @@ impl PermissionRequestSpec {
     }
 
     fn stays_in_vault(&self) -> bool {
-        if self.names_another_vault() || self.pattern_leaves_its_folder() {
+        if self.names_another_vault() || self.reads_beyond_its_paths() {
             return false;
         }
         if self.paths.is_empty() {
@@ -299,21 +299,65 @@ impl PermissionRequestSpec {
         self.paths.iter().all(|path| self.vault.contains(path))
     }
 
+    /// Whether a read or a search has an input that can reach further than the
+    /// paths of the call show. No folder that Carbide could state bounds it.
+    fn reads_beyond_its_paths(&self) -> bool {
+        matches!(self.kind, ToolKind::Read | ToolKind::Search)
+            && (self.pattern_leaves_its_folder()
+                || (!self.is_carbide_tool()
+                    && (self.is_more_than_a_read() || self.names_a_place_outside())))
+    }
+
+    fn is_more_than_a_read(&self) -> bool {
+        self.kind == ToolKind::Read && self.target.exceeds_read
+    }
+
+    /// The text that a text search or a web search looks for is not a path.
+    fn names_a_place_outside(&self) -> bool {
+        let query = self
+            .target
+            .query
+            .as_ref()
+            .filter(|_| !self.reaches_web() && !is_text_search(&self.name));
+        self.target
+            .texts
+            .iter()
+            .chain(query)
+            .filter(|text| !self.paths.contains(text))
+            .any(|text| {
+                if has_wildcard(text) {
+                    !self.bounds_pattern(text)
+                } else {
+                    !self.vault.contains(text)
+                }
+            })
+    }
+
     /// A file pattern can name a place of its own, such as `/etc/*`, whatever
     /// path stands next to it. The pattern of a text search is not a path.
     fn pattern_leaves_its_folder(&self) -> bool {
-        let Some(pattern) = &self.target.pattern else {
-            return false;
-        };
-        if !matches!(self.kind, ToolKind::Read | ToolKind::Search) || is_text_search(&self.name) {
-            return false;
-        }
-        if self.paths.is_empty() {
-            return !self.vault.bounds_pattern(None, pattern);
-        }
-        self.paths
+        !is_text_search(&self.name)
+            && self
+                .target
+                .pattern
+                .as_ref()
+                .is_some_and(|pattern| !self.bounds_pattern(pattern))
+    }
+
+    /// A relative pattern starts in the folder of the call, which can stand in
+    /// any input.
+    fn bounds_pattern(&self, pattern: &str) -> bool {
+        let folders = self
+            .target
+            .texts
             .iter()
-            .any(|dir| !self.vault.bounds_pattern(Some(dir), pattern))
+            .filter(|text| !is_absolute(pattern) && !has_wildcard(text));
+        (!self.paths.is_empty() || self.vault.bounds_pattern(None, pattern))
+            && self
+                .paths
+                .iter()
+                .chain(folders)
+                .all(|dir| self.vault.bounds_pattern(Some(dir), pattern))
     }
 
     /// An agent asks to leave its plan mode with a mode switch.
