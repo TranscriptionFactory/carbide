@@ -65,6 +65,16 @@ function report_apply_outcome(
   });
 }
 
+function report_missing_undo(outcome: ProposalApplyOutcome): boolean {
+  if (outcome.checkpoint?.outcome !== "unavailable") return false;
+  if (outcome.written_note_paths.length === 0) return false;
+  toast.warning("Accepted edits have no undo in this vault", {
+    description:
+      "The vault has no Git repository, so Carbide makes no checkpoint before it changes a note.",
+  });
+  return true;
+}
+
 // A revert that did its work is silent like a clean apply — the turn row
 // flips to reverted. The three ways it can decline must each say why.
 function report_revert_outcome(
@@ -276,16 +286,22 @@ export function register_assistant_actions(
     );
   }
 
+  const vaults_told_no_undo = new Set<string | null>();
+
   // A note proposal writes disk behind the editor's back and the watcher's
   // event for that write is suppressed as a self-write, so nothing would
   // reconcile the open buffer — the user saw the old text until they closed
   // and reopened the tab. The agent path already solved this; both now run the
   // same policy through sync_changed_notes.
   async function apply_and_report(ids: string[]) {
+    const vault_id = stores.vault.active_vault_id;
     const outcome = await proposal_apply.apply_batch(ids);
     mark_unsaved_targets(outcome.stale);
     await sync_changed_notes(input, outcome.written_note_paths);
     report_apply_outcome(outcome, assistant_proposals);
+    if (!vaults_told_no_undo.has(vault_id) && report_missing_undo(outcome)) {
+      vaults_told_no_undo.add(vault_id);
+    }
   }
 
   registry.register({
