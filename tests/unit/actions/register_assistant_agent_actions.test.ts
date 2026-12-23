@@ -1,3 +1,4 @@
+import { UNCHANGED_LINKS } from "../helpers/test_agent_proposals";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { chat_op_key } from "$lib/features/assistant/application/chat_actions";
@@ -118,6 +119,7 @@ function create_harness(
   };
 
   register_chat_actions({
+    note_links: UNCHANGED_LINKS,
     registry,
     stores: stores as never,
     services: {

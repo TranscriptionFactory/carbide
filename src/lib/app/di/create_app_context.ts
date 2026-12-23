@@ -1531,6 +1531,7 @@ export function create_app_context(input: {
     assistant_kernel,
     permissions: input.ports.assistant_permissions,
     assistant_proposals: stores.assistant_proposals,
+    note_links: link_repair_service,
   });
 
   register_assistant_notice_actions({

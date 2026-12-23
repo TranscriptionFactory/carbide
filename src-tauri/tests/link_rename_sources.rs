@@ -101,3 +101,32 @@ fn a_note_that_cannot_be_updated_is_named_and_the_others_are_updated() {
     assert!(reply.starts_with("Renamed: x → y. Updated links in 1 note(s)."), "{reply}");
     assert!(reply.contains("\n- a.md: "), "{reply}");
 }
+
+#[test]
+fn the_index_gives_the_notes_with_a_table_link_a_title_or_a_reference_definition() {
+    let dir = vault(&[
+        ("notes/target.md", "body"),
+        ("angle.md", "[t](<notes/target.md> \"a\")"),
+        ("definition.md", "[t][ref]\n\n[ref]: notes/target.md#A \"a\"\n"),
+        ("encoded.md", "[ref]: notes/t%61rget.md\n"),
+        ("table.md", "| a |\n| - |\n| [[target\\|b]] |\n"),
+        ("title.md", "[t](notes/target.md \"a/b\")"),
+        ("title_with_marks.md", "[t](notes/target.md \"a > b\")"),
+        ("unrelated.md", "[t][ref]\n\n[ref]: other.md \"target\"\n[x](<y.md>)"),
+        ("words.md", "[target]: x.md and target"),
+    ]);
+    let (_db, conn) = index_of(dir.path());
+    let expected = [
+        "angle.md",
+        "definition.md",
+        "encoded.md",
+        "table.md",
+        "title.md",
+        "title_with_marks.md",
+    ];
+
+    assert_eq!(find_link_sources(&conn, &moves()).unwrap(), expected);
+
+    rename_note_path(&conn, "notes/target.md", "notes/renamed.md").unwrap();
+    assert_eq!(find_link_sources(&conn, &moves()).unwrap(), expected);
+}

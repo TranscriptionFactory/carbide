@@ -38,6 +38,9 @@ export type RenamedNoteEdit = NoteRename & { hunks: GitDiffHunk[] };
 
 export type AgentTurnDiffTriage = {
   renames: NoteRename[];
+  // The renames whose old path holds no note after the turn. A link to that path
+  // in the text of the agent can only mean the renamed note.
+  vacated: NoteRename[];
   renamed_edits: RenamedNoteEdit[];
   modified: AgentTurnFileDiff[];
   created_paths: string[];
@@ -151,6 +154,31 @@ export function is_new_file(hunks: readonly GitDiffHunk[]): boolean {
   return lines.length > 0 && lines.every((line) => line.old_line === null);
 }
 
+// A note that the agent wrote back to its checkpoint text is not in the diff. After
+// a rename that text can hold an old link.
+function restated_notes(
+  files: ReadonlyMap<string, GitDiffHunk[]>,
+  renames: readonly NoteRename[],
+  moves: AgentNoteMoves,
+): AgentTurnFileDiff[] {
+  if (renames.length === 0) return [];
+  const moved = new Set([
+    ...renames.flatMap(({ from, to }) => [from, to]),
+    ...moves.approved_deletions,
+    ...moves.unapproved_deletions,
+  ]);
+  return moves.edited
+    .filter(
+      (path) => is_note_path(path) && !files.has(path) && !moved.has(path),
+    )
+    .map((note_path) => ({ note_path, hunks: [] }));
+}
+
+function is_removed_file(hunks: readonly GitDiffHunk[] = []): boolean {
+  const lines = hunks.flatMap(content_lines);
+  return lines.length > 0 && lines.every((line) => line.new_line === null);
+}
+
 // A rename source with no text at the checkpoint is a note that the turn
 // created, so there is no earlier text to propose its edits against.
 function renamed_edits(
@@ -192,8 +220,9 @@ export function triage_turn_diff(
   const approved_deletions = new Set(moves.approved_deletions);
   const triage: AgentTurnDiffTriage = {
     renames,
+    vacated: renames.filter(({ from }) => is_removed_file(files.get(from))),
     renamed_edits: renamed_edits(files, renames, moves),
-    modified: [],
+    modified: restated_notes(files, renames, moves),
     created_paths: [],
     deleted_paths: [],
     approved_deletions: [],

@@ -1,3 +1,4 @@
+import { UNCHANGED_LINKS } from "./test_agent_proposals";
 import { vi } from "vitest";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
@@ -161,6 +162,7 @@ export function create_assistant_run_harness(
     documents: { read_document: () => null, stage_document: () => false },
   };
   register_chat_actions({
+    note_links: UNCHANGED_LINKS,
     ...common,
     assistant_sessions: sessions,
     chat_service,

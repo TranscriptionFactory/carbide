@@ -37,7 +37,10 @@ import type {
   AssistantPermissionPort,
   PermissionResponse,
 } from "$lib/features/assistant/ports";
-import { AgentProposalService } from "$lib/features/assistant/application/agent_proposal_service";
+import {
+  AgentProposalService,
+  type AgentProposalLinks,
+} from "$lib/features/assistant/application/agent_proposal_service";
 import { sync_changed_notes as sync_notes } from "$lib/features/assistant/application/note_sync_actions";
 import type { AssistantProposalStore } from "$lib/features/assistant";
 import { as_markdown_text, as_note_path } from "$lib/shared/types/ids";
@@ -194,6 +197,7 @@ export function register_chat_actions(
     permissions: AssistantPermissionPort;
     assistant_proposals: AssistantProposalStore;
     documents: AssistantDocumentPort;
+    note_links: AgentProposalLinks;
   },
 ) {
   const {
@@ -208,6 +212,7 @@ export function register_chat_actions(
     permissions,
     assistant_proposals,
     documents,
+    note_links,
   } = input;
 
   const sync_changed_notes = (paths: string[]) =>
@@ -226,6 +231,7 @@ export function register_chat_actions(
     },
     assistant_proposals,
     () => Date.now(),
+    note_links,
   );
 
   // Disk, not the editor store: a note that has been through "Keep my changes"

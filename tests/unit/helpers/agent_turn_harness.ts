@@ -58,6 +58,19 @@ export class Disk {
     );
   }
 }
+
+// The part of rewrite_links in link_rewrite.rs that these tests need: a bare
+// wiki link between notes in the vault root. All moves apply at the same time.
+export function rewrite_bare_links(
+  text: string,
+  target_map: Readonly<Record<string, string>>,
+): string {
+  return text.replace(/\[\[([^\]|#]+)/g, (link, name: string) => {
+    const moved = target_map[`${name}.md`];
+    return moved === undefined ? link : `[[${moved.replace(/\.md$/, "")}`;
+  });
+}
+
 export type Step = {
   tool: string;
   paths: string[];
@@ -150,6 +163,12 @@ export async function run_turn(
   steps: Step[],
   auto_approve = false,
   backend: "acp" | "native" = "acp",
+  rewrite_links: (
+    text: string,
+    target_map: Readonly<Record<string, string>>,
+    vault: VaultStore,
+  ) => Promise<string> = (text, target_map) =>
+    Promise.resolve(rewrite_bare_links(text, target_map)),
 ) {
   const disk = new Disk(files);
   const chat = new AssistantChatStore(new AssistantSessionStore());
@@ -233,6 +252,10 @@ export async function run_turn(
     },
     proposals,
     () => 1700,
+    {
+      rewrite_links_in_text: (_vault_id, text, _old, _new, target_map) =>
+        rewrite_links(text, target_map, vault),
+    },
   );
   const runner = new AgentRunner(
     create_test_run_starter(events),
@@ -276,6 +299,19 @@ export function rename(
     },
     ...extra,
   };
+}
+
+// What rename_note_and_update_links leaves on disk.
+export function rename_and_repair(from: string, to: string): Step {
+  return rename(from, to, {
+    run: (disk) => {
+      disk.move(from, to);
+      for (const [path, text] of Object.entries(disk.files())) {
+        const repaired = rewrite_bare_links(text, { [from]: to });
+        if (repaired !== text) disk.set(path, repaired);
+      }
+    },
+  });
 }
 
 export function remove(path: string, extra: Partial<Step> = {}): Step {

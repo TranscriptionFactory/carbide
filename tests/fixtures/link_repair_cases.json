@@ -202,6 +202,45 @@
       "input_markdown": "`[[notes/b]]` [[notes/b]]",
       "expected_markdown": "`[[notes/b]]` [[archive/d]]",
       "expected_changed": true
+    },
+    {
+      "name": "wikilink_in_a_table",
+      "description": "The escape of the alias mark in a table cell stays",
+      "old_source_path": "notes/a.md",
+      "new_source_path": "notes/a.md",
+      "target_map": {
+        "notes/b.md": "archive/d e.md"
+      },
+      "note_paths": [],
+      "input_markdown": "| [[b\\|B]] | [[notes/b#x\\|B]] | ![[ b \\| 200 ]] |",
+      "expected_markdown": "| [[d e\\|B]] | [[archive/d e#x\\|B]] | ![[ d e \\| 200 ]] |",
+      "expected_changed": true
+    },
+    {
+      "name": "markdown_link_with_a_title",
+      "description": "The title of a Markdown link stays byte for byte",
+      "old_source_path": "notes/a.md",
+      "new_source_path": "notes/a.md",
+      "target_map": {
+        "notes/b.md": "archive/d e.md"
+      },
+      "note_paths": [],
+      "input_markdown": "[B](b.md \"t\") [B](b.md#x  'a > b') [B](<b.md> \"a) b\") [B](b.md (t))",
+      "expected_markdown": "[B](../archive/d%20e.md \"t\") [B](../archive/d%20e.md#x  'a > b') [B](<../archive/d e.md> \"a) b\") [B](../archive/d%20e.md (t))",
+      "expected_changed": true
+    },
+    {
+      "name": "reference_definition",
+      "description": "A reference definition gets the new target, its uses and a footnote stay",
+      "old_source_path": "notes/a.md",
+      "new_source_path": "notes/a.md",
+      "target_map": {
+        "notes/b.md": "archive/d e.md"
+      },
+      "note_paths": [],
+      "input_markdown": "[t][ref] [ref]\r\n\r\n[ref]: b.md\r\n> [r2]: <b.md#x> \"t\"\r\n[^1]: b.md\r\n[r3]: b.md is text\r\n",
+      "expected_markdown": "[t][ref] [ref]\r\n\r\n[ref]: ../archive/d%20e.md\r\n> [r2]: <../archive/d e.md#x> \"t\"\r\n[^1]: b.md\r\n[r3]: b.md is text\r\n",
+      "expected_changed": true
     }
   ]
 }

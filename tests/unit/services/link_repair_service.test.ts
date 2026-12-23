@@ -54,6 +54,37 @@ function rewrite_always_changed() {
 }
 
 describe("LinkRepairService", () => {
+  it("rewrites the links of a text that is in no note, and writes nothing", async () => {
+    const notes_port = create_mock_notes_port();
+    const rewrite_note_links = rewrite_always_changed();
+    const service = new LinkRepairService(
+      notes_port,
+      create_mock_search_port({ rewrite_note_links }),
+      create_mock_index_port(),
+      new EditorStore(),
+      new TabStore(),
+      () => 1,
+    );
+
+    const text = await service.rewrite_links_in_text(
+      VAULT_ID,
+      "See [Old](old.md)",
+      "docs/a.md",
+      "docs/b.md",
+      Object.fromEntries(RENAME_MAP),
+    );
+
+    expect(text).toBe("See [Old](new.md)");
+    expect(rewrite_note_links).toHaveBeenCalledWith(
+      VAULT_ID,
+      "See [Old](old.md)",
+      "docs/a.md",
+      "docs/b.md",
+      { "docs/old.md": "docs/new.md" },
+    );
+    expect(notes_port._calls.write_note).toEqual([]);
+  });
+
   it("rewrites inbound backlink sources on disk", async () => {
     const editor_store = new EditorStore();
     const tab_store = new TabStore();

@@ -234,3 +234,80 @@ fn only_a_matching_fence_closes_a_code_block() {
         ],
     );
 }
+
+#[test]
+fn a_table_link_keeps_the_escape_of_its_alias_mark() {
+    assert_rewrites(
+        &RENAME,
+        "index.md",
+        &[
+            (r"| [[target\|b]] |", r"| [[renamed\|b]] |"),
+            (r"| [[notes/target.md#A\|b]] |", r"| [[notes/renamed.md#A\|b]] |"),
+            (r"| ![[ target \| 200 ]] |", r"| ![[ renamed \| 200 ]] |"),
+            (r"| [[other\|target]] |", r"| [[other\|target]] |"),
+        ],
+    );
+}
+
+#[test]
+fn a_markdown_link_keeps_its_title() {
+    assert_rewrites(
+        &RENAME,
+        "notes/index.md",
+        &[
+            ("[t](target.md \"a\")", "[t](renamed.md \"a\")"),
+            ("[t](target.md#A  'a')", "[t](renamed.md#A  'a')"),
+            ("[t](target.md (a))", "[t](renamed.md (a))"),
+            ("[t](<target.md> \"a\")", "[t](<renamed.md> \"a\")"),
+            ("[t](target.md \"a) > b\") x", "[t](renamed.md \"a) > b\") x"),
+            (r#"[t](target.md "a \" b")"#, r#"[t](renamed.md "a \" b")"#),
+            ("[t](other.md \"target.md\")", "[t](other.md \"target.md\")"),
+        ],
+    );
+}
+
+#[test]
+fn a_url_with_a_space_and_no_angle_brackets_is_still_a_link() {
+    let rename = Rename {
+        from: "notes/my target.md",
+        ..RENAME
+    };
+    assert_rewrites(
+        &rename,
+        "notes/index.md",
+        &[
+            ("[t](my target.md)", "[t](renamed.md)"),
+            ("[t]( my target.md )", "[t]( renamed.md )"),
+            ("[t](my target.md \"a\")", "[t](renamed.md \"a\")"),
+        ],
+    );
+}
+
+#[test]
+fn a_reference_definition_gets_the_new_target() {
+    assert_rewrites(
+        &RENAME,
+        "notes/index.md",
+        &[
+            ("[t][ref]\n\n[ref]: target.md\n", "[t][ref]\n\n[ref]: renamed.md\n"),
+            ("[a b]: ./target.md#A \"t\"\r\n", "[a b]: ./renamed.md#A \"t\"\r\n"),
+            ("[ref]: <target.md> 't'", "[ref]: <renamed.md> 't'"),
+            ("[ref]:/notes/target.md", "[ref]:/notes/renamed.md"),
+            ("> [ref]: target.md", "> [ref]: renamed.md"),
+        ],
+    );
+}
+
+#[test]
+fn text_that_is_not_a_reference_definition_stays() {
+    for text in [
+        "[^1]: target.md",
+        "[ref]: target.md is text",
+        "text [ref]: target.md",
+        "[ref] target.md",
+        "[ref]: https://a.b/target.md",
+        "```\n[ref]: target.md\n```",
+    ] {
+        assert_rewrites(&RENAME, "notes/index.md", &[(text, text)]);
+    }
+}
