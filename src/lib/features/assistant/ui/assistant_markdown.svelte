@@ -3,6 +3,7 @@
     render_rag_markdown,
     CITATION_INDEX_ATTR,
   } from "$lib/features/assistant/domain/chat_markdown";
+  import { decode_href } from "$lib/shared/utils/decode_href";
   import type { AssistantCitation } from "$lib/features/assistant/types/session";
 
   const NO_CITATIONS = new Map<number, AssistantCitation>();
@@ -55,13 +56,7 @@
         on_open_url?.(href);
         return;
       }
-      let decoded = href;
-      try {
-        decoded = decodeURI(href);
-      } catch {
-        // malformed percent-encoding — fall back to the raw href
-      }
-      on_open_path?.(decoded);
+      on_open_path?.(decode_href(href));
     };
     el.addEventListener("click", on_click);
     return () => el.removeEventListener("click", on_click);

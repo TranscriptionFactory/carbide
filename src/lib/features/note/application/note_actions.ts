@@ -27,6 +27,11 @@ import {
   save_and_insert_image,
 } from "$lib/features/note/application/note_action_helpers";
 import type { OpenNoteState } from "$lib/shared/types/editor";
+import { locate_absolute_link } from "$lib/features/note/application/locate_absolute_link";
+import {
+  parse_absolute_link_target,
+  type AbsoluteLinkTarget,
+} from "$lib/features/note/domain/absolute_link_target";
 import { is_draft_note_path } from "$lib/features/note/domain/ensure_open_note";
 import type { NoteRenameResult } from "$lib/features/note/types/note_service_result";
 import { is_linked_note_path, type NoteMeta } from "$lib/shared/types/note";
@@ -212,17 +217,12 @@ export function register_note_actions(input: ActionRegistrationInput) {
   async function handle_resolved_internal_target(
     resolved: string,
     suffix: InternalLinkSuffix,
-    raw_path?: string,
   ): Promise<"note" | "handled"> {
     const filename = filename_from_path(resolved);
     const file_type = detect_file_type(filename);
     if (file_type) {
-      const file_path =
-        raw_path?.startsWith("/") && !resolved.startsWith("/")
-          ? `/${resolved}`
-          : resolved;
       await registry.execute(ACTION_IDS.document_open, {
-        file_path,
+        file_path: resolved,
         initial_pdf_page:
           file_type === "pdf" ? parse_pdf_page_suffix(suffix) : undefined,
       });
@@ -240,6 +240,77 @@ export function register_note_actions(input: ActionRegistrationInput) {
       `${vault_path}/${resolved}`,
     );
     return "handled";
+  }
+
+  async function resolve_vault_link(
+    link: WikiLinkPayload,
+  ): Promise<string | null> {
+    const resolved =
+      link.source === "wiki"
+        ? ((await services.search.resolve_wiki_link(
+            link.base_note_path,
+            link.raw_path,
+          )) ?? resolve_wiki_link_fallback(stores, link.raw_path))
+        : await services.search.resolve_note_link(
+            link.base_note_path,
+            link.raw_path,
+          );
+    if (!resolved) toast.error("Cannot link outside the vault");
+    return resolved;
+  }
+
+  async function open_file_outside_vault(
+    path: string,
+    suffix: InternalLinkSuffix,
+  ) {
+    const file_type = detect_file_type(filename_from_path(path));
+    if (!file_type) {
+      await registry.execute(ACTION_IDS.shell_reveal_in_file_manager, path);
+      return;
+    }
+    await registry.execute(ACTION_IDS.document_open, {
+      file_path: path,
+      initial_pdf_page:
+        file_type === "pdf" ? parse_pdf_page_suffix(suffix) : undefined,
+    });
+  }
+
+  async function resolve_absolute_link(
+    target: AbsoluteLinkTarget,
+    options: {
+      source: InternalLinkSource;
+      base_note_path: string;
+      allow_new_note: boolean;
+    },
+  ): Promise<string | null> {
+    const vault = stores.vault.vault;
+    if (!vault) return null;
+    const location = await locate_absolute_link(
+      {
+        vault,
+        allow_new_note: options.allow_new_note,
+        resolve_real_path: (path) => services.vault.resolve_file_to_vault(path),
+        resolve_from_vault_root: (path) =>
+          options.source === "wiki"
+            ? services.search.resolve_wiki_link(options.base_note_path, path)
+            : services.search.resolve_note_link(options.base_note_path, path),
+      },
+      target,
+    );
+    if (stores.vault.vault?.id !== vault.id) return null;
+    if (location.kind === "vault") return location.path;
+    if (location.kind === "outside") {
+      await open_file_outside_vault(
+        location.path,
+        parse_internal_link_suffix(target.suffix),
+      );
+    } else {
+      toast_error(
+        "Couldn't open the link",
+        `Nothing exists at ${location.path}`,
+      );
+    }
+    return null;
   }
 
   function clear_parent_folder_filetree(note_path: string) {
@@ -504,7 +575,19 @@ export function register_note_actions(input: ActionRegistrationInput) {
       when: when_vault_open,
       execute: async (note_input: unknown) => {
         const parsed = parse_note_open_input(note_input);
-        const note_path = parsed.note_path;
+        const absolute_target = parse_absolute_link_target(parsed.note_path);
+        const suffix = parse_internal_link_suffix(
+          absolute_target?.suffix ?? "",
+        );
+        const note_path = absolute_target
+          ? await resolve_absolute_link(absolute_target, {
+              source: "markdown",
+              base_note_path: "",
+              allow_new_note: false,
+            })
+          : parsed.note_path;
+        if (note_path === null) return;
+        const initial_fragment = parsed.initial_fragment ?? suffix.fragment;
 
         if (is_linked_note_path(note_path)) {
           const resolved =
@@ -523,6 +606,14 @@ export function register_note_actions(input: ActionRegistrationInput) {
               );
             }
           }
+          return;
+        }
+
+        if (
+          absolute_target &&
+          (await handle_resolved_internal_target(note_path, suffix)) ===
+            "handled"
+        ) {
           return;
         }
 
@@ -571,8 +662,8 @@ export function register_note_actions(input: ActionRegistrationInput) {
             stores.outline.clear();
             return;
           }
-          if (parsed.initial_fragment) {
-            services.editor.scroll_to_heading_fragment(parsed.initial_fragment);
+          if (initial_fragment) {
+            services.editor.scroll_to_heading_fragment(initial_fragment);
           }
           if (parsed.line !== undefined) {
             services.editor.scroll_to_line(parsed.line);
@@ -594,8 +685,8 @@ export function register_note_actions(input: ActionRegistrationInput) {
           const title = note_name_from_path(note_path);
           const tab = stores.tab.open_tab(note_path as NotePath, title);
           cache_open_note_for_tab(tab.id);
-          if (parsed.initial_fragment) {
-            services.editor.scroll_to_heading_fragment(parsed.initial_fragment);
+          if (initial_fragment) {
+            services.editor.scroll_to_heading_fragment(initial_fragment);
           }
           if (parsed.line !== undefined) {
             services.editor.scroll_to_line(parsed.line);
@@ -627,23 +718,15 @@ export function register_note_actions(input: ActionRegistrationInput) {
           return;
         }
 
-        let resolved =
-          parsed.source === "wiki"
-            ? await services.search.resolve_wiki_link(
-                parsed.base_note_path,
-                parsed.raw_path,
-              )
-            : await services.search.resolve_note_link(
-                parsed.base_note_path,
-                parsed.raw_path,
-              );
-        if (!resolved && parsed.source === "wiki") {
-          resolved = resolve_wiki_link_fallback(stores, parsed.raw_path);
-        }
-        if (!resolved) {
-          toast.error("Cannot link outside the vault");
-          return;
-        }
+        const absolute_target = parse_absolute_link_target(parsed.raw_path);
+        const resolved = absolute_target
+          ? await resolve_absolute_link(absolute_target, {
+              source: parsed.source,
+              base_note_path: parsed.base_note_path,
+              allow_new_note: true,
+            })
+          : await resolve_vault_link(parsed);
+        if (!resolved) return;
 
         if (is_linked_note_path(resolved)) {
           const abs_path =
@@ -667,11 +750,8 @@ export function register_note_actions(input: ActionRegistrationInput) {
 
         const suffix = parse_internal_link_suffix(parsed.raw_path);
         if (
-          (await handle_resolved_internal_target(
-            resolved,
-            suffix,
-            parsed.raw_path,
-          )) === "handled"
+          (await handle_resolved_internal_target(resolved, suffix)) ===
+          "handled"
         ) {
           return;
         }

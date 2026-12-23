@@ -89,8 +89,14 @@ export function create_note_open_harness() {
   const open_note_results = new Map<string, OpenNoteState>();
 
   const services = {
-    reference: {},
-    vault: {},
+    reference: {
+      resolve_linked_note_file_path: vi
+        .fn()
+        .mockResolvedValue(null as string | null),
+    },
+    vault: {
+      resolve_file_to_vault: vi.fn(),
+    },
     note: {
       open_note: vi.fn((note_path: string): Promise<NoteOpenResult> => {
         const note = open_note_results.get(note_path) ?? make_note(note_path);

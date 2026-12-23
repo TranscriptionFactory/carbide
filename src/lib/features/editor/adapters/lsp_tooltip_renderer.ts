@@ -1,4 +1,5 @@
 import MarkdownIt from "markdown-it";
+import { decode_href } from "$lib/shared/utils/decode_href";
 
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true });
 
@@ -21,7 +22,7 @@ export function attach_lsp_link_handler(
       href.endsWith(".md") ||
       (!href.startsWith("http://") && !href.startsWith("https://"))
     ) {
-      on_internal(href);
+      on_internal(decode_href(href));
     } else {
       on_external(href);
     }
