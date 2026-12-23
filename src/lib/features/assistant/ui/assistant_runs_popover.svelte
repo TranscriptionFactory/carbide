@@ -48,10 +48,6 @@
     return now();
   });
 
-  function is_live(run: RunRecord): boolean {
-    return is_live_run(run.status);
-  }
-
   function format_elapsed(started_at: number, at: number): string {
     const seconds = Math.max(0, Math.floor((at - started_at) / 1000));
     const minutes = Math.floor(seconds / 60);
@@ -82,12 +78,12 @@
 
   const rows = $derived(
     runs
-      .filter((run) => is_live(run) || run.status === "error")
+      .filter((run) => is_live_run(run.status) || run.status === "error")
       .sort((a, b) => a.started_at - b.started_at),
   );
 
   const can_clear = $derived(
-    on_clear !== undefined && runs.some((run) => !is_live(run)),
+    on_clear !== undefined && runs.some((run) => !is_live_run(run.status)),
   );
   const show_proposals = $derived(
     pending_proposal_count > 0 && on_open_proposals !== undefined,
