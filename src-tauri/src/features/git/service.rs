@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
@@ -83,6 +84,16 @@ pub struct GitDiff {
 
 fn open_repo(vault_path: &str) -> Result<Repository, String> {
     Repository::open(vault_path).map_err(|e| format!("failed to open repo: {}", e))
+}
+
+// The mark of a held edit hides it from every status read, commit and restore.
+// While a rebase is in progress the mark belongs to Finish and Cancel.
+fn open_repo_with_visible_edits(vault_path: &str) -> Result<Repository, String> {
+    let repo = open_repo(vault_path)?;
+    if unfinished_pull(&repo) != Some(GitPullKind::Rebase) {
+        release_held_edits(&repo, vault_path)?;
+    }
+    Ok(repo)
 }
 
 fn repo_index(repo: &Repository) -> Result<git2::Index, String> {
@@ -172,7 +183,7 @@ pub async fn git_status(vault_path: String) -> Result<GitStatus, String> {
 
 pub fn git_status_inner(vault_path: String) -> Result<GitStatus, String> {
     log::info!("git_status phase=begin vault_path={}", vault_path);
-    let repo = open_repo(&vault_path)?;
+    let repo = open_repo_with_visible_edits(&vault_path)?;
 
     let branch = match repo.head() {
         Ok(head) => head.shorthand().unwrap_or("HEAD").to_string(),
@@ -426,7 +437,7 @@ fn stage_and_commit_with_intent(
     files: Option<Vec<String>>,
     allow_delete: bool,
 ) -> Result<String, String> {
-    let repo = open_repo(&vault_path)?;
+    let repo = open_repo_with_visible_edits(&vault_path)?;
     ensure_no_unfinished_pull(&repo)?;
     for _ in 0..COMMIT_RETRY_ATTEMPTS {
         match try_stage_and_commit(&repo, &vault_path, &message, files.clone(), allow_delete) {
@@ -992,7 +1003,7 @@ pub(crate) fn git_diff_working(
     file_path: Option<&str>,
     base_ref: Option<&str>,
 ) -> Result<GitDiff, String> {
-    let repo = open_repo(vault_path)?;
+    let repo = open_repo_with_visible_edits(vault_path)?;
 
     let base_tree = match base_ref {
         Some(reference) => Some(resolve_tree_from_commit(&repo, reference)?),
@@ -1127,7 +1138,7 @@ pub fn git_restore_file_inner(
     expected_content: Option<&str>,
 ) -> Result<String, String> {
     let abs = safe_vault_abs(Path::new(&vault_path), &file_path)?;
-    let repo = open_repo(&vault_path)?;
+    let repo = open_repo_with_visible_edits(&vault_path)?;
     ensure_no_unfinished_pull(&repo)?;
     ensure_matches_head(&repo, &vault_path, &file_path)?;
     let content = read_blob_at_ref(&repo, &file_path, &commit_hash)?;
@@ -1284,7 +1295,7 @@ pub fn git_discard_all_inner(
     vault_path: String,
     paths: Option<Vec<String>>,
 ) -> Result<Vec<String>, String> {
-    let repo = open_repo(&vault_path)?;
+    let repo = open_repo_with_visible_edits(&vault_path)?;
     let targets = match paths {
         Some(explicit) => explicit,
         None => changed_paths(&repo)?,
@@ -1496,10 +1507,9 @@ pub async fn git_fetch(vault_path: String) -> GitRemoteResult {
 #[specta::specta]
 pub async fn git_pull(vault_path: String, strategy: Option<String>) -> GitRemoteResult {
     tauri::async_runtime::spawn_blocking(move || {
-        if let Err(error) = open_repo(&vault_path).and_then(|repo| {
-            release_held_edits(&repo, &vault_path)?;
-            ensure_no_unfinished_pull(&repo)
-        }) {
+        if let Err(error) = open_repo_with_visible_edits(&vault_path)
+            .and_then(|repo| ensure_no_unfinished_pull(&repo))
+        {
             return remote_failure(error);
         }
         let selected_strategy = strategy.unwrap_or_else(|| "merge".to_string());
@@ -1698,7 +1708,7 @@ pub fn git_resolve_conflict_inner(
     file_path: String,
     version: GitConflictVersion,
 ) -> Result<(), String> {
-    let repo = open_repo(&vault_path)?;
+    let repo = open_repo_with_visible_edits(&vault_path)?;
     let pull = unfinished_pull(&repo).ok_or(NO_PULL_TO_FINISH)?;
     let conflict = conflict_entry(&repo, &file_path)?;
     let (side, kept) = match (pull, version) {
@@ -1725,7 +1735,7 @@ pub async fn git_mark_resolved(vault_path: String, file_path: String) -> Result<
 }
 
 pub fn git_mark_resolved_inner(vault_path: String, file_path: String) -> Result<(), String> {
-    let repo = open_repo(&vault_path)?;
+    let repo = open_repo_with_visible_edits(&vault_path)?;
     conflict_entry(&repo, &file_path)?;
     ensure_no_markers(&vault_path, &file_path)?;
     run_git_step(&vault_path, &["add", "--all", "--force", "--", &file_path])
@@ -1822,6 +1832,15 @@ fn held_edits_file(repo: &Repository) -> PathBuf {
     repo.path().join("carbide-held-edits")
 }
 
+fn listed_held_edits(file: &Path) -> Result<BTreeSet<String>, String> {
+    if !file.exists() {
+        return Ok(BTreeSet::new());
+    }
+    let listed = std::fs::read_to_string(file)
+        .map_err(|e| format!("failed to read {}: {}", file.display(), e))?;
+    Ok(listed.split('\0').map(str::to_string).collect())
+}
+
 // `rebase --continue` refuses unstaged edits. `assume-unchanged` hides them from
 // that check and leaves them on disk; git still refuses to overwrite them. The
 // mark also hides them from the status, so the file lists the paths to release
@@ -1831,28 +1850,42 @@ fn hold_edits(repo: &Repository, vault_path: &str, edits: &[String]) -> Result<(
         return Ok(());
     }
     let file = held_edits_file(repo);
-    std::fs::write(&file, edits.join("\0"))
+    let mut listed = listed_held_edits(&file)?;
+    listed.extend(edits.iter().cloned());
+    let listed: Vec<String> = listed.into_iter().collect();
+    std::fs::write(&file, listed.join("\0"))
         .map_err(|e| format!("failed to write {}: {}", file.display(), e))?;
     run_git_on_paths(vault_path, &["update-index", "--assume-unchanged"], edits)
 }
 
+// Two status reads can release at the same time, and git fails for the one that
+// does not get the index lock.
+static HELD_EDITS_RELEASE: Mutex<()> = Mutex::new(());
+
+// A git process that outlives its timeout can write the marks back until its
+// rebase ends, so the list stays until then.
 fn release_held_edits(repo: &Repository, vault_path: &str) -> Result<(), String> {
+    let _releasing = HELD_EDITS_RELEASE.lock().unwrap_or_else(PoisonError::into_inner);
     let file = held_edits_file(repo);
-    if !file.exists() {
+    let held = listed_held_edits(&file)?;
+    if held.is_empty() {
         return Ok(());
     }
-    let held = std::fs::read_to_string(&file)
-        .map_err(|e| format!("failed to read {}: {}", file.display(), e))?;
+    let rebase_is_over = unfinished_pull(repo) != Some(GitPullKind::Rebase);
     let mut index = repo_index(repo)?;
-    index
-        .read(true)
-        .map_err(|e| format!("failed to read index: {}", e))?;
+    let reload = |index: &mut git2::Index| {
+        index.read(true).map_err(|e| format!("failed to read index: {}", e))
+    };
+    reload(&mut index)?;
     let tracked: Vec<String> = held
-        .split('\0')
+        .into_iter()
         .filter(|path| index.get_path(Path::new(path), 0).is_some())
-        .map(str::to_string)
         .collect();
     run_git_on_paths(vault_path, &["update-index", "--no-assume-unchanged"], &tracked)?;
+    reload(&mut index)?;
+    if !rebase_is_over {
+        return Ok(());
+    }
     std::fs::remove_file(&file).map_err(|e| format!("failed to remove {}: {}", file.display(), e))
 }
 
