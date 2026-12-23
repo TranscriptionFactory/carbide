@@ -443,3 +443,86 @@ fn a_global_token_call_that_names_no_vault_acts_on_the_open_vault() {
         Some(json!({ "path": "a.md", "vault_id": vault_id_for_path("/vault-b") }))
     );
 }
+
+// --- a call to another vault ----------------------------------------------
+
+fn call_result(router: &mut McpRouter, table: &ScopedTokenTable, token: &str, tool: &str, arguments: &Value) -> String {
+    let scope = resolve_request_scope(Some(token), GLOBAL_TOKEN, table).unwrap();
+    let request: JsonRpcRequest = serde_json::from_value(json!({
+        "jsonrpc": "2.0",
+        "method": "tools/call",
+        "params": { "name": tool, "arguments": arguments },
+        "id": 1,
+    }))
+    .unwrap();
+    let response = handle_scoped_request(router, &request, &scope).unwrap();
+    let result = response.result.expect("a tool result");
+    assert_eq!(result["isError"], true, "{result}");
+    result["content"][0]["text"].as_str().unwrap().to_string()
+}
+
+/// A router with no app refuses each call that it dispatches with this text.
+const DISPATCHED: &str = "No app context available";
+
+#[test]
+fn a_session_with_auto_approve_on_refuses_a_call_to_another_vault() {
+    let table = ScopedTokenTable::default();
+    let policy = Arc::new(SessionPolicy::default());
+    let vault_a = vault_id_for_path("/vault-a");
+    let token = table.mint_scoped_token(ToolSelector::Full, policy.clone(), Some(vault_a.clone()));
+    let mut router = McpRouter::new();
+    policy.set_auto_approve(true);
+
+    for tool in ["update_note", "delete_note", "read_note", "search_notes"] {
+        let other = json!({ "path": "a.md", "vault_id": "vault-c" });
+        let refused = call_result(&mut router, &table, &token, tool, &other);
+        assert!(refused.contains("vault-c") && refused.contains(&vault_a), "{tool}: {refused}");
+
+        for own in [json!({ "path": "a.md", "vault_id": vault_a }), json!({ "path": "a.md" }), json!({ "vault_id": " " })] {
+            assert_eq!(call_result(&mut router, &table, &token, tool, &own), DISPATCHED, "{tool}: {own}");
+        }
+    }
+}
+
+#[test]
+fn a_call_to_another_vault_that_the_user_approved_still_runs() {
+    let table = ScopedTokenTable::default();
+    let policy = Arc::new(SessionPolicy::default());
+    let token = table.mint_scoped_token(
+        ToolSelector::Full,
+        policy.clone(),
+        Some(vault_id_for_path("/vault-a")),
+    );
+    policy.grant_ticket("update_note");
+
+    let other = json!({ "path": "a.md", "vault_id": "vault-c" });
+    let result = call_result(&mut McpRouter::new(), &table, &token, "update_note", &other);
+
+    assert_eq!(result, DISPATCHED);
+}
+
+#[test]
+fn the_global_token_reaches_each_vault() {
+    let table = ScopedTokenTable::default();
+    let other = json!({ "path": "a.md", "vault_id": "vault-c" });
+
+    let result = call_result(&mut McpRouter::new(), &table, GLOBAL_TOKEN, "update_note", &other);
+
+    assert_eq!(result, DISPATCHED);
+}
+
+#[test]
+fn a_change_of_auto_approve_applies_to_the_next_call_of_a_running_session() {
+    let policy = Arc::new(SessionPolicy::default());
+    let mut router = McpRouter::new();
+    router.set_session_vault(Some(vault_id_for_path("/vault-a")), policy.clone());
+    let other = json!({ "path": "a.md", "vault_id": "vault-c" });
+
+    for (auto_approve, refused) in [(false, false), (true, true), (false, false)] {
+        policy.set_auto_approve(auto_approve);
+        let result = router.dispatch_tool_public("update_note", Some(&other));
+        let text = serde_json::to_value(&result).unwrap()["content"][0]["text"].clone();
+
+        assert_eq!(text != DISPATCHED, refused, "{auto_approve}: {text}");
+    }
+}

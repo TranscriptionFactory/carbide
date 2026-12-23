@@ -1,7 +1,9 @@
 use serde_json::Value;
+use std::sync::Arc;
 use std::time::Duration;
 use tauri::AppHandle;
 
+use crate::features::ai::permissions::SessionPolicy;
 use crate::features::mcp::resources::{self, ResourceError};
 use crate::features::mcp::shared_ops;
 use crate::features::mcp::tools;
@@ -15,6 +17,7 @@ pub struct McpRouter {
     initialized: bool,
     app: Option<AppHandle>,
     session_vault: Option<String>,
+    session_policy: Arc<SessionPolicy>,
     rag_answer_limit: Duration,
 }
 
@@ -24,6 +27,7 @@ impl McpRouter {
             initialized: false,
             app: None,
             session_vault: None,
+            session_policy: Arc::default(),
             rag_answer_limit: tools::rag::DEFAULT_ANSWER_LIMIT,
         }
     }
@@ -33,14 +37,18 @@ impl McpRouter {
             initialized: false,
             app: Some(app),
             session_vault: None,
+            session_policy: Arc::default(),
             rag_answer_limit: tools::rag::DEFAULT_ANSWER_LIMIT,
         }
     }
 
     /// The vault for a call that names none. Without it, the vault that is open
     /// in the window is used, which changes when the user opens another vault.
-    pub fn set_session_vault(&mut self, vault_id: Option<String>) {
+    /// The policy is the live one of the session: the user can switch
+    /// auto-approve during a run.
+    pub fn set_session_vault(&mut self, vault_id: Option<String>, policy: Arc<SessionPolicy>) {
         self.session_vault = vault_id;
+        self.session_policy = policy;
     }
 
     pub fn set_rag_answer_limit(&mut self, limit: Duration) {
@@ -216,6 +224,9 @@ impl McpRouter {
     }
 
     fn dispatch_tool(&self, name: &str, arguments: Option<&Value>) -> ToolResult {
+        if let Some(refusal) = self.refuse_other_vault(name, arguments) {
+            return refusal;
+        }
         let app = match &self.app {
             Some(a) => a,
             None => return ToolResult::error("No app context available".into()),
@@ -255,6 +266,22 @@ impl McpRouter {
         }
 
         ToolResult::error(format!("Unknown tool: {}", name))
+    }
+
+    /// With auto-approve on, nobody sees that a call leaves the vault of the
+    /// session, and the review of the turn does not cover the other vault.
+    fn refuse_other_vault(&self, name: &str, arguments: Option<&Value>) -> Option<ToolResult> {
+        let session_vault = self.session_vault.as_deref()?;
+        let named = arguments?.get("vault_id")?.as_str()?;
+        let is_other = !named.trim().is_empty() && named != session_vault;
+        (is_other && self.session_policy.auto_approve()).then(|| {
+            ToolResult::error(format!(
+                "Tool `{name}` was not executed. The call names the vault `{named}`, which is \
+different from the vault of this session (`{session_vault}`). While Auto-approve is on, only the \
+vault of the session can be used. Call the tool again without `vault_id`, or ask the user to \
+turn off Auto-approve."
+            ))
+        })
     }
 
     /// A blank `vault_id` counts as absent, as it does for the tool handlers.
