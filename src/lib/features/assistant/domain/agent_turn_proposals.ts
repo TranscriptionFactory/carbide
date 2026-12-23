@@ -33,6 +33,7 @@ export type AgentTurnFileDiff = {
 };
 
 export type AgentTurnDiffTriage = {
+  renames: NoteRename[];
   modified: AgentTurnFileDiff[];
   created_paths: string[];
   deleted_paths: string[];
@@ -46,16 +47,20 @@ export type NoteRename = { from: string; to: string };
 export type AgentNoteMoves = {
   renames: NoteRename[];
   approved_deletions: string[];
+  unapproved_deletions: string[];
 };
 
-const NO_MOVES: AgentNoteMoves = { renames: [], approved_deletions: [] };
+const NO_MOVES: AgentNoteMoves = {
+  renames: [],
+  approved_deletions: [],
+  unapproved_deletions: [],
+};
 
 // Folded in call order and keyed by the path at the checkpoint, so a chain of
 // renames is one rename. A rename needs no approval to stand: it loses no text,
 // and restoring its old path alone would leave two notes. A delete does, and an
 // unapproved delete of a renamed note drops the rename, so that the original is
-// restored. A rename that ends on a note deleted without approval is dropped
-// also: standing, it would hide the text of that note.
+// restored.
 export function note_moves_from_tools(
   calls: readonly AgentToolCall[],
   vault_path: string,
@@ -86,12 +91,11 @@ export function note_moves_from_tools(
   }
 
   return {
-    renames: [...renamed]
-      .map(([from, to]) => ({ from, to }))
-      .filter(({ to }) => !deleted_unapproved.has(to)),
+    renames: [...renamed].map(([from, to]) => ({ from, to })),
     approved_deletions: [...deleted].filter(
       (path) => !deleted_unapproved.has(path),
     ),
+    unapproved_deletions: [...deleted_unapproved],
   };
 }
 
@@ -109,6 +113,24 @@ export function is_note_path(path: string): boolean {
   return /\.md$/i.test(path);
 }
 
+// A rename that ends on a note deleted without approval would hide the text of
+// that note, so it is dropped. The diff, not the tool calls, tells whether the
+// note was there at the checkpoint: create_note can also overwrite a note.
+function standing_renames(
+  files: ReadonlyMap<string, GitDiffHunk[]>,
+  moves: AgentNoteMoves,
+): NoteRename[] {
+  const deleted = new Set(moves.unapproved_deletions);
+  return moves.renames.filter(
+    ({ to }) => !deleted.has(to) || is_new_file(files.get(to) ?? []),
+  );
+}
+
+function is_new_file(hunks: readonly GitDiffHunk[]): boolean {
+  const lines = hunks.flatMap(content_lines);
+  return lines.length > 0 && lines.every((line) => line.old_line === null);
+}
+
 // I-i, the lane's load-bearing safety property. The turn's checkpoint stages
 // everything (GitService.create_checkpoint commits with a null file list), so
 // the end-of-turn diff contains the user's concurrent edits alongside the
@@ -122,10 +144,13 @@ export function triage_turn_diff(
   moves: AgentNoteMoves = NO_MOVES,
 ): AgentTurnDiffTriage {
   const touched = new Set(touched_paths);
-  const renamed_from = new Set(moves.renames.map((rename) => rename.from));
-  const renamed_to = new Set(moves.renames.map((rename) => rename.to));
+  const files = group_by_file(hunks);
+  const renames = standing_renames(files, moves);
+  const renamed_from = new Set(renames.map((rename) => rename.from));
+  const renamed_to = new Set(renames.map((rename) => rename.to));
   const approved_deletions = new Set(moves.approved_deletions);
   const triage: AgentTurnDiffTriage = {
+    renames,
     modified: [],
     created_paths: [],
     deleted_paths: [],
@@ -134,7 +159,7 @@ export function triage_turn_diff(
     skipped_binary: [],
   };
 
-  for (const [note_path, file_hunks] of group_by_file(hunks)) {
+  for (const [note_path, file_hunks] of files) {
     if (!touched.has(note_path) || renamed_to.has(note_path)) continue;
     if (!is_note_path(note_path)) {
       triage.skipped_non_note.push(note_path);

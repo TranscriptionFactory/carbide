@@ -179,7 +179,7 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       request.touched_paths,
       request.note_moves,
     );
-    report.renamed = request.note_moves?.renames ?? [];
+    report.renamed = triage.renames;
     report.approved_deletions = triage.approved_deletions;
     report.skipped_non_note = triage.skipped_non_note;
     report.skipped_binary = triage.skipped_binary;
