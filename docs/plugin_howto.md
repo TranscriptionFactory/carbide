@@ -108,6 +108,7 @@ Declare all permissions your plugin needs in `manifest.json`. Users must approve
 | `search:read`       | Full-text search and tag queries                                              |
 | `network:fetch`     | Make HTTP requests to external URLs via host-side proxy (`network.fetch`)     |
 | `ai:execute`        | Run AI prompts through the configured provider (`ai.execute`)                 |
+| `mcp:access`        | List Carbide's MCP tools; a call also needs `fs:read` or `fs:write` (`mcp.*`) |
 | `sidecar:access`    | Start/stop/call external MCP servers as sidecar processes (`sidecar.*`)       |
 
 `settings.get`, `settings.set`, `settings.get_all`, and `ui.show_notice` require no permission.
@@ -627,6 +628,29 @@ await rpc.send("diagnostics.push", "path/to/file.md", [
 await rpc.send("diagnostics.clear", "path/to/file.md");
 ```
 
+### mcp.\*
+
+Requires `mcp:access`. List and call the MCP tools that Carbide offers to external agents.
+
+```js
+const tools = await rpc.send("mcp.list_tools");
+// → [{ name: "read_note", description: "...", mutating: false, inputSchema: { ... } }, ...]
+
+const result = await rpc.send(
+  "mcp.call_tool",
+  "read_note",
+  { vault_id: "...", path: "notes/a.md" }, // tool arguments (optional)
+);
+// → { content: [{ type: "text", text: "..." }], isError: false }
+```
+
+The SDK calls are `carbide.mcp.listTools()` and `carbide.mcp.callTool(name, args)`.
+
+- `mcp.list_tools` needs only `mcp:access`.
+- A call to a tool with `mutating: false` also needs `fs:read` or `fs:write`.
+- A call to a tool with `mutating: true` also needs `fs:write`.
+- A plugin cannot add its own MCP tools.
+
 ### sidecar.\*
 
 Requires `sidecar:access`. Start and manage external MCP (Model Context Protocol) servers as sidecar processes. This lets plugins delegate heavy work to standalone binaries that speak JSON-RPC over stdin/stdout.
@@ -678,6 +702,8 @@ const result = await carbide.sidecar.callTool("server-id", "tool_name", {
 });
 await carbide.sidecar.stop("server-id");
 ```
+
+**Lifetime:** Carbide stops the servers of a plugin when the plugin is disabled, uninstalled or reloaded, and when the vault closes.
 
 **Timeouts:** `sidecar.start`, `sidecar.stop`, and `sidecar.status` have a 30s timeout. `sidecar.call_tool` has a 120s timeout for long-running operations.
 

@@ -43,6 +43,7 @@ type TestStore = {
 
 type TestRpcHandler = {
   handle_request: ReturnType<typeof vi.fn>;
+  stop_sidecars: ReturnType<typeof vi.fn>;
 };
 
 type PluginServiceInternals = {
@@ -135,6 +136,7 @@ function make_vault_store(): VaultStore {
 function make_rpc_handler(response: RpcResponse): TestRpcHandler {
   return {
     handle_request: vi.fn().mockResolvedValue(response),
+    stop_sidecars: vi.fn(),
   };
 }
 

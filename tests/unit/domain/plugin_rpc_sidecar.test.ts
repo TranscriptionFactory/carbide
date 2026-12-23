@@ -266,4 +266,70 @@ describe("sidecar.* RPC handler", () => {
       expect(sidecar.status).toHaveBeenCalledWith("plugin-b:shared-name");
     });
   });
+
+  describe("stop_sidecars", () => {
+    const start = (plugin_id: string, server_id: string) =>
+      handler.handle_request(plugin_id, manifest, {
+        id: `start-${server_id}`,
+        method: "sidecar.start",
+        params: [server_id, "/bin/tool"],
+      });
+
+    it("stops each server the plugin started and no server of another plugin", async () => {
+      await start("plugin-a", "one");
+      await start("plugin-a", "two");
+      await start("plugin-b", "one");
+
+      handler.stop_sidecars("plugin-a");
+
+      expect(sidecar.stop.mock.calls).toEqual([
+        ["plugin-a:one"],
+        ["plugin-a:two"],
+      ]);
+    });
+
+    it("does not stop a server that the plugin already stopped", async () => {
+      await start("plugin-a", "one");
+      await handler.handle_request("plugin-a", manifest, {
+        id: "stop",
+        method: "sidecar.stop",
+        params: ["one"],
+      });
+      sidecar.stop.mockClear();
+
+      handler.stop_sidecars("plugin-a");
+
+      expect(sidecar.stop.mock.calls).toEqual([]);
+    });
+
+    it("keeps a running server on record after a second start is refused", async () => {
+      await start("plugin-a", "one");
+      sidecar.start.mockRejectedValueOnce(
+        new Error("MCP server already running: plugin-a:one"),
+      );
+      await start("plugin-a", "one");
+
+      handler.stop_sidecars("plugin-a");
+
+      expect(sidecar.stop.mock.calls).toEqual([["plugin-a:one"]]);
+    });
+
+    it("stops a server whose start completes after the plugin is gone", async () => {
+      let finish_start = () => {};
+      sidecar.start.mockReturnValueOnce(
+        new Promise<void>((resolve) => {
+          finish_start = resolve;
+        }),
+      );
+      const pending = start("plugin-a", "slow");
+      handler.stop_sidecars("plugin-a");
+      sidecar.stop.mockClear();
+
+      finish_start();
+      const response = await pending;
+
+      expect(sidecar.stop.mock.calls).toEqual([["plugin-a:slow"]]);
+      expect(response.error).toContain("plugin-a was unloaded");
+    });
+  });
 });

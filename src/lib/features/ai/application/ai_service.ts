@@ -283,15 +283,18 @@ export class AiService {
         continue;
       }
       push(joiner.flush());
-      if (event.type === "error") {
-        // Already humanized by the kernel, the single choke point.
-        error = event.message;
-        log.warn("AI streaming execution failed", {
-          provider: input.provider_config.id,
-          error: event.message,
-        });
-      } else if (event.type === "end") {
+      if (event.type === "end") {
         aborted = event.outcome.status === "aborted";
+        if (event.outcome.status === "error") {
+          // Already humanized by the kernel, the single choke point.
+          const { message, detail } = event.outcome.error;
+          error = message;
+          log.warn("AI streaming execution failed", {
+            provider: input.provider_config.id,
+            error: message,
+            detail,
+          });
+        }
       }
     }
     push(joiner.flush());
@@ -351,14 +354,17 @@ export class AiService {
       } else {
         const remaining = joiner.flush();
         if (remaining) yield { type: "text", text: remaining };
-        if (event.type === "error") {
-          log.warn("AI inline stream failed", { error: event.message });
-          yield { type: "error", error: event.message };
-        } else if (event.type === "done") {
+        if (event.type === "done") {
           yield { type: "done" };
         } else if (event.type === "end") {
           // The stream's terminal item. A stopped run keeps the text it
-          // produced and simply never reports done.
+          // produced and simply never reports done. A failed run is reported
+          // from here because only the outcome holds the detail.
+          if (event.outcome.status === "error") {
+            const { message, detail } = event.outcome.error;
+            log.warn("AI inline stream failed", { error: message, detail });
+            yield { type: "error", error: message };
+          }
           return;
         }
       }

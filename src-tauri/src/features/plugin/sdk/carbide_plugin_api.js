@@ -170,7 +170,6 @@
     mcp: {
       listTools: () => _rpc("mcp.list_tools"),
       callTool: (name, args) => _rpc("mcp.call_tool", name, args),
-      registerTool: (definition) => _rpc("mcp.register_tool", definition),
     },
 
     export: {

@@ -336,6 +336,7 @@ export class PluginService {
   }
 
   async unload_plugin(id: string) {
+    this.rpc_handler?.stop_sidecars(id);
     await this.host_port.unload(id);
     this.error_tracker.reset(id);
     this.rate_limiter.reset(id);
@@ -528,6 +529,7 @@ export class PluginService {
     if (!plugin) return;
 
     this.store.plugins.set(id, { ...plugin, status: "error", error: reason });
+    this.rpc_handler?.stop_sidecars(id);
     this.event_bus.unsubscribe_all(id);
     this.clear_plugin_contributions(id);
     this.error_tracker.reset(id);
