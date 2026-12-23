@@ -29,8 +29,7 @@ export const image_context_menu_plugin_key =
 export function image_pos_from_resolved(resolved: ResolvedPos): number {
   let image_pos = resolved.pos;
   for (let d = resolved.depth; d >= 1; d--) {
-    const node = resolved.node(d);
-    if (node.type.name === "image-block" || node.type.name === "image") {
+    if (is_image(resolved.node(d))) {
       image_pos = resolved.before(d);
       break;
     }
@@ -44,15 +43,15 @@ function is_image(node: ProseNode | null): node is ProseNode {
 
 // `pos` is the position after the image for a click on its right half, and
 // `inside` is the image itself.
-function image_pos_at(
+function image_at(
   doc: ProseNode,
   coords: { pos: number; inside: number },
-): number | null {
-  if (coords.inside >= 0 && is_image(doc.nodeAt(coords.inside))) {
-    return coords.inside;
-  }
+): { pos: number; node: ProseNode } | null {
+  const inside_node = coords.inside < 0 ? null : doc.nodeAt(coords.inside);
+  if (is_image(inside_node)) return { pos: coords.inside, node: inside_node };
   const pos = image_pos_from_resolved(doc.resolve(coords.pos));
-  return is_image(doc.nodeAt(pos)) ? pos : null;
+  const node = doc.nodeAt(pos);
+  return is_image(node) ? { pos, node } : null;
 }
 
 function follow_image(
@@ -114,10 +113,9 @@ export function create_image_context_menu_prose_plugin(): Plugin {
           });
           if (!posAtCoords) return false;
 
-          const image_pos = image_pos_at(view.state.doc, posAtCoords);
-          if (image_pos === null) return false;
-          const node = view.state.doc.nodeAt(image_pos);
-          if (!node) return false;
+          const image = image_at(view.state.doc, posAtCoords);
+          if (!image) return false;
+          const { pos, node } = image;
 
           const src = String(node.attrs["src"] || "");
           const alt = String(node.attrs["alt"] || node.attrs["caption"] || "");
@@ -127,7 +125,7 @@ export function create_image_context_menu_prose_plugin(): Plugin {
 
           const tr = view.state.tr.setMeta(image_context_menu_plugin_key, {
             type: "open",
-            pos: image_pos,
+            pos,
             clientX: event.clientX,
             clientY: event.clientY,
             src,
