@@ -150,7 +150,7 @@ export function register_reference_actions(input: {
       if (markdown) {
         const updated = sync_reference_to_markdown(markdown, item);
         if (updated !== markdown) {
-          editor_service.sync_visual_from_markdown(updated);
+          editor_service.replace_markdown_undoable(updated);
         }
       }
     },

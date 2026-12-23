@@ -39,7 +39,7 @@ function setup(is_dirty: boolean) {
     flush: vi.fn().mockReturnValue(null),
     mark_clean: vi.fn(),
     rename_buffer: vi.fn(),
-    sync_visual_from_markdown: vi.fn(),
+    sync_visual_from_markdown_undoable: vi.fn(),
   };
 
   const service = new NoteService(

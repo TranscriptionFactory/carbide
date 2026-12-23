@@ -5,7 +5,7 @@ import {
   TextSelection,
   type Transaction,
 } from "prosemirror-state";
-import { redoDepth, undoDepth } from "prosemirror-history";
+import { closeHistory, redoDepth, undoDepth } from "prosemirror-history";
 import { ReplaceStep } from "prosemirror-transform";
 import { EditorView } from "prosemirror-view";
 import { Slice, Fragment } from "prosemirror-model";
@@ -1153,6 +1153,8 @@ export function create_prosemirror_editor_port(args?: {
           );
           if (tr.docChanged) {
             tr.setMeta(SKIP_FRONTMATTER_GUARD, true);
+            // Typing just before a save stays a step of its own.
+            closeHistory(tr);
             suppress_change_echo = true;
             try {
               view.dispatch(tr);
