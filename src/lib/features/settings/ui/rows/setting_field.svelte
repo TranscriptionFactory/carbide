@@ -17,6 +17,7 @@
   import {
     is_setting_enabled,
     setting_disabled_hint,
+    setting_notice,
     setting_options,
     slider_display_value,
     slider_stored_value,
@@ -36,6 +37,7 @@
   const default_value = $derived(DEFAULT_EDITOR_SETTINGS[key]);
   const enabled = $derived(is_setting_enabled(setting, settings));
   const disabled_hint = $derived(setting_disabled_hint(setting, settings));
+  const notice = $derived(setting_notice(setting, settings));
   const options = $derived(
     control.kind === "select" ? setting_options(control, settings) : [],
   );
@@ -63,6 +65,9 @@
     {setting.description}
     {#if disabled_hint}
       <span class="SettingsView__hint">{disabled_hint}</span>
+    {/if}
+    {#if notice}
+      <span class="SettingsView__hint">{notice}</span>
     {/if}
   {/snippet}
 

@@ -37,6 +37,7 @@
   import { QuickCaptureDialog } from "$lib/features/task";
   import { MissingLinkedSourceDialog } from "$lib/features/reference";
   import { PdfExportDialog, TrustedHtmlDialog } from "$lib/features/document";
+  import { IweConfigDialog } from "$lib/features/markdown_lsp";
   import type { PdfExportOptions } from "$lib/shared/types/pdf_export";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import SidebarViewSwitcher from "$lib/app/bootstrap/ui/sidebar_view_switcher.svelte";
@@ -651,6 +652,7 @@
 <MissingLinkedSourceDialog />
 
 <TrustedHtmlDialog />
+<IweConfigDialog />
 
 <HotkeyRecorderDialog
   open={stores.ui.hotkey_recorder.open}

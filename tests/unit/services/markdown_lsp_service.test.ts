@@ -79,6 +79,13 @@ function create_mock_port() {
     }),
     iwe_config_reset: vi.fn().mockResolvedValue(undefined),
     iwe_config_rewrite_provider: vi.fn().mockResolvedValue(undefined),
+    iwe_config_review: vi.fn().mockResolvedValue({
+      config_path: "/vault/.iwe/config.toml",
+      content: "[commands.x]",
+      content_hash: "hash-1",
+      unknown_commands: ["[commands.x]"],
+    }),
+    iwe_config_approve: vi.fn().mockResolvedValue(undefined),
     lsp_config_status: vi.fn().mockResolvedValue({
       has_config: false,
       exists: false,

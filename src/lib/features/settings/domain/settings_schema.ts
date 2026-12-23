@@ -71,6 +71,7 @@ type SettingCopy = {
 type SettingBehavior = {
   enabled_when?: SettingPredicate;
   disabled_hint?: string | ((settings: EditorSettings) => string);
+  notice?: (settings: EditorSettings) => string | null;
   resettable?: boolean;
 };
 

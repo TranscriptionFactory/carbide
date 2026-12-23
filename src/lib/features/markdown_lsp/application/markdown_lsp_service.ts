@@ -19,9 +19,13 @@ import type {
   Diagnostic,
   DiagnosticSeverity,
 } from "$lib/features/diagnostics";
+import { is_iwe_config_not_approved } from "$lib/features/markdown_lsp/types";
 import { create_logger } from "$lib/shared/utils/logger";
 
 const log = create_logger("markdown_lsp_service");
+
+const IWE_NOT_APPROVED_MESSAGE =
+  "IWE did not start: its config in this vault has commands that Carbide did not write. Restart to see them.";
 
 export function is_dead_session_error(e: unknown): boolean {
   const message = e instanceof Error ? e.message : String(e);
@@ -96,6 +100,7 @@ export class MarkdownLspService {
     const generation = ++this.lifecycle_generation;
     return this.run_lifecycle(async () => {
       this.store.set_status("starting");
+      this.store.clear_iwe_approval();
       try {
         this.unsubscribe_all();
         if (this.active_vault_id && this.active_vault_id !== vault_id) {
@@ -132,6 +137,10 @@ export class MarkdownLspService {
         return result;
       } catch (e) {
         this.unsubscribe_all();
+        if (is_iwe_config_not_approved(error_message_from(e))) {
+          await this.ask_iwe_approval(vault_id, generation);
+          return null;
+        }
         log.from_error("Failed to start markdown LSP", e);
         this.store.set_status({
           failed: { message: error_message_from(e) },
@@ -139,6 +148,45 @@ export class MarkdownLspService {
         return null;
       }
     });
+  }
+
+  private async ask_iwe_approval(
+    vault_id: string,
+    generation: number,
+  ): Promise<void> {
+    let message = IWE_NOT_APPROVED_MESSAGE;
+    try {
+      const review = await this.port.iwe_config_review(vault_id);
+      if (generation !== this.lifecycle_generation) return;
+      this.store.ask_iwe_approval(review);
+    } catch (e) {
+      if (generation !== this.lifecycle_generation) return;
+      log.from_error("Failed to read the IWE config for the question", e);
+      message = error_message_from(e);
+    }
+    this.store.set_status({ failed: { message } });
+  }
+
+  async approve_iwe_config(): Promise<void> {
+    const review = this.store.iwe_config_review;
+    const vault_id = this.vault_store.vault?.id;
+    if (!review || !vault_id) return;
+    this.store.close_iwe_config_review();
+    try {
+      await this.port.iwe_config_approve(vault_id, review.content_hash);
+    } catch (e) {
+      log.from_error("Failed to save the approval of the IWE config", e);
+      this.store.set_status({ failed: { message: error_message_from(e) } });
+      return;
+    }
+    if (this.vault_store.vault?.id !== vault_id) return;
+    await this.start(this.last_provider, this.last_custom_binary_path, {
+      reason: "explicit_action",
+    });
+  }
+
+  decline_iwe_config(): void {
+    this.store.close_iwe_config_review();
   }
 
   async restart(): Promise<void> {
@@ -198,7 +246,16 @@ export class MarkdownLspService {
   ): void {
     if (generation !== this.lifecycle_generation) return;
     if (event.vault_id !== this.vault_store.vault?.id) return;
-    this.store.set_status(event.status);
+    const { status } = event;
+    if (
+      typeof status === "object" &&
+      "failed" in status &&
+      is_iwe_config_not_approved(status.failed.message)
+    ) {
+      void this.ask_iwe_approval(event.vault_id, generation);
+      return;
+    }
+    this.store.set_status(status);
   }
 
   private unsubscribe_all(): void {

@@ -1,10 +1,11 @@
-use crate::features::ai::service::AiProviderConfig;
+use crate::features::ai::service::{AiProviderConfig, AiTransport};
 use crate::features::ai::cli_model::with_model_flag;
 use crate::features::ai::text_run_lockdown::restrict_text_run_args;
 use crate::shared::lsp_client::{
     forwarding, uri_utils, LspClientError, LspSessionStatus, RestartableConfig,
     RestartableLspClient, ServerNotification, ServerRequest,
 };
+use crate::shared::lsp_client::restartable::StartCheck;
 use crate::shared::storage;
 use crate::shared::vault_path;
 use std::collections::HashMap;
@@ -13,7 +14,8 @@ use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Mutex;
 
-use super::provider::{provider_for, resolve_markdown_lsp_startup};
+use super::iwe_config_approval::{self, IweConfigApprovals, IWE_CONFIG_NOT_APPROVED};
+use super::provider::{provider_for, resolve_markdown_lsp_startup, IweStartup};
 use super::types::*;
 
 pub struct MarkdownLspState {
@@ -264,7 +266,13 @@ pub async fn markdown_lsp_start(
     let preferred = provider.as_deref().unwrap_or("iwes");
     let startup_reason = startup_reason.unwrap_or_else(|| "initial_start".to_string());
     let resolution_started_at = Instant::now();
-    let startup = resolve_markdown_lsp_startup(&app, preferred, custom_ref, &vault_path).await?;
+    let iwe = IweStartup {
+        approvals: iwe_config_approvals(&app)?,
+        vault_id: &vault_id,
+        provider_config: initial_iwe_provider_config.as_ref(),
+    };
+    let startup =
+        resolve_markdown_lsp_startup(&app, preferred, custom_ref, &vault_path, &iwe).await?;
     log::info!(
         "markdown_lsp_startup phase=resolve_startup startup_reason={} requested_provider={} effective_provider={} duration_ms={}",
         startup_reason,
@@ -284,24 +292,20 @@ pub async fn markdown_lsp_start(
         pre_start_started_at.elapsed().as_millis()
     );
 
-    if matches!(effective_provider, MarkdownLspProvider::Iwes) {
-        if let Some(provider_config) = initial_iwe_provider_config.as_ref() {
-            let rewrite_started_at = Instant::now();
-            iwe_config_rewrite_provider(app.clone(), vault_id.clone(), provider_config.clone())
-                .await?;
-            log::info!(
-                "markdown_lsp_startup phase=initial_config_rewrite startup_reason={} provider={} duration_ms={}",
-                startup_reason,
-                provider_config.name,
-                rewrite_started_at.elapsed().as_millis()
-            );
-        }
-    }
-
     let working_dir = vault_path
         .to_str()
         .ok_or("invalid vault path encoding")?;
     let config = lsp_provider.build_config(&startup.binary_path, &root_uri, working_dir);
+
+    let mut restartable = RestartableConfig::new(config);
+    if matches!(effective_provider, MarkdownLspProvider::Iwes) {
+        let approvals = iwe.approvals.clone();
+        let checked_vault_id = vault_id.clone();
+        let config_path = iwe_config_path(&vault_path);
+        restartable.start_check = Some(StartCheck::new(move || {
+            iwe_config_approval::check_iwe_config(&approvals, &checked_vault_id, &config_path)
+        }));
+    }
 
     let vault_risk = vault_path::analyze(&vault_path);
     if vault_risk.is_cloud_backed {
@@ -336,7 +340,7 @@ pub async fn markdown_lsp_start(
 
     let spawn_started_at = Instant::now();
     let start_result = RestartableLspClient::start_cancellable(
-        RestartableConfig::new(config),
+        restartable,
         cancel_rx,
     )
     .await;
@@ -1473,14 +1477,14 @@ pub async fn markdown_lsp_config_reset(
     lsp_provider.reset_config(&app, &vault_path).await
 }
 
-struct ManagedTransform {
-    command_name: &'static str,
+pub(crate) struct ManagedTransform {
+    pub(crate) command_name: &'static str,
     action_name: &'static str,
     title_suffix: &'static str,
-    prompt: &'static str,
+    pub(crate) prompt: &'static str,
 }
 
-const MANAGED_TRANSFORMS: &[ManagedTransform] = &[
+pub(crate) const MANAGED_TRANSFORMS: &[ManagedTransform] = &[
     ManagedTransform {
         command_name: "ai_rewrite",
         action_name: "rewrite",
@@ -1513,14 +1517,39 @@ const MANAGED_TRANSFORMS: &[ManagedTransform] = &[
     },
 ];
 
-const MANAGED_COMMAND_PREFIXES: &[&str] = &["ai_", "claude_"];
-
+/// Earlier versions named the commands `claude_*`.
 fn is_managed_command(name: &str) -> bool {
-    MANAGED_COMMAND_PREFIXES.iter().any(|p| name.starts_with(p))
+    MANAGED_TRANSFORMS.iter().any(|t| {
+        name == t.command_name || name.strip_prefix("claude_") == Some(t.action_name)
+    })
 }
 
 fn is_managed_action(name: &str) -> bool {
     MANAGED_TRANSFORMS.iter().any(|t| t.action_name == name)
+}
+
+fn section_name<'a>(line: &'a str, table: &str) -> Option<&'a str> {
+    line.trim()
+        .strip_prefix('[')?
+        .strip_prefix(table)?
+        .strip_prefix('.')?
+        .strip_suffix(']')
+}
+
+/// The managed action names that the user gave to an action with their own command.
+fn user_owned_actions(content: &str) -> Vec<&str> {
+    let mut owned = Vec::new();
+    let mut action = None;
+    for line in content.lines() {
+        if line.trim().starts_with('[') {
+            action = section_name(line, "actions").filter(|name| is_managed_action(name));
+        } else if let (Some(name), Some((key, value))) = (action, line.split_once('=')) {
+            if key.trim() == "command" && !is_managed_command(value.trim().trim_matches('"')) {
+                owned.push(name);
+            }
+        }
+    }
+    owned
 }
 
 fn provider_uses_prompt_in_args(args: &[String]) -> bool {
@@ -1585,149 +1614,89 @@ fn build_action_toml(
     )
 }
 
-fn rewrite_iwe_config(
-    content: &str,
-    command: &str,
-    args: &[String],
-    model: &str,
-    provider_name: &str,
-) -> String {
-    let prompt_in_args = provider_uses_prompt_in_args(args);
-
-    // Parse into sections: (header_line, body_lines)
-    // We'll rebuild by removing managed sections and inserting new ones.
-    let mut result_lines: Vec<String> = Vec::new();
+/// Puts the new sections where the first managed section is, or at the end.
+fn replace_managed_sections(content: &str, commands: &[String], actions: &[String]) -> String {
+    let owned_actions = user_owned_actions(content);
+    let mut result: Vec<String> = Vec::new();
     let mut skip_section = false;
-    let mut inserted_commands = false;
-    let mut inserted_actions = false;
-    let mut last_was_commands_header = false;
+    let mut commands = Some(commands);
+    let mut actions = Some(actions);
 
     for line in content.lines() {
-        let trimmed = line.trim();
-
-        if trimmed.starts_with('[') {
-            skip_section = false;
-
-            // Check if this is a managed [commands.ai_*] or [commands.claude_*]
-            if let Some(rest) = trimmed.strip_prefix("[commands.") {
-                if let Some(name) = rest.strip_suffix(']') {
-                    if is_managed_command(name) {
-                        skip_section = true;
-                        if !inserted_commands {
-                            inserted_commands = true;
-                            for t in MANAGED_TRANSFORMS {
-                                result_lines.push(build_command_toml(
-                                    t,
-                                    command,
-                                    args,
-                                    model,
-                                    prompt_in_args,
-                                ));
-                            }
-                        }
-                        continue;
-                    }
-                }
+        if line.trim().starts_with('[') {
+            let managed_command = section_name(line, "commands").is_some_and(is_managed_command);
+            let managed_action = section_name(line, "actions")
+                .is_some_and(|name| is_managed_action(name) && !owned_actions.contains(&name));
+            skip_section = managed_command || managed_action;
+            if managed_command {
+                result.extend_from_slice(commands.take().unwrap_or_default());
             }
-
-            // Check if this is a managed [actions.*]
-            if let Some(rest) = trimmed.strip_prefix("[actions.") {
-                if let Some(name) = rest.strip_suffix(']') {
-                    if is_managed_action(name) {
-                        skip_section = true;
-                        if !inserted_actions {
-                            inserted_actions = true;
-                            for t in MANAGED_TRANSFORMS {
-                                result_lines.push(build_action_toml(
-                                    t,
-                                    provider_name,
-                                    prompt_in_args,
-                                ));
-                            }
-                        }
-                        continue;
-                    }
-                }
+            if managed_action {
+                result.extend_from_slice(actions.take().unwrap_or_default());
             }
-
-            // Bare [commands] header
-            if trimmed == "[commands]" {
-                last_was_commands_header = true;
-                result_lines.push(line.to_string());
-                continue;
-            }
-
-            last_was_commands_header = false;
         }
-
-        if skip_section {
-            continue;
+        if !skip_section {
+            result.push(line.to_string());
         }
-
-        // Insert managed commands right after bare [commands] header
-        if last_was_commands_header && !trimmed.is_empty() && !trimmed.starts_with('#') {
-            last_was_commands_header = false;
-        }
-
-        result_lines.push(line.to_string());
     }
 
-    // If we never found managed command sections, insert after [commands] header
-    if !inserted_commands {
-        let mut final_lines: Vec<String> = Vec::new();
-        for line in &result_lines {
-            final_lines.push(line.clone());
-            if line.trim() == "[commands]" {
-                final_lines.push(String::new());
-                for t in MANAGED_TRANSFORMS {
-                    final_lines.push(build_command_toml(t, command, args, model, prompt_in_args));
-                }
-            }
+    for section in [commands, actions].into_iter().flatten().flatten() {
+        if result.last().is_some_and(|line| !line.is_empty() && !line.ends_with('\n')) {
+            result.push(String::new());
         }
-        result_lines = final_lines;
+        result.push(section.clone());
     }
 
-    // If we never found managed action sections, append before [markdown]
-    if !inserted_actions {
-        let mut final_lines: Vec<String> = Vec::new();
-        let mut inserted = false;
-        for line in &result_lines {
-            if !inserted && line.trim() == "[markdown]" {
-                for t in MANAGED_TRANSFORMS {
-                    final_lines.push(build_action_toml(t, provider_name, prompt_in_args));
-                }
-                inserted = true;
-            }
-            final_lines.push(line.clone());
-        }
-        if !inserted {
-            for t in MANAGED_TRANSFORMS {
-                final_lines.push(build_action_toml(t, provider_name, prompt_in_args));
-            }
-        }
-        result_lines = final_lines;
-    }
-
-    let mut output = result_lines.join("\n");
+    let mut output = result.join("\n");
     if !output.ends_with('\n') {
         output.push('\n');
     }
     output
 }
 
+fn has_managed_section(content: &str) -> bool {
+    let owned_actions = user_owned_actions(content);
+    content.lines().any(|line| {
+        section_name(line, "commands").is_some_and(is_managed_command)
+            || section_name(line, "actions")
+                .is_some_and(|name| is_managed_action(name) && !owned_actions.contains(&name))
+    })
+}
+
+fn cli_invocation(provider_config: &AiProviderConfig) -> Option<(&str, Vec<String>)> {
+    match &provider_config.transport {
+        AiTransport::Cli { command, args, .. } => {
+            let model = provider_config.model.as_deref().unwrap_or("");
+            let args = with_model_flag(&provider_config.id, command, args, model);
+            Some((command, restrict_text_run_args(command, &args)))
+        }
+        AiTransport::Api { .. } => None,
+    }
+}
+
+pub(crate) fn carbide_command_sections(provider_config: &AiProviderConfig) -> Vec<String> {
+    let Some((command, args)) = cli_invocation(provider_config) else {
+        return Vec::new();
+    };
+    let model = provider_config.model.as_deref().unwrap_or("");
+    let prompt_in_args = provider_uses_prompt_in_args(&args);
+    MANAGED_TRANSFORMS
+        .iter()
+        .map(|t| build_command_toml(t, command, &args, model, prompt_in_args))
+        .collect()
+}
+
+/// An API provider cannot run a transform, so its config has none.
 pub(crate) fn iwe_config_for_provider(
     content: &str,
     provider_config: &AiProviderConfig,
 ) -> Result<String, String> {
-    let model = provider_config.model.as_deref().unwrap_or("");
-    let (command, args) = match &provider_config.transport {
-        crate::features::ai::service::AiTransport::Cli { command, args, .. } => {
-            let args = with_model_flag(&provider_config.id, command, args, model);
-            (command, restrict_text_run_args(command, &args))
-        }
-        crate::features::ai::service::AiTransport::Api { .. } => {
-            return Err("API providers are not supported for IWE transforms".to_string());
-        }
+    let Some((_, args)) = cli_invocation(provider_config) else {
+        return Ok(if has_managed_section(content) {
+            replace_managed_sections(content, &[], &[])
+        } else {
+            content.to_string()
+        });
     };
 
     if provider_uses_output_file(&args) {
@@ -1737,13 +1706,49 @@ pub(crate) fn iwe_config_for_provider(
         ));
     }
 
-    Ok(rewrite_iwe_config(
+    let owned_actions = user_owned_actions(content);
+    let prompt_in_args = provider_uses_prompt_in_args(&args);
+    let actions: Vec<String> = MANAGED_TRANSFORMS
+        .iter()
+        .filter(|t| !owned_actions.contains(&t.action_name))
+        .map(|t| build_action_toml(t, &provider_config.name, prompt_in_args))
+        .collect();
+    Ok(replace_managed_sections(
         content,
-        command,
-        &args,
-        model,
-        &provider_config.name,
+        &carbide_command_sections(provider_config),
+        &actions,
     ))
+}
+
+fn iwe_config_path(vault_path: &std::path::Path) -> std::path::PathBuf {
+    vault_path.join(".iwe").join("config.toml")
+}
+
+fn iwe_config_approvals(app: &AppHandle) -> Result<IweConfigApprovals, String> {
+    let path = storage::store_path(app)?.with_file_name("iwe_config_approvals.json");
+    Ok(IweConfigApprovals::new(path))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn iwe_config_review(
+    app: AppHandle,
+    vault_id: String,
+) -> Result<IweConfigReview, String> {
+    let vault_path = storage::vault_path(&app, &vault_id)?;
+    iwe_config_approval::review_iwe_config(&iwe_config_path(&vault_path))
+}
+
+/// The hash is the one of the content that the user saw. A start compares it with the
+/// content on the disk.
+#[tauri::command]
+#[specta::specta]
+pub async fn iwe_config_approve(
+    app: AppHandle,
+    vault_id: String,
+    content_hash: String,
+) -> Result<(), String> {
+    iwe_config_approvals(&app)?.approve(&vault_id, &content_hash)
 }
 
 #[tauri::command]
@@ -1754,36 +1759,17 @@ pub async fn iwe_config_rewrite_provider(
     provider_config: AiProviderConfig,
 ) -> Result<(), String> {
     let vault_path = storage::vault_path(&app, &vault_id)?;
-    let config_path = vault_path.join(".iwe").join("config.toml");
-
-    if !config_path.exists() {
-        return Err("IWE config does not exist yet".to_string());
-    }
-
-    let content = tokio::fs::read_to_string(&config_path)
-        .await
-        .map_err(|e| format!("Failed to read IWE config: {}", e))?;
-
-    let rewritten = iwe_config_for_provider(&content, &provider_config)?;
-
-    if rewritten == content {
-        log::debug!(
-            "IWE config unchanged for provider '{}', skipping write",
-            provider_config.name
-        );
-        return Ok(());
-    }
-
-    tokio::fs::write(&config_path, &rewritten)
-        .await
-        .map_err(|e| format!("Failed to write IWE config: {}", e))?;
-
-    log::info!(
-        "Rewrote IWE config for provider '{}' at {}",
-        provider_config.name,
-        config_path.display()
+    let prepared = iwe_config_approval::prepare_iwe_config(
+        &iwe_config_approvals(&app)?,
+        &vault_id,
+        &iwe_config_path(&vault_path),
+        Some(&provider_config),
     );
-    Ok(())
+    match prepared {
+        // The next start asks the user.
+        Err(error) if error == IWE_CONFIG_NOT_APPROVED => Ok(()),
+        result => result,
+    }
 }
 
 #[cfg(test)]

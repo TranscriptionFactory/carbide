@@ -8,7 +8,38 @@ use std::process::Stdio;
 use std::time::Instant;
 use tauri::{AppHandle, Manager};
 
+use super::iwe_config_approval::{
+    check_iwe_config, prepare_iwe_config, read_config, IweConfigApprovals, IWE_CONFIG_NOT_APPROVED,
+};
 use super::types::MarkdownLspProvider;
+use crate::features::ai::service::AiProviderConfig;
+
+pub struct IweStartup<'a> {
+    pub approvals: IweConfigApprovals,
+    pub vault_id: &'a str,
+    pub provider_config: Option<&'a AiProviderConfig>,
+}
+
+impl IweStartup<'_> {
+    /// `preflight_iwe_startup` starts `iwes`, so the config is checked before it.
+    async fn preflight(
+        &self,
+        app: &AppHandle,
+        vault_path: &Path,
+        binary_path: &Path,
+    ) -> Result<(), String> {
+        ensure_iwe_config(app, vault_path).await?;
+        let config_path = vault_path.join(".iwe").join("config.toml");
+        prepare_iwe_config(
+            &self.approvals,
+            self.vault_id,
+            &config_path,
+            self.provider_config,
+        )?;
+        check_iwe_config(&self.approvals, self.vault_id, &config_path)?;
+        preflight_iwe_startup(vault_path, binary_path).await
+    }
+}
 
 pub struct MarkdownLspStartupResolution {
     pub effective_provider: MarkdownLspProvider,
@@ -54,8 +85,7 @@ pub async fn ensure_iwe_config(app: &AppHandle, vault_path: &Path) -> Result<(),
     let iwe_dir = vault_path.join(".iwe");
     let iwe_config = iwe_dir.join("config.toml");
     let needs_copy = if iwe_config.exists() {
-        let content = std::fs::read_to_string(&iwe_config).unwrap_or_default();
-        !content.contains("[commands]")
+        !read_config(&iwe_config)?.contains("commands")
     } else {
         true
     };
@@ -450,6 +480,7 @@ pub async fn resolve_markdown_lsp_startup(
     preferred: &str,
     custom_ref: Option<&str>,
     vault_path: &Path,
+    iwe: &IweStartup<'_>,
 ) -> Result<MarkdownLspStartupResolution, String> {
     let chain: Vec<FallbackEntry> = match preferred {
         "iwes" => vec![
@@ -493,8 +524,9 @@ pub async fn resolve_markdown_lsp_startup(
         match entry.lsp_provider.resolve_binary(app, custom).await {
             Ok(binary_path) => {
                 if matches!(entry.provider_id, MarkdownLspProvider::Iwes) {
-                    match preflight_iwe_startup(vault_path, &binary_path).await {
+                    match iwe.preflight(app, vault_path, &binary_path).await {
                         Ok(()) => {}
+                        Err(error) if error == IWE_CONFIG_NOT_APPROVED => return Err(error),
                         Err(error) => {
                             log_fallback(
                                 preferred,

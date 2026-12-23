@@ -7,6 +7,7 @@ import { find_setting } from "$lib/features/settings/domain/settings_catalog";
 import {
   is_setting_enabled,
   setting_disabled_hint,
+  setting_notice,
   setting_options,
   slider_display_value,
   slider_stored_value,
@@ -167,5 +168,42 @@ describe("conditional settings", () => {
     expect(setting_disabled_hint(setting("autosave_delay_ms"), settings)).toBe(
       null,
     );
+  });
+});
+
+describe("IWE transform provider notice", () => {
+  const api = make_provider({
+    id: "api",
+    name: "My API",
+    transport: { kind: "api", base_url: "http://localhost:1/v1" },
+  });
+  const cli = make_provider({ id: "cli", name: "My CLI" });
+  const base = {
+    ai_enabled: true,
+    markdown_lsp_provider: "iwes" as const,
+    ai_providers: [api, cli],
+    ai_default_provider_id: "api",
+  };
+
+  it("says that the transforms are off with an API default provider", () => {
+    const settings = with_settings({ ...base, iwe_ai_provider_id: "auto" });
+    const entry = setting("iwe_ai_provider_id");
+
+    expect(setting_notice(entry, settings)).toMatch(/off: My API is an API/);
+    expect(is_setting_enabled(entry, settings)).toBe(true);
+  });
+
+  it.each([
+    ["a CLI provider is selected", { iwe_ai_provider_id: "cli" }],
+    ["the default is a CLI provider", { ai_default_provider_id: "cli" }],
+    ["AI is off", { ai_enabled: false }],
+    ["the server is not IWE", { markdown_lsp_provider: "marksman" as const }],
+  ])("gives no notice when %s", (_, overrides) => {
+    const settings = with_settings({
+      ...base,
+      iwe_ai_provider_id: "auto",
+      ...overrides,
+    });
+    expect(setting_notice(setting("iwe_ai_provider_id"), settings)).toBeNull();
   });
 });

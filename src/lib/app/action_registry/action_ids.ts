@@ -515,6 +515,8 @@ export const ACTION_IDS = {
   iwe_open_config: "iwe.open_config",
   iwe_reset_config: "iwe.reset_config",
   iwe_refresh_transforms: "iwe.refresh_transforms",
+  iwe_approve_config: "iwe.approve_config",
+  iwe_decline_config: "iwe.decline_config",
 
   bases_toggle_panel: "bases.toggle_panel",
   bases_refresh: "bases.refresh",
