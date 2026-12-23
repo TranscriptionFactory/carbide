@@ -433,9 +433,9 @@ pub fn read_stream_to_string<T: Read + Send + 'static>(
     mut handle: T,
 ) -> std::thread::JoinHandle<String> {
     std::thread::spawn(move || {
-        let mut output = String::new();
-        let _ = handle.read_to_string(&mut output);
-        output
+        let mut bytes = Vec::new();
+        let _ = handle.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
     })
 }
 
@@ -469,8 +469,8 @@ pub fn resolve_cli_output(stdout_clean: &str, output_path: Option<&PathBuf>) -> 
         return stdout_clean.to_string();
     };
 
-    match std::fs::read_to_string(path) {
-        Ok(file_output) => clean_cli_output(&file_output),
+    match std::fs::read(path) {
+        Ok(file_output) => clean_cli_output(&String::from_utf8_lossy(&file_output)),
         Err(_) => stdout_clean.to_string(),
     }
 }
@@ -523,7 +523,11 @@ pub async fn execute_pipeline(
         let mut cmd = no_window_cmd(&program);
         cmd.current_dir(&current_dir)
             .env("PATH", &path)
-            .stdin(Stdio::piped())
+            .stdin(if stdin_input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         for arg in &args {
@@ -547,6 +551,18 @@ pub async fn execute_pipeline(
         if let Ok(mut guard) = child_for_task.lock() {
             *guard = Some(process);
         }
+
+        let stdout_handle = child_for_task
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.as_mut().and_then(|process| process.stdout.take()));
+        let stderr_handle = child_for_task
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.as_mut().and_then(|process| process.stderr.take()));
+
+        let stdout_reader = stdout_handle.map(read_stream_to_string);
+        let stderr_reader = stderr_handle.map(read_stream_to_string);
 
         if let Some(stdin_input) = stdin_input {
             let stdin_handle = child_for_task
@@ -572,18 +588,6 @@ pub async fn execute_pipeline(
                 }
             }
         }
-
-        let stdout_handle = child_for_task
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.as_mut().and_then(|process| process.stdout.take()));
-        let stderr_handle = child_for_task
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.as_mut().and_then(|process| process.stderr.take()));
-
-        let stdout_reader = stdout_handle.map(read_stream_to_string);
-        let stderr_reader = stderr_handle.map(read_stream_to_string);
 
         let success = wait_shared_child(&child_for_task)
             .map(|status| status.success())
