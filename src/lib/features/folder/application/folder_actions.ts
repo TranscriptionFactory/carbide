@@ -11,6 +11,7 @@ import {
   load_linked_source_folder,
   remove_expanded_paths,
   remap_expanded_paths,
+  remap_focused_path,
   remap_ui_paths_after_move,
   set_pagination,
   should_load_folder,
@@ -581,6 +582,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
       stores.vault.bump_generation();
       services.folder.apply_folder_rename(folder_path, new_path);
       remap_expanded_paths(input, folder_path, new_path);
+      remap_focused_path(input, folder_path, new_path);
 
       clear_folder_filetree_state(input, folder_path);
       clear_folder_filetree_state(input, new_path);
@@ -1216,6 +1218,8 @@ export function register_folder_actions(input: ActionRegistrationInput) {
       label: "Refresh File Tree",
       execute: async () => {
         await services.folder.clear_folder_cache();
+        const vault_id = stores.vault.vault?.id;
+        const is_same_vault = () => stores.vault.vault?.id === vault_id;
         stores.vault.bump_generation();
 
         const current_filetree = stores.ui.filetree;
@@ -1236,18 +1240,27 @@ export function register_folder_actions(input: ActionRegistrationInput) {
           pagination: new SvelteMap<string, FolderPaginationState>(),
         };
 
-        stores.notes.reset_notes_and_folders();
+        // The visible entries stay until their folder loads again, so the rows
+        // and the keyboard focus stay in the tree. No folder load can remove a
+        // stale entry whose folder is not loaded again.
+        stores.notes.retain_entries((path) =>
+          ancestor_folder_paths(path).every((folder) =>
+            loaded_paths.has(folder),
+          ),
+        );
 
         await load_folder(input, "");
+        if (!is_same_vault()) return;
         if (input.stores.ui.editor_settings.file_tree_show_linked_sources) {
           await inject_linked_source_folders(input);
         }
         const non_root = Array.from(loaded_paths).filter(
           (path) => path !== "" && !is_linked_note_path(path),
         );
-        await map_with_concurrency(non_root, 5, (path) =>
-          load_folder(input, path),
-        );
+        await map_with_concurrency(non_root, 5, async (path) => {
+          if (is_same_vault()) await load_folder(input, path);
+        });
+        if (!is_same_vault()) return;
         // One reload per source: it loads the source's whole subtree, so an
         // expanded subfolder would otherwise re-query the same documents.
         const linked_sources = new Set(

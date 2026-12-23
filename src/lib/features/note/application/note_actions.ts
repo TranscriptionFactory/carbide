@@ -10,6 +10,7 @@ import {
   clear_folder_filetree_state,
   delete_with_undo,
   flush_dirty_buffers_under,
+  remap_focused_path,
   undo_deleted_item,
 } from "$lib/features/folder";
 import { detect_file_type } from "$lib/features/document";
@@ -251,6 +252,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
 
   function apply_note_rename(old_path: NotePath, new_path: NotePath) {
     stores.tab.update_tab_path(old_path, new_path);
+    remap_focused_path(input, old_path, new_path);
     clear_parent_folder_filetree(old_path);
     const old_parent = parent_folder_path(old_path);
     const new_parent = parent_folder_path(new_path);

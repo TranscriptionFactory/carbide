@@ -321,12 +321,16 @@
     });
   });
 
+  let is_focus_moving = false;
+
   async function focus_row(index: number) {
     const node = filtered_nodes[index];
     if (!node) return;
     active_id = node.id;
+    is_focus_moving = true;
     $virtualizer.scrollToIndex(index);
     await tick();
+    is_focus_moving = false;
     scroll_container
       ?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]')
       ?.focus({ preventScroll: true });
@@ -730,21 +734,58 @@
     debounced_filter = "";
   }
 
+  // The row that has the focus in place of a node that is not in the tree.
+  let stand_in_id: string | null = null;
+
   // The element of the focused row goes away with its node. The focus then goes
   // to the row that takes its place, before the browser moves it to the body.
+  // A rename changes the nodes before it changes the focused path, so the focus
+  // goes from that row to the renamed node when the path arrives.
   $effect.pre(() => {
     const next_nodes = filtered_nodes;
+    const focused_path = stores.ui.filetree_focused_path;
     untrack(() => {
-      const row = scroll_container?.contains(document.activeElement)
-        ? document.activeElement?.closest<HTMLElement>("[data-tree-index]")
+      const focused = document.activeElement;
+      const row = scroll_container?.contains(focused)
+        ? focused?.closest<HTMLElement>("[data-tree-index]")
         : null;
-      if (!row || next_nodes.some((node) => node.id === active_id)) return;
+      if (!row && !is_focus_moving) return;
+
+      const has_active_node = next_nodes.some((node) => node.id === active_id);
+      if (has_active_node && stand_in_id === null) {
+        void restore_dropped_focus();
+        return;
+      }
+
+      const wanted = next_nodes.findIndex((node) => node.path === focused_path);
+      if (wanted >= 0) {
+        stand_in_id = null;
+        void focus_row(wanted);
+        return;
+      }
+      if (has_active_node || !row) return;
       const index = Math.min(Number(row.dataset.treeIndex), next_nodes.length);
-      void focus_row(row_step(index - 1, 1));
+      const stand_in = row_step(index - 1, 1);
+      stand_in_id = next_nodes[stand_in]?.id ?? null;
+      void focus_row(stand_in);
     });
   });
 
+  // The virtualizer learns the new row count after the rows change, so a row
+  // past the old count leaves the page for one render and drops the focus.
+  async function restore_dropped_focus() {
+    await tick();
+    if (document.activeElement === document.body) await focus_row(active_index);
+  }
+
+  function accept_stand_in() {
+    if (stand_in_id === null) return;
+    stand_in_id = null;
+    stores.ui.filetree_focused_path = filtered_nodes[active_index]?.path ?? "";
+  }
+
   function handle_tree_keydown(event: KeyboardEvent) {
+    accept_stand_in();
     if (event.defaultPrevented) return;
     if (event.key === "Escape" && filter_query) {
       event.preventDefault();
@@ -768,8 +809,14 @@
       event.target instanceof Element
         ? event.target.closest<HTMLElement>("[data-tree-index]")
         : null;
-    const node = row && filtered_nodes[Number(row.dataset.treeIndex)];
-    if (node && !node.is_load_more) active_id = node.id;
+    const node = filtered_nodes.find(
+      (entry) => entry.id === row?.dataset.treeId,
+    );
+    if (!node || node.is_load_more) return;
+    active_id = node.id;
+    if (node.id === stand_in_id) return;
+    stand_in_id = null;
+    stores.ui.filetree_focused_path = node.path;
   }
 
   function handle_filter_keydown(event: KeyboardEvent) {
@@ -811,6 +858,7 @@
   aria-label="File tree"
   onkeydown={handle_tree_keydown}
   onfocusin={handle_tree_focus}
+  onpointerdown={accept_stand_in}
   ondragover={handle_container_drag_over}
   ondrop={handle_container_drop}
   ondragleave={() => {
@@ -827,6 +875,7 @@
         <div
           class="absolute left-0 top-0 w-full"
           data-tree-index={virtual_row.index}
+          data-tree-id={node.id}
           style="height: {virtual_row.size}px; transform: translateY({virtual_row.start}px)"
         >
           <FileTreeRow

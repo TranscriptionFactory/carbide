@@ -481,10 +481,10 @@ export class NotesStore {
     this.folder_paths = retained_folders;
   }
 
-  reset_notes_and_folders() {
-    this.notes = [];
-    this.folder_paths = [];
-    this.files = [];
+  retain_entries(is_retained: (path: string) => boolean) {
+    this.notes = this.notes.filter((note) => is_retained(note.path));
+    this.folder_paths = this.folder_paths.filter(is_retained);
+    this.files = this.files.filter((file) => is_retained(file.path));
   }
 
   set_dashboard_stats_loading() {

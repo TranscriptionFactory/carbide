@@ -6,6 +6,7 @@ export {
 } from "$lib/features/folder/application/deleted_item_undo";
 export {
   clear_folder_filetree_state,
+  remap_focused_path,
   set_load_state,
   set_pagination,
 } from "$lib/features/folder/application/filetree_action_helpers";
