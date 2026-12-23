@@ -465,3 +465,6 @@ mod mcp_frontmatter_local_day;
 
 #[path = "../../tests/note_buffers_per_vault.rs"]
 mod note_buffers_per_vault;
+
+#[path = "../../tests/context_question_search.rs"]
+mod context_question_search;
