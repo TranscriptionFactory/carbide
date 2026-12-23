@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { decode_href } from "$lib/shared/utils/decode_href";
   import LinkSection from "$lib/features/links/ui/link_section.svelte";
   import LinkItem from "$lib/features/links/ui/link_item.svelte";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
@@ -34,7 +35,7 @@
       }));
     }
     return stores.links.local_attachment_paths.map((p) => ({
-      path: p,
+      path: decode_href(p),
       title: file_name_from_path(p),
     }));
   });

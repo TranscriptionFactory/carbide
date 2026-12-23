@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { decode_href } from "$lib/shared/utils/decode_href";
   import { Sparkles, Play, CircleAlert, Info, X } from "@lucide/svelte";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import { ACTION_IDS } from "$lib/app";
@@ -131,7 +132,7 @@
       href.endsWith(".md") ||
       (!href.startsWith("http://") && !href.startsWith("https://"))
     ) {
-      void action_registry.execute(ACTION_IDS.note_open, href);
+      void action_registry.execute(ACTION_IDS.note_open, decode_href(href));
     } else {
       void action_registry.execute(ACTION_IDS.shell_open_url, href);
     }

@@ -150,4 +150,41 @@ describe("an attachment in the links panel", () => {
       ]);
     },
   );
+
+  it("sends the decoded path of a file: URL", () => {
+    const stores = create_app_stores();
+    stores.vault.set_vault(create_test_vault());
+    stores.links.start_global_load("notes/source.md");
+    stores.links.set_local_snapshot("notes/source.md", {
+      outlink_paths: [],
+      attachment_paths: ["file:///outside/a%20b.zip"],
+      external_links: [],
+    });
+    const execute = vi.fn().mockResolvedValue(undefined);
+    const view = render_with_app_context(LinksPanel, {
+      app_context: { stores, action_registry: { execute } as never },
+    });
+    cleanup = () => {
+      view.cleanup();
+    };
+    const click_button = (text: string) => {
+      [...view.target.querySelectorAll<HTMLElement>("button")]
+        .find((button) => button.textContent?.includes(text))
+        ?.click();
+      flushSync();
+    };
+    click_button("Attachments");
+    click_button("a%20b.zip");
+
+    expect(execute.mock.calls).toEqual([
+      [
+        ACTION_IDS.note_open_wiki_link,
+        {
+          raw_path: "file:///outside/a b.zip",
+          base_note_path: "notes/source.md",
+          source: "markdown",
+        },
+      ],
+    ]);
+  });
 });
