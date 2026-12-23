@@ -495,3 +495,6 @@ mod mcp_note_index_after_write;
 
 #[path = "../../tests/note_lock_app_writes.rs"]
 mod note_lock_app_writes;
+
+#[path = "../../tests/cli_run_io.rs"]
+mod cli_run_io;

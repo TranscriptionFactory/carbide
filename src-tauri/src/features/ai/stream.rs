@@ -3,11 +3,14 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
+use std::io::ErrorKind;
+use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
+use tokio::task::JoinHandle;
 
 use super::cli_model::with_model_flag;
 use super::service::{substitute_args, AiProviderConfig, AiTransport};
@@ -446,9 +449,11 @@ pub async fn ai_stream_start(
             let timeout = timeout_seconds.filter(|s| *s > 0).map(Duration::from_secs);
 
             tokio::spawn(async move {
+                let emit = |event| {
+                    let _ = app.emit(&event_name, event);
+                };
                 let result = run_streaming_cli(
-                    &app,
-                    &event_name,
+                    emit,
                     CliStream {
                         command: &command,
                         args: &final_args,
@@ -782,7 +787,7 @@ fn line_events(scanner: &mut ThinkScanner, line: &str, stream_json: bool) -> Vec
         return parse_stream_json_line(line).into_iter().collect();
     }
     let cleaned = pipeline::clean_cli_line(line);
-    // scan_line re-appends the newline next_line() strips so multi-line CLI
+    // scan_line re-appends the newline next_line_lossy() strips so multi-line CLI
     // replies keep their paragraph structure
     scanner
         .scan_line(&cleaned)
@@ -806,15 +811,15 @@ async fn elapse(timeout: Option<Duration>) {
     }
 }
 
-struct CliStream<'a> {
-    command: &'a str,
-    args: &'a [String],
-    prompt: &'a str,
-    prompt_via_stdin: bool,
-    path: &'a str,
-    cwd: Option<&'a str>,
-    stream_json: bool,
-    timeout: Option<Duration>,
+pub(crate) struct CliStream<'a> {
+    pub(crate) command: &'a str,
+    pub(crate) args: &'a [String],
+    pub(crate) prompt: &'a str,
+    pub(crate) prompt_via_stdin: bool,
+    pub(crate) path: &'a str,
+    pub(crate) cwd: Option<&'a str>,
+    pub(crate) stream_json: bool,
+    pub(crate) timeout: Option<Duration>,
 }
 
 pub(crate) fn streamed_text_args(
@@ -837,8 +842,8 @@ pub(crate) fn streamed_text_command(
     let mut cmd = Command::new(command);
     cmd.args(restrict_text_run_args(command, args))
         .env("PATH", path)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
     if let Some(dir) = cwd.filter(|d| !d.is_empty()) {
         cmd.current_dir(dir);
@@ -847,111 +852,129 @@ pub(crate) fn streamed_text_command(
     cmd
 }
 
-async fn run_streaming_cli(
-    app: &AppHandle,
-    event_name: &str,
+pub(crate) async fn run_streaming_cli<F: FnMut(AiStreamEvent)>(
+    mut emit: F,
     run: CliStream<'_>,
     abort_rx: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<(), String> {
     let command = run.command;
-    let mut cmd = streamed_text_command(command, run.args, run.path, run.cwd);
-
-    let stdin_input = run.prompt_via_stdin.then_some(run.prompt);
-    if stdin_input.is_some() {
-        cmd.stdin(std::process::Stdio::piped());
-    }
-
-    let mut child = cmd
+    let stdin = if run.prompt_via_stdin {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    let mut child = streamed_text_command(command, run.args, run.path, run.cwd)
+        .stdin(stdin)
         .spawn()
         .map_err(|e| format!("Failed to spawn {command}: {e}"))?;
 
-    if let Some(input) = stdin_input {
-        if let Some(mut stdin) = child.stdin.take() {
-            use tokio::io::AsyncWriteExt;
-            stdin
-                .write_all(input.as_bytes())
-                .await
-                .map_err(|e| format!("Failed to write stdin: {e}"))?;
-            drop(stdin);
-        }
-    }
-
+    let write_error = prompt_write_error(child.stdin.take(), run.prompt);
     let stdout = child.stdout.take().ok_or("Failed to capture stdout")?;
-
-    let stderr_handle = child.stderr.take().map(|stderr| {
+    let stderr = child.stderr.take().map(|stderr| {
         tokio::spawn(async move {
-            use tokio::io::AsyncReadExt;
-            let mut buf = String::new();
-            let _ = BufReader::new(stderr).read_to_string(&mut buf).await;
-            buf
+            let mut bytes = Vec::new();
+            let _ = BufReader::new(stderr).read_to_end(&mut bytes).await;
+            String::from_utf8_lossy(&bytes).into_owned()
         })
     });
 
-    let mut reader = BufReader::new(stdout).lines();
-
-    tokio::select! {
-        _ = async {
-            let mut scanner = ThinkScanner::new();
-            let mut reported_error = None;
-            while let Ok(Some(line)) = reader.next_line().await {
-                for event in line_events(&mut scanner, &line, run.stream_json) {
-                    match event {
-                        AiStreamEvent::Error { error } => reported_error = Some(error),
-                        event => {
-                            let _ = app.emit(event_name, event);
-                        }
-                    }
-                }
-            }
-
-            let status = child.wait().await;
-            match status {
-                Ok(s) if s.success() && reported_error.is_none() => {
-                    let _ = app.emit(event_name, AiStreamEvent::Done);
-                }
-                Ok(s) => {
-                    let error = match reported_error {
-                        Some(error) => error,
-                        None => {
-                            let code = s.code().unwrap_or(-1);
-                            let detail = collect_stderr_detail(stderr_handle, run.prompt).await;
-                            if detail.is_empty() {
-                                format!(
-                                    "`{command}` exited with code {code} with no output — check it is installed, authenticated, and the model is available"
-                                )
-                            } else {
-                                format!("`{command}` exited with code {code}: {detail}")
-                            }
-                        }
-                    };
-                    let _ = app.emit(event_name, AiStreamEvent::Error { error });
-                }
-                Err(e) => {
-                    let _ = app.emit(event_name, AiStreamEvent::Error {
-                        error: format!("Process error: {e}"),
-                    });
-                }
-            }
-        } => {}
-        _ = elapse(run.timeout) => {
-            let _ = child.kill().await;
-            let _ = app.emit(event_name, AiStreamEvent::Error {
-                error: pipeline::TIMED_OUT_ERROR.to_string(),
-            });
+    let reply = async {
+        let reported_error = stream_reply(stdout, run.stream_json, &mut emit)
+            .await
+            .map_err(|e| format!("Failed to read the output of `{command}`: {e}"))?;
+        let status = child
+            .wait()
+            .await
+            .map_err(|e| format!("Process error: {e}"))?;
+        match reported_error {
+            Some(error) => Err(error),
+            None if status.success() => Ok(()),
+            None => Err(exit_error(command, status, stderr, run.prompt).await),
         }
-        _ = abort_rx => {
+    };
+
+    let result = tokio::select! {
+        result = reply => result,
+        error = write_error => Err(error),
+        _ = elapse(run.timeout) => Err(pipeline::TIMED_OUT_ERROR.to_string()),
+        _ = abort_rx => Err(pipeline::ABORTED_ERROR.to_string()),
+    };
+
+    match result {
+        Ok(()) => {
+            emit(AiStreamEvent::Done);
+            Ok(())
+        }
+        Err(error) => {
             let _ = child.kill().await;
-            let _ = app.emit(event_name, AiStreamEvent::Error {
-                error: pipeline::ABORTED_ERROR.to_string(),
-            });
+            Err(error)
         }
     }
+}
 
-    Ok(())
+// Resolves only for a failure that must end the run. A broken pipe means that
+// the child closed its stdin or exited, so its status and stderr give the answer.
+async fn prompt_write_error(stdin: Option<ChildStdin>, prompt: &str) -> String {
+    if let Some(mut stdin) = stdin {
+        if let Err(e) = stdin.write_all(prompt.as_bytes()).await {
+            if e.kind() != ErrorKind::BrokenPipe {
+                return format!("Failed to write stdin: {e}");
+            }
+        }
+    }
+    std::future::pending().await
+}
+
+async fn stream_reply<F: FnMut(AiStreamEvent)>(
+    stdout: ChildStdout,
+    stream_json: bool,
+    emit: &mut F,
+) -> std::io::Result<Option<String>> {
+    let mut reader = BufReader::new(stdout);
+    let mut scanner = ThinkScanner::new();
+    let mut reported_error = None;
+    while let Some(line) = next_line_lossy(&mut reader).await? {
+        for event in line_events(&mut scanner, &line, stream_json) {
+            match event {
+                AiStreamEvent::Error { error } => reported_error = Some(error),
+                event => emit(event),
+            }
+        }
+    }
+    Ok(reported_error)
+}
+
+async fn next_line_lossy(
+    reader: &mut BufReader<ChildStdout>,
+) -> std::io::Result<Option<String>> {
+    let mut bytes = Vec::new();
+    if reader.read_until(b'\n', &mut bytes).await? == 0 {
+        return Ok(None);
+    }
+    let line = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    Ok(Some(String::from_utf8_lossy(line).into_owned()))
+}
+
+async fn exit_error(
+    command: &str,
+    status: ExitStatus,
+    stderr: Option<JoinHandle<String>>,
+    prompt: &str,
+) -> String {
+    let code = status.code().unwrap_or(-1);
+    let detail = collect_stderr_detail(stderr, prompt).await;
+    if detail.is_empty() {
+        format!(
+            "`{command}` exited with code {code} with no output — check it is installed, authenticated, and the model is available"
+        )
+    } else {
+        format!("`{command}` exited with code {code}: {detail}")
+    }
 }
 
 async fn collect_stderr_detail(
-    handle: Option<tokio::task::JoinHandle<String>>,
+    handle: Option<JoinHandle<String>>,
     prompt: &str,
 ) -> String {
     let Some(handle) = handle else {
@@ -963,11 +986,16 @@ async fn collect_stderr_detail(
 // `codex exec` echoes its whole prompt, note included, to stderr. Kept, that
 // echo would be shown as the error and scanned by the error classifier. Both
 // sides go through clean_cli_output so they compare in the same form, and only
-// whole lines are removed, so a short prompt cannot cut a word out.
+// whole lines are removed, so a short prompt cannot cut a word out. A CLI can
+// trim the prompt before it echoes it, so the first line also matches without
+// its indentation.
 pub(crate) fn stderr_detail(stderr: &str, prompt: &str) -> String {
     let echo = pipeline::clean_cli_output(prompt);
     let lines = format!("\n{}\n", pipeline::clean_cli_output(stderr));
-    clamp_stderr(&lines.replace(&format!("\n{echo}\n"), "\n\n"))
+    let without_echo = lines
+        .replace(&format!("\n{echo}\n"), "\n\n")
+        .replace(&format!("\n{}\n", echo.trim_start()), "\n\n");
+    clamp_stderr(&without_echo)
 }
 
 pub(crate) fn clamp_stderr(raw: &str) -> String {
