@@ -31,7 +31,7 @@ describe("menu_accelerators.reactor", () => {
     ui_store.set_hotkeys_config(loaded);
     flushSync();
     expect(sync_menu_accelerators).toHaveBeenCalledTimes(1);
-    expect(sync_menu_accelerators).toHaveBeenLastCalledWith(loaded);
+    expect(sync_menu_accelerators).toHaveBeenLastCalledWith(loaded, false);
 
     const rebound = {
       bindings: DEFAULT_HOTKEYS.map((binding) =>
@@ -43,7 +43,7 @@ describe("menu_accelerators.reactor", () => {
     ui_store.set_hotkeys_config(rebound);
     flushSync();
     expect(sync_menu_accelerators).toHaveBeenCalledTimes(2);
-    expect(sync_menu_accelerators).toHaveBeenLastCalledWith(rebound);
+    expect(sync_menu_accelerators).toHaveBeenLastCalledWith(rebound, false);
     cleanup();
   });
 

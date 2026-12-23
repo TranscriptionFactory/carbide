@@ -5,9 +5,15 @@ import { is_tauri } from "$lib/shared/utils/detect_platform";
 
 export function create_menu_tauri_adapter(): MenuPort {
   return {
-    async set_menu_accelerators(accelerators: MenuAccelerators): Promise<void> {
+    async set_menu_accelerators(
+      accelerators: MenuAccelerators,
+      recording: boolean,
+    ): Promise<void> {
       if (!is_tauri) return;
-      await tauri_invoke<null>("set_menu_accelerators", { accelerators });
+      await tauri_invoke<null>("set_menu_accelerators", {
+        accelerators,
+        recording,
+      });
     },
   };
 }
