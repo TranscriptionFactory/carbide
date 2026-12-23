@@ -1,12 +1,18 @@
 import type { EditorView } from "prosemirror-view";
-import { toggleMark, setBlockType, wrapIn } from "prosemirror-commands";
-import { wrapInList } from "prosemirror-schema-list";
+import { toggleMark, setBlockType } from "prosemirror-commands";
 import { undo, redo } from "prosemirror-history";
 import type { EditorState } from "prosemirror-state";
 import type { Transaction } from "prosemirror-state";
-import type { Mark, MarkType, NodeType } from "prosemirror-model";
+import type { Mark, MarkType, Node, NodeType } from "prosemirror-model";
 import type { PastedImagePayload } from "$lib/shared/types/editor";
 import { normalize_source_in_place } from "./source_in_place_plugin";
+import {
+  insert_after_closed_container,
+  list_kind_at,
+  toggle_blockquote,
+  toggle_code_block,
+  toggle_list,
+} from "./block_transforms";
 import { schema } from "./markdown_pipeline";
 
 export type FormattingCommand =
@@ -24,6 +30,7 @@ export type FormattingCommand =
   | "blockquote"
   | "bullet_list"
   | "ordered_list"
+  | "task_list"
   | "code_block"
   | "table"
   | "horizontal_rule"
@@ -57,6 +64,27 @@ function toggle_mark_command(name: string): PmCommand | null {
   return mark ? toggleMark(mark) : null;
 }
 
+function toggle_heading(level: number): PmCommand {
+  return (state, dispatch) => {
+    const { parent } = state.selection.$from;
+    const is_active =
+      parent.type === schema.nodes.heading && parent.attrs["level"] === level;
+    const command = is_active
+      ? setBlockType(schema.nodes.paragraph)
+      : setBlockType(schema.nodes.heading, { level });
+    return command(state, dispatch);
+  };
+}
+
+function insert_block(view: EditorView, block: Node): boolean {
+  const { tr, selection } = view.state;
+  if (insert_after_closed_container(tr, selection.to, block) === null) {
+    tr.replaceSelectionWith(block);
+  }
+  view.dispatch(tr);
+  return true;
+}
+
 function build_command(command: FormattingCommand): PmCommand | null {
   switch (command) {
     case "bold":
@@ -69,34 +97,20 @@ function build_command(command: FormattingCommand): PmCommand | null {
       return toggle_mark_command("code_inline");
     case "highlight":
       return toggle_mark_command("highlight");
-    case "heading1": {
-      const node = get_node_type("heading");
-      return node ? setBlockType(node, { level: 1 }) : null;
-    }
-    case "heading2": {
-      const node = get_node_type("heading");
-      return node ? setBlockType(node, { level: 2 }) : null;
-    }
-    case "heading3": {
-      const node = get_node_type("heading");
-      return node ? setBlockType(node, { level: 3 }) : null;
-    }
-    case "blockquote": {
-      const node = get_node_type("blockquote");
-      return node ? wrapIn(node) : null;
-    }
-    case "bullet_list": {
-      const list_node = get_node_type("bullet_list");
-      return list_node ? wrapInList(list_node) : null;
-    }
-    case "ordered_list": {
-      const list_node = get_node_type("ordered_list");
-      return list_node ? wrapInList(list_node) : null;
-    }
-    case "code_block": {
-      const node = get_node_type("code_block");
-      return node ? setBlockType(node) : null;
-    }
+    case "heading1":
+      return toggle_heading(1);
+    case "heading2":
+      return toggle_heading(2);
+    case "heading3":
+      return toggle_heading(3);
+    case "blockquote":
+      return toggle_blockquote;
+    case "bullet_list":
+    case "ordered_list":
+    case "task_list":
+      return toggle_list(command);
+    case "code_block":
+      return toggle_code_block;
     default:
       return null;
   }
@@ -126,6 +140,7 @@ function execute_command(
     case "blockquote":
     case "bullet_list":
     case "ordered_list":
+    case "task_list":
     case "code_block": {
       const cmd = build_command(command);
       return cmd ? cmd(state, dispatch) : false;
@@ -154,20 +169,12 @@ function execute_command(
       );
       const body_row = row.create(
         null,
-        Array.from({ length: 3 }, () => cell.create()),
+        Array.from({ length: 3 }, () => cell.create(null, paragraph.create())),
       );
-      const table_node = table.create(null, [header_row, body_row]);
-      const tr = state.tr.replaceSelectionWith(table_node);
-      dispatch(tr);
-      return true;
+      return insert_block(view, table.create(null, [header_row, body_row]));
     }
-    case "horizontal_rule": {
-      const node = get_node_type("horizontal_rule");
-      if (!node) return false;
-      const tr = state.tr.replaceSelectionWith(node.create());
-      dispatch(tr);
-      return true;
-    }
+    case "horizontal_rule":
+      return insert_block(view, schema.nodes.hr.create());
 
     default:
       return false;
@@ -226,7 +233,14 @@ const block_active_commands = new Set<FormattingCommand>([
   "blockquote",
   "bullet_list",
   "ordered_list",
+  "task_list",
   "code_block",
+]);
+
+const list_commands = new Set<FormattingCommand>([
+  "bullet_list",
+  "ordered_list",
+  "task_list",
 ]);
 
 function node_matches_command(
@@ -243,10 +257,6 @@ function node_matches_command(
       return node_name === "heading" && attrs["level"] === 3;
     case "blockquote":
       return node_name === "blockquote";
-    case "bullet_list":
-      return node_name === "bullet_list";
-    case "ordered_list":
-      return node_name === "ordered_list";
     case "code_block":
       return node_name === "code_block";
     default:
@@ -260,6 +270,7 @@ export function is_block_command_active(
 ): boolean {
   if (!block_active_commands.has(command)) return false;
   const { $from } = view.state.selection;
+  if (list_commands.has(command)) return list_kind_at($from) === command;
   for (let depth = $from.depth; depth >= 0; depth--) {
     const node = $from.node(depth);
     if (node_matches_command(command, node.type.name, node.attrs)) return true;

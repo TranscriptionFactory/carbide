@@ -11,6 +11,7 @@
     Heading3,
     List,
     ListOrdered,
+    ListTodo,
     Quote,
     Code2,
     Table,
@@ -106,6 +107,7 @@
       label: "Numbered List",
       group: "blocks",
     },
+    { id: "task_list", icon: ListTodo, label: "Task List", group: "blocks" },
     { id: "code_block", icon: Code2, label: "Code Block", group: "blocks" },
     { id: "table", icon: Table, label: "Table", group: "insert" },
     {

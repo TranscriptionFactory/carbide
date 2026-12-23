@@ -5,6 +5,11 @@ import {
   wrappingInputRule,
 } from "prosemirror-inputrules";
 import { TextSelection, type Plugin } from "prosemirror-state";
+import {
+  callout_from_quote,
+  in_closed_container,
+  insert_after_closed_container,
+} from "./block_transforms";
 import { schema } from "./schema";
 
 const heading_rule = textblockTypeInputRule(
@@ -30,10 +35,21 @@ const hr_rule = new InputRule(/^---$/, (state, _match, start, end) => {
   const $start = state.doc.resolve(start);
   if (!$start.parent.isTextblock || end !== $start.end()) return null;
 
-  const block_start = $start.before();
-  const block_end = $start.after();
   const hr_node = schema.nodes.hr.create();
   const para_node = schema.nodes.paragraph.create();
+
+  if (in_closed_container($start)) {
+    const tr = state.tr.delete(start, end);
+    const hr_pos = insert_after_closed_container(tr, start, [
+      hr_node,
+      para_node,
+    ]);
+    if (hr_pos === null) return null;
+    return tr.setSelection(TextSelection.create(tr.doc, hr_pos + 2));
+  }
+
+  const block_start = $start.before();
+  const block_end = $start.after();
 
   return state.tr.replaceWith(block_start, block_end, [hr_node, para_node]);
 });
@@ -47,7 +63,7 @@ const task_list_rule = new InputRule(
   /^\s*-\s\[([ xX])\]\s$/,
   (state, match, _start, end) => {
     const $end = state.doc.resolve(end);
-    if (!$end.parent.isTextblock) return null;
+    if (!$end.parent.isTextblock || in_closed_container($end)) return null;
 
     const rest = $end.parent.content.cut($end.parentOffset);
     const para = schema.nodes.paragraph.create(null, rest);
@@ -83,6 +99,11 @@ const task_item_rule = new InputRule(
   },
 );
 
+const callout_rule = new InputRule(
+  /^\[![^\]|]+(?:\|[^\]]*)?\][+-]?\s$/,
+  (state) => callout_from_quote(state, "line_end"),
+);
+
 export function create_block_input_rules_prose_plugin(): Plugin {
   return inputRules({
     rules: [
@@ -93,6 +114,7 @@ export function create_block_input_rules_prose_plugin(): Plugin {
       hr_rule,
       task_list_rule,
       task_item_rule,
+      callout_rule,
     ],
   });
 }
