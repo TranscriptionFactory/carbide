@@ -7556,7 +7556,9 @@ fn build_bases_where(
                 where_clauses.push("notes.path IN (SELECT path FROM note_inline_tags)".into());
             } else if is_task_agg_col(prop) {
                 where_clauses.push(format!("task_agg.{} IS NOT NULL", prop));
-            } else if is_direct_col(prop) {
+            } else if is_direct_col(prop) && prop != filter.property {
+                // Only an alias such as `modified` names the column. A plain
+                // column name such as `title` can also be a frontmatter key.
                 where_clauses.push(format!("notes.{} IS NOT NULL", prop));
             } else {
                 where_clauses.push(format!(

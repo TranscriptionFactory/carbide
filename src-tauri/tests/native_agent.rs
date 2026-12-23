@@ -6,7 +6,9 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 
 use crate::features::ai::agent_stream::{AgentEvent, ToolKind, ToolSelector};
-use crate::features::ai::permissions::{ParkOutcome, PermissionRequestSpec};
+use crate::features::ai::permissions::{
+    ParkOutcome, PermissionEngine, PermissionRequestSpec, SessionPolicy,
+};
 use crate::features::ai::tool_paths::VaultRoot;
 use crate::features::ai::agent_stream::PermissionOptionKind;
 use crate::features::ai::native_agent::{
@@ -406,6 +408,37 @@ async fn prompt_approval_resumes_the_dispatch() {
         e,
         AgentEvent::PermissionResolved { auto: false, outcome, .. } if outcome == "selected:allow_once"
     )));
+}
+
+#[tokio::test]
+async fn a_prompt_that_auto_approve_answers_is_reported_as_automatic() {
+    let (client, _seen) = scripted(vec![call_turn("c1", "write_note", "{}"), text_turn("ok")]);
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Arc::new(PermissionEngine::new(dir.path()));
+    let policy = Arc::new(SessionPolicy::default());
+    policy.set_auto_approve(true);
+    let (_tx, rx) = oneshot::channel();
+
+    let events = drive_gated(
+        client,
+        vec![tool_def("write_note", true)],
+        ToolSelector::Full,
+        ok_dispatch(),
+        rx,
+        |spec| NativeGate::Prompt {
+            request_id: "perm-test".to_string(),
+            wait: Box::pin(engine.ask(&policy, "perm-test".to_string(), spec.clone())),
+        },
+    )
+    .await;
+
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            AgentEvent::PermissionResolved { auto: true, outcome, .. } if outcome == "selected:allow_once"
+        )),
+        "{events:?}"
+    );
 }
 
 #[tokio::test]

@@ -622,9 +622,9 @@ pub async fn run_native_turn<C, D, E, A>(
                         }
                     };
                     let (outcome, auto, approved) = match decision {
-                        ParkOutcome::Selected { kind, .. } => (
+                        ParkOutcome::Selected { kind, auto, .. } => (
                             format!("selected:{}", option_kind_name(kind)),
-                            false,
+                            auto,
                             matches!(
                                 kind,
                                 PermissionOptionKind::AllowOnce

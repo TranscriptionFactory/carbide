@@ -20,9 +20,10 @@
 //! depend on the index for write decisions should follow the same pattern
 //! rather than blocking on a full reindex.
 
-use crate::shared::storage::format_epoch_ms_as_date;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
@@ -114,6 +115,42 @@ pub(crate) fn note_meta_in(root: &Path, path: &str) -> Result<NoteMeta, OpError>
 fn resolve_note_path(app: &AppHandle, vault_id: &str, path: &str) -> Result<PathBuf, OpError> {
     let root = storage::vault_path(app, vault_id).map_err(OpError::Internal)?;
     resolve_note_abs(&root, path)
+}
+
+// --- Note locks ---
+
+const NOTE_LOCK_STRIPES: usize = 64;
+
+// Tool calls run in parallel, and a change of a note is a read and then a
+// write. The lock covers both, so that no other change falls between them.
+// Take a note lock before any other lock, and never two with `lock_note`: two
+// notes can share a stripe.
+static NOTE_LOCKS: LazyLock<[Mutex<()>; NOTE_LOCK_STRIPES]> =
+    LazyLock::new(|| std::array::from_fn(|_| Mutex::new(())));
+
+pub(crate) fn lock_note(abs: &Path) -> MutexGuard<'static, ()> {
+    let mut hasher = DefaultHasher::new();
+    lock_key(abs).hash(&mut hasher);
+    lock_stripe(&NOTE_LOCKS[(hasher.finish() as usize) % NOTE_LOCK_STRIPES])
+}
+
+/// For a rename or a move, which also changes the notes that link to it.
+pub(crate) fn lock_every_note() -> Vec<MutexGuard<'static, ()>> {
+    NOTE_LOCKS.iter().map(lock_stripe).collect()
+}
+
+fn lock_stripe(stripe: &'static Mutex<()>) -> MutexGuard<'static, ()> {
+    stripe.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// One file has one key, also when a path goes through a symbolic link.
+fn lock_key(abs: &Path) -> PathBuf {
+    abs.canonicalize()
+        .or_else(|_| {
+            let parent = abs.parent().unwrap_or(abs).canonicalize()?;
+            Ok::<_, std::io::Error>(parent.join(abs.file_name().unwrap_or_default()))
+        })
+        .unwrap_or_else(|_| abs.to_path_buf())
 }
 
 // --- Shared arg structs ---
@@ -210,12 +247,43 @@ pub fn write_note(
     path: &str,
     content: &str,
 ) -> Result<String, OpError> {
-    let abs = resolve_note_path(app, vault_id, path)?;
+    write_note_at(&resolve_note_path(app, vault_id, path)?, content)?;
+    Ok(path.to_string())
+}
+
+pub(crate) fn write_note_at(abs: &Path, content: &str) -> Result<(), OpError> {
+    let _lock = lock_note(abs);
     if !abs.exists() {
         return Err(OpError::NotFound("note not found".into()));
     }
-    io_utils::atomic_write(&abs, content.as_bytes()).map_err(OpError::Internal)?;
+    io_utils::atomic_write(abs, content.as_bytes()).map_err(OpError::Internal)
+}
+
+/// Replaces a note only when `check` accepts its current text.
+pub fn replace_note(
+    app: &AppHandle,
+    vault_id: &str,
+    path: &str,
+    content: &str,
+    check: impl FnOnce(&str) -> Result<(), OpError>,
+) -> Result<String, OpError> {
+    replace_note_at(&resolve_note_path(app, vault_id, path)?, content, check)?;
     Ok(path.to_string())
+}
+
+pub(crate) fn replace_note_at(
+    abs: &Path,
+    content: &str,
+    check: impl FnOnce(&str) -> Result<(), OpError>,
+) -> Result<(), OpError> {
+    let _lock = lock_note(abs);
+    check(&read_existing(abs)?)?;
+    io_utils::atomic_write(abs, content.as_bytes()).map_err(OpError::Internal)
+}
+
+fn read_existing(abs: &Path) -> Result<String, OpError> {
+    std::fs::read_to_string(abs)
+        .map_err(|e| OpError::NotFound(format!("Failed to read note: {}", e)))
 }
 
 pub fn append_to_note(
@@ -224,18 +292,19 @@ pub fn append_to_note(
     path: &str,
     content: &str,
 ) -> Result<String, OpError> {
-    let abs = resolve_note_path(app, vault_id, path)?;
-    let existing = std::fs::read_to_string(&abs)
-        .map_err(|e| OpError::NotFound(format!("Failed to read note: {}", e)))?;
+    append_at(&resolve_note_path(app, vault_id, path)?, content)?;
+    Ok(path.to_string())
+}
 
-    let mut new_content = existing;
+pub(crate) fn append_at(abs: &Path, content: &str) -> Result<(), OpError> {
+    let _lock = lock_note(abs);
+    let mut new_content = read_existing(abs)?;
     if !new_content.ends_with('\n') && !new_content.is_empty() {
         new_content.push('\n');
     }
     new_content.push_str(content);
 
-    io_utils::atomic_write(&abs, new_content.as_bytes()).map_err(OpError::Internal)?;
-    Ok(path.to_string())
+    io_utils::atomic_write(abs, new_content.as_bytes()).map_err(OpError::Internal)
 }
 
 pub(crate) fn prepend_after_frontmatter(existing: &str, content: &str) -> String {
@@ -259,14 +328,14 @@ pub fn prepend_to_note(
     path: &str,
     content: &str,
 ) -> Result<String, OpError> {
-    let abs = resolve_note_path(app, vault_id, path)?;
-    let existing = std::fs::read_to_string(&abs)
-        .map_err(|e| OpError::NotFound(format!("Failed to read note: {}", e)))?;
-
-    let new_content = prepend_after_frontmatter(&existing, content);
-
-    io_utils::atomic_write(&abs, new_content.as_bytes()).map_err(OpError::Internal)?;
+    prepend_at(&resolve_note_path(app, vault_id, path)?, content)?;
     Ok(path.to_string())
+}
+
+pub(crate) fn prepend_at(abs: &Path, content: &str) -> Result<(), OpError> {
+    let _lock = lock_note(abs);
+    let new_content = prepend_after_frontmatter(&read_existing(abs)?, content);
+    io_utils::atomic_write(abs, new_content.as_bytes()).map_err(OpError::Internal)
 }
 
 pub enum CreateResult {
@@ -276,6 +345,7 @@ pub enum CreateResult {
 
 pub fn create_note(app: &AppHandle, args: &CreateNoteArgs) -> Result<CreateResult, OpError> {
     let abs = resolve_note_path(app, &args.vault_id, &args.path)?;
+    let _lock = lock_note(&abs);
 
     if abs.exists() && !args.overwrite {
         return Err(OpError::Conflict("note already exists".into()));
@@ -560,8 +630,19 @@ pub fn edit_note(
     replace_all: bool,
 ) -> Result<(String, usize, Vec<crate::features::notes::edit_operation::NativeEditOperation>), OpError> {
     let abs = resolve_note_path(app, vault_id, path)?;
-    let existing = std::fs::read_to_string(&abs)
-        .map_err(|e| OpError::NotFound(format!("Failed to read note: {}", e)))?;
+    let (replacements, operations) = edit_at(&abs, path, old_string, new_string, replace_all)?;
+    Ok((path.to_string(), replacements, operations))
+}
+
+pub(crate) fn edit_at(
+    abs: &Path,
+    path: &str,
+    old_string: &str,
+    new_string: &str,
+    replace_all: bool,
+) -> Result<(usize, Vec<crate::features::notes::edit_operation::NativeEditOperation>), OpError> {
+    let _lock = lock_note(abs);
+    let existing = read_existing(abs)?;
 
     let replacements = if replace_all {
         existing.matches(old_string).count().max(1)
@@ -571,8 +652,8 @@ pub fn edit_note(
     let updated = apply_edit(&existing, old_string, new_string, replace_all)?;
 
     let operations = crate::features::notes::edit_operation::replacement_operations(path, &existing, old_string, new_string, replace_all).map_err(OpError::BadRequest)?;
-    io_utils::atomic_write(&abs, updated.as_bytes()).map_err(OpError::Internal)?;
-    Ok((path.to_string(), replacements, operations))
+    io_utils::atomic_write(abs, updated.as_bytes()).map_err(OpError::Internal)?;
+    Ok((replacements, operations))
 }
 
 pub fn move_note(
@@ -589,6 +670,7 @@ pub fn move_note(
         .is_dir();
     ensure_move_paths(path, to, is_folder)?;
 
+    let locks = lock_every_note();
     let results = notes_service::move_items_inner(
         MoveItemsArgs {
             vault_id: vault_id.to_string(),
@@ -602,6 +684,7 @@ pub fn move_note(
         app.clone(),
     )
     .map_err(OpError::Internal)?;
+    drop(locks);
 
     let result = results
         .into_iter()
@@ -664,7 +747,7 @@ fn build_folder_move_path_map(
 }
 
 pub fn delete_note(app: &AppHandle, vault_id: &str, path: &str) -> Result<(), OpError> {
-    ensure_note_path(path)?;
+    let _lock = lock_note(&resolve_note_path(app, vault_id, path)?);
     notes_service::delete_note_inner(
         NoteDeleteArgs {
             vault_id: vault_id.to_string(),
@@ -914,28 +997,31 @@ pub fn ensure_frontmatter(
     vault_id: &str,
     path: &str,
 ) -> Result<String, OpError> {
-    let abs = resolve_note_path(app, vault_id, path)?;
-    let existing = std::fs::read_to_string(&abs)
-        .map_err(|e| OpError::NotFound(format!("Failed to read note: {}", e)))?;
+    ensure_frontmatter_at(&resolve_note_path(app, vault_id, path)?)?;
+    Ok(path.to_string())
+}
+
+pub(crate) fn ensure_frontmatter_at(abs: &Path) -> Result<(), OpError> {
+    let _lock = lock_note(abs);
+    let existing = read_existing(abs)?;
 
     if find_frontmatter_end(&existing).is_some() {
-        return Ok(path.to_string());
+        return Ok(());
     }
 
-    let title = std::path::Path::new(path)
+    let title = abs
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("Untitled");
 
-    let mtime_ms = notes_service::file_meta(&abs)
+    let mtime_ms = notes_service::file_meta(abs)
         .map(|(m, _, _)| m)
         .unwrap_or(0);
-    let date = format_epoch_ms_as_date(mtime_ms);
+    let date = storage::local_date_from_epoch_ms(mtime_ms).map_err(OpError::Internal)?;
 
     let new_content = format!("{}{}", render_frontmatter(title, &date), existing);
 
-    io_utils::atomic_write(&abs, new_content.as_bytes()).map_err(OpError::Internal)?;
-    Ok(path.to_string())
+    io_utils::atomic_write(abs, new_content.as_bytes()).map_err(OpError::Internal)
 }
 
 pub fn rename_note_and_update_links(
@@ -946,6 +1032,7 @@ pub fn rename_note_and_update_links(
 ) -> Result<(String, usize), OpError> {
     ensure_note_path(old_path)?;
     ensure_note_path(new_path)?;
+    let locks = lock_every_note();
     notes_service::rename_note_inner(
         NoteRenameArgs {
             vault_id: vault_id.to_string(),
@@ -955,6 +1042,7 @@ pub fn rename_note_and_update_links(
         app.clone(),
     )
     .map_err(OpError::Internal)?;
+    drop(locks);
 
     let mut path_map = HashMap::new();
     path_map.insert(old_path.to_string(), new_path.to_string());
@@ -1012,47 +1100,39 @@ pub fn repair_links_for(
                 continue;
             }
 
-            let abs_path = PathBuf::from(&vault_root).join(&note.path);
-            let content = match std::fs::read_to_string(&abs_path) {
-                Ok(c) => c,
-                Err(_) => continue,
-            };
-
-            let result = search_service::rewrite_note_links(
-                content,
-                note.path.clone(),
-                note.path.clone(),
-                path_map.clone(),
-            );
-
-            if result.changed
-                && io_utils::atomic_write(&abs_path, result.markdown.as_bytes()).is_ok()
-            {
+            if rewrite_links_at(&vault_root.join(&note.path), &note.path, &note.path, path_map) {
                 updated_count += 1;
             }
         }
     }
 
     for (old_path, new_path) in path_map {
-        let abs_path = PathBuf::from(&vault_root).join(new_path);
-        let content = match std::fs::read_to_string(&abs_path) {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
-
-        let result = search_service::rewrite_note_links(
-            content,
-            old_path.clone(),
-            new_path.clone(),
-            path_map.clone(),
-        );
-
-        if result.changed && io_utils::atomic_write(&abs_path, result.markdown.as_bytes()).is_ok() {
+        if rewrite_links_at(&vault_root.join(new_path), old_path, new_path, path_map) {
             updated_count += 1;
         }
     }
 
     Ok(updated_count)
+}
+
+/// `true` when the note had links to change and the write succeeded.
+pub(crate) fn rewrite_links_at(
+    abs: &Path,
+    old_path: &str,
+    new_path: &str,
+    path_map: &HashMap<String, String>,
+) -> bool {
+    let _lock = lock_note(abs);
+    let Ok(content) = std::fs::read_to_string(abs) else {
+        return false;
+    };
+    let result = search_service::rewrite_note_links(
+        content,
+        old_path.to_string(),
+        new_path.to_string(),
+        path_map.clone(),
+    );
+    result.changed && io_utils::atomic_write(abs, result.markdown.as_bytes()).is_ok()
 }
 
 #[cfg(test)]
@@ -1254,9 +1334,9 @@ mod tests {
 
     #[test]
     fn test_format_epoch_ms_as_date() {
-        assert_eq!(format_epoch_ms_as_date(0), "1970-01-01");
-        assert_eq!(format_epoch_ms_as_date(1_748_131_200_000), "2025-05-25");
-        assert_eq!(format_epoch_ms_as_date(1_779_667_200_000), "2026-05-25");
+        assert_eq!(storage::format_epoch_ms_as_date(0), "1970-01-01");
+        assert_eq!(storage::format_epoch_ms_as_date(1_748_131_200_000), "2025-05-25");
+        assert_eq!(storage::format_epoch_ms_as_date(1_779_667_200_000), "2026-05-25");
     }
 
     #[test]

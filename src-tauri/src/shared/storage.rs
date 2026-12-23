@@ -93,6 +93,19 @@ pub fn format_epoch_ms_as_date(ms: i64) -> String {
     format!("{:04}-{:02}-{:02}", y, m + 1, remaining + 1)
 }
 
+/// SQLite owns the conversion, because the standard library has no time zones.
+pub fn local_date_from_epoch_ms(ms: i64) -> Result<String, String> {
+    rusqlite::Connection::open_in_memory()
+        .and_then(|conn| {
+            conn.query_row(
+                "SELECT date(?1, 'unixepoch', 'localtime')",
+                [ms.div_euclid(1000)],
+                |row| row.get(0),
+            )
+        })
+        .map_err(|error| format!("cannot convert the time {ms} ms to a local date: {error}"))
+}
+
 pub fn vault_id_for_path(path: &str) -> String {
     blake3::hash(path.as_bytes()).to_hex().to_string()
 }

@@ -17,6 +17,11 @@ ask() {
   printf '{"jsonrpc":"2.0","id":"%s","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"%s","title":"Edit note","kind":"edit"},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"}]}}\n' "$1" "$1"
 }
 
+explode() {
+  echo "adapter exploded" >&2
+  exit 3
+}
+
 on_initialize() {
   case $mode in
   exit_at_start)
@@ -33,6 +38,10 @@ on_initialize() {
 on_new_session() {
   case $mode in
   auth_required) failure "$1" -32000 "Authentication required" ;;
+  resume_exit_new_exit)
+    [ "$(grep -c '"method":"session/new"' "$log")" -eq 2 ] && explode
+    result "$1" '{"sessionId":"s1"}'
+    ;;
   *) result "$1" '{"sessionId":"s1"}' ;;
   esac
 }
@@ -42,9 +51,14 @@ on_continue_session() {
   resume_refused) failure "$1" -32002 "Resource not found" ;;
   resume_auth_required) failure "$1" -32000 "Authentication required" ;;
   resume_mute) ;;
-  resume_exit)
-    echo "adapter exploded" >&2
-    exit 3
+  resume_exit | resume_exit_new_exit) explode ;;
+  resume_exit_once)
+    [ "$(grep -c '"method":"session/resume"' "$log")" -eq 1 ] && explode
+    result "$1" '{}'
+    ;;
+  resume_slow)
+    sleep 1
+    result "$1" '{}'
     ;;
   load)
     say "replayed answer"
