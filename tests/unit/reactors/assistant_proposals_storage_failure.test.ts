@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushSync } from "svelte";
 import { toast } from "svelte-sonner";
@@ -31,6 +32,12 @@ const { create_assistant_proposals_sync_reactor } =
 
 const PROPOSALS = ".carbide/assistant/proposals.json";
 const RETRY_MS = 30_000;
+const INVALID_ENTRY = { id: "broken", status: "pending" };
+// Written by the code of the tag v2.51.4.
+const V2_51_4_FILE = readFileSync(
+  "tests/fixtures/proposals_v2_51_4.json",
+  "utf8",
+);
 
 function stored_file(...ids: string[]): string {
   return JSON.stringify({
@@ -45,6 +52,13 @@ function stored_ids(): string[] {
     proposals?: { id: string }[];
   };
   return (file.proposals ?? []).map((p) => p.id).sort();
+}
+
+function first_hunk(
+  proposals: InstanceType<typeof AssistantProposalStore>,
+  id: string,
+): string {
+  return proposals.proposals.find((p) => p.id === id)?.hunks[0]?.id ?? "";
 }
 
 async function advance(ms = 0) {
@@ -163,5 +177,197 @@ describe("assistant_proposals_sync reactor when the storage fails", () => {
 
     expect(proposals.proposals.map((p) => p.id)).toEqual(["v2-only"]);
     stop();
+  });
+
+  it("loads and keeps each property proposal that v2.51.4 saved", async () => {
+    vault.files.set(PROPOSALS, V2_51_4_FILE);
+    const { proposals, stop } = start();
+    await advance();
+    expect(proposals.reviewable).toHaveLength(4);
+
+    proposals.add(make_proposal({ id: "new" }));
+    await advance(1000);
+
+    expect(stored_ids()).toHaveLength(5);
+    expect(vault.copies_of(PROPOSALS)).toEqual([]);
+    expect(toast.warning).not.toHaveBeenCalled();
+    stop();
+  });
+
+  it("copies the file and tells the user before an invalid proposal leaves it", async () => {
+    const damaged = JSON.stringify({
+      version: 1,
+      saved_at: 0,
+      proposals: [make_proposal({ id: "good" }), INVALID_ENTRY],
+    });
+    vault.files.set(PROPOSALS, damaged);
+    const { proposals, stop } = start();
+    await advance();
+
+    const [copy] = vault.copies_of(PROPOSALS);
+    expect(vault.files.get(copy ?? "")).toBe(damaged);
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/^Some of your proposed edits/),
+      expect.objectContaining({
+        description: expect.stringContaining(copy ?? "no copy") as string,
+      }),
+    );
+    expect(proposals.proposals.map((p) => p.id)).toEqual(["good"]);
+
+    proposals.add(make_proposal({ id: "new" }));
+    await advance(1000);
+    expect(stored_ids()).toEqual(["good", "new"]);
+    expect(vault.copies_of(PROPOSALS)).toEqual([copy]);
+    stop();
+  });
+
+  it("does not change a file with an invalid proposal when the copy fails", async () => {
+    const damaged = JSON.stringify({
+      version: 1,
+      saved_at: 0,
+      proposals: [make_proposal({ id: "good" }), INVALID_ENTRY],
+    });
+    vault.files.set(PROPOSALS, damaged);
+    vault.write_errors.set(
+      `${PROPOSALS}.corrupt-`,
+      "No space left on device (os error 28)",
+    );
+    const { proposals, stop } = start();
+    await advance();
+    proposals.add(make_proposal({ id: "new" }));
+    await advance(1000);
+    expect(vault.files.get(PROPOSALS)).toBe(damaged);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+
+    vault.write_errors.clear();
+    await advance(RETRY_MS);
+    expect(stored_ids()).toEqual(["good", "new"]);
+    expect(vault.copies_of(PROPOSALS)).toHaveLength(1);
+    stop();
+  });
+
+  it("sets a file aside that is not text and saves new proposals", async () => {
+    const damaged = `{"version":1,${"\0".repeat(16)}`;
+    vault.files.set(PROPOSALS, damaged);
+    const { proposals, stop } = start();
+    await advance();
+    proposals.add(make_proposal({ id: "new" }));
+    await advance(1000);
+
+    const [copy] = vault.copies_of(PROPOSALS);
+    expect(vault.files.get(copy ?? "")).toBe(damaged);
+    expect(toast.warning).toHaveBeenCalledTimes(1);
+    expect(stored_ids()).toEqual(["new"]);
+    stop();
+  });
+
+  describe("when the vault root was absent at the load", () => {
+    async function start_with_absent_root(content: string) {
+      vault.files.set(PROPOSALS, content);
+      vault.set_root_absent(true);
+      const started = start();
+      await advance();
+      vault.set_root_absent(false);
+      return started;
+    }
+
+    it("joins the saved queue with the first new proposal", async () => {
+      const { proposals, stop } = await start_with_absent_root(
+        stored_file("old"),
+      );
+
+      proposals.add(make_proposal({ id: "new" }));
+      await advance(1000);
+
+      expect(stored_ids()).toEqual(["new", "old"]);
+      expect(proposals.proposals.map((p) => p.id).sort()).toEqual([
+        "new",
+        "old",
+      ]);
+
+      proposals.add(make_proposal({ id: "later" }));
+      await advance(1000);
+      expect(stored_ids()).toEqual(["later", "new", "old"]);
+      stop();
+    });
+
+    it("keeps the saved queue when the user closes the vault during the first save", async () => {
+      const { proposals, stop, vault_store } = await start_with_absent_root(
+        stored_file("old"),
+      );
+
+      vault.hold_next_write();
+      proposals.add(make_proposal({ id: "new" }));
+      await advance();
+      proposals.set_hunk_selected("new", first_hunk(proposals, "new"), false);
+      flushSync();
+      vault_store.clear();
+      vault.release_writes();
+      await advance(1000);
+
+      expect(proposals.proposals).toEqual([]);
+      expect(stored_ids()).toEqual(["new", "old"]);
+      stop();
+    });
+
+    it("copies a saved queue that is damaged before the new proposal replaces it", async () => {
+      const { proposals, stop } = await start_with_absent_root("{cut");
+
+      proposals.add(make_proposal({ id: "new" }));
+      await advance(RETRY_MS * 2);
+
+      const [copy, ...others] = vault.copies_of(PROPOSALS);
+      expect(vault.files.get(copy ?? "")).toBe("{cut");
+      expect(others).toEqual([]);
+      expect(toast.warning).toHaveBeenCalledTimes(1);
+      expect(stored_ids()).toEqual(["new"]);
+      stop();
+    });
+
+    it("copies the joined file before an invalid proposal of it is removed", async () => {
+      const { proposals, stop } = await start_with_absent_root(
+        JSON.stringify({
+          version: 1,
+          saved_at: 0,
+          proposals: [make_proposal({ id: "old" }), INVALID_ENTRY],
+        }),
+      );
+
+      proposals.add(make_proposal({ id: "new" }));
+      await advance(1000);
+
+      const [copy] = vault.copies_of(PROPOSALS);
+      expect(vault.files.get(copy ?? "")).toContain('"broken"');
+      expect(toast.warning).toHaveBeenCalledTimes(1);
+      expect(stored_ids()).toEqual(["new", "old"]);
+      stop();
+    });
+
+    it("saves the first proposal where a create-only write is not possible", async () => {
+      vault.set_create_only_error("Operation not permitted (os error 1)");
+      const { proposals, stop } = start();
+      await advance();
+
+      proposals.add(make_proposal({ id: "new" }));
+      await advance();
+
+      expect(stored_ids()).toEqual(["new"]);
+      expect(toast.error).not.toHaveBeenCalled();
+      stop();
+    });
+
+    it("saves the new proposal when the root comes back later with no file", async () => {
+      vault.set_root_absent(true);
+      const { proposals, stop } = start();
+      await advance();
+      proposals.add(make_proposal({ id: "new" }));
+      await advance(1000);
+      expect(vault.files.size).toBe(0);
+
+      vault.set_root_absent(false);
+      await advance(RETRY_MS);
+      expect(stored_ids()).toEqual(["new"]);
+      stop();
+    });
   });
 });

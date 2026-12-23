@@ -176,6 +176,7 @@ mod specta_export {
                 crate::features::notes::service::get_folder_stats,
                 crate::features::notes::service::read_vault_file,
                 crate::features::notes::service::write_vault_file,
+                crate::features::notes::service::copy_vault_file_aside,
                 // Search commands (26)
                 crate::features::search::service::index_build,
                 crate::features::search::service::index_sync_paths,
@@ -498,3 +499,6 @@ mod note_lock_app_writes;
 
 #[path = "../../tests/cli_run_io.rs"]
 mod cli_run_io;
+
+#[path = "../../tests/vault_file_copy_aside.rs"]
+mod vault_file_copy_aside;

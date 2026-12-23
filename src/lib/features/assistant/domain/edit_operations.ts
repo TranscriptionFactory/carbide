@@ -556,6 +556,23 @@ export function operation_hunks(
   );
 }
 
+export function refresh_frontmatter_hunks(proposal: Proposal): Proposal {
+  const { base_content, operations = [] } = proposal;
+  if (base_content === undefined) return proposal;
+  return {
+    ...proposal,
+    hunks: proposal.hunks.map((hunk) => {
+      const own = operations.filter(
+        (operation) => operation.hunk_id === hunk.id,
+      );
+      if (!own.some((operation) => operation.kind === "set_frontmatter"))
+        return hunk;
+      const [refreshed = hunk] = operation_hunks(base_content, own);
+      return { ...hunk, ...refreshed, selected: hunk.selected };
+    }),
+  };
+}
+
 function common_line_count(left: string[], right: string[]): number {
   const row = new Uint32Array(right.length + 1);
   for (const line of left) {

@@ -1,4 +1,7 @@
-import type { ProposalPersistencePort } from "$lib/features/assistant";
+import {
+  DamagedFileError,
+  type ProposalPersistencePort,
+} from "$lib/features/assistant";
 
 // In-memory mirror of the tauri adapter: raw JSON values keyed by vault,
 // round-tripped through JSON so non-serializable state cannot leak through
@@ -17,7 +20,16 @@ export function create_test_assistant_proposal_persistence_adapter(): ProposalPe
 
     save_proposals(vault_id: string, value: unknown) {
       stored.set(vault_id, JSON.parse(JSON.stringify(value)));
-      return Promise.resolve();
+      return Promise.resolve("saved" as const);
+    },
+
+    set_aside_proposals(vault_id: string, value: unknown) {
+      stored.set(vault_id, JSON.parse(JSON.stringify(value)));
+      return Promise.reject(
+        new DamagedFileError("proposals.json", "proposals.json.corrupt-1", {
+          is_partial: true,
+        }),
+      );
     },
   };
 }

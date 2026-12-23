@@ -19,9 +19,14 @@ export function create_storage_problem_notice(
   return {
     failed(action, vault_id, error) {
       if (error instanceof DamagedFileError) {
-        toast.warning(`Your ${subject} could not be read`, {
-          description: `The file was damaged. A copy is at ${error.copy_path}.`,
-        });
+        toast.warning(
+          error.is_partial
+            ? `Some of your ${subject} could not be read`
+            : `Your ${subject} could not be read`,
+          {
+            description: `The file was damaged. A copy is at ${error.copy_path}.`,
+          },
+        );
         return;
       }
       const reason = error_message(error);

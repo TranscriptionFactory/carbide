@@ -116,6 +116,23 @@ pub fn create_file(path: &Path, content: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Copies the bytes of a file to a name that does not exist. It needs no rename
+/// without overwrite, which some file systems (exFAT) do not have.
+pub fn copy_to_new_file(source: &Path, copy: &Path) -> Result<(), String> {
+    let mut from = std::fs::File::open(source).map_err(|e| e.to_string())?;
+    let mut to = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(copy)
+        .map_err(|e| format!("{}: {}", copy.display(), e))?;
+    std::io::copy(&mut from, &mut to)
+        .and_then(|_| to.sync_all())
+        .map_err(|e| {
+            let _ = std::fs::remove_file(copy);
+            e.to_string()
+        })
+}
+
 /// Reads a file into a UTF-8 string, detecting the encoding and converting it if necessary.
 pub fn read_file_to_string<P: AsRef<Path>>(path: P) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;

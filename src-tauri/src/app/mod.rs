@@ -325,6 +325,7 @@ pub fn run() {
             features::notes::service::read_vault_file,
             features::notes::service::read_absolute_text_file,
             features::notes::service::write_vault_file,
+            features::notes::service::copy_vault_file_aside,
             features::notes::service::write_bytes_to_path,
             features::notes::service::delete_vault_file,
             features::notes::service::list_vault_files_by_extension,
