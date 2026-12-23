@@ -513,3 +513,9 @@ mod iwe_config_provider_change;
 
 #[path = "../../tests/iwe_config_approval.rs"]
 mod iwe_config_approval;
+
+#[path = "../../tests/link_rename_forms.rs"]
+mod link_rename_forms;
+
+#[path = "../../tests/link_rename_sources.rs"]
+mod link_rename_sources;

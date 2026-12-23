@@ -662,9 +662,15 @@ export function create_app_context(input: {
     (path) => {
       editor_service.close_buffer(path);
     },
-    (path) => {
-      watcher_service.suppress_next(path);
+    (path, mtime_ms) => {
+      if (mtime_ms === undefined) watcher_service.suppress_next(path);
+      else watcher_service.record_self_write(path, mtime_ms);
     },
+    () => ({
+      primary: editor_service,
+      secondary: secondary_editor_manager.get_editor(),
+      secondary_store: secondary_editor_manager.get_editor_store(),
+    }),
   );
 
   const folder_service = new FolderService(

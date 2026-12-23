@@ -772,7 +772,8 @@ export function create_mock_search_port(): SearchPort {
       }),
     extract_local_note_links: () =>
       Promise.resolve({ outlink_paths: [], external_links: [] }),
-    rewrite_note_links: (markdown: string) =>
+    find_link_sources: () => Promise.resolve([]),
+    rewrite_note_links: (_vault_id: VaultId, markdown: string) =>
       Promise.resolve({ markdown, changed: false }),
     resolve_note_link: () => Promise.resolve(null),
     resolve_wiki_link: () => Promise.resolve(null),

@@ -1,17 +1,13 @@
 use std::collections::HashMap;
 
 use crate::features::notes::proposal_mutations::{apply_mutations, prepare_rename};
-use crate::features::search::service::rewrite_note_links;
+use crate::features::search::link_rewrite::{rewrite_links, LinkMoves};
 
 fn assert_only_target_changes(template: &str) {
     let before = template.replace("{target}", "Old");
     let expected = template.replace("{target}", "Renamed é");
-    let result = rewrite_note_links(
-        before,
-        "source.md".into(),
-        "source.md".into(),
-        HashMap::from([("Old.md".into(), "Renamed é.md".into())]),
-    );
+    let moves = HashMap::from([("Old.md".into(), "Renamed é.md".into())]);
+    let result = rewrite_links(before, "source.md", "source.md", &LinkMoves::new([], &moves));
     assert!(result.changed, "no rewrite for {template:?}");
     assert_eq!(result.markdown, expected, "template {template:?}");
 }

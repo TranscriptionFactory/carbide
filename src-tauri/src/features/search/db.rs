@@ -3,6 +3,7 @@ use crate::features::notes::service as notes_service;
 use crate::features::search::model::{IndexNoteMeta, LineRange, ScopeFilter, SearchHit, SearchScope};
 use crate::features::search::embed_scope::NoteEmbedFacts;
 use crate::features::search::embedding_model;
+use crate::features::search::link_rewrite::FenceTracker;
 use crate::features::search::text_extractor::{classify_file, FileCategory};
 use crate::features::search::vector_db;
 use crate::shared::constants;
@@ -683,7 +684,7 @@ fn find_closing_backtick_run(bytes: &[u8], from: usize, run_len: usize) -> Optio
     None
 }
 
-fn mask_inline_code(line: &str) -> String {
+pub(crate) fn mask_inline_code(line: &str) -> String {
     let bytes = line.as_bytes();
     let mut masked = bytes.to_vec();
     let mut i = 0;
@@ -843,7 +844,7 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-fn simple_percent_decode(input: &str) -> String {
+pub(crate) fn simple_percent_decode(input: &str) -> String {
     let mut result = Vec::with_capacity(input.len());
     let bytes = input.as_bytes();
     let mut i = 0;
@@ -861,19 +862,16 @@ fn simple_percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&result).into_owned()
 }
 
+pub(crate) static WIKI_LINK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(!?)\[\[([^\]\n]+?)]]").unwrap());
+
+pub(crate) static MD_LINK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(!?)\[([^\]\n]*)\]\(<?([^>)\n]+)>?\)").unwrap());
+
 fn extract_links(markdown: &str, headings: &[ExtractedHeading]) -> Vec<ExtractedLink> {
-    use regex::Regex;
-    use std::sync::LazyLock;
-
-    static WIKI_LINK_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(!?)\[\[([^\]\n]+?)]]").unwrap());
-
-    static MD_LINK_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(!?)\[([^\]\n]*)\]\(<?([^>)\n]+)>?\)").unwrap());
-
     let mut links = Vec::new();
     let mut in_frontmatter = false;
-    let mut in_code_block = false;
+    let mut fence = FenceTracker::default();
 
     let lines: Vec<&str> = markdown.lines().collect();
 
@@ -891,11 +889,7 @@ fn extract_links(markdown: &str, headings: &[ExtractedHeading]) -> Vec<Extracted
             continue;
         }
 
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_code_block = !in_code_block;
-            continue;
-        }
-        if in_code_block {
+        if fence.covers(line) {
             continue;
         }
 

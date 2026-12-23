@@ -1175,6 +1175,20 @@ pub async fn rename_note(args: NoteRenameArgs, app: AppHandle) -> Result<(), Str
     .await
 }
 
+pub(crate) fn ensure_free_rename_target(from_abs: &Path, to_abs: &Path) -> Result<(), String> {
+    let is_case_change = || {
+        from_abs.to_string_lossy().to_lowercase() == to_abs.to_string_lossy().to_lowercase()
+            && from_abs.canonicalize().ok() == to_abs.canonicalize().ok()
+    };
+    if std::fs::symlink_metadata(to_abs).is_err()
+        || is_same_entry(from_abs, to_abs)
+        || is_case_change()
+    {
+        return Ok(());
+    }
+    Err("note already exists".to_string())
+}
+
 pub fn rename_note_inner(args: NoteRenameArgs, app: AppHandle) -> Result<(), String> {
     log::info!(
         "Renaming note vault_id={} from={} to={}",
@@ -1185,13 +1199,7 @@ pub fn rename_note_inner(args: NoteRenameArgs, app: AppHandle) -> Result<(), Str
     let root = storage::vault_path(&app, &args.vault_id)?;
     let from_abs = safe_vault_abs(&root, &args.from)?;
     let to_abs = safe_vault_rename_target_abs(&root, &args.to)?;
-    if to_abs.exists() {
-        let from_canon = from_abs.canonicalize().map_err(|e| e.to_string())?;
-        let to_canon = to_abs.canonicalize().map_err(|e| e.to_string())?;
-        if from_canon != to_canon {
-            return Err("note already exists".to_string());
-        }
-    }
+    ensure_free_rename_target(&from_abs, &to_abs)?;
     let dir = to_abs.parent().ok_or("invalid destination path")?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     rename_with_temp_path(&from_abs, &to_abs)?;
@@ -1201,7 +1209,6 @@ pub fn rename_note_inner(args: NoteRenameArgs, app: AppHandle) -> Result<(), Str
     if to_parent != from_parent {
         invalidate_folder_cache(&args.vault_id, &to_parent);
     }
-    update_backlinks_after_rename(&app, &args.vault_id, &root, &args.from, &args.to);
     emit_metadata_changed(
         &app,
         MetadataChangedEvent::Rename {
@@ -1211,43 +1218,6 @@ pub fn rename_note_inner(args: NoteRenameArgs, app: AppHandle) -> Result<(), Str
         },
     );
     Ok(())
-}
-
-fn update_backlinks_after_rename(
-    app: &AppHandle,
-    vault_id: &str,
-    vault_root: &std::path::Path,
-    old_path: &str,
-    new_path: &str,
-) {
-    let backlink_notes = match search_service::with_read_conn(app, vault_id, |conn| {
-        search_db::get_backlinks(conn, old_path)
-    }) {
-        Ok(notes) => notes,
-        Err(_) => return,
-    };
-
-    let mut target_map = HashMap::new();
-    target_map.insert(old_path.to_string(), new_path.to_string());
-
-    for note in &backlink_notes {
-        let abs_path = vault_root.join(&note.path);
-        let content = match std::fs::read_to_string(&abs_path) {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
-
-        let result = search_service::rewrite_note_links(
-            content,
-            note.path.clone(),
-            note.path.clone(),
-            target_map.clone(),
-        );
-
-        if result.changed {
-            let _ = io_utils::atomic_write(&abs_path, result.markdown.as_bytes());
-        }
-    }
 }
 
 #[derive(Debug, Deserialize, Type)]
@@ -1690,6 +1660,7 @@ fn is_descendant_path(path: &str, parent: &str) -> bool {
 // the target destroys the target.
 fn is_same_entry(source_abs: &Path, target_abs: &Path) -> bool {
     !source_abs.is_symlink()
+        && !target_abs.is_symlink()
         && matches!(
             (source_abs.canonicalize(), target_abs.canonicalize()),
             (Ok(source), Ok(target)) if source == target

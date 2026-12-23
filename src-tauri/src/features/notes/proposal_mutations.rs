@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::AppHandle;
 use crate::shared::{io_utils, note_lock::lock_every_note, storage};
+use crate::features::search::link_rewrite::{rewrite_links, LinkMoves};
 use super::service::safe_vault_abs_for_write;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -36,25 +37,34 @@ fn read_optional(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
+fn visible_note_paths(root: &Path) -> Result<Vec<String>, String> {
+    let mut paths = Vec::new();
+    for entry in walkdir::WalkDir::new(root).into_iter().filter_entry(|entry| entry.depth() == 0 || !entry.file_name().to_string_lossy().starts_with('.')) {
+        let entry = entry.map_err(|error| error.to_string())?;
+        if !entry.file_type().is_file() || entry.path().extension().is_none_or(|extension| !extension.eq_ignore_ascii_case("md")) { continue; }
+        paths.push(entry.path().strip_prefix(root).map_err(|error| error.to_string())?.to_string_lossy().replace('\\', "/"));
+    }
+    Ok(paths)
+}
+
 pub fn prepare_rename(root: &Path, from: &str, to: &str) -> Result<Vec<ProposalMutation>, String> {
     let source = note_path(root, from)?;
     let target = note_path(root, to)?;
     let content = read_optional(&source)?.ok_or("rename source is missing")?;
     if from == to || std::fs::symlink_metadata(&target).is_ok() { return Err("rename destination already exists".into()); }
     let map = HashMap::from([(from.to_string(), to.to_string())]);
-    let rewritten = crate::features::search::service::rewrite_note_links(content.clone(), from.into(), to.into(), map.clone());
+    let note_paths = visible_note_paths(root)?;
+    let links = LinkMoves::new(note_paths.iter().cloned(), &map);
+    let rewritten = rewrite_links(content.clone(), from, to, &links);
     let mut mutations = vec![
         ProposalMutation { path: from.into(), before: Some(content), after: None },
         ProposalMutation { path: to.into(), before: None, after: Some(rewritten.markdown) },
     ];
-    for entry in walkdir::WalkDir::new(root).into_iter().filter_entry(|entry| entry.depth() == 0 || !entry.file_name().to_string_lossy().starts_with('.')) {
-        let entry = entry.map_err(|error| error.to_string())?;
-        if !entry.file_type().is_file() || entry.path().extension().is_none_or(|extension| !extension.eq_ignore_ascii_case("md")) { continue; }
-        let path = entry.path().strip_prefix(root).map_err(|error| error.to_string())?.to_string_lossy().replace('\\', "/");
+    for path in note_paths {
         if path == from { continue; }
         let absolute = note_path(root, &path)?;
         let before = std::fs::read_to_string(absolute).map_err(|error| error.to_string())?;
-        let result = crate::features::search::service::rewrite_note_links(before.clone(), path.clone(), path.clone(), map.clone());
+        let result = rewrite_links(before.clone(), &path, &path, &links);
         if result.changed { mutations.push(ProposalMutation { path, before: Some(before), after: Some(result.markdown) }); }
     }
     Ok(mutations)

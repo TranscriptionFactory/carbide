@@ -295,12 +295,13 @@ async fn cli_rename(
         &params.path,
         &params.new_path,
     ) {
-        Ok((_, updated_count)) => (
+        Ok((_, repair)) => (
             StatusCode::OK,
             Json(serde_json::json!({
                 "ok": true,
                 "path": params.new_path,
-                "updated_links": updated_count,
+                "updated_links": repair.updated,
+                "link_problems": repair.problems,
             })),
         )
             .into_response(),
@@ -313,12 +314,13 @@ async fn cli_move(
     Json(params): Json<shared_ops::MoveArgs>,
 ) -> axum::response::Response {
     match shared_ops::move_note(state.app(), &params.vault_id, &params.path, &params.to) {
-        Ok((path, updated_count)) => (
+        Ok((path, repair)) => (
             StatusCode::OK,
             Json(serde_json::json!({
                 "ok": true,
                 "path": path,
-                "updated_links": updated_count,
+                "updated_links": repair.updated,
+                "link_problems": repair.problems,
             })),
         )
             .into_response(),

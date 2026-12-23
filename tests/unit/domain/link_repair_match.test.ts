@@ -35,6 +35,12 @@ describe("is_link_repair", () => {
     ["another target", "[[notes/old]]", "[[archive/third]]"],
     ["the display text", "[[notes/old|a]]", "[[archive/new|b]]"],
     ["the heading", "[[notes/old#a]]", "[[archive/new#b]]"],
+    ["a bare link to another note", "[[old]]", "[[third]]"],
+    ["a Markdown link", "[a](old.md)", "[a](../archive/third.md)"],
+    ["the text of a Markdown link", "[a](old.md)", "[b](../archive/new.md)"],
+    ["the fragment of a Markdown link", "[a](old.md#a)", "[a](new.md#b)"],
+    ["a link outside the moved note", "[a](c.md)", "[a](../drafts/c.md)"],
+    ["the form of a link", "[[old]]", "[a](new.md)"],
     ["an added link", "[[notes/old]]", "[[archive/new]] [[archive/new]]"],
   ])("rejects an edit of %s", (_case, before, after) => {
     expect(is_link_repair(before, after, rename)).toBe(false);

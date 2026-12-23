@@ -42,10 +42,6 @@ const MAIN_THREAD_COMMANDS = new Map([
     "pure string/path manipulation on its arguments; touches no filesystem",
   ],
   [
-    "rewrite_note_links",
-    "pure in-memory regex rewrite of a markdown string; touches no filesystem",
-  ],
-  [
     "resolve_home_dir",
     "reads the resolved home directory from Tauri's path resolver; performs no I/O",
   ],

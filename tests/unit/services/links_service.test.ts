@@ -479,6 +479,7 @@ function make_search_port(
       attachments: [],
     }),
     extract_local_note_links: vi.fn().mockResolvedValue(local_snapshot()),
+    find_link_sources: vi.fn().mockResolvedValue([]),
     rewrite_note_links: vi
       .fn()
       .mockImplementation((markdown: string) =>

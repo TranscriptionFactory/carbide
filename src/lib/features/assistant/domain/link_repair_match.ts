@@ -1,55 +1,98 @@
-const WIKI_LINK = /\[\[([^\]\n]+?)]]/g;
+const LINK_TARGET =
+  /(\[\[[^\S\n]*)([^\]|#\n]*?)(?=[^\S\n]*(?:[|#][^\]\n]*)?]])|(\]\(<?)([^>)#?\n]*)(?=(?:[#?][^>)\n]*)?>?\))/g;
 
-type LinkParts = { target: string; suffix: string };
+type Rename = { from: string; to: string };
+type LinkKind = "wiki" | "markdown";
+type TextPart = { text: string; link: LinkKind | null };
 
-function link_parts(inner: string): LinkParts {
-  const [link = "", ...display] = inner.split("|");
-  const [target = "", ...anchor] = link.trim().split("#");
-  return {
-    target: target.replace(/\.md$/, ""),
-    suffix: [anchor.join("#"), display.join("|").trim()].join("|"),
-  };
+function split_link_targets(markdown: string): TextPart[] {
+  const parts: TextPart[] = [];
+  let end = 0;
+  for (const match of markdown.matchAll(LINK_TARGET)) {
+    const prefix = match[1] ?? match[3] ?? "";
+    const target = match[2] ?? match[4] ?? "";
+    const start = match.index + prefix.length;
+    parts.push(
+      { text: markdown.slice(end, start), link: null },
+      { text: target, link: match[1] === undefined ? "markdown" : "wiki" },
+    );
+    end = start + target.length;
+  }
+  parts.push({ text: markdown.slice(end), link: null });
+  return parts;
 }
 
-function note_name(path: string): string {
-  return path.slice(path.lastIndexOf("/") + 1);
+function decode_url(url: string): string {
+  try {
+    return decodeURIComponent(url);
+  } catch {
+    return url;
+  }
+}
+
+function without_extension(path: string): string {
+  return path.replace(/\.md$/, "");
+}
+
+function folder_of(path: string): string {
+  return path.slice(0, path.lastIndexOf("/") + 1);
+}
+
+function resolve_from(folder: string, target: string): string {
+  const parts: string[] = [];
+  for (const part of `${folder}${target}`.split("/")) {
+    if (part === "..") parts.pop();
+    else if (part !== "" && part !== ".") parts.push(part);
+  }
+  return parts.join("/");
+}
+
+// A relative target ends with the path of its note from some folder, so the
+// folder of the note that holds the link is not necessary.
+function can_lead_to(target: string, path: string): boolean {
+  const rest = target.replace(/^\/|^(?:\.{1,2}\/)+/, "").toLowerCase();
+  return `/${path.toLowerCase()}`.endsWith(`/${rest}`);
 }
 
 function is_repaired(
-  before: string,
-  after: string,
-  from: string,
-  to: string,
+  before: TextPart,
+  after: TextPart,
+  rename: Rename,
 ): boolean {
-  if (before === after) return true;
-  const old_link = link_parts(before);
-  const new_link = link_parts(after);
+  if (before.text === after.text) return true;
+  if (!before.link || before.link !== after.link) return false;
+  const read = before.link === "markdown" ? decode_url : (url: string) => url;
+  const old_target = without_extension(read(before.text));
+  const new_target = without_extension(read(after.text));
+  if (!old_target || !new_target) return false;
+  if (
+    can_lead_to(old_target, without_extension(rename.from)) &&
+    can_lead_to(new_target, without_extension(rename.to))
+  ) {
+    return true;
+  }
   return (
-    note_name(old_link.target) === note_name(from) &&
-    new_link.target === to &&
-    old_link.suffix === new_link.suffix
+    resolve_from(folder_of(rename.from), old_target) ===
+    resolve_from(folder_of(rename.to), new_target)
   );
 }
 
-// Whether the repair of the links to a renamed note explains each difference
-// between two texts. Any other difference is an edit that someone made.
+// Whether the repair of the links to a renamed note, and of the relative links
+// in that note, explains each difference between two texts. Any other
+// difference is an edit that someone made.
 export function is_link_repair(
   before: string,
   after: string,
-  rename: { from: string; to: string },
+  rename: Rename,
 ): boolean {
   if (before === after) return true;
-  const from = rename.from.replace(/\.md$/, "");
-  const to = rename.to.replace(/\.md$/, "");
-  const old_parts = before.split(WIKI_LINK);
-  const new_parts = after.split(WIKI_LINK);
+  const old_parts = split_link_targets(before);
+  const new_parts = split_link_targets(after);
   return (
     old_parts.length === new_parts.length &&
     old_parts.every((part, index) => {
-      const next = new_parts[index] ?? "";
-      return index % 2 === 0
-        ? part === next
-        : is_repaired(part, next, from, to);
+      const next = new_parts[index];
+      return next !== undefined && is_repaired(part, next, rename);
     })
   );
 }

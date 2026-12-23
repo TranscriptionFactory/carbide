@@ -30,28 +30,16 @@ const SOURCE_NOTE = {
   file_type: null,
 };
 
-const BACKLINKS_SNAPSHOT = {
-  backlinks: [{ path: SOURCE_PATH }],
-  outlinks: [],
-  orphan_links: [],
-};
-
-const EMPTY_SNAPSHOT = {
-  backlinks: [],
-  outlinks: [],
-  orphan_links: [],
-};
-
 function create_mock_search_port(overrides?: Partial<SearchPort>): SearchPort {
   return {
     search_notes: vi.fn(),
     suggest_wiki_links: vi.fn(),
     suggest_planned_links: vi.fn(),
-    get_note_links_snapshot: vi.fn().mockResolvedValue(EMPTY_SNAPSHOT),
+    find_link_sources: vi.fn().mockResolvedValue([]),
     extract_local_note_links: vi.fn(),
     rewrite_note_links: vi
       .fn()
-      .mockImplementation((markdown: string) =>
+      .mockImplementation((_vault_id: string, markdown: string) =>
         Promise.resolve({ markdown, changed: false }),
       ),
     resolve_note_link: vi.fn().mockResolvedValue(null),
@@ -88,7 +76,7 @@ describe("LinkRepairService", () => {
       });
 
     const search_port = create_mock_search_port({
-      get_note_links_snapshot: vi.fn().mockResolvedValue(BACKLINKS_SNAPSHOT),
+      find_link_sources: vi.fn().mockResolvedValue([SOURCE_PATH]),
       rewrite_note_links: rewrite_always_changed(),
     });
 
@@ -133,11 +121,12 @@ describe("LinkRepairService", () => {
     });
 
     const search_port = create_mock_search_port({
-      get_note_links_snapshot: vi.fn().mockResolvedValue(BACKLINKS_SNAPSHOT),
+      find_link_sources: vi.fn().mockResolvedValue([SOURCE_PATH]),
       rewrite_note_links: vi
         .fn()
         .mockImplementation(
           (
+            _vault_id: string,
             markdown: string,
             old_source: string,
             new_source: string,
@@ -194,7 +183,7 @@ describe("LinkRepairService", () => {
     });
 
     const search_port = create_mock_search_port({
-      get_note_links_snapshot: vi.fn().mockResolvedValue(BACKLINKS_SNAPSHOT),
+      find_link_sources: vi.fn().mockResolvedValue([SOURCE_PATH]),
       rewrite_note_links: rewrite_always_changed(),
     });
 
@@ -224,7 +213,7 @@ describe("LinkRepairService", () => {
       .fn()
       .mockResolvedValue({ markdown: "# Content", changed: false });
     const search_port = create_mock_search_port({
-      get_note_links_snapshot: vi.fn().mockResolvedValue(EMPTY_SNAPSHOT),
+      find_link_sources: vi.fn().mockResolvedValue([]),
       rewrite_note_links,
     });
 
@@ -276,7 +265,7 @@ describe("LinkRepairService", () => {
     });
 
     const search_port = create_mock_search_port({
-      get_note_links_snapshot: vi.fn().mockResolvedValue(EMPTY_SNAPSHOT),
+      find_link_sources: vi.fn().mockResolvedValue([]),
       rewrite_note_links,
     });
 
@@ -293,6 +282,7 @@ describe("LinkRepairService", () => {
     await service.repair_links(VAULT_ID, path_map);
 
     expect(rewrite_note_links).toHaveBeenCalledWith(
+      VAULT_ID,
       "[../../Testing](../../Testing.md)",
       old_path,
       new_path,
@@ -340,7 +330,7 @@ describe("LinkRepairService", () => {
     });
 
     const search_port = create_mock_search_port({
-      get_note_links_snapshot: vi.fn().mockResolvedValue(BACKLINKS_SNAPSHOT),
+      find_link_sources: vi.fn().mockResolvedValue([SOURCE_PATH]),
       rewrite_note_links: rewrite_always_changed(),
     });
 
@@ -390,11 +380,12 @@ describe("LinkRepairService", () => {
     });
 
     const search_port = create_mock_search_port({
-      get_note_links_snapshot: vi.fn().mockResolvedValue(BACKLINKS_SNAPSHOT),
+      find_link_sources: vi.fn().mockResolvedValue([SOURCE_PATH]),
       rewrite_note_links: vi
         .fn()
         .mockImplementation(
           (
+            _vault_id: string,
             markdown: string,
             old_source: string,
             new_source: string,
@@ -445,11 +436,12 @@ describe("LinkRepairService", () => {
     });
 
     const search_port = create_mock_search_port({
-      get_note_links_snapshot: vi.fn().mockResolvedValue(BACKLINKS_SNAPSHOT),
+      find_link_sources: vi.fn().mockResolvedValue([SOURCE_PATH]),
       rewrite_note_links: vi
         .fn()
         .mockImplementation(
           (
+            _vault_id: string,
             markdown: string,
             old_source: string,
             new_source: string,
@@ -489,8 +481,8 @@ describe("LinkRepairService", () => {
     const notes_port = create_mock_notes_port();
     const index_port = create_mock_index_port();
 
-    const get_note_links_snapshot = vi.fn();
-    const search_port = create_mock_search_port({ get_note_links_snapshot });
+    const find_link_sources = vi.fn();
+    const search_port = create_mock_search_port({ find_link_sources });
 
     const service = new LinkRepairService(
       notes_port,
@@ -503,7 +495,7 @@ describe("LinkRepairService", () => {
 
     const result = await service.repair_links(VAULT_ID, new Map());
 
-    expect(get_note_links_snapshot).not.toHaveBeenCalled();
+    expect(find_link_sources).not.toHaveBeenCalled();
     expect(result).toEqual({ scanned: 0, rewritten: 0, failed: [] });
   });
 
@@ -516,7 +508,7 @@ describe("LinkRepairService", () => {
     notes_port.read_note = vi.fn().mockRejectedValue(new Error("disk failed"));
 
     const search_port = create_mock_search_port({
-      get_note_links_snapshot: vi.fn().mockResolvedValue(BACKLINKS_SNAPSHOT),
+      find_link_sources: vi.fn().mockResolvedValue([SOURCE_PATH]),
     });
 
     const service = new LinkRepairService(
@@ -549,7 +541,7 @@ describe("LinkRepairService", () => {
     });
 
     const search_port = create_mock_search_port({
-      get_note_links_snapshot: vi.fn().mockResolvedValue(BACKLINKS_SNAPSHOT),
+      find_link_sources: vi.fn().mockResolvedValue([SOURCE_PATH]),
       rewrite_note_links: rewrite_always_changed(),
     });
 
@@ -586,7 +578,7 @@ describe("LinkRepairService", () => {
       .mockRejectedValue(new Error("conflict:mtime_mismatch"));
 
     const search_port = create_mock_search_port({
-      get_note_links_snapshot: vi.fn().mockResolvedValue(BACKLINKS_SNAPSHOT),
+      find_link_sources: vi.fn().mockResolvedValue([SOURCE_PATH]),
       rewrite_note_links: rewrite_always_changed(),
     });
 
@@ -603,6 +595,7 @@ describe("LinkRepairService", () => {
 
     expect(tab_store.has_conflict(as_note_path(SOURCE_PATH))).toBe(true);
     expect(index_port._calls.upsert_note).toEqual([]);
-    expect(result.failed).toEqual([]);
+    expect(result.rewritten).toBe(0);
+    expect(result.failed).toEqual([SOURCE_PATH, "docs/new.md"]);
   });
 });

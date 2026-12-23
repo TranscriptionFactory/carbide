@@ -14,6 +14,7 @@ use crate::features::search::graph_cache::{
 use crate::features::search::hnsw_index::{SharedVectorIndex, VectorIndex};
 use crate::features::search::cross_encoder::{CrossEncoder, RerankerState, RERANKER_ID};
 use crate::features::search::model_slot::ModelLoadNotify;
+use crate::features::search::link_rewrite::{self, LinkMoves};
 use crate::features::search::rerank;
 use crate::features::search::model::{
     BatchSemanticEdge, BlockSearchHit, BlockSectionHit, DateRange, EmbeddingStatus,
@@ -4956,14 +4957,14 @@ fn strip_link_suffix(raw: &str) -> &str {
     }
 }
 
-fn source_dir(path: &str) -> &str {
+pub(crate) fn source_dir(path: &str) -> &str {
     match path.rfind('/') {
         Some(i) => &path[..i],
         None => "",
     }
 }
 
-fn resolve_relative_path(base_dir: &str, target: &str) -> Option<String> {
+pub(crate) fn resolve_relative_path(base_dir: &str, target: &str) -> Option<String> {
     let mut segments: Vec<&str> = if base_dir.is_empty() {
         vec![]
     } else {
@@ -5047,143 +5048,40 @@ pub struct RewriteLinksResult {
 
 #[tauri::command]
 #[specta::specta]
-pub fn rewrite_note_links(
+pub async fn rewrite_note_links(
+    app: AppHandle,
+    vault_id: String,
     markdown: String,
     old_source_path: String,
     new_source_path: String,
     target_map: HashMap<String, String>,
-) -> RewriteLinksResult {
-    use regex::Regex;
-    use std::sync::LazyLock;
-
-    // Suppress unused variable warning — new_source_path is part of the command
-    // signature for future relative-link support but resolution is currently absolute.
-    let _ = &new_source_path;
-
-    static WIKI_LINK_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(!?)\[\[([^\]\n]+?)]]").unwrap());
-
-    if target_map.is_empty() {
-        return RewriteLinksResult {
+) -> Result<RewriteLinksResult, String> {
+    crate::shared::blocking::blocking("rewrite_note_links", move || {
+        let note_paths = with_read_conn(&app, &vault_id, link_rewrite::list_note_paths)?;
+        let links = LinkMoves::new(note_paths, &target_map);
+        Ok(link_rewrite::rewrite_links(
             markdown,
-            changed: false,
-        };
-    }
-
-    let mut changed = false;
-    let mut result = String::with_capacity(markdown.len());
-    let mut last_end = 0;
-    let mut in_frontmatter = false;
-    let mut in_code_block = false;
-
-    let mut next_line_start = 0;
-
-    for (line_idx, line) in markdown.split_inclusive('\n').enumerate() {
-        let line_start = next_line_start;
-        next_line_start += line.len();
-        let trimmed = line.trim();
-
-        if line_idx == 0 && trimmed == "---" {
-            in_frontmatter = true;
-            continue;
-        }
-        if in_frontmatter {
-            if trimmed == "---" {
-                in_frontmatter = false;
-            }
-            continue;
-        }
-
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_code_block = !in_code_block;
-            continue;
-        }
-        if in_code_block {
-            continue;
-        }
-
-        for caps in WIKI_LINK_RE.captures_iter(line) {
-            let full_match = caps.get(0).unwrap();
-            let prefix = &caps[1];
-            let inner = &caps[2];
-
-            let (target_part, display) = match inner.split_once('|') {
-                Some((t, d)) => (t.trim(), Some(d.trim())),
-                None => (inner.trim(), None),
-            };
-
-            let (link_target, anchor) = match target_part.split_once('#') {
-                Some((t, a)) => (t, Some(a)),
-                None => (target_part, None),
-            };
-
-            if link_target.is_empty() {
-                continue;
-            }
-
-            let resolved = resolve_wiki_link_target(link_target, &old_source_path);
-            let resolved_path = match resolved {
-                Some(r) => r,
-                None => continue,
-            };
-
-            let new_target = match target_map.get(&resolved_path) {
-                Some(t) => t,
-                None => continue,
-            };
-
-            let new_link_name = new_target.strip_suffix(".md").unwrap_or(new_target);
-
-            let new_inner = match (anchor, display) {
-                (Some(a), Some(d)) => format!("{new_link_name}#{a}|{d}"),
-                (Some(a), None) => format!("{new_link_name}#{a}"),
-                (None, Some(d)) => format!("{new_link_name}|{d}"),
-                (None, None) => new_link_name.to_string(),
-            };
-
-            let abs_start = line_start + full_match.start();
-            let abs_end = line_start + full_match.end();
-
-            result.push_str(&markdown[last_end..abs_start]);
-            result.push_str(&format!("{prefix}[[{new_inner}]]"));
-            last_end = abs_end;
-            changed = true;
-        }
-    }
-
-    if !changed {
-        return RewriteLinksResult {
-            markdown,
-            changed: false,
-        };
-    }
-
-    result.push_str(&markdown[last_end..]);
-    RewriteLinksResult {
-        markdown: result,
-        changed: true,
-    }
+            &old_source_path,
+            &new_source_path,
+            &links,
+        ))
+    })
+    .await
 }
 
-fn resolve_wiki_link_target(target: &str, source_path: &str) -> Option<String> {
-    if target.trim_start().starts_with('◈') {
-        return None;
-    }
-    let cleaned = target.trim_start_matches('/');
-    if cleaned.is_empty() {
-        return None;
-    }
-    let with_ext = if cleaned.ends_with(".md") {
-        cleaned.to_string()
-    } else {
-        format!("{cleaned}.md")
-    };
-    let base_dir = if cleaned.starts_with("./") || cleaned.starts_with("../") {
-        source_dir(source_path)
-    } else {
-        ""
-    };
-    resolve_relative_path(base_dir, &with_ext)
+#[tauri::command]
+#[specta::specta]
+pub async fn find_link_sources(
+    app: AppHandle,
+    vault_id: String,
+    target_map: HashMap<String, String>,
+) -> Result<Vec<String>, String> {
+    crate::shared::blocking::blocking("find_link_sources", move || {
+        with_read_conn(&app, &vault_id, |conn| {
+            link_rewrite::find_link_sources(conn, &target_map)
+        })
+    })
+    .await
 }
 
 #[derive(Serialize, Type)]
@@ -5225,6 +5123,26 @@ pub fn index_note_links_snapshot_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rewrite_note_links(
+        markdown: String,
+        old_source_path: String,
+        new_source_path: String,
+        target_map: HashMap<String, String>,
+    ) -> RewriteLinksResult {
+        rewrite_in_vault(markdown, old_source_path, new_source_path, target_map, Vec::new())
+    }
+
+    fn rewrite_in_vault(
+        markdown: String,
+        old_source_path: String,
+        new_source_path: String,
+        target_map: HashMap<String, String>,
+        note_paths: Vec<String>,
+    ) -> RewriteLinksResult {
+        let links = LinkMoves::new(note_paths, &target_map);
+        link_rewrite::rewrite_links(markdown, &old_source_path, &new_source_path, &links)
+    }
 
     fn make_target_map(entries: &[(&str, &str)]) -> HashMap<String, String> {
         entries
@@ -5592,10 +5510,10 @@ mod tests {
     #[test]
     fn multiple_links_on_same_line() {
         let md = "See [[a]] and [[b]] here.".to_string();
-        let map = make_target_map(&[("a.md", "x/a.md"), ("b.md", "x/b.md")]);
+        let map = make_target_map(&[("a.md", "x/c.md"), ("b.md", "x/d.md")]);
         let result = rewrite_note_links(md, "index.md".into(), "index.md".into(), map);
         assert!(result.changed);
-        assert_eq!(result.markdown, "See [[x/a]] and [[x/b]] here.");
+        assert_eq!(result.markdown, "See [[c]] and [[d]] here.");
     }
 
     #[test]
@@ -5625,6 +5543,8 @@ mod tests {
         input_markdown: String,
         expected_markdown: String,
         expected_changed: bool,
+        #[serde(default)]
+        note_paths: Vec<String>,
     }
 
     fn load_shared_fixture() -> LinkRepairFixture {
@@ -5646,11 +5566,12 @@ mod tests {
         assert!(!fixture.cases.is_empty(), "fixture must have cases");
 
         for case in fixture.cases {
-            let result = rewrite_note_links(
+            let result = rewrite_in_vault(
                 case.input_markdown.clone(),
                 case.old_source_path.clone(),
                 case.new_source_path.clone(),
                 case.target_map.clone(),
+                case.note_paths.clone(),
             );
             assert_eq!(
                 result.changed, case.expected_changed,
