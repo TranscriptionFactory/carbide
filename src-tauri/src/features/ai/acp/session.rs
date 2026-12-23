@@ -439,14 +439,11 @@ async fn run_session(config: AcpSessionConfig, mut queue: CommandQueue) {
         let stderr = Arc::new(Mutex::new(VecDeque::with_capacity(STDERR_RING_LINES)));
         let resuming = AtomicBool::new(false);
         let request = SessionRequest {
-            cwd: &config.cwd,
-            mcp_port: config.mcp_port,
-            mcp_token: &config.mcp_token,
+            config: &config,
             provider_session_id: provider_session_id.take(),
-            resume_limit: config.limits.resume,
             resuming: &resuming,
         };
-        let result = run_agent(&config, request, &mut queue, &state, &stderr).await;
+        let result = run_agent(request, &mut queue, &state, &stderr).await;
         match result {
             // An agent that hangs or exits in a resume cannot be trusted with
             // another request, so the new session gets a new process.
@@ -476,12 +473,12 @@ async fn run_session(config: AcpSessionConfig, mut queue: CommandQueue) {
 
 /// Runs one agent process until the session ends.
 async fn run_agent(
-    config: &AcpSessionConfig,
     request: SessionRequest<'_>,
     queue: &mut CommandQueue,
     state: &SessionState,
     stderr: &Arc<Mutex<VecDeque<String>>>,
 ) -> Result<SessionEnd, agent_client_protocol::Error> {
+    let config = request.config;
     let agent = AcpAgent::new(
         AcpAgentConfig::new(&config.launch.command)
             .args(config.launch.args.clone())
@@ -548,7 +545,7 @@ async fn run_agent(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(agent, async |cx| {
-            run_commands(cx, request, config, queue, state).await
+            run_commands(cx, request, queue, state).await
         })
         .await
 }
@@ -556,7 +553,6 @@ async fn run_agent(
 async fn run_commands(
     cx: ConnectionTo<Agent>,
     request: SessionRequest<'_>,
-    config: &AcpSessionConfig,
     queue: &mut CommandQueue,
     state: &SessionState,
 ) -> Result<SessionEnd, agent_client_protocol::Error> {
@@ -565,7 +561,7 @@ async fn run_commands(
         earlier,
         limits,
         ..
-    } = config;
+    } = request.config;
     let session = {
         let mut handshake = std::pin::pin!(tokio::time::timeout(
             limits.handshake,
@@ -648,19 +644,16 @@ async fn run_commands(
 }
 
 struct SessionRequest<'a> {
-    cwd: &'a str,
-    mcp_port: u16,
-    mcp_token: &'a str,
+    config: &'a AcpSessionConfig,
     provider_session_id: Option<String>,
-    resume_limit: Duration,
     /// The agent has a request to continue a session and has not answered it.
     resuming: &'a AtomicBool,
 }
 
 impl SessionRequest<'_> {
     fn mcp_servers(&self) -> Vec<McpServer> {
-        let url = format!("http://127.0.0.1:{}/mcp", self.mcp_port);
-        let token = format!("Bearer {}", self.mcp_token);
+        let url = format!("http://127.0.0.1:{}/mcp", self.config.mcp_port);
+        let token = format!("Bearer {}", self.config.mcp_token);
         vec![McpServer::Http(
             McpServerHttp::new("carbide", url).headers(vec![HttpHeader::new("Authorization", token)]),
         )]
@@ -699,7 +692,7 @@ async fn open_session(
     }
 
     let session = cx
-        .send_request(NewSessionRequest::new(request.cwd).mcp_servers(request.mcp_servers()))
+        .send_request(NewSessionRequest::new(&request.config.cwd).mcp_servers(request.mcp_servers()))
         .block_task()
         .await?;
     // The agent is deliberately left in whatever mode it started in. Its
@@ -727,21 +720,22 @@ async fn continue_session(
         return Ok(false);
     }
 
+    let limit = request.config.limits.resume;
     request.resuming.store(true, Ordering::Relaxed);
-    let answer = tokio::time::timeout(request.resume_limit, async {
+    let answer = tokio::time::timeout(limit, async {
         // Resume first: it does not replay the transcript.
         if can_resume {
-            let resume = ResumeSessionRequest::new(id.clone(), request.cwd)
+            let resume = ResumeSessionRequest::new(id.clone(), &request.config.cwd)
                 .mcp_servers(request.mcp_servers());
             cx.send_request(resume).block_task().await.map(|_| ())
         } else {
-            let load = LoadSessionRequest::new(id.clone(), request.cwd)
+            let load = LoadSessionRequest::new(id.clone(), &request.config.cwd)
                 .mcp_servers(request.mcp_servers());
             cx.send_request(load).block_task().await.map(|_| ())
         }
     })
     .await
-    .map_err(|_| resume_timeout(request.resume_limit))?;
+    .map_err(|_| resume_timeout(limit))?;
     let died = matches!(&answer, Err(error) if is_incoming_transport_closed(error));
     request.resuming.store(died, Ordering::Relaxed);
     match answer {

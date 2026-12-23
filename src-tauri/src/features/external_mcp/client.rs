@@ -260,13 +260,13 @@ async fn serve(
     pending: &PendingCalls,
     ready_tx: oneshot::Sender<ToolsResult>,
 ) -> Result<(), (oneshot::Sender<ToolsResult>, ExternalMcpError)> {
-    let stdin = Arc::new(Mutex::new(child.stdin.take().expect("stdin piped")));
+    let mut stdin = child.stdin.take().expect("stdin piped");
     let mut stdout = BufReader::new(child.stdout.take().expect("stdout piped"));
     let mut readers = JoinSet::new();
     readers.spawn(log_stderr(child.stderr.take().expect("stderr piped")));
 
     let mut next_id: i64 = 1;
-    match mcp_initialize(&stdin, &mut stdout, &mut next_id, init_timeout_ms).await {
+    match mcp_initialize(&mut stdin, &mut stdout, &mut next_id, init_timeout_ms).await {
         Ok(tools) => {
             let _ = ready_tx.send(Ok(tools));
         }
@@ -277,7 +277,7 @@ async fn serve(
     loop {
         tokio::select! {
             msg = request_rx.recv() => match msg {
-                Some(message) => send_message(&stdin, message, &mut next_id, pending).await,
+                Some(message) => send_message(&mut stdin, message, &mut next_id, pending).await,
                 None => return Ok(()),
             },
             status = child.wait() => {
@@ -292,7 +292,7 @@ async fn serve(
 }
 
 async fn send_message(
-    stdin: &Arc<Mutex<ChildStdin>>,
+    stdin: &mut ChildStdin,
     message: McpOutgoing,
     next_id: &mut i64,
     pending: &PendingCalls,
@@ -326,7 +326,7 @@ async fn send_message(
 }
 
 async fn mcp_initialize(
-    stdin: &Arc<Mutex<ChildStdin>>,
+    stdin: &mut ChildStdin,
     stdout: &mut BufReader<ChildStdout>,
     next_id: &mut i64,
     init_timeout_ms: u64,
@@ -441,12 +441,11 @@ async fn dispatch_response(
 }
 
 async fn write_json_line(
-    stdin: &Arc<Mutex<ChildStdin>>,
+    stdin: &mut ChildStdin,
     message: &serde_json::Value,
 ) -> Result<(), anyhow::Error> {
     let mut line = serde_json::to_string(message)?;
     line.push('\n');
-    let mut stdin = stdin.lock().await;
     stdin.write_all(line.as_bytes()).await?;
     stdin.flush().await?;
     Ok(())

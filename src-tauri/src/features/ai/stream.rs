@@ -10,7 +10,7 @@ use tokio::process::Command;
 use tokio::sync::Mutex;
 
 use super::cli_model::with_model_flag;
-use super::service::{AiProviderConfig, AiTransport};
+use super::service::{substitute_args, AiProviderConfig, AiTransport};
 use super::text_run_lockdown::{restrict_text_run_args, restrict_text_run_env};
 use crate::features::mcp::types::ToolDefinition;
 
@@ -824,10 +824,8 @@ pub(crate) fn streamed_text_args(
     model: &str,
     prompt: &str,
 ) -> Vec<String> {
-    with_model_flag(provider_id, command, args, model)
-        .iter()
-        .map(|a| a.replace("{model}", model).replace("{prompt}", prompt))
-        .collect()
+    let args = with_model_flag(provider_id, command, args, model);
+    substitute_args(&args, prompt, model, None)
 }
 
 pub(crate) fn streamed_text_command(

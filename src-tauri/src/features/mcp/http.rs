@@ -178,6 +178,10 @@ fn mcp_enabled_in(settings: Result<SettingsStore, String>) -> bool {
     }
 }
 
+fn app_mcp_setting(app: AppHandle) -> McpSetting {
+    Arc::new(move || mcp_enabled_in(load_settings(&app)))
+}
+
 async fn mcp_setting_is_on(setting: McpSetting) -> bool {
     blocking("mcp_setting", move || Ok(setting()))
         .await
@@ -193,11 +197,7 @@ async fn mcp_setting_middleware(
 ) -> axum::response::Response {
     let is_global = check_auth(request.headers(), &global.current()).is_ok();
     if is_global && !mcp_setting_is_on(setting).await {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({ "error": MCP_OFF_MESSAGE })),
-        )
-            .into_response();
+        return cli_routes::json_err(StatusCode::UNAUTHORIZED, MCP_OFF_MESSAGE);
     }
     next.run(request).await
 }
@@ -210,13 +210,7 @@ async fn blocking_thread_middleware(request: Request, next: Next) -> axum::respo
         Ok(runtime.block_on(next.run(request)))
     })
     .await
-    .unwrap_or_else(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": error })),
-        )
-            .into_response()
-    })
+    .unwrap_or_else(|error| cli_routes::json_err(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
 
 fn new_session_id() -> String {
@@ -256,12 +250,11 @@ fn protected_routes(
 
 pub fn build_router(state: HttpAppState) -> Router {
     let state = Arc::new(state);
-    let app = state.app().clone();
     let routes = protected_routes(
         state.global_token.clone(),
         state.scoped_tokens.clone(),
         state.app().state::<WatchedBoard>().inner().clone(),
-        Arc::new(move || mcp_enabled_in(load_settings(&app))),
+        app_mcp_setting(state.app().clone()),
         mcp_routes(Some(state.app().clone())),
         cli_routes::cli_router().with_state(state),
     );
@@ -654,9 +647,7 @@ impl HttpServerState {
 
     /// For a client that connects with the global token.
     pub async fn require_mcp_setting(&self, app: &AppHandle) -> Result<(), String> {
-        let app = app.clone();
-        let setting: McpSetting = Arc::new(move || mcp_enabled_in(load_settings(&app)));
-        if mcp_setting_is_on(setting).await {
+        if mcp_setting_is_on(app_mcp_setting(app.clone())).await {
             Ok(())
         } else {
             Err(MCP_OFF_MESSAGE.into())

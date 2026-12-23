@@ -1526,26 +1526,14 @@ pub async fn git_pull(vault_path: String, strategy: Option<String>) -> GitRemote
                 } else {
                     let stderr = String::from_utf8_lossy(&output.stderr);
                     let combined = format!("{}{}", stdout, stderr);
-                    GitRemoteResult {
-                        success: false,
-                        message: None,
-                        error: Some(parse_pull_error(&combined)),
-                    }
+                    remote_failure(parse_pull_error(&combined))
                 }
             }
-            Err(e) => GitRemoteResult {
-                success: false,
-                message: None,
-                error: Some(e),
-            },
+            Err(e) => remote_failure(e),
         }
     })
     .await
-    .unwrap_or_else(|e| GitRemoteResult {
-        success: false,
-        message: None,
-        error: Some(format!("task join error: {}", e)),
-    })
+    .unwrap_or_else(|e| remote_failure(format!("task join error: {}", e)))
 }
 
 const PULL_CONFLICTS: &str =

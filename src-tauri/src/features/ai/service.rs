@@ -133,7 +133,7 @@ fn not_found_message(config: &AiProviderConfig, command: &str) -> String {
     }
 }
 
-fn substitute_args(
+pub(super) fn substitute_args(
     args: &[String],
     prompt: &str,
     model: &str,

@@ -4585,18 +4585,14 @@ fn run_hybrid_search(
     scope: Option<&ScopeFilter>,
     rerank: bool,
 ) -> Result<HybridSearchResponse, String> {
-    let model = match query_model(app) {
-        Err(reason) if !rerank => return Err(reason.to_string()),
-        model => model,
-    };
     // Encoded before the locks are taken. The model memoizes the vector, so the
     // searches below do not encode it again.
-    let keyword_only = match &model {
-        Err(reason) => Some(*reason),
+    let model = match query_model(app) {
+        Err(reason) if !rerank => return Err(reason.to_string()),
         Ok(model) if rerank && model.embed_query(&query.text).is_err() => {
-            Some(KeywordOnlyReason::ModelFailed)
+            Err(KeywordOnlyReason::ModelFailed)
         }
-        Ok(_) => None,
+        model => model,
     };
     let reranker = rerank.then(|| query_reranker(app)).flatten();
     let (read_conn, graphs) = read_handles(app, vault_id)?;
@@ -4604,18 +4600,21 @@ fn run_hybrid_search(
     let conn = read_conn.lock().map_err(|e| e.to_string())?;
     let notes = note_index.read().map_err(|e| e.to_string())?;
 
-    let (Ok(model), None) = (&model, keyword_only) else {
-        let hits = hybrid::context_search_with_embedder(
-            &conn,
-            &notes,
-            || Err(keyword_only.map_or_else(String::new, |reason| reason.to_string())),
-            query,
-            limit,
-            date_range,
-            include_linked,
-            scope,
-        )?;
-        return Ok(HybridSearchResponse { hits, keyword_only });
+    let model = match model {
+        Ok(model) => model,
+        Err(reason) => {
+            let hits = hybrid::context_search_with_embedder(
+                &conn,
+                &notes,
+                || Err(reason.to_string()),
+                query,
+                limit,
+                date_range,
+                include_linked,
+                scope,
+            )?;
+            return Ok(HybridSearchResponse { hits, keyword_only: Some(reason) });
+        }
     };
 
     let Some(reranker) = reranker else {
@@ -4623,20 +4622,20 @@ fn run_hybrid_search(
         let hits = search(
             &conn,
             &notes,
-            model,
+            &model,
             query,
             limit,
             date_range,
             include_linked,
             scope,
         )?;
-        return Ok(HybridSearchResponse { hits, keyword_only });
+        return Ok(HybridSearchResponse { hits, keyword_only: None });
     };
 
     let candidates = rerank::rerank_candidates(
         &conn,
         &notes,
-        model,
+        &model,
         query,
         limit,
         date_range,
@@ -4650,7 +4649,7 @@ fn run_hybrid_search(
         |text| model.split_to_token_budget(text),
         limit,
     );
-    Ok(HybridSearchResponse { hits, keyword_only })
+    Ok(HybridSearchResponse { hits, keyword_only: None })
 }
 
 /// The resident reranker, or `None` — disabled, or still loading. A cold
