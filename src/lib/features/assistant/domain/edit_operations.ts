@@ -293,16 +293,12 @@ export function apply_edit_operations(
   const selected = new Set(
     proposal.hunks.filter((hunk) => hunk.selected).map((hunk) => hunk.id),
   );
-  const { text, frontmatter } = split_frontmatter(
-    (proposal.operations ?? []).filter((operation) =>
-      selected.has(operation.hunk_id),
-    ),
+  const operations = (proposal.operations ?? []).filter((operation) =>
+    selected.has(operation.hunk_id),
   );
   if (base === current)
-    return {
-      content: apply_to_base(base, [...text, ...frontmatter]),
-      conflict: null,
-    };
+    return { content: apply_to_base(base, operations), conflict: null };
+  const { text, frontmatter } = split_frontmatter(operations);
   const spans: Span[] = [];
   for (const operation of text) {
     const span = operation_span(base, operation);

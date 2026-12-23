@@ -63,13 +63,6 @@ export function available_chars(budget: ContextBudget): number {
   );
 }
 
-export function estimate_tokens(
-  text: string,
-  chars_per_token = DEFAULT_CHARS_PER_TOKEN,
-): number {
-  return Math.ceil(text.length / chars_per_token);
-}
-
 type Candidate = {
   block: ContextBlock;
   source_id: string;

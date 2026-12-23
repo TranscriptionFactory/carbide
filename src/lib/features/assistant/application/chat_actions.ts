@@ -302,13 +302,6 @@ export function register_chat_actions(
     return loaded;
   }
 
-  // I3: one provider rule. The previous local copy resolved `auto` as
-  // providers[0] with no availability probe, so it happily picked a provider
-  // whose CLI was not installed.
-  async function resolve_provider(): Promise<AiProviderConfig | null> {
-    return await assistant_kernel.resolve_provider(requested_provider_id());
-  }
-
   registry.register({
     id: ACTION_IDS.rag_open,
     label: "Chat with Vault",
@@ -421,7 +414,9 @@ export function register_chat_actions(
 
   async function resolve_ask_provider(): Promise<AiProviderConfig | null> {
     if (!ensure_ai_enabled()) return null;
-    const provider = await resolve_provider();
+    const provider = await assistant_kernel.resolve_provider(
+      requested_provider_id(),
+    );
     if (!provider) {
       const check = await check_provider();
       if (check.status === "missing") toast.error(check.reason);

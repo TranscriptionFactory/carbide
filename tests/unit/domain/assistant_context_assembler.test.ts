@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_CONTEXT_BUDGET,
   assemble_context,
-  estimate_tokens,
   type ContextBudget,
 } from "$lib/features/assistant/domain/context_assembler";
 import type {
@@ -758,17 +757,5 @@ describe("assemble_context degenerate inputs", () => {
       ["d", "over_limit"],
       ["e", "over_limit"],
     ]);
-  });
-});
-
-describe("estimate_tokens", () => {
-  it("approximates four characters per token", () => {
-    expect(estimate_tokens("12345678")).toBe(2);
-    expect(estimate_tokens("123")).toBe(1);
-    expect(estimate_tokens("")).toBe(0);
-  });
-
-  it("honours an explicit characters-per-token ratio", () => {
-    expect(estimate_tokens("12345678", 2)).toBe(4);
   });
 });

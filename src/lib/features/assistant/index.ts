@@ -218,7 +218,6 @@ export { default as AssistantSessionTabView } from "$lib/features/assistant/ui/a
 export { default as AssistantSessionList } from "$lib/features/assistant/ui/assistant_session_list.svelte";
 export {
   assemble_context,
-  estimate_tokens,
   DEFAULT_CONTEXT_BUDGET,
   type ContextBudget,
   type ContextAssembly,

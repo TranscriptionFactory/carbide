@@ -3,6 +3,7 @@ import type { ResolvedAttachment } from "$lib/features/assistant/types/attachmen
 import type { AssistantRetrievedContext } from "$lib/features/assistant/types/chat_stream";
 import type { RetrievalDateWindow } from "$lib/features/assistant/types/retrieval";
 import type { AiMessage } from "$lib/features/ai";
+import { local_date_key } from "$lib/shared/utils/local_date";
 import {
   DEFAULT_CHARS_PER_TOKEN,
   shorten_to,
@@ -33,19 +34,12 @@ const SYSTEM_PROMPT = [
 const ATTACHMENT_SYSTEM_LINE =
   "The user has attached a document, provided in <attached_document>. Treat it as first-party evidence alongside any retrieved notes. It has no source number — do not cite it with brackets.";
 
-function format_day(ms: number): string {
-  const day = new Date(ms);
-  return [day.getFullYear(), day.getMonth() + 1, day.getDate()]
-    .map((part) => String(part).padStart(2, "0"))
-    .join("-");
-}
-
 // `end_ms` is exclusive: "yesterday" ends at the midnight that starts today.
 function date_window_line(
   window: RetrievalDateWindow,
   has_retrieved_note: boolean,
 ): string {
-  const days = `from ${format_day(window.start_ms)} to ${format_day(window.end_ms - 1)}`;
+  const days = `from ${local_date_key(new Date(window.start_ms))} to ${local_date_key(new Date(window.end_ms - 1))}`;
   if (window.applied) {
     return `The vault search was limited to notes last modified ${days}. Mentioned notes and memories can be from other dates.`;
   }
