@@ -501,3 +501,6 @@ mod cli_run_io;
 
 #[path = "../../tests/git_diff_many_files.rs"]
 mod git_diff_many_files;
+
+#[path = "../../tests/mcp_note_index_wait.rs"]
+mod mcp_note_index_wait;
