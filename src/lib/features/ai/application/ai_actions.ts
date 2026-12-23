@@ -66,7 +66,11 @@ import type {
   ContextSourceId,
   InstructionRecipe,
 } from "$lib/shared/types/prompt_recipe";
-import { assemble_context, context_window } from "$lib/features/assistant";
+import {
+  assemble_context,
+  context_window,
+  is_note_path,
+} from "$lib/features/assistant";
 import { collect_open_note_image_parts } from "$lib/features/ai/application/note_image_loader";
 import type { EditorView } from "prosemirror-view";
 
@@ -935,6 +939,10 @@ export function register_ai_actions(
           ? payload
           : (payload as { path?: string })?.path;
       if (!note_path) return;
+      if (!is_note_path(note_path)) {
+        toast.error("Generate Description works only on Markdown notes.");
+        return;
+      }
 
       const vault = input.stores.vault.vault;
       if (!vault) return;

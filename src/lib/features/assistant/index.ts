@@ -437,3 +437,4 @@ export {
 } from "./application/unattended_run_service";
 export { AssistantUnattendedStore } from "./state/assistant_unattended_store.svelte";
 export { stop_vault_turns } from "./application/assistant_sessions_load";
+export { is_note_path } from "./domain/agent_turn_proposals";

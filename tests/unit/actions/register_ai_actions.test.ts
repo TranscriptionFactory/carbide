@@ -1859,6 +1859,31 @@ describe("register_ai_actions", () => {
       expect(toast.dismiss).toHaveBeenCalled();
     });
 
+    it.each([
+      "assets/image.png",
+      "data/data.json",
+      "docs/doc.pdf",
+      "LICENSE",
+      "docs/demo.md.bak",
+    ])("leaves %s alone because it is not a Markdown note", async (path) => {
+      const { registry, services, ai_service } = setup_description(
+        done("A summary"),
+      );
+      vi.mocked(toast.loading).mockClear();
+
+      await registry.execute(ACTION_IDS.ai_generate_description, path);
+      await registry.execute(ACTION_IDS.ai_generate_description, { path });
+
+      expect(services.note.read_note).not.toHaveBeenCalled();
+      expect(ai_service.execute_streaming).not.toHaveBeenCalled();
+      expect(services.note.write_note_indexed).not.toHaveBeenCalled();
+      expect(toast.loading).not.toHaveBeenCalled();
+      expect(vi.mocked(toast.error).mock.calls).toEqual([
+        ["Generate Description works only on Markdown notes."],
+        ["Generate Description works only on Markdown notes."],
+      ]);
+    });
+
     it("does not start a run when no provider is configured", async () => {
       const { registry, stores, services, ai_service } = setup_description(
         done("A summary"),
