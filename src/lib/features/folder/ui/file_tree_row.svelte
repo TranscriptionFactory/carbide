@@ -6,6 +6,7 @@
   import type { NoteMeta } from "$lib/shared/types/note";
   import { is_linked_note_path } from "$lib/shared/types/note";
   import type { FileTreeBlurbPosition } from "$lib/shared/types/editor_settings";
+  import { is_note_path } from "$lib/features/assistant";
   import { detect_file_type } from "$lib/features/document";
   import { file_icon_component } from "$lib/features/folder/ui/file_icons";
   import {
@@ -772,7 +773,7 @@
               <span>Open in New Window</span>
             </ContextMenu.Item>
           {/if}
-          {#if !is_linked && on_generate_description}
+          {#if !is_linked && on_generate_description && is_note_path(node.path)}
             <ContextMenu.Separator />
             <ContextMenu.Item
               onSelect={() => on_generate_description(node.path)}
