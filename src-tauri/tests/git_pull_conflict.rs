@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 
 use git2::Repository;
 use tempfile::TempDir;
@@ -8,10 +9,11 @@ use tempfile::TempDir;
 use crate::features::canvas::watched_board::WatchedBoard;
 use crate::features::git::service::{
     git_auto_commit_inner, git_cancel_pull_inner, git_create_checkpoint_inner,
-    git_discard_all_inner, git_finish_pull_inner, git_mark_resolved_inner, git_pull,
+    git_diff_working, git_discard_all_inner, git_finish_pull_inner, git_mark_resolved_inner, git_pull,
     git_resolve_conflict_inner, git_restore_file_inner, git_stage_and_commit_inner,
     git_status_inner, GitConflictVersion, GitPullKind, GitRemoteResult,
 };
+use crate::features::search::db as search_db;
 
 struct Diverged {
     dir: TempDir,
@@ -566,10 +568,11 @@ fn the_next_pull_shows_an_edit_that_an_interrupted_finish_left_hidden() {
     fs::write(vault.path("other.md"), "edited\n").unwrap();
     fs::write(vault.path(".git/carbide-held-edits"), "other.md\0removed.md").unwrap();
     run_git(Path::new(&vault.root), &["update-index", "--assume-unchanged", "other.md"]);
-    assert!(!git_status_inner(vault.root.clone()).unwrap().is_dirty);
+    assert_eq!(run_git(Path::new(&vault.root), &["status", "--porcelain"]), "");
 
     vault.pull("merge");
 
+    assert!(!vault.path(".git/carbide-held-edits").exists());
     let files = git_status_inner(vault.root.clone()).unwrap().files;
     let shown: Vec<_> = files.iter().map(|file| (&file.path, &file.status)).collect();
     assert!(files.iter().any(|file| file.path == "other.md" && file.status == "modified"), "{shown:?}");
@@ -598,4 +601,179 @@ fn the_marker_message_names_each_marker_line() {
     for marker in ["<<<<<<<", "|||||||", "=======", ">>>>>>>"] {
         assert!(error.contains(marker), "{marker} is not in: {error}");
     }
+}
+
+const HELD_EDITS: &str = ".git/carbide-held-edits";
+
+fn mark_held(vault: &Diverged, name: &str) {
+    fs::write(vault.path(HELD_EDITS), name).unwrap();
+    run_git(Path::new(&vault.root), &["update-index", "--assume-unchanged", name]);
+}
+
+// The state after git ended a rebase that Finish no longer watched.
+fn held_edit_after_the_rebase() -> Diverged {
+    let vault = diverged_note();
+    vault.pull("rebase");
+    keep(&vault, "note.md", GitConflictVersion::Mine);
+    fs::write(vault.path("other.md"), "edited\n").unwrap();
+    mark_held(&vault, "other.md");
+    run_git(Path::new(&vault.root), &["-c", "core.editor=true", "rebase", "--continue"]);
+    assert_eq!(Repository::open(&vault.root).unwrap().state(), git2::RepositoryState::Clean);
+    assert_eq!(run_git(Path::new(&vault.root), &["status", "--porcelain"]), "");
+    vault
+}
+
+fn changes(vault: &Diverged) -> Vec<(String, String)> {
+    let files = git_status_inner(vault.root.clone()).unwrap().files;
+    files.into_iter().map(|file| (file.path, file.status)).collect()
+}
+
+fn restore_other(vault: &Diverged) -> Result<String, String> {
+    let head = vault.head();
+    git_restore_file_inner(&vault.board(), vault.root.clone(), "other.md".into(), head, None)
+}
+
+#[test]
+fn status_after_a_stopped_finish_shows_the_held_edit() {
+    let vault = held_edit_after_the_rebase();
+
+    assert_eq!(changes(&vault), [("other.md".to_string(), "modified".to_string())]);
+    assert!(!vault.path(HELD_EDITS).exists());
+}
+
+#[test]
+fn commits_after_a_stopped_finish_hold_the_held_edit() {
+    type Commit = fn(String) -> bool;
+    let commits: [(&str, Commit); 4] = [
+        ("autocommit of a path", |root| {
+            git_auto_commit_inner(root, "Update".into(), Some(vec!["other.md".into()])).is_ok()
+        }),
+        ("autocommit of all", |root| git_auto_commit_inner(root, "Update".into(), None).is_ok()),
+        ("commit of all", |root| git_stage_and_commit_inner(root, "Update".into(), None).is_ok()),
+        ("checkpoint", |root| git_create_checkpoint_inner(root, "before").is_ok()),
+    ];
+    for (name, commit) in commits {
+        let vault = held_edit_after_the_rebase();
+
+        assert!(commit(vault.root.clone()), "{name}");
+
+        assert_eq!(committed(&vault, "other.md"), "edited", "{name}");
+        assert_eq!(changes(&vault), [], "{name}");
+    }
+}
+
+#[test]
+fn restore_after_a_stopped_finish_does_not_overwrite_the_held_edit() {
+    let vault = held_edit_after_the_rebase();
+    let head = vault.head();
+
+    let error = restore_other(&vault).unwrap_err();
+
+    assert!(error.contains("other.md has uncommitted changes"), "{error}");
+    assert_eq!(vault.read("other.md"), "edited\n");
+    assert_eq!(vault.head(), head);
+}
+
+#[test]
+fn discard_all_after_a_stopped_finish_names_the_held_edit() {
+    let vault = held_edit_after_the_rebase();
+
+    let discarded = git_discard_all_inner(&vault.board(), vault.root.clone(), None).unwrap();
+
+    assert_eq!(discarded, ["other.md"]);
+    assert_eq!(vault.read("other.md"), "other\n");
+}
+
+#[test]
+fn the_working_diff_after_a_stopped_finish_shows_the_held_edit() {
+    let vault = held_edit_after_the_rebase();
+
+    let diff = git_diff_working(&vault.root, Some("other.md"), None).unwrap();
+
+    assert_eq!((diff.additions, diff.deletions), (1, 1));
+}
+
+#[test]
+fn no_operation_continues_when_the_held_edits_cannot_be_released() {
+    let vault = held_edit_after_the_rebase();
+    let head = vault.head();
+    fs::write(vault.path(".git/index.lock"), "").unwrap();
+
+    let errors = [
+        git_status_inner(vault.root.clone()).map(drop).unwrap_err(),
+        git_auto_commit_inner(vault.root.clone(), "Update".into(), None).unwrap_err(),
+        restore_other(&vault).unwrap_err(),
+        git_discard_all_inner(&vault.board(), vault.root.clone(), None).map(drop).unwrap_err(),
+        git_diff_working(&vault.root, None, None).map(drop).unwrap_err(),
+        vault.pull("rebase").error.unwrap(),
+    ];
+
+    for error in errors {
+        assert!(error.contains("index.lock"), "{error}");
+    }
+    assert_eq!(vault.read("other.md"), "edited\n");
+    assert_eq!(vault.head(), head);
+    fs::remove_file(vault.path(".git/index.lock")).unwrap();
+    assert_eq!(changes(&vault), [("other.md".to_string(), "modified".to_string())]);
+}
+
+#[test]
+fn a_mark_that_git_writes_back_after_a_release_does_not_hide_the_edit() {
+    let vault = rebase_with_two_conflicts();
+    fs::write(vault.path("other.md"), "edited\n").unwrap();
+    git_finish_pull_inner(vault.root.clone()).unwrap_err();
+    assert_eq!(pull_in_progress(&vault), Some(GitPullKind::Rebase));
+
+    let root = Path::new(&vault.root);
+    run_git(root, &["update-index", "--assume-unchanged", "other.md"]);
+    keep(&vault, "note.md", GitConflictVersion::Mine);
+    run_git(root, &["-c", "core.editor=true", "rebase", "--continue"]);
+
+    assert_eq!(changes(&vault), [("other.md".to_string(), "modified".to_string())]);
+}
+
+#[test]
+fn status_during_a_finish_leaves_the_held_edit_marked() {
+    let vault = diverged_note();
+    vault.pull("rebase");
+    fs::write(vault.path("other.md"), "edited\n").unwrap();
+    mark_held(&vault, "other.md");
+
+    git_status_inner(vault.root.clone()).unwrap();
+
+    let listed = run_git(Path::new(&vault.root), &["ls-files", "-v", "other.md"]);
+    assert_eq!(listed, "h other.md");
+    assert!(vault.path(HELD_EDITS).exists());
+}
+
+#[test]
+fn status_reads_at_the_same_time_all_show_the_held_edit() {
+    let vault = held_edit_after_the_rebase();
+    let vault = &vault;
+
+    std::thread::scope(|scope| {
+        let reads: Vec<_> = (0..8).map(|_| scope.spawn(move || changes(vault))).collect();
+        for read in reads {
+            let shown = read.join().unwrap();
+            assert_eq!(shown, [("other.md".to_string(), "modified".to_string())]);
+        }
+    });
+}
+
+#[test]
+fn the_index_sync_finds_an_edit_while_the_held_edits_are_listed() {
+    let vault = held_edit_after_the_rebase();
+    let conn = search_db::open_search_db_at_path(&vault.dir.path().join("search.db")).unwrap();
+    let sync = || {
+        let cancel = AtomicBool::new(false);
+        let root = Path::new(&vault.root);
+        search_db::sync_index(None, "vault", &conn, root, &cancel, &|_, _| {}, &mut || {}).unwrap()
+    };
+    sync();
+    fs::write(vault.path("other.md"), "edited one more time\n").unwrap();
+
+    sync();
+
+    let body = search_db::get_fts_body(&conn, "other.md").unwrap();
+    assert!(body.contains("one more time"), "{body}");
 }

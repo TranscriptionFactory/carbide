@@ -1,4 +1,4 @@
-use crate::features::search::db as search_db;
+use crate::features::search::db::{self as search_db, KeywordRule};
 use crate::features::search::hnsw_index::VectorIndex;
 use crate::features::search::hybrid;
 use crate::features::search::model::{
@@ -278,4 +278,28 @@ fn the_omnibar_still_needs_each_word_of_the_query() {
     .expect("omnibar search");
 
     assert!(hits.is_empty(), "{:?}", paths(&hits));
+}
+
+#[test]
+fn a_pasted_text_searches_for_its_first_words_one_time_each() {
+    let words: Vec<String> = (0..500).map(|n| format!("word{}", n / 2)).collect();
+    let first_words: Vec<String> = (0..32).map(|n| format!("word{n}")).collect();
+
+    assert_eq!(KeywordRule::AnyContentWord.terms(&words.join(" ")), first_words);
+}
+
+#[test]
+fn a_repeated_word_counts_one_time_in_each_letter_case() {
+    let terms = KeywordRule::AnyContentWord.terms("Zebra stripes, zebra flies and ZEBRA");
+
+    assert_eq!(terms, ["Zebra", "stripes", "flies"]);
+}
+
+#[test]
+fn a_long_pasted_text_still_finds_a_note_by_its_first_words() {
+    let vault = vault(&[ZEBRA, ("late.md", "a lateword only")]);
+    let filler: Vec<String> = (0..500).map(|n| format!("filler{n}")).collect();
+    let text = format!("What confuses biting flies? {} lateword", filler.join(" "));
+
+    assert_eq!(paths(&ask(&vault, &text)), vec!["zebra-new.md"]);
 }
