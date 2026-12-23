@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 
 use git2::Repository;
 use tempfile::TempDir;
@@ -12,6 +13,7 @@ use crate::features::git::service::{
     git_resolve_conflict_inner, git_restore_file_inner, git_stage_and_commit_inner,
     git_status_inner, GitConflictVersion, GitPullKind, GitRemoteResult,
 };
+use crate::features::search::db as search_db;
 
 struct Diverged {
     dir: TempDir,
@@ -756,4 +758,22 @@ fn status_reads_at_the_same_time_all_show_the_held_edit() {
             assert_eq!(shown, [("other.md".to_string(), "modified".to_string())]);
         }
     });
+}
+
+#[test]
+fn the_index_sync_finds_an_edit_while_the_held_edits_are_listed() {
+    let vault = held_edit_after_the_rebase();
+    let conn = search_db::open_search_db_at_path(&vault.dir.path().join("search.db")).unwrap();
+    let sync = || {
+        let cancel = AtomicBool::new(false);
+        let root = Path::new(&vault.root);
+        search_db::sync_index(None, "vault", &conn, root, &cancel, &|_, _| {}, &mut || {}).unwrap()
+    };
+    sync();
+    fs::write(vault.path("other.md"), "edited one more time\n").unwrap();
+
+    sync();
+
+    let body = search_db::get_fts_body(&conn, "other.md").unwrap();
+    assert!(body.contains("one more time"), "{body}");
 }

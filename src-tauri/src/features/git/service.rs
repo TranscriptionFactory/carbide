@@ -1832,6 +1832,10 @@ fn held_edits_file(repo: &Repository) -> PathBuf {
     repo.path().join("carbide-held-edits")
 }
 
+pub(crate) fn has_held_edits(vault_root: &Path) -> bool {
+    Repository::open(vault_root).is_ok_and(|repo| held_edits_file(&repo).exists())
+}
+
 fn listed_held_edits(file: &Path) -> Result<BTreeSet<String>, String> {
     if !file.exists() {
         return Ok(BTreeSet::new());

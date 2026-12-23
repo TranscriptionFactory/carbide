@@ -1,3 +1,4 @@
+use crate::features::git::service::has_held_edits;
 use crate::features::notes::service as notes_service;
 use crate::features::search::model::{IndexNoteMeta, LineRange, ScopeFilter, SearchHit, SearchScope};
 use crate::features::search::embed_scope::NoteEmbedFacts;
@@ -2911,6 +2912,10 @@ struct GitSnapshot {
 
 impl GitSnapshot {
     fn capture(vault_root: &Path) -> Option<Self> {
+        // Git reports a held edit as unchanged, so the tree can look clean.
+        if has_held_edits(vault_root) {
+            return None;
+        }
         let head = git_stdout(vault_root, &["rev-parse", "HEAD"])?;
         // Scoped to the vault subtree: a vault nested in a larger repo must
         // not pay for the whole tree, and the status refresh must not take
