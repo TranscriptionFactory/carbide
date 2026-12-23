@@ -45,7 +45,7 @@ struct ErrorResponse {
     error: String,
 }
 
-fn json_err(status: StatusCode, msg: impl Into<String>) -> axum::response::Response {
+pub(super) fn json_err(status: StatusCode, msg: impl Into<String>) -> axum::response::Response {
     (status, Json(ErrorResponse { error: msg.into() })).into_response()
 }
 

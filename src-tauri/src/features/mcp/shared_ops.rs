@@ -236,9 +236,7 @@ pub struct NotesForTagArgs {
 
 pub fn read_note(app: &AppHandle, vault_id: &str, path: &str) -> Result<(String, String), OpError> {
     let abs = resolve_note_path(app, vault_id, path)?;
-    let content = std::fs::read_to_string(&abs)
-        .map_err(|e| OpError::NotFound(format!("Failed to read note: {}", e)))?;
-    Ok((path.to_string(), content))
+    Ok((path.to_string(), read_existing(&abs)?))
 }
 
 pub fn write_note(
@@ -247,16 +245,13 @@ pub fn write_note(
     path: &str,
     content: &str,
 ) -> Result<String, OpError> {
-    write_note_at(&resolve_note_path(app, vault_id, path)?, content)?;
-    Ok(path.to_string())
-}
-
-pub(crate) fn write_note_at(abs: &Path, content: &str) -> Result<(), OpError> {
-    let _lock = lock_note(abs);
+    let abs = resolve_note_path(app, vault_id, path)?;
+    let _lock = lock_note(&abs);
     if !abs.exists() {
         return Err(OpError::NotFound("note not found".into()));
     }
-    io_utils::atomic_write(abs, content.as_bytes()).map_err(OpError::Internal)
+    io_utils::atomic_write(&abs, content.as_bytes()).map_err(OpError::Internal)?;
+    Ok(path.to_string())
 }
 
 /// Replaces a note only when `check` accepts its current text.
