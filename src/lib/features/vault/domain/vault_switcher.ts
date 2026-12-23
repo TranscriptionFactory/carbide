@@ -1,3 +1,4 @@
+import type { VaultId } from "$lib/shared/types/ids";
 import type { Vault } from "$lib/shared/types/vault";
 import { format_relative_time } from "$lib/shared/utils/relative_time";
 
@@ -12,6 +13,16 @@ export function clamp_vault_selection(index: number, total: number): number {
     return total - 1;
   }
   return index;
+}
+
+export function initial_vault_selection(
+  vaults: Vault[],
+  current_vault_id: VaultId | null,
+): number {
+  const index = vaults.findIndex(
+    (vault) => vault.id !== current_vault_id && is_vault_available(vault),
+  );
+  return Math.max(index, 0);
 }
 
 export function move_vault_selection(

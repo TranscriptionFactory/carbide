@@ -439,9 +439,7 @@ export function register_vault_actions(input: ActionRegistrationInput) {
   registry.register({
     id: ACTION_IDS.vault_open_switcher,
     label: "Quick Switch Vault",
-    execute: () => {
-      stores.ui.toggle_vault_switcher();
-    },
+    execute: () => registry.execute(ACTION_IDS.vault_request_change),
   });
 
   registry.register({

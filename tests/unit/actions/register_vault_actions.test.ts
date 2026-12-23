@@ -621,17 +621,64 @@ describe("register_vault_actions", () => {
   });
 
   describe("vault.open_switcher", () => {
-    it("toggles vault_switcher_open state", () => {
+    it("opens the vault dialog, which no side bar state can hide", async () => {
       const { registry, stores } = create_vault_actions_harness();
+      stores.ui.change_vault = { ...stores.ui.change_vault, error: "old" };
+
+      await registry.execute(ACTION_IDS.vault_open_switcher);
+
+      expect(stores.ui.change_vault.open).toBe(true);
+      expect(stores.ui.change_vault.error).toBeNull();
       expect(stores.ui.vault_switcher_open).toBe(false);
+    });
+  });
 
-      void registry.execute(ACTION_IDS.vault_open_switcher);
+  describe("opening an unavailable vault again", () => {
+    it("keeps the open vault and the row, and shows the error in the dialog", async () => {
+      const { registry, stores, services } = create_vault_actions_harness();
+      const current = create_test_vault({ id: as_vault_id("current") });
+      const detached = create_test_vault({
+        id: as_vault_id("detached"),
+        is_available: false,
+      });
+      stores.vault.set_vault(current);
+      stores.vault.set_recent_vaults([current, detached]);
+      const error = "vault unavailable at path: /mnt/detached";
+      services.vault.change_vault_by_id.mockResolvedValue({
+        status: "failed",
+        error,
+      });
+      await registry.execute(ACTION_IDS.vault_open_switcher);
 
-      expect(stores.ui.vault_switcher_open).toBe(true);
+      await registry.execute(ACTION_IDS.vault_select, detached.id);
 
-      void registry.execute(ACTION_IDS.vault_open_switcher);
+      expect(stores.ui.change_vault).toMatchObject({
+        open: true,
+        is_loading: false,
+        error,
+      });
+      expect(stores.vault.vault?.id).toBe("current");
+      expect(
+        stores.vault.recent_vaults.find((vault) => vault.id === detached.id)
+          ?.is_available,
+      ).toBe(false);
+    });
+  });
 
-      expect(stores.ui.vault_switcher_open).toBe(false);
+  describe("the welcome dialog", () => {
+    it("stays open when its first step opens a vault", async () => {
+      const { registry, stores, services } = create_vault_actions_harness();
+      stores.ui.welcome_dialog = { open: true };
+      services.vault.change_vault_by_id.mockResolvedValue({
+        status: "opened",
+        editor_settings: DEFAULT_EDITOR_SETTINGS,
+        root_total_count: 0,
+      });
+
+      await registry.execute(ACTION_IDS.vault_select, as_vault_id("v1"));
+
+      expect(services.tab.load_tabs).toHaveBeenCalled();
+      expect(stores.ui.welcome_dialog.open).toBe(true);
     });
   });
 
