@@ -38,10 +38,12 @@ const TOKEN_BUDGET_MAX = 128000;
 // two knobs deciding one number with the tighter one winning invisibly. At 64000
 // the ceiling engages only past a ~213k declared window. The floor covers the
 // opposite end, where a small declared window would leave too little room to
-// answer from.
+// answer from. MAX_CONTEXT_WINDOW_SHARE limits the floor: past that share, the
+// notes, the history and the answer together overflow a small window.
 const DERIVED_TOKEN_BUDGET_FLOOR = 8000;
 const DERIVED_TOKEN_BUDGET_CEILING = 64000;
 const CONTEXT_WINDOW_FRACTION = 0.3;
+const MAX_CONTEXT_WINDOW_SHARE = 0.5;
 const RESERVE_TOKEN_FRACTION = 0.25;
 const HISTORY_BUDGET_MIN = 0;
 const HISTORY_BUDGET_MAX = 32000;
@@ -94,12 +96,14 @@ function context_token_budget(
   if (context_window === undefined || !Number.isFinite(context_window)) {
     return UNKNOWN_CONTEXT_TOKEN_BUDGET;
   }
-  return clamp_setting(
+  const derived = clamp_setting(
     context_window * CONTEXT_WINDOW_FRACTION,
     DERIVED_TOKEN_BUDGET_FLOOR,
     DERIVED_TOKEN_BUDGET_CEILING,
     UNKNOWN_CONTEXT_TOKEN_BUDGET,
   );
+  const share = Math.round(context_window * MAX_CONTEXT_WINDOW_SHARE);
+  return Math.min(derived, Math.max(TOKEN_BUDGET_MIN, share));
 }
 
 function max_block_chars(token_budget: number, reserve_tokens: number): number {

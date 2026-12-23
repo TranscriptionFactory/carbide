@@ -4,6 +4,7 @@ const ANSI_PATTERN = new RegExp(
   [
     "\\u001B\\][\\s\\S]*?(?:\\u0007|\\u001B\\\\)",
     "\\u001B\\[[0-?]*[ -/]*[@-~]",
+    "\\u001B[ -/]+[0-~]",
     "\\u001B[@-Z\\\\-_]",
   ].join("|"),
   "g",
@@ -20,7 +21,22 @@ export function render_terminal_text(text: string): string {
 function collapse_redraws(line: string): string {
   const without_crlf_residue = line.replace(/\r+$/, "");
   const last_return = without_crlf_residue.lastIndexOf("\r");
-  return last_return === -1
-    ? without_crlf_residue
-    : without_crlf_residue.slice(last_return + 1);
+  return apply_backspaces(without_crlf_residue.slice(last_return + 1));
+}
+
+// A backspace moves the cursor and erases nothing. The next character
+// overwrites the one below the cursor.
+function apply_backspaces(line: string): string {
+  if (!line.includes("\b")) return line;
+  const cells: string[] = [];
+  let cursor = 0;
+  for (const char of line) {
+    if (char === "\b") {
+      cursor = Math.max(0, cursor - 1);
+      continue;
+    }
+    cells[cursor] = char;
+    cursor += 1;
+  }
+  return cells.join("");
 }

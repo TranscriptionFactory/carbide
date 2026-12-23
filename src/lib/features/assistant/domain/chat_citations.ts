@@ -11,6 +11,11 @@ const RANGE = String.raw`\d+(?:\s*[-\u2013]\s*\d+)?`;
 const GROUP = String.raw`${RANGE}(?:\s*,\s*${RANGE})*`;
 const CITATION_MARKER = new RegExp(String.raw`\[(${GROUP})\]`, "g");
 const CITATION_DEFINITION = new RegExp(String.raw`^\[\s*(${GROUP})\s*\]:`);
+const CODE_SPAN = "(?<!`)(`+)(?!`)[\\s\\S]*?(?<!`)\\1(?!`)";
+const CODE_OR_MARKER = new RegExp(
+  String.raw`${CODE_SPAN}|\s*\[(${GROUP})\](?!\()`,
+  "g",
+);
 const MAX_RANGE_SPAN = 100;
 
 export const CITATION_TOKEN = "citation";
@@ -131,6 +136,20 @@ export function resolve_citations(
     .filter((token) => token.type === CITATION_TOKEN)
     .map((token) => token.meta as AssistantCitation);
   return [...new Set(cited)];
+}
+
+export function strip_citations(
+  text: string,
+  citations: AssistantCitation[],
+): string {
+  const citation_map = build_citation_map(citations);
+  return text.replace(
+    CODE_OR_MARKER,
+    (match: string, code_ticks: string | undefined, group?: string) =>
+      code_ticks || cited_sources(group ?? "", citation_map).length === 0
+        ? match
+        : "",
+  );
 }
 
 export function build_citation_map(

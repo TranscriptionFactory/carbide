@@ -649,6 +649,13 @@
             />
             <span class="text-xs text-muted-foreground">tokens</span>
           </div>
+          {#if provider.context_window_tokens === undefined}
+            <p class="pl-22 text-xs text-muted-foreground">
+              Enter the size of the model's context window. Without it, Ask uses
+              a fixed budget for note text, which can be too large for a small
+              local model.
+            </p>
+          {/if}
           <div class="flex items-center gap-2">
             <span class="w-20 text-xs text-muted-foreground">Install URL</span>
             <Input

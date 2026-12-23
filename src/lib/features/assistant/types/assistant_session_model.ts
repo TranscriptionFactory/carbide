@@ -17,12 +17,22 @@ export function should_autotitle(session: AssistantSession): boolean {
   return session.title_source === "derived";
 }
 
-export function sanitize_generated_title(raw: string): string | null {
-  const stripped = raw
+function strip_quotes(text: string): string {
+  return text
     .trim()
     .replace(/^["'“”‘’]+|["'“”‘’]+$/g, "")
     .trim();
-  if (stripped === "") return null;
+}
+
+function strip_title_markdown(text: string): string {
+  return text
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/(\*{1,3}|`+)(?=\S)(.*?\S)\1/g, "$2");
+}
+
+export function sanitize_generated_title(raw: string): string | null {
+  const stripped = strip_quotes(strip_title_markdown(strip_quotes(raw)));
+  if (/^[*#`\s]*$/.test(stripped)) return null;
   if (stripped.includes("\n")) return null;
   if (stripped.length > MAX_TITLE_LENGTH) return null;
   return stripped;

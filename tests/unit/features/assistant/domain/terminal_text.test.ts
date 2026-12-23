@@ -31,6 +31,10 @@ describe("strip_ansi", () => {
     expect(strip_ansi(`a${ESC}Mb`)).toBe("ab");
   });
 
+  it("removes a character set selection", () => {
+    expect(strip_ansi(`${ESC}(B${ESC}[mdone${ESC})0`)).toBe("done");
+  });
+
   it("leaves plain text untouched", () => {
     expect(strip_ansi("plain output 100% [ok]")).toBe("plain output 100% [ok]");
   });
@@ -55,5 +59,16 @@ describe("render_terminal_text", () => {
 
   it("leaves plain multi-line output untouched", () => {
     expect(render_terminal_text("first\nsecond\n")).toBe("first\nsecond\n");
+  });
+
+  it.each([
+    ["an erased character", "abc\b \bd", "abd"],
+    ["a spinner", "|\b/\b-\bdone", "done"],
+    ["a counter that ends on its backspaces", "10%\b\b\b20%\b\b\b", "20%"],
+    ["a backspace at the start of a line", "one\n\btwo", "one\ntwo"],
+    ["overstruck bold", "N\bNA\bA", "NA"],
+    ["an emoji", "😀\bx", "x"],
+  ])("applies the backspaces of %s", (_, raw, expected) => {
+    expect(render_terminal_text(raw).trimEnd()).toBe(expected);
   });
 });
