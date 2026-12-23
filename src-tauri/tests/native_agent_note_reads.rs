@@ -10,7 +10,10 @@ use crate::features::ai::native_agent::{run_native_turn, ModelClient, NativeGate
 use crate::features::ai::stream::{AiMessage, AiMessageContent, AiStreamEvent};
 use crate::features::ai::tool_paths::VaultRoot;
 use crate::features::mcp::router::McpRouter;
-use crate::features::mcp::tools::notes::{note_page_result, page_note, with_mtime};
+use crate::features::mcp::shared_ops::NoteText;
+use crate::features::mcp::tools::notes::{
+    note_page_result, page_note, read_result, with_mtime, ReadNoteArgs,
+};
 use crate::features::mcp::types::{ToolDefinition, ToolResult};
 
 const NOTE_CHARS: usize = 50_000;
@@ -314,4 +317,63 @@ async fn the_time_of_a_note_is_shown_and_is_not_counted_as_note_text() {
     let result = &turn.results[0];
     assert!(result.contains(&format!("characters 0-5 of {}.", note.len())), "{result}");
     assert!(result.contains("mtime=1700000000123"), "{result}");
+}
+
+/// The user saves the note after the agent made `reads` reads of it.
+async fn run_with_a_save_after(reads: usize, calls: Vec<(&'static str, Value)>) -> Turn {
+    let count = std::sync::atomic::AtomicUsize::new(0);
+    let read_note = move |args: Option<&Value>| {
+        let saved = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= reads;
+        let (first, mtime_ms) = if saved { ("B", 2_000) } else { ("A", 1_000) };
+        let note = NoteText { content: format!("{first}{}", long_note()), mtime_ms };
+        let args: ReadNoteArgs = serde_json::from_value(args.unwrap().clone()).unwrap();
+        read_result(&note, &args)
+    };
+    run_with("/vault", read_note, calls).await
+}
+
+fn each_part() -> Vec<(&'static str, Value)> {
+    vec![read("long.md", 0), read("long.md", 20_000), read("long.md", 40_000)]
+}
+
+#[tokio::test]
+async fn update_note_is_refused_when_the_note_changed_between_two_parts() {
+    let mut calls = each_part();
+    calls.push(update("long.md"));
+    let turn = run_with_a_save_after(1, calls).await;
+    assert!(!turn.ran("update_note"), "the old start of the note replaced the change of the user");
+    for part in &turn.results[1..3] {
+        assert!(!part.contains("mtime=2000"), "a later part gave the new time");
+        assert!(part.contains("changed") && part.contains("offset 0"));
+    }
+    assert!(turn.results[3].contains("offset 0"), "{}", turn.results[3]);
+}
+
+#[tokio::test]
+async fn update_note_is_refused_when_a_second_look_shows_a_changed_note() {
+    let mut calls = each_part();
+    calls.extend([read("long.md", 40_000), update("long.md")]);
+    let turn = run_with_a_save_after(3, calls).await;
+    assert!(!turn.ran("update_note"));
+}
+
+#[tokio::test]
+async fn update_note_runs_after_the_changed_note_was_read_again() {
+    let mut calls = vec![read("long.md", 0), read("long.md", 20_000)];
+    calls.extend(each_part());
+    calls.push(update("long.md"));
+    let turn = run_with_a_save_after(1, calls).await;
+    assert!(turn.ran("update_note"), "{}", turn.results.last().unwrap());
+    assert!(turn.results[4].contains("mtime=2000"));
+}
+
+#[tokio::test]
+async fn each_part_of_an_unchanged_note_gives_its_time() {
+    let mut calls = each_part();
+    calls.push(update("long.md"));
+    let turn = run_with_a_save_after(usize::MAX, calls).await;
+    assert!(turn.ran("update_note"));
+    for part in &turn.results[..3] {
+        assert!(part.contains("mtime=1000"));
+    }
 }

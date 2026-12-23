@@ -504,3 +504,6 @@ mod git_diff_many_files;
 
 #[path = "../../tests/mcp_note_index_wait.rs"]
 mod mcp_note_index_wait;
+
+#[path = "../../tests/mcp_note_paged_reads.rs"]
+mod mcp_note_paged_reads;
