@@ -30,7 +30,8 @@ export class MarkdownLspStore {
   server_capabilities = $state<MarkdownLspServerCapabilities | null>(null);
   loading = $state(false);
   iwe_config_review = $state<IweConfigReview | null>(null);
-  awaiting_iwe_approval = $state(false);
+  iwe_approval_vault_id = $state<string | null>(null);
+  awaiting_iwe_approval = $derived(this.iwe_approval_vault_id !== null);
 
   is_running = $derived(this.status === "running");
   capabilities = $derived<MarkdownLspCapabilities | null>(
@@ -94,9 +95,9 @@ export class MarkdownLspStore {
     this.loading = loading;
   }
 
-  ask_iwe_approval(review: IweConfigReview) {
+  ask_iwe_approval(review: IweConfigReview, vault_id: string) {
     this.iwe_config_review = review;
-    this.awaiting_iwe_approval = true;
+    this.iwe_approval_vault_id = vault_id;
   }
 
   close_iwe_config_review() {
@@ -105,7 +106,7 @@ export class MarkdownLspStore {
 
   clear_iwe_approval() {
     this.iwe_config_review = null;
-    this.awaiting_iwe_approval = false;
+    this.iwe_approval_vault_id = null;
   }
 
   reset() {

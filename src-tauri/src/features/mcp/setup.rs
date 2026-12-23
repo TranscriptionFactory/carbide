@@ -120,10 +120,48 @@ fn cli_installed_in(home: &Path) -> bool {
     carbide_cli_path_in(home).exists()
 }
 
+/// The file that a write to `path` changes. A link stays a link, also when its target
+/// does not exist yet.
+fn config_target(path: &Path) -> Result<PathBuf, String> {
+    if let Ok(target) = std::fs::canonicalize(path) {
+        return Ok(target);
+    }
+    if !path.is_symlink() {
+        return Ok(path.to_path_buf());
+    }
+    missing_link_target(path).ok_or_else(|| dead_link_error(path))
+}
+
+/// `None` if the folder of the target does not exist, or if the links make a loop.
+fn missing_link_target(link: &Path) -> Option<PathBuf> {
+    const MAX_LINKS: usize = 40;
+    let mut target = link.to_path_buf();
+    for _ in 0..MAX_LINKS {
+        let Ok(next) = std::fs::read_link(&target) else {
+            let folder = std::fs::canonicalize(target.parent()?).ok()?;
+            return Some(folder.join(target.file_name()?));
+        };
+        target = target.parent()?.join(next);
+    }
+    None
+}
+
+/// A vault can bring a link, so Carbide creates no file at the target of its link.
+fn refuse_dead_vault_link(path: &Path) -> Result<(), String> {
+    if path.is_symlink() && !path.exists() {
+        return Err(dead_link_error(path));
+    }
+    Ok(())
+}
+
+fn dead_link_error(path: &Path) -> String {
+    format!("{} is a link with no target. Repair or remove the link.", path.display())
+}
+
 /// The rename of an atomic write replaces a link, so the write goes to the file
 /// behind the link.
 fn write_config(path: &Path, content: &str, mode: Option<u32>) -> Result<(), String> {
-    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let target = config_target(path)?;
     atomic_write_with_mode(&target, content.as_bytes(), mode)
         .map_err(|e| format!("Failed to write {}: {}", path.display(), e))
 }
@@ -196,6 +234,7 @@ pub fn write_claude_code_config(vault_path: &str) -> Result<SetupResult, String>
 fn write_claude_code_config_in(home: &Path, vault_path: &str) -> Result<SetupResult, String> {
     let vault_dir = PathBuf::from(vault_path);
     let mcp_json_path = vault_dir.join(".mcp.json");
+    refuse_dead_vault_link(&mcp_json_path)?;
 
     let mut config: serde_json::Value = if mcp_json_path.exists() {
         let content = std::fs::read_to_string(&mcp_json_path)
@@ -969,6 +1008,54 @@ mod tests {
         assert_eq!(std::fs::read_link(&link).unwrap(), real);
         assert!(std::fs::read_to_string(&real).unwrap().contains("carbide"));
         assert_eq!(mode_of(&real), 0o640);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_home_config_link_with_no_target_creates_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("dotfiles")).unwrap();
+        let link = dir.path().join("agent-mcp-config.json");
+        std::os::unix::fs::symlink("second.json", &link).unwrap();
+        std::os::unix::fs::symlink("dotfiles/real.json", dir.path().join("second.json")).unwrap();
+
+        write_agent_mcp_config_in(dir.path(), 1, "token").unwrap();
+
+        assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("second.json"));
+        assert!(std::fs::read_to_string(dir.path().join("dotfiles/real.json")).unwrap().contains("carbide"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_home_config_link_into_a_missing_folder_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        for target in ["gone/real.json", "agent-mcp-config.json"] {
+            let link = dir.path().join("agent-mcp-config.json");
+            std::os::unix::fs::symlink(target, &link).unwrap();
+
+            let error = write_agent_mcp_config_in(dir.path(), 1, "token").unwrap_err();
+
+            assert!(error.contains(&link.display().to_string()), "{error}");
+            assert_eq!(std::fs::read_link(&link).unwrap(), Path::new(target));
+            assert!(!dir.path().join("gone").exists());
+            std::fs::remove_file(&link).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vault_config_link_with_no_target_is_refused() {
+        let home = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        let target = home.path().join("new.json");
+        let link = vault.path().join(".mcp.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let error = write_claude_code_config_in(home.path(), vault.path().to_str().unwrap()).unwrap_err();
+
+        assert!(error.contains(&link.display().to_string()), "{error}");
+        assert_eq!(std::fs::read_link(&link).unwrap(), target);
+        assert!(!target.exists());
     }
 
     #[cfg(unix)]

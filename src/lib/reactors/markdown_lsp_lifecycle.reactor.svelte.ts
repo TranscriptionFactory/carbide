@@ -62,6 +62,15 @@ export function create_markdown_lsp_lifecycle_reactor(
 
   const cleanup_effect = $effect.root(() => {
     $effect(() => {
+      const asked_vault_id = markdown_lsp_store?.iwe_approval_vault_id;
+      if (!asked_vault_id || asked_vault_id === vault_store.active_vault_id) {
+        return;
+      }
+      last_requested_start_key = "";
+      markdown_lsp_service.drop_iwe_question();
+    });
+
+    $effect(() => {
       const vault_id = vault_store.active_vault_id;
       const is_vault_mode = vault_store.is_vault_mode;
       const settings_loaded = ui_store.editor_settings_loaded;

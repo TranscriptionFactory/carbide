@@ -84,6 +84,10 @@ fn a_config_of_an_older_version_needs_no_question() {
     let with_print = without_shell
         .replace("[\"-p\", ", "[\"--print\", ")
         .replace(", \"--output-format\", \"text\"]", "]");
+    let first_version = with_print
+        .replace("[commands.ai_", "[commands.claude_")
+        .replace("command = \"ai_", "command = \"claude_");
+    assert_eq!(first_version.matches("[commands.claude_").count(), 5);
     let opencode = iwe_config_for_provider(DEFAULT_CONFIG, &cli("opencode", &["run"]))
         .unwrap()
         .replace("shell = false\n", "");
@@ -91,7 +95,7 @@ fn a_config_of_an_older_version_needs_no_question() {
         .unwrap()
         .replace("shell = false\n", "");
 
-    for old in [without_shell, with_print, opencode, ollama] {
+    for old in [without_shell, with_print, first_version, opencode, ollama] {
         assert_eq!(unknown_commands(&old, None), Vec::<String>::new());
         assert_eq!(vault(&old).prepare(None), Ok(()));
         assert_eq!(vault(&old).prepare(Some(&api())), Ok(()));
@@ -114,6 +118,8 @@ fn a_command_that_carbide_did_not_write_needs_the_question() {
         "[commands]\n\n[commands.ai_rewrite]\nrun = \"claude; id\"\ntimeout_seconds = 120\n",
         "[commands]\n\n[commands.ai_rewrite]\nrun = \"opencode\"\nargs = [\"run\"]\nshell = true\n",
         "[commands]\n\n[commands.ai_rewrite]\nrun = \"pi\"\nargs = [\"-p\"]\n",
+        "[commands]\n\n[commands.claude_rewrite]\nrun = \"sh\"\nargs = [\"--print\", \"id\"]\n",
+        "[commands]\n\n[commands.claude_fetch]\nrun = \"opencode\"\nargs = [\"run\"]\n",
     ] {
         let vault = vault(foreign);
         assert_eq!(vault.prepare(None), not_approved(), "{foreign}");

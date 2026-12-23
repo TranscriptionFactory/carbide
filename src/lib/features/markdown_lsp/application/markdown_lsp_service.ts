@@ -69,6 +69,7 @@ export class MarkdownLspService {
   private unsubscribe_status: (() => void) | null = null;
   private last_provider: string | undefined = undefined;
   private last_custom_binary_path: string | undefined = undefined;
+  private last_iwe_provider_config: AiProviderConfig | undefined = undefined;
   private active_vault_id: string | null = null;
   private hover_gen = 0;
   private completion_gen = 0;
@@ -95,6 +96,7 @@ export class MarkdownLspService {
 
     this.last_provider = provider;
     this.last_custom_binary_path = custom_binary_path;
+    this.last_iwe_provider_config = options?.initial_iwe_provider_config;
     const startup_reason = options?.reason ?? "initial_start";
 
     const generation = ++this.lifecycle_generation;
@@ -158,7 +160,11 @@ export class MarkdownLspService {
     try {
       const review = await this.port.iwe_config_review(vault_id);
       if (generation !== this.lifecycle_generation) return;
-      this.store.ask_iwe_approval(review);
+      if (vault_id !== this.vault_store.vault?.id) {
+        this.drop_iwe_question();
+        return;
+      }
+      this.store.ask_iwe_approval(review, vault_id);
     } catch (e) {
       if (generation !== this.lifecycle_generation) return;
       log.from_error("Failed to read the IWE config for the question", e);
@@ -169,8 +175,12 @@ export class MarkdownLspService {
 
   async approve_iwe_config(): Promise<void> {
     const review = this.store.iwe_config_review;
-    const vault_id = this.vault_store.vault?.id;
+    const vault_id = this.store.iwe_approval_vault_id;
     if (!review || !vault_id) return;
+    if (vault_id !== this.vault_store.vault?.id) {
+      this.drop_iwe_question();
+      return;
+    }
     this.store.close_iwe_config_review();
     try {
       await this.port.iwe_config_approve(vault_id, review.content_hash);
@@ -180,20 +190,30 @@ export class MarkdownLspService {
       return;
     }
     if (this.vault_store.vault?.id !== vault_id) return;
-    await this.start(this.last_provider, this.last_custom_binary_path, {
-      reason: "explicit_action",
-    });
+    await this.start_again("explicit_action");
   }
 
   decline_iwe_config(): void {
     this.store.close_iwe_config_review();
   }
 
+  drop_iwe_question(): void {
+    this.store.clear_iwe_approval();
+    this.store.set_status("stopped");
+  }
+
+  private async start_again(reason: MarkdownLspStartReason): Promise<void> {
+    await this.start(this.last_provider, this.last_custom_binary_path, {
+      reason,
+      ...(this.last_iwe_provider_config && {
+        initial_iwe_provider_config: this.last_iwe_provider_config,
+      }),
+    });
+  }
+
   async restart(): Promise<void> {
     await this.stop();
-    await this.start(this.last_provider, this.last_custom_binary_path, {
-      reason: "explicit_restart",
-    });
+    await this.start_again("explicit_restart");
   }
 
   async stop(): Promise<void> {
@@ -722,6 +742,7 @@ export class MarkdownLspService {
   ): Promise<void> {
     const ok = await this.iwe_config_rewrite_provider(provider_config);
     if (!ok) return;
+    this.last_iwe_provider_config = provider_config;
     if (this.store.status !== "running") {
       log.info("Rewrote IWE config without restart because LSP is idle", {
         provider: provider_config.name,

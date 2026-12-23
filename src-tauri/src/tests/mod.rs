@@ -525,3 +525,6 @@ mod mcp_note_index_wait;
 
 #[path = "../../tests/mcp_note_paged_reads.rs"]
 mod mcp_note_paged_reads;
+
+#[path = "../../tests/iwe_vault_writes.rs"]
+mod iwe_vault_writes;
