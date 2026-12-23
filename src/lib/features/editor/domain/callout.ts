@@ -33,7 +33,7 @@ export type CalloutType = (typeof CALLOUT_TYPES)[number];
 const CALLOUT_TYPE_SET = new Set<string>(CALLOUT_TYPES);
 
 export const CALLOUT_DIRECTIVE_RE =
-  /^\[!(?<type>[^\]|]+)(?:\|(?<color>[^\]]*))?\](?<fold>[+-])?(?:\s+(?<title>.*))?$/;
+  /^\[!(?<type>[^\]|]+)(?:\|(?<metadata>[^\]]*))?\](?<fold>[+-])?(?:\s+(?<title>.*))?$/;
 
 export const CALLOUT_COLORS = [
   "red",
@@ -67,13 +67,17 @@ export function sanitize_callout_color(
   return null;
 }
 
-export type CalloutData = {
-  callout_type: CalloutType;
+// The type and the metadata are the text of the note. Display them only through
+// canonical_callout_type and sanitize_callout_color.
+export type CalloutDirective = {
+  callout_type: string;
   title: string;
-  color: string | null;
+  metadata: string | null;
   foldable: boolean;
   default_folded: boolean;
 };
+
+export type CalloutData = CalloutDirective & { color: string | null };
 
 const CANONICAL_TYPE: Record<string, CalloutType> = {
   summary: "abstract",
@@ -103,38 +107,36 @@ export function canonical_callout_type(raw: string): CalloutType {
 }
 
 export function default_callout_title(callout_type: string): string {
-  if (!callout_type) return callout_type;
-  return (
-    callout_type.charAt(0).toUpperCase() + callout_type.slice(1).toLowerCase()
-  );
+  const name = callout_type.trim();
+  return name.charAt(0).toUpperCase() + name.slice(1).toLowerCase();
 }
 
 export function parse_callout_directive(text: string): CalloutData | null {
   const match = CALLOUT_DIRECTIVE_RE.exec(text.trim());
   if (!match?.groups) return null;
 
-  const raw_type = match.groups["type"] ?? "";
+  const callout_type = match.groups["type"] ?? "";
+  const metadata = match.groups["metadata"] ?? null;
   const fold = match.groups["fold"];
   const explicit_title = match.groups["title"]?.trim();
 
-  const callout_type = normalize_callout_type(raw_type);
-
   return {
     callout_type,
-    title: explicit_title || default_callout_title(raw_type),
-    color: sanitize_callout_color(match.groups["color"]),
+    title: explicit_title || default_callout_title(callout_type),
+    metadata,
+    color: sanitize_callout_color(metadata),
     foldable: fold === "+" || fold === "-",
     default_folded: fold === "-",
   };
 }
 
-export function format_callout_directive(data: CalloutData): string {
+export function format_callout_directive(data: CalloutDirective): string {
   const fold_marker = data.foldable ? (data.default_folded ? "-" : "+") : "";
   const default_title = default_callout_title(data.callout_type);
   const title_part =
     data.title && data.title !== default_title ? ` ${data.title}` : "";
-  const color_part = data.color ? `|${data.color}` : "";
-  return `[!${data.callout_type}${color_part}]${fold_marker}${title_part}`;
+  const metadata_part = data.metadata === null ? "" : `|${data.metadata}`;
+  return `[!${data.callout_type}${metadata_part}]${fold_marker}${title_part}`;
 }
 
 export const CALLOUT_ICONS: Record<string, string> = {

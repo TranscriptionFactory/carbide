@@ -438,6 +438,20 @@ export function toggle_code_block(
   );
 }
 
+function line_end_after(line: Fragment, from: number): number {
+  let end = line.size;
+  line.forEach((node, offset) => {
+    if (offset + node.nodeSize <= from || end < line.size) return;
+    const start = Math.max(from - offset, 0);
+    const index =
+      node.type === schema.nodes.hardbreak
+        ? 0
+        : (node.text ?? "").indexOf("\n", start);
+    if (index >= 0) end = offset + index;
+  });
+  return end;
+}
+
 function plain_text_before($pos: ResolvedPos): string | null {
   const first = $pos.parent.firstChild;
   if (!first?.isText || first.marks.length > 0) return null;
@@ -467,8 +481,9 @@ function quote_marker_length($cursor: ResolvedPos): number | null {
   return text.length - (match.groups?.["title"]?.length ?? 0);
 }
 
-// `title_to` splits the first line of the quote: the content before it is the
-// title, the content after it starts the body.
+// `title_to` splits the first paragraph of the quote: the content before it is
+// the title, the content after it starts the body. A title never goes past the
+// first line, and the line break at the split belongs to neither side.
 export function callout_from_quote(
   state: EditorState,
   title_to: "cursor" | "line_end",
@@ -484,7 +499,11 @@ export function callout_from_quote(
   );
   if (!data) return null;
 
-  const title_end = title_to === "cursor" ? $from.parentOffset : line.size;
+  const cursor = $from.parentOffset;
+  const line_end = line_end_after(line, cursor);
+  const title_end = title_to === "cursor" ? cursor : line_end;
+  const body_start =
+    title_end === line_end ? Math.min(line_end + 1, line.size) : title_end;
   const typed_title = line.cut(marker_length, title_end);
   const has_title = typed_title.textBetween(0, typed_title.size).trim() !== "";
   const title = has_title
@@ -493,9 +512,9 @@ export function callout_from_quote(
 
   const quote = $from.node(-1);
   const body = quote.content.cut(quote.child(0).nodeSize);
-  const first_block = schema.nodes.paragraph.create(null, line.cut(title_end));
+  const first_block = schema.nodes.paragraph.create(null, line.cut(body_start));
   const body_blocks =
-    title_to === "cursor" || body.childCount === 0
+    title_to === "cursor" || first_block.childCount > 0 || body.childCount === 0
       ? Fragment.from(first_block).append(body)
       : body;
 
@@ -503,7 +522,7 @@ export function callout_from_quote(
   const callout = schema.nodes.callout.create(
     {
       callout_type: data.callout_type,
-      callout_color: data.color,
+      callout_color: data.metadata,
       foldable: data.foldable,
       default_folded: folded,
       folded,

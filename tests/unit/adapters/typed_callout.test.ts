@@ -34,7 +34,10 @@ describe("a callout that the user types", () => {
     ["no title", "> [!note]", "> [!note]\n> body\n"],
     ["a color", "> [!tip|red] Hot", "> [!tip|red] Hot\n> body\n"],
     ["a + marker", "> [!tip]+ Open", "> [!tip]+ Open\n> body\n"],
-    ["an uppercase type", "> [!WARNING] Hot", "> [!warning] Hot\n> body\n"],
+    ["an uppercase type", "> [!WARNING] Hot", "> [!WARNING] Hot\n> body\n"],
+    ["an unknown type", "> [!recipe] Soup", "> [!recipe] Soup\n> body\n"],
+    ["an unknown type alone", "> [!recipe]", "> [!recipe]\n> body\n"],
+    ["other metadata", "> [!note|right] x", "> [!note|right] x\n> body\n"],
   ])("with %s takes its body after Enter", async (_name, typed, saved) => {
     const editor = await open();
 
@@ -122,6 +125,58 @@ describe("a callout that the user types", () => {
     editor.press("Enter");
 
     expect(editor.markdown()).toBe("> [!note]\n> tail\n");
+  });
+
+  it.each([
+    [
+      "with a second line",
+      "> one\n> two\n>\n> three\n",
+      "> [!note] one\n> two\n>\n> three\n",
+    ],
+    [
+      "with a hard break",
+      "> one\\\n> two\n>\n> three\n",
+      "> [!note] one\n> two\n>\n> three\n",
+    ],
+    [
+      "with marks over the break",
+      "> one **a\n> b** two\n> three\n",
+      "> [!note] one **a**\n> **b** two\n> three\n",
+    ],
+    [
+      "with a second line and a list",
+      "> one\n> two\n>\n> - three\n",
+      "> [!note] one\n> two\n>\n> - three\n",
+    ],
+  ])("takes only the first line of a quote %s", async (_n, before, after) => {
+    const editor = await open(before);
+    editor.cursor_before("one");
+
+    editor.type("[!note] ");
+
+    expect(editor.markdown()).toBe(after);
+    expect(serialize_markdown(parse_markdown(after))).toBe(after);
+  });
+
+  it("does not take the second line as the title at a space", async () => {
+    const editor = await open("> [!note\n> two\n");
+    editor.cursor_after("[!note");
+
+    editor.type("] ");
+
+    expect(callout_in(editor)?.firstChild?.textContent).toBe("Note");
+    expect(editor.markdown()).toBe("> [!note]\n> two\n");
+  });
+
+  it("starts the body at the second line on Enter", async () => {
+    const editor = await open("> [!note\n> two\n>\n> three\n");
+    editor.cursor_after("[!note");
+
+    editor.type("]");
+    editor.press("Enter");
+
+    expect(callout_in(editor)?.lastChild?.firstChild?.textContent).toBe("two");
+    expect(editor.markdown()).toBe("> [!note]\n> two\n>\n> three\n");
   });
 
   it("works in the body of a callout", async () => {

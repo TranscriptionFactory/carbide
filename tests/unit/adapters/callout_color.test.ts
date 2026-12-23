@@ -21,6 +21,7 @@ describe("callout color directive parsing", () => {
     expect(result).toEqual({
       callout_type: "note",
       title: "Note",
+      metadata: "purple",
       color: "purple",
       foldable: false,
       default_folded: false,
@@ -39,6 +40,7 @@ describe("callout color directive parsing", () => {
     expect(open).toEqual({
       callout_type: "tip",
       title: "Tip",
+      metadata: "teal",
       color: "teal",
       foldable: true,
       default_folded: false,
@@ -48,6 +50,7 @@ describe("callout color directive parsing", () => {
     expect(closed).toEqual({
       callout_type: "danger",
       title: "Watch out",
+      metadata: "blue",
       color: "blue",
       foldable: true,
       default_folded: true,
@@ -70,9 +73,9 @@ describe("callout color directive parsing", () => {
     expect(parse_callout_directive("[!note|#zzz]")?.color).toBeNull();
   });
 
-  it("keeps unknown type fallback with valid color", () => {
+  it("keeps an unknown type with a valid color", () => {
     const result = parse_callout_directive("[!mystery|red]");
-    expect(result?.callout_type).toBe("note");
+    expect(result?.callout_type).toBe("mystery");
     expect(result?.color).toBe("red");
   });
 });
@@ -100,7 +103,7 @@ describe("callout color directive formatting", () => {
     const directive = format_callout_directive({
       callout_type: "note",
       title: "Note",
-      color: null,
+      metadata: null,
       foldable: false,
       default_folded: false,
     });
@@ -113,7 +116,7 @@ describe("callout color directive formatting", () => {
       format_callout_directive({
         callout_type: "note",
         title: "Note",
-        color: "purple",
+        metadata: "purple",
         foldable: false,
         default_folded: false,
       }),
@@ -125,7 +128,7 @@ describe("callout color directive formatting", () => {
       format_callout_directive({
         callout_type: "tip",
         title: "A tip",
-        color: "teal",
+        metadata: "teal",
         foldable: true,
         default_folded: true,
       }),
@@ -182,9 +185,9 @@ describe("callout color markdown roundtrip", () => {
     expect(serialize_markdown(doc)).toContain("[!note|purple]");
   });
 
-  it("drops invalid color on parse and serializes without pipe", () => {
+  it("keeps metadata that is not a color", () => {
     const doc = parse_markdown("> [!note|bogus]\n> Body.");
-    expect(doc.firstChild?.attrs["callout_color"]).toBeNull();
-    expect(serialize_markdown(doc)).not.toContain("|");
+    expect(doc.firstChild?.attrs["callout_color"]).toBe("bogus");
+    expect(serialize_markdown(doc)).toBe("> [!note|bogus]\n> Body.\n");
   });
 });
