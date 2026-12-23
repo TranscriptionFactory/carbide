@@ -17,6 +17,7 @@ import type {
 import type { OpStore } from "$lib/app/orchestration/op_store.svelte";
 import {
   is_reviewable,
+  proposal_path,
   PROPOSAL_MUTATION_OP,
   type ProposalId,
   type ProposalStaleReason,
@@ -124,6 +125,9 @@ export class ProposalApplyService {
     // takes none, a mixed batch takes exactly one.
     const to_stage: { id: ProposalId; file_path: string; content: string }[] =
       [];
+    const has_legacy_write = (path: string) =>
+      to_write.some((write) => write.note_path === path) ||
+      to_stage.some((stage) => stage.file_path === path);
 
     for (const id of ids) {
       const proposal = this.deps.proposals.get(id);
@@ -137,17 +141,12 @@ export class ProposalApplyService {
         continue;
       }
 
+      const path = proposal_path(proposal.target);
+
       if (proposal.operations !== undefined) {
         try {
           validate_edit_operations(proposal);
-          const path =
-            proposal.target.kind === "note"
-              ? proposal.target.note_path
-              : proposal.target.file_path;
-          if (
-            to_write.some((write) => write.note_path === path) ||
-            to_stage.some((stage) => stage.file_path === path)
-          )
+          if (has_legacy_write(path))
             throw new Error(
               "Proposal overlaps another pending mutation in this batch",
             );
@@ -237,11 +236,7 @@ export class ProposalApplyService {
         continue;
       }
 
-      const legacy_path =
-        proposal.target.kind === "note"
-          ? proposal.target.note_path
-          : proposal.target.file_path;
-      if (typed_paths.has(legacy_path)) {
+      if (typed_paths.has(path)) {
         failed.push({
           id,
           error: "Proposal overlaps another pending mutation in this batch",
@@ -250,13 +245,10 @@ export class ProposalApplyService {
       }
       // Legacy hunks are computed against the bytes on disk, not against the
       // batch's planned state, so a second one would overwrite the first.
-      if (
-        to_write.some((write) => write.note_path === legacy_path) ||
-        to_stage.some((stage) => stage.file_path === legacy_path)
-      ) {
+      if (has_legacy_write(path)) {
         failed.push({
           id,
-          error: `Another edit to ${legacy_path} comes first in this batch. This one stays pending.`,
+          error: `Another edit to ${path} comes first in this batch. This one stays pending.`,
         });
         continue;
       }
@@ -264,9 +256,7 @@ export class ProposalApplyService {
       if (proposal.target.kind === "document") {
         // A closed tab is stale, not failed — mirroring the deleted-note
         // rule: the buffer the proposal was computed against is gone.
-        const document = this.deps.documents.read_document(
-          proposal.target.file_path,
-        );
+        const document = this.deps.documents.read_document(path);
         if (
           document === null ||
           is_stale(proposal.base_revision, document.content)
@@ -281,15 +271,13 @@ export class ProposalApplyService {
         }
         to_stage.push({
           id,
-          file_path: proposal.target.file_path,
+          file_path: path,
           content: next,
         });
         continue;
       }
 
-      const current_content = await this.deps.notes.read_note(
-        proposal.target.note_path,
-      );
+      const current_content = await this.deps.notes.read_note(path);
       if (
         current_content === null ||
         is_stale(proposal.base_revision, current_content)
@@ -309,7 +297,7 @@ export class ProposalApplyService {
 
       to_write.push({
         id,
-        note_path: proposal.target.note_path,
+        note_path: path,
         content: next_content,
       });
     }
