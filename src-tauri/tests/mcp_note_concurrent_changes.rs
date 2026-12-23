@@ -8,6 +8,7 @@ use tempfile::TempDir;
 
 use crate::features::mcp::cli_routes::set_task_status;
 use crate::features::mcp::shared_ops::{rewrite_links_at, NoteChanges, NoteEdit, OpError};
+use crate::features::search::link_rewrite::LinkMoves;
 use crate::features::tasks::types::TaskStatus;
 use crate::shared::note_lock::lock_every_note;
 
@@ -114,6 +115,7 @@ fn the_second_of_two_edits_of_the_same_text_gets_an_error() {
 fn different_changes_of_one_note_at_the_same_time_all_reach_the_file() {
     let (_dir, path) = note("old\n[[target]]\n");
     let renamed = HashMap::from([("target.md".to_string(), "moved.md".to_string())]);
+    let links = LinkMoves::new([], &renamed);
 
     at_the_same_time(5, |index| match index {
         0 => {
@@ -123,7 +125,7 @@ fn different_changes_of_one_note_at_the_same_time_all_reach_the_file() {
             prepend_at(&path, "prepended\n").unwrap();
         }
         2 => ensure_frontmatter_at(&path).unwrap(),
-        3 => assert!(rewrite_links_at(&path, "note.md", "note.md", &renamed)),
+        3 => assert_eq!(rewrite_links_at(&path, "note.md", "note.md", &links), Ok(true)),
         _ => {
             edit_at(&path, "old", "new").unwrap();
         }

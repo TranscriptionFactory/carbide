@@ -33,6 +33,18 @@ describe("op_toast.reactor", () => {
     ]);
   });
 
+  it("shows no link repair toast when no note changed", () => {
+    expect(
+      resolve_op_toast_commands({
+        key: "links.repair",
+        previous_status: "pending",
+        current_status: "success",
+        error: null,
+        message: null,
+      }),
+    ).toEqual([]);
+  });
+
   it("returns link repair error toast when operation transitions to error", () => {
     const commands = resolve_op_toast_commands({
       key: "links.repair",
@@ -45,7 +57,8 @@ describe("op_toast.reactor", () => {
     expect(commands).toEqual([
       {
         kind: "error",
-        message: "Some links could not be repaired",
+        message:
+          "Some links could not be repaired. Link repair failed for 2 notes",
         log_label: "Link repair failed",
         error: "Link repair failed for 2 notes",
       },

@@ -34,6 +34,7 @@ use crate::features::notes::service::{
 };
 use crate::features::notes::trash;
 use crate::features::search::db as search_db;
+use crate::features::search::link_rewrite::{self, LinkMoves};
 use crate::features::search::model::SearchScope;
 use crate::features::search::service as search_service;
 use crate::features::search::service::SearchQueryInput;
@@ -758,7 +759,7 @@ pub fn move_note(
     vault_id: &str,
     path: &str,
     to: &str,
-) -> Result<(String, usize), OpError> {
+) -> Result<(String, LinkRepair), OpError> {
     let root = storage::vault_path(app, vault_id).map_err(OpError::Internal)?;
     let source_abs = safe_vault_abs(&root, path).map_err(OpError::BadRequest)?;
     let is_folder = source_abs
@@ -802,8 +803,8 @@ pub fn move_note(
         m
     };
 
-    let updated = repair_links_for(app, vault_id, &path_map).unwrap_or(0);
-    Ok((result.new_path, updated))
+    let repair = repair_links_for(app, vault_id, &path_map);
+    Ok((result.new_path, repair))
 }
 
 /// After a folder move from `old_root` → `new_root`, walk the new location
@@ -1121,7 +1122,7 @@ pub fn rename_note_and_update_links(
     vault_id: &str,
     old_path: &str,
     new_path: &str,
-) -> Result<(String, usize), OpError> {
+) -> Result<(String, LinkRepair), OpError> {
     ensure_note_path(old_path)?;
     ensure_note_path(new_path)?;
     let locks = lock_every_note();
@@ -1138,32 +1139,52 @@ pub fn rename_note_and_update_links(
 
     let mut path_map = HashMap::new();
     path_map.insert(old_path.to_string(), new_path.to_string());
-    let updated_count = repair_links_for(app, vault_id, &path_map).unwrap_or(0);
+    let repair = repair_links_for(app, vault_id, &path_map);
 
-    Ok((format!("{} → {}", old_path, new_path), updated_count))
+    Ok((format!("{} → {}", old_path, new_path), repair))
 }
 
-/// Rewrite backlinks for every `(old_path → new_path)` entry in `path_map`.
+/// The result of a link repair. A problem names the note, or the step, that
+/// kept an old link.
+#[derive(Debug, Default)]
+pub struct LinkRepair {
+    pub updated: usize,
+    pub problems: Vec<String>,
+}
+
+impl LinkRepair {
+    fn record(&mut self, path: &str, result: Result<bool, String>) {
+        match result {
+            Ok(changed) => self.updated += usize::from(changed),
+            Err(error) => self.record_problem(format!("{path}: {error}")),
+        }
+    }
+
+    fn record_problem(&mut self, problem: String) {
+        log::warn!("Link repair is not complete: {problem}");
+        self.problems.push(problem);
+    }
+}
+
+/// Rewrite the links for every `(old_path → new_path)` entry in `path_map`.
 ///
-/// Best-effort: a stale index, a missing file, or a failed write counts as a
-/// skip and is reflected in the returned count, not as an error. The caller
-/// has already committed the filesystem mutation by the time we get here
-/// (writes-complete-first), so partial rewrites are recoverable by rerunning.
+/// The caller has already committed the filesystem mutation by the time we get
+/// here (writes-complete-first), so a problem is reported in the result and
+/// does not stop the repair of the other notes.
 ///
 /// To avoid silently missing sources when the index lags the write, we
-/// `index_upsert_note` each *new* path before querying backlinks. This makes
+/// `index_upsert_note` each *new* path before querying link sources. This makes
 /// the new note discoverable by downstream readers even if the indexer
 /// thread hasn't observed the rename yet. See the module docs.
 pub fn repair_links_for(
     app: &AppHandle,
     vault_id: &str,
     path_map: &HashMap<String, String>,
-) -> Result<usize, OpError> {
+) -> LinkRepair {
+    let mut repair = LinkRepair::default();
     if path_map.is_empty() {
-        return Ok(0);
+        return repair;
     }
-
-    let vault_root = storage::vault_path(app, vault_id).map_err(OpError::Internal)?;
 
     for new_path in path_map.values() {
         let _ = search_service::index_upsert_note_inner(
@@ -1173,58 +1194,55 @@ pub fn repair_links_for(
         );
     }
 
-    let mut updated_count = 0usize;
-    let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-    for old_path in path_map.keys() {
-        let backlink_notes = match search_service::with_read_conn(app, vault_id, |conn| {
-            search_db::get_backlinks(conn, old_path)
-        }) {
-            Ok(notes) => notes,
-            Err(_) => continue,
-        };
-
-        for note in backlink_notes {
-            if path_map.contains_key(&note.path) {
-                continue;
-            }
-            if !visited.insert(note.path.clone()) {
-                continue;
-            }
-
-            if rewrite_links_at(&vault_root.join(&note.path), &note.path, &note.path, path_map) {
-                updated_count += 1;
-            }
+    let lookup = storage::vault_path(app, vault_id).and_then(|vault_root| {
+        search_service::with_read_conn(app, vault_id, |conn| {
+            Ok((
+                vault_root,
+                link_rewrite::list_note_paths(conn)?,
+                link_rewrite::find_link_sources(conn, path_map)?,
+            ))
+        })
+    });
+    match lookup {
+        Ok((vault_root, note_paths, sources)) => {
+            let links = LinkMoves::new(note_paths, path_map);
+            repair_links_in(&vault_root, &sources, path_map, &links, &mut repair);
         }
+        Err(error) => repair.record_problem(format!("link lookup: {error}")),
     }
-
-    for (old_path, new_path) in path_map {
-        if rewrite_links_at(&vault_root.join(new_path), old_path, new_path, path_map) {
-            updated_count += 1;
-        }
-    }
-
-    Ok(updated_count)
+    repair
 }
 
-/// `true` when the note had links to change and the write succeeded.
+pub(crate) fn repair_links_in(
+    vault_root: &Path,
+    sources: &[String],
+    path_map: &HashMap<String, String>,
+    links: &LinkMoves,
+    repair: &mut LinkRepair,
+) {
+    let linking = sources.iter().map(|path| (path, path));
+    for (old_path, new_path) in linking.chain(path_map) {
+        if new_path.ends_with(".md") {
+            let result = rewrite_links_at(&vault_root.join(new_path), old_path, new_path, links);
+            repair.record(new_path, result);
+        }
+    }
+}
+
+/// `true` when the note had links to change.
 pub(crate) fn rewrite_links_at(
     abs: &Path,
     old_path: &str,
     new_path: &str,
-    path_map: &HashMap<String, String>,
-) -> bool {
+    links: &LinkMoves,
+) -> Result<bool, String> {
     let _lock = lock_note(abs);
-    let Ok(content) = std::fs::read_to_string(abs) else {
-        return false;
-    };
-    let result = search_service::rewrite_note_links(
-        content,
-        old_path.to_string(),
-        new_path.to_string(),
-        path_map.clone(),
-    );
-    result.changed && io_utils::atomic_write(abs, result.markdown.as_bytes()).is_ok()
+    let content = std::fs::read_to_string(abs).map_err(|e| e.to_string())?;
+    let result = link_rewrite::rewrite_links(content, old_path, new_path, links);
+    if result.changed {
+        io_utils::atomic_write(abs, result.markdown.as_bytes())?;
+    }
+    Ok(result.changed)
 }
 
 #[cfg(test)]

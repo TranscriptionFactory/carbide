@@ -280,13 +280,25 @@ export function create_search_tauri_adapter(): SearchPort {
       return map_local_note_links_snapshot(snapshot);
     },
 
+    async find_link_sources(
+      vault_id: VaultId,
+      target_map: Record<string, string>,
+    ): Promise<string[]> {
+      return invoke_search<string[]>("find_link_sources", {
+        vaultId: vault_id,
+        targetMap: target_map,
+      });
+    },
+
     async rewrite_note_links(
+      vault_id: VaultId,
       markdown: string,
       old_source_path: string,
       new_source_path: string,
       target_map: Record<string, string>,
     ): Promise<RewriteResult> {
       return invoke_search<RewriteResult>("rewrite_note_links", {
+        vaultId: vault_id,
         markdown,
         oldSourcePath: old_source_path,
         newSourcePath: new_source_path,

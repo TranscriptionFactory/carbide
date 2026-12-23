@@ -183,7 +183,7 @@ fn rename_note_def() -> ToolDefinition {
     ToolDefinition {
         name: "rename_note".into(),
         mutating: true,
-        description: "Rename or move a note within the vault. **Automatically updates all wikilinks** (`[[...]]`) in other notes that reference the old path. Returns the old and new paths plus a count of updated backlinks.".into(),
+        description: "Rename or move a note within the vault. **Automatically updates the wikilinks** (`[[...]]`) **and the Markdown links** to the note in other notes. Returns the old and new paths, the count of updated notes, and each note that could not be updated.".into(),
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
@@ -440,6 +440,21 @@ fn handle_git_log(app: &AppHandle, arguments: Option<&Value>) -> ToolResult {
     }
 }
 
+pub(crate) fn rename_reply(renamed: &str, repair: &shared_ops::LinkRepair) -> String {
+    let mut reply = format!("Renamed: {renamed}");
+    if repair.updated > 0 {
+        reply.push_str(&format!(". Updated links in {} note(s).", repair.updated));
+    }
+    if !repair.problems.is_empty() {
+        reply.push_str(&format!(
+            "\nLinks to the old path can remain. {} problem(s):\n- {}",
+            repair.problems.len(),
+            repair.problems.join("\n- ")
+        ));
+    }
+    reply
+}
+
 fn handle_rename_note(app: &AppHandle, arguments: Option<&Value>) -> ToolResult {
     let args: RenameNoteArgs = match parse_args(arguments) {
         Ok(a) => a,
@@ -457,16 +472,7 @@ fn handle_rename_note(app: &AppHandle, arguments: Option<&Value>) -> ToolResult 
         &args.old_path,
         &args.new_path,
     ) {
-        Ok((renamed, updated_count)) => {
-            if updated_count > 0 {
-                ToolResult::text(format!(
-                    "Renamed: {}. Updated wikilinks in {} note(s).",
-                    renamed, updated_count
-                ))
-            } else {
-                ToolResult::text(format!("Renamed: {}", renamed))
-            }
-        }
+        Ok((renamed, repair)) => ToolResult::text(rename_reply(&renamed, &repair)),
         Err(e) => op_err_to_tool_result(e),
     }
 }

@@ -83,7 +83,7 @@ describe("link_repair shared fixture", () => {
 
       const rewrite_note_links = vi
         .fn()
-        .mockImplementation((markdown: string, _o: string, _n: string) => {
+        .mockImplementation((_vault_id: string, markdown: string) => {
           if (markdown === c.input_markdown) {
             return Promise.resolve({
               markdown: c.expected_markdown,
@@ -97,11 +97,7 @@ describe("link_repair shared fixture", () => {
         search_notes: vi.fn(),
         suggest_wiki_links: vi.fn(),
         suggest_planned_links: vi.fn(),
-        get_note_links_snapshot: vi.fn().mockResolvedValue({
-          backlinks: [{ path: SOURCE_PATH }],
-          outlinks: [],
-          orphan_links: [],
-        }),
+        find_link_sources: vi.fn().mockResolvedValue([SOURCE_PATH]),
         extract_local_note_links: vi.fn(),
         rewrite_note_links,
         resolve_note_link: vi.fn().mockResolvedValue(null),

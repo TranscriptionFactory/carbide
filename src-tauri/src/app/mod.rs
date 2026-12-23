@@ -283,6 +283,7 @@ pub fn run() {
             features::search::service::resolve_note_link,
             features::search::service::resolve_wiki_link,
             features::search::service::rewrite_note_links,
+            features::search::service::find_link_sources,
             features::search::service::index_note_links_snapshot,
             features::bases::service::bases_list_properties,
             features::bases::service::bases_query,

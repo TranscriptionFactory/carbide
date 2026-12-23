@@ -52,14 +52,14 @@
       "expected_changed": true
     },
     {
-      "name": "markdown_link_unchanged_documented_gap",
-      "description": "Standard markdown link [x](B.md) is currently NOT rewritten by the Rust rewriter. This case pins that behavior — a future fix that adds markdown-link rewriting should update expected_markdown and expected_changed to match the new behavior in BOTH suites.",
+      "name": "markdown_link_from_the_vault_root",
+      "description": "A Markdown link that is a path from the vault root keeps this form",
       "old_source_path": "notes/a.md",
       "new_source_path": "notes/a.md",
       "target_map": { "notes/b.md": "archive/b.md" },
       "input_markdown": "See [the B doc](notes/b.md) for context.",
-      "expected_markdown": "See [the B doc](notes/b.md) for context.",
-      "expected_changed": false
+      "expected_markdown": "See [the B doc](archive/b.md) for context.",
+      "expected_changed": true
     },
     {
       "name": "forward_links_from_moved_note_survive",
@@ -123,6 +123,84 @@
       "target_map": { "notes/b.md": "archive/b.md" },
       "input_markdown": "# Tïtle\r\n\r\n日本語\r\nVoilà [[notes/b]] été.\r\n",
       "expected_markdown": "# Tïtle\r\n\r\n日本語\r\nVoilà [[archive/b]] été.\r\n",
+      "expected_changed": true
+    },
+    {
+      "name": "bare_name_in_a_subfolder",
+      "description": "A bare name stays bare when the new name is unique",
+      "old_source_path": "index.md",
+      "new_source_path": "index.md",
+      "target_map": {
+        "notes/b.md": "notes/c.md"
+      },
+      "note_paths": [],
+      "input_markdown": "[[b]] [[b.md#x|y]] ![[ b | z ]]",
+      "expected_markdown": "[[c]] [[c.md#x|y]] ![[ c | z ]]",
+      "expected_changed": true
+    },
+    {
+      "name": "bare_name_with_a_second_note_of_the_new_name",
+      "description": "A new name that a different note has gives the full path",
+      "old_source_path": "index.md",
+      "new_source_path": "index.md",
+      "target_map": {
+        "notes/b.md": "notes/c.md"
+      },
+      "note_paths": ["archive/c.md"],
+      "input_markdown": "See [[b|B]].",
+      "expected_markdown": "See [[notes/c|B]].",
+      "expected_changed": true
+    },
+    {
+      "name": "relative_markdown_link",
+      "description": "A Markdown link relative to its note",
+      "old_source_path": "notes/a.md",
+      "new_source_path": "notes/a.md",
+      "target_map": {
+        "notes/b.md": "archive/b.md"
+      },
+      "note_paths": [],
+      "input_markdown": "[B](b.md#x) [B](./b.md)",
+      "expected_markdown": "[B](../archive/b.md#x) [B](../archive/b.md)",
+      "expected_changed": true
+    },
+    {
+      "name": "markdown_link_with_encoded_space",
+      "description": "An encoded space, and angle brackets",
+      "old_source_path": "notes/a.md",
+      "new_source_path": "notes/a.md",
+      "target_map": {
+        "notes/b c.md": "notes/d e.md"
+      },
+      "note_paths": [],
+      "input_markdown": "[B](b%20c.md) [B](<b c.md>)",
+      "expected_markdown": "[B](d%20e.md) [B](<d e.md>)",
+      "expected_changed": true
+    },
+    {
+      "name": "relative_links_of_the_moved_note",
+      "description": "The links of a moved note to notes that stay",
+      "old_source_path": "notes/b.md",
+      "new_source_path": "archive/2026/b.md",
+      "target_map": {
+        "notes/b.md": "archive/2026/b.md"
+      },
+      "note_paths": ["notes/c.md"],
+      "input_markdown": "[C](c.md) [[./c]] [self](b.md)",
+      "expected_markdown": "[C](../../notes/c.md) [[../../notes/c]] [self](b.md)",
+      "expected_changed": true
+    },
+    {
+      "name": "skip_inline_code",
+      "description": "A link in inline code stays",
+      "old_source_path": "notes/a.md",
+      "new_source_path": "notes/a.md",
+      "target_map": {
+        "notes/b.md": "archive/d.md"
+      },
+      "note_paths": [],
+      "input_markdown": "`[[notes/b]]` [[notes/b]]",
+      "expected_markdown": "`[[notes/b]]` [[archive/d]]",
       "expected_changed": true
     }
   ]

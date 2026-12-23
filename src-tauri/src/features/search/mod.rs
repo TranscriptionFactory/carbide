@@ -8,6 +8,7 @@ pub(crate) mod graph_cache;
 pub mod hnsw_index;
 pub mod html_extractor;
 pub mod hybrid;
+pub mod link_rewrite;
 pub mod model;
 pub mod model_slot;
 pub mod rerank;
