@@ -66,11 +66,12 @@ afterEach(() => {
 });
 
 describe("workbench tab host", () => {
-  it("renders one focusable tab per view with the active one selected", () => {
+  it("renders one tab per view with the active one selected and in the Tab order", () => {
     const { target, cleanup } = render_host(["links", "outline"]);
     expect(tab(target, "outline").getAttribute("aria-selected")).toBe("true");
     expect(tab(target, "links").getAttribute("aria-selected")).toBe("false");
-    expect(tab(target, "links").tabIndex).toBe(0);
+    expect(tab(target, "outline").tabIndex).toBe(0);
+    expect(tab(target, "links").tabIndex).toBe(-1);
     expect(tab(target, "links").textContent).toContain("Links");
     cleanup();
   });
@@ -84,6 +85,23 @@ describe("workbench tab host", () => {
     );
     cleanup();
   });
+
+  it.each(["ArrowRight", "ArrowLeft", "Home"])(
+    "moves the focus with %s and does not change the view",
+    (key) => {
+      const { target, execute, cleanup } = render_host(["links", "outline"]);
+      const [first, last] = [
+        ...target.querySelectorAll<HTMLElement>('[role="tab"]'),
+      ];
+      last?.focus();
+      last?.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+      );
+      expect(document.activeElement).toBe(first);
+      expect(execute).not.toHaveBeenCalled();
+      cleanup();
+    },
+  );
 
   it("closes its location through ui.close_location", () => {
     const { target, execute, cleanup } = render_host(["outline"]);
