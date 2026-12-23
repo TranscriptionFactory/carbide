@@ -68,6 +68,14 @@ function create_harness() {
     sidecar,
   } as unknown as PluginRpcContext);
 
+  function start_server(id: string) {
+    return service.handle_rpc(id, {
+      id: "start",
+      method: "sidecar.start",
+      params: ["server", "/bin/tool"],
+    });
+  }
+
   async function run_plugin_with_server(id: string) {
     const manifest = make_manifest(id);
     settings_store.set_entry(id, {
@@ -85,15 +93,19 @@ function create_harness() {
       enabled: true,
       status: "active",
     });
-    const response = await service.handle_rpc(id, {
-      id: "start",
-      method: "sidecar.start",
-      params: ["server", "/bin/tool"],
-    });
+    const response = await start_server(id);
     expect(response.error).toBeUndefined();
   }
 
-  return { store, host, sidecar, service, run_plugin_with_server };
+  return {
+    store,
+    host,
+    sidecar,
+    service,
+    settings_port,
+    start_server,
+    run_plugin_with_server,
+  };
 }
 
 describe("the sidecar of a plugin that goes away", () => {
@@ -167,5 +179,99 @@ describe("the sidecar of a plugin that goes away", () => {
     await harness.service.clear_active_vault();
 
     expect(harness.store.plugins.size).toBe(0);
+  });
+});
+
+describe("a plugin that starts its server again while it goes away", () => {
+  let harness: ReturnType<typeof create_harness>;
+
+  beforeEach(async () => {
+    harness = create_harness();
+    await harness.run_plugin_with_server(PLUGIN_ID);
+    harness.sidecar.start.mockClear();
+  });
+
+  async function expect_refused() {
+    const response = await harness.start_server(PLUGIN_ID);
+    expect(response.error).toContain("not loaded");
+    expect(harness.sidecar.start).not.toHaveBeenCalled();
+  }
+
+  it.each<[string, (service: PluginService) => Promise<void>]>([
+    ["disable", (service) => service.disable_plugin(PLUGIN_ID)],
+    ["uninstall", (service) => service.uninstall_plugin(PLUGIN_ID)],
+    ["reload", (service) => service.reload_plugin(PLUGIN_ID)],
+    ["unload to idle", (service) => service.unload_then_idle(PLUGIN_ID)],
+  ])("is refused during the %s", async (_name, leave) => {
+    let unloaded!: () => void;
+    harness.host.unload.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        unloaded = resolve;
+      }),
+    );
+    const left = leave(harness.service);
+
+    await expect_refused();
+    unloaded();
+    await left;
+  });
+
+  it("is refused while the disabled state is saved", async () => {
+    let saved!: () => void;
+    vi.mocked(harness.settings_port.write_settings).mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        saved = resolve;
+      }),
+    );
+    const disabled = harness.service.disable_plugin(PLUGIN_ID);
+    await vi.waitFor(() => {
+      expect(harness.settings_port.write_settings).toHaveBeenCalled();
+    });
+
+    await expect_refused();
+    saved();
+    await disabled;
+  });
+
+  it("is refused after a crash and after a failed unload", async () => {
+    harness.service.mark_plugin_crashed(PLUGIN_ID, "iframe died");
+    await expect_refused();
+
+    harness.host.unload.mockRejectedValueOnce(new Error("host is busy"));
+    await harness.service.disable_plugin(PLUGIN_ID);
+    await expect_refused();
+  });
+
+  it.each<[string, (service: PluginService) => Promise<void>]>([
+    ["it is reloaded", (service) => service.reload_plugin(PLUGIN_ID)],
+    [
+      "it is enabled again",
+      async (service) => {
+        await service.disable_plugin(PLUGIN_ID);
+        await service.enable_plugin(PLUGIN_ID);
+      },
+    ],
+    [
+      "it is activated again",
+      async (service) => {
+        await service.unload_then_idle(PLUGIN_ID);
+        await service.load_and_activate(PLUGIN_ID);
+      },
+    ],
+  ])("can start its server after %s", async (_name, come_back) => {
+    await come_back(harness.service);
+
+    const response = await harness.start_server(PLUGIN_ID);
+
+    expect(response.error).toBeUndefined();
+    expect(harness.sidecar.start).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not stop another plugin from a start", async () => {
+    await harness.service.disable_plugin(PLUGIN_ID);
+
+    await harness.run_plugin_with_server("other");
+
+    expect(harness.sidecar.start).toHaveBeenCalledTimes(1);
   });
 });

@@ -549,6 +549,7 @@ export class PluginRpcHandler {
   private event_bus: PluginEventBus | null = null;
   private settings_service: PluginSettingsService | null = null;
   private sidecar_servers: Map<string, Set<string>> = new Map();
+  private sidecars_refused = new Set<string>();
 
   constructor(private readonly context: PluginRpcContext) {}
 
@@ -1289,9 +1290,15 @@ export class PluginRpcHandler {
     }
   }
 
+  allow_sidecars(plugin_id: string) {
+    this.sidecars_refused.delete(plugin_id);
+  }
+
   // Returns before the servers have stopped: a stop can take seconds, and an
-  // unload must not wait for it.
+  // unload must not wait for it. The iframe of the plugin outlives the start of
+  // the unload, so no server can start until the next load.
   stop_sidecars(plugin_id: string) {
+    this.sidecars_refused.add(plugin_id);
     const server_ids = this.sidecar_servers.get(plugin_id) ?? [];
     this.sidecar_servers.delete(plugin_id);
     for (const server_id of server_ids) void this.stop_sidecar(server_id);
@@ -1327,6 +1334,11 @@ export class PluginRpcHandler {
 
     switch (action) {
       case "start": {
+        if (this.sidecars_refused.has(plugin_id)) {
+          throw new Error(
+            `sidecar.start is refused: ${plugin_id} is not loaded`,
+          );
+        }
         const server_id = namespace_server_id(
           read_param_string(params, 0, "server id"),
         );

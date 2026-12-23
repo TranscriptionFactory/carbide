@@ -10,6 +10,7 @@ import {
   type RunSink,
   type RunSpec,
 } from "$lib/features/assistant";
+import { PROPOSAL_MUTATION_OP } from "$lib/features/assistant/types/proposal";
 import type { AgentCheckpointOutcome } from "$lib/features/assistant/application/agent_runner";
 import { VaultStore } from "$lib/features/vault";
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
@@ -102,6 +103,7 @@ function create_harness() {
       proposed: [],
     };
   });
+  const ops = new OpStore();
   const runner = new AgentRunner(
     { start },
     chat,
@@ -111,7 +113,7 @@ function create_harness() {
     vi.fn(),
     producer,
     () => Promise.resolve({ mtime_ms: 1, markdown: "" }),
-    { proposals: new AssistantProposalStore(), ops: new OpStore() },
+    { proposals: new AssistantProposalStore(), ops },
     () => Promise.resolve(),
   );
 
@@ -126,7 +128,7 @@ function create_harness() {
     return { session_id, result };
   }
 
-  return { ask, chat, create_checkpoint, log, runner, runs, start, vault };
+  return { ask, chat, create_checkpoint, log, ops, runner, runs, start, vault };
 }
 
 describe("two agent runs in one vault", () => {
@@ -256,5 +258,80 @@ describe("two agent runs in one vault", () => {
     await vi.waitFor(() => {
       expect(h.runs.map((run) => run.prompt)).toEqual(["one", "two"]);
     });
+  });
+});
+
+describe("a run that starts while the user accepts a proposal", () => {
+  async function wait_for_accept() {
+    const h = create_harness();
+    h.ask("one");
+    await drain();
+    const second = h.ask("two");
+    h.ops.start(PROPOSAL_MUTATION_OP, 1);
+    h.runs[0]?.end();
+    await vi.waitFor(() => {
+      expect(h.log).toContain("proposals");
+    });
+    await drain();
+    expect(h.log).toEqual(["checkpoint", "start one", "proposals"]);
+    expect(h.chat.error).toBeNull();
+    return { h, second };
+  }
+
+  it("takes its checkpoint after the accept", async () => {
+    const { h, second } = await wait_for_accept();
+
+    h.log.push("accepted");
+    h.ops.reset(PROPOSAL_MUTATION_OP);
+    await vi.waitFor(() => {
+      expect(h.runs).toHaveLength(2);
+    });
+    h.runs[1]?.end();
+
+    expect(await second.result).toEqual({ status: "done" });
+    expect(h.log.slice(3, 6)).toEqual(["accepted", "checkpoint", "start two"]);
+  });
+
+  it("ends the wait at Stop, and releases the next run", async () => {
+    const { h, second } = await wait_for_accept();
+    h.ask("three");
+
+    h.chat.request_stop(second.session_id);
+    h.runner.stop_waiting(second.session_id);
+
+    expect(await second.result).toEqual({ status: "done" });
+    expect(h.ops.is_pending(PROPOSAL_MUTATION_OP)).toBe(true);
+    h.ops.reset(PROPOSAL_MUTATION_OP);
+    await vi.waitFor(() => {
+      expect(h.runs.map((run) => run.prompt)).toEqual(["one", "three"]);
+    });
+  });
+
+  it.each<[string, (h: ReturnType<typeof create_harness>, id: string) => void]>(
+    [
+      [
+        "its vault is left",
+        (h) => {
+          h.vault.set_vault({
+            ...create_test_vault(),
+            id: as_vault_id("another-vault"),
+          });
+        },
+      ],
+      [
+        "its chat is deleted",
+        (h, id) => {
+          h.chat.delete_session(id);
+        },
+      ],
+    ],
+  )("ends the wait with no checkpoint when %s", async (_case, leave) => {
+    const { h, second } = await wait_for_accept();
+
+    leave(h, second.session_id);
+
+    expect(await second.result).toEqual({ status: "done" });
+    expect(h.create_checkpoint).toHaveBeenCalledTimes(1);
+    expect(h.runs).toHaveLength(1);
   });
 });

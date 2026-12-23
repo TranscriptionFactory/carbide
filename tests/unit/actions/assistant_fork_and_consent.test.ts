@@ -98,7 +98,10 @@ describe("a fork of an agent chat", () => {
     const h = create_assistant_run_harness();
     const { chat } = h;
     chat.switch_session(h.other_chat());
-    const turns = [edited("1", "/test/vault-a/a.md"), edited("2", "sub/b.md")];
+    const turns = [
+      edited("1", `${String(h.vault.vault?.path)}/a.md`),
+      edited("2", "sub/b.md"),
+    ];
     const replies = turns.map((event) => {
       const reply = chat.add_assistant_message("ok", []);
       h.sessions.update_message(chat.active_id ?? "", reply.id, {
@@ -112,6 +115,25 @@ describe("a fork of an agent chat", () => {
 
     expect(chat.active?.changed_files).toEqual(["a.md"]);
   });
+
+  it.each(["relative", "absolute"])(
+    "does not list a note at the root for a note of the same name in a folder (%s path)",
+    async (form) => {
+      const h = create_assistant_run_harness();
+      const root = form === "absolute" ? `${String(h.vault.vault?.path)}/` : "";
+      const { chat } = h;
+      chat.switch_session(h.other_chat());
+      const kept = chat.add_assistant_message("ok", []);
+      h.sessions.update_message(chat.active_id ?? "", kept.id, {
+        tool_events: [edited("1", `${root}notes/a.md`)],
+      });
+      chat.add_changed_files(["a.md", "notes/a.md"]);
+
+      await h.registry.execute(ACTION_IDS.rag_fork, kept.id);
+
+      expect(chat.active?.changed_files).toEqual(["notes/a.md"]);
+    },
+  );
 });
 
 describe("a reply that is dropped for a new one", () => {

@@ -147,12 +147,13 @@ export function rollback_files_from_tools(
 export function paths_changed_by(
   calls: (AgentToolCall & { kind?: string })[],
   changed_files: string[],
+  vault_path: string,
 ): string[] {
-  const named = calls
-    .filter((call) => call.kind !== "read" && call.kind !== "search")
-    .flatMap(paths_from_call)
-    .map((path) => to_vault_relative_path("", path));
-  return changed_files.filter((file) =>
-    named.some((path) => path === file || path.endsWith(`/${file}`)),
+  const named = new Set(
+    calls
+      .filter((call) => call.kind !== "read" && call.kind !== "search")
+      .flatMap(paths_from_call)
+      .map((path) => to_vault_relative_path(vault_path, path)),
   );
+  return changed_files.filter((file) => named.has(file));
 }

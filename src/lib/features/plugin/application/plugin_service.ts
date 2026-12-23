@@ -333,6 +333,7 @@ export class PluginService {
     const vault_path = this.vault_store.vault?.path;
     if (!vault_path) throw new Error("No active vault");
     await this.host_port.load(vault_path, id);
+    this.rpc_handler?.allow_sidecars(id);
   }
 
   async unload_plugin(id: string) {
