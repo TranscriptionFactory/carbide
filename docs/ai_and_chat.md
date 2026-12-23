@@ -68,14 +68,19 @@ are not bound by it.
 
 ### Placeholders in CLI args
 
-A CLI provider's **Args** (and its optional streaming args) are a template. Carbide substitutes
-three single-braced tokens before spawning the command:
+A CLI provider's argument lists are templates. A streaming CLI has two lists in Settings: **Text
+run args** (Ask, Edit and inline AI) and **One-shot args** (plugins and IWE transforms). A CLI that
+does not stream has one list, **Args**. Carbide substitutes three single-braced tokens before
+spawning the command:
 
 | Token           | Expands to                              | Accepted in             |
 | --------------- | --------------------------------------- | ----------------------- |
 | `{model}`       | the resolved model id                   | args and streaming args |
 | `{prompt}`      | the fully assembled prompt              | args and streaming args |
 | `{output_file}` | a temp path Carbide reads after the run | args only               |
+
+When **Model** is set and a list has no `{model}` token and no model flag, Carbide adds
+`--model <value>` for Claude Code, Codex, opencode and pi.
 
 Two of them change behaviour by their presence alone:
 

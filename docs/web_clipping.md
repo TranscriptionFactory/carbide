@@ -7,7 +7,7 @@ source URL, and is full-text indexed like any other file.
 
 ## Clipping a page
 
-Run **Clip Web Page** from the command palette (`Cmd+K` / `Ctrl+K`) to open the
+Run **Clip Web Page** from the command palette (`Cmd+Shift+P` / `Ctrl+Shift+P`) to open the
 clipper dialog:
 
 | Field                   | Purpose                                                                          |

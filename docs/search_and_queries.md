@@ -6,7 +6,8 @@ Carbide provides several surfaces for finding and filtering information. All sha
 
 ## Omnibar
 
-**Shortcut**: `Cmd+K` / `Ctrl+K`
+**Shortcuts**: `Cmd+O` / `Ctrl+O` opens the omnibar in note search. `Cmd+Shift+P` / `Ctrl+Shift+P`
+opens the command palette.
 
 The omnibar is the unified entry point for search, commands, and navigation. It routes input based on what you type:
 
