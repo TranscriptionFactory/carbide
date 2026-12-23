@@ -175,6 +175,19 @@ export function remap_path(
   return path;
 }
 
+export function remap_focused_path(
+  input: ActionRegistrationInput,
+  old_path: string,
+  new_path: string,
+) {
+  const { ui } = input.stores;
+  ui.filetree_focused_path = remap_path(
+    ui.filetree_focused_path,
+    old_path,
+    new_path,
+  );
+}
+
 export function remap_expanded_paths(
   input: ActionRegistrationInput,
   old_path: string,
@@ -191,6 +204,7 @@ export function remap_ui_paths_after_move(
   new_path: string,
   is_folder: boolean,
 ) {
+  remap_focused_path(input, old_path, new_path);
   if (is_folder) {
     input.stores.ui.selected_folder_path = remap_path(
       input.stores.ui.selected_folder_path,

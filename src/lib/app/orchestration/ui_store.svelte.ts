@@ -329,6 +329,7 @@ export class UIStore {
   zen_mode = $state(false);
   selected_folder_path = $state("");
   filetree_revealed_note_path = $state("");
+  filetree_focused_path = $state("");
   selected_items = $state(new SvelteSet<string>());
   selection_anchor = $state<string | null>(null);
   editor_settings = $state<EditorSettings>({ ...DEFAULT_EDITOR_SETTINGS });
@@ -752,6 +753,7 @@ export class UIStore {
   reset_for_new_vault() {
     this.selected_folder_path = "";
     this.filetree_revealed_note_path = "";
+    this.filetree_focused_path = "";
     this.file_dialog = {
       mode: null,
       path: "",
