@@ -498,3 +498,6 @@ mod note_lock_app_writes;
 
 #[path = "../../tests/cli_run_io.rs"]
 mod cli_run_io;
+
+#[path = "../../tests/git_diff_many_files.rs"]
+mod git_diff_many_files;

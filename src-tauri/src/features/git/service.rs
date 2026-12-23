@@ -927,19 +927,21 @@ fn collect_diff_hunks(diff: &git2::Diff<'_>) -> Result<Vec<GitDiffHunk>, String>
             return true;
         }
 
-        if let Some(hunk_header) = hunk {
-            let header = String::from_utf8_lossy(hunk_header.header()).to_string();
-            let starts_new_hunk = hunks
-                .last()
-                .map(|h| h.file_path != file_path || h.header != header)
-                .unwrap_or(true);
-            if starts_new_hunk {
-                hunks.push(GitDiffHunk {
-                    file_path,
-                    header,
-                    lines: Vec::new(),
-                });
-            }
+        // The header lines of a file come before its first hunk.
+        let Some(hunk_header) = hunk else {
+            return true;
+        };
+        let header = String::from_utf8_lossy(hunk_header.header()).to_string();
+        let starts_new_hunk = hunks
+            .last()
+            .map(|h| h.file_path != file_path || h.header != header)
+            .unwrap_or(true);
+        if starts_new_hunk {
+            hunks.push(GitDiffHunk {
+                file_path,
+                header,
+                lines: Vec::new(),
+            });
         }
 
         if let Some(current_hunk) = hunks.last_mut() {
@@ -1765,6 +1767,42 @@ fn resolved_paths(vault_path: &str) -> Result<BTreeSet<String>, String> {
         .collect())
 }
 
+// Git stages the changes that it merges, so HEAD does not separate them from an
+// edit that the user staged. `AUTO_MERGE` is the tree of that merge, and a commit
+// removes it.
+fn tree_of_the_stopped_step(repo: &Repository) -> Result<git2::Tree<'_>, String> {
+    match repo.find_reference("AUTO_MERGE") {
+        Ok(merged) => merged.peel_to_tree(),
+        Err(e) if e.code() == git2::ErrorCode::NotFound => {
+            repo.head().and_then(|head| head.peel_to_tree())
+        }
+        Err(e) => Err(e),
+    }
+    .map_err(|e| format!("failed to read the tree of the stopped rebase step: {}", e))
+}
+
+fn staged_edits(
+    repo: &Repository,
+    step: &git2::Tree<'_>,
+    resolved: &BTreeSet<String>,
+) -> Result<Vec<String>, String> {
+    let index = repo_index(repo)?;
+    let diff = repo
+        .diff_tree_to_index(Some(step), Some(&index), None)
+        .map_err(|e| format!("failed to diff the index: {}", e))?;
+    Ok(diff
+        .deltas()
+        .filter(|delta| delta.status() != git2::Delta::Conflicted)
+        .map(|delta| delta_path(&delta))
+        .filter(|path| !resolved.contains(path))
+        .collect())
+}
+
+fn unstage_edits(vault_path: &str, step: &git2::Tree<'_>, edits: &[String]) -> Result<(), String> {
+    let source = format!("--source={}", step.id());
+    run_git_on_paths(vault_path, &["restore", "--staged", &source], edits)
+}
+
 fn commits_to_replay(repo: &Repository) -> Result<Vec<String>, String> {
     let todo = repo.path().join("rebase-merge/git-rebase-todo");
     if !todo.exists() {
@@ -1800,7 +1838,7 @@ fn paths_to_replay(repo: &Repository, vault_path: &str) -> Result<BTreeSet<Strin
 fn ensure_replay_keeps_edits(
     repo: &Repository,
     vault_path: &str,
-    edits: &[String],
+    edits: &BTreeSet<String>,
 ) -> Result<(), String> {
     if edits.is_empty() {
         return Ok(());
@@ -1897,12 +1935,20 @@ fn release_held_edits(repo: &Repository, vault_path: &str) -> Result<(), String>
 // other edit stays on disk, outside the replayed commit.
 fn continue_rebase(repo: &Repository, vault_path: &str) -> Result<(), String> {
     let resolved = resolved_paths(vault_path)?;
-    let (resolutions, edits): (Vec<String>, Vec<String>) =
-        unstaged_edits(repo)?.into_iter().partition(|path| resolved.contains(path));
+    let step = tree_of_the_stopped_step(repo)?;
+    let staged = staged_edits(repo, &step, &resolved)?;
+    let is_resolution = |path: &String| resolved.contains(path);
+    let (resolutions, unstaged): (Vec<String>, Vec<String>) =
+        unstaged_edits(repo)?.into_iter().partition(is_resolution);
+    let edits: BTreeSet<String> = unstaged.into_iter().chain(staged.iter().cloned()).collect();
     ensure_replay_keeps_edits(repo, vault_path, &edits)?;
     for path in &resolutions {
         ensure_no_markers(vault_path, path)?;
     }
+    unstage_edits(vault_path, &step, &staged)?;
+    // A new note has no index entry now, and git cannot hold a path without one.
+    let edits: Vec<String> =
+        unstaged_edits(repo)?.into_iter().filter(|path| !is_resolution(path)).collect();
     run_git_on_paths(vault_path, &["add", "--update"], &resolutions)?;
     let outcome = hold_edits(repo, vault_path, &edits)
         .and_then(|()| run_git_step(vault_path, &["rebase", "--continue"]));
@@ -1955,9 +2001,12 @@ pub fn git_cancel_pull_inner(vault_path: String) -> Result<(), String> {
 }
 
 // `merge --abort` refuses when it would lose an edit. `rebase --abort` resets
-// every tracked file without a check.
+// every tracked file and every staged file without a check.
 fn abort_rebase(repo: &Repository, vault_path: &str) -> Result<(), String> {
-    if let Some(path) = unstaged_edits(repo)?.first() {
+    let step = tree_of_the_stopped_step(repo)?;
+    let mut edits = unstaged_edits(repo)?;
+    edits.extend(staged_edits(repo, &step, &resolved_paths(vault_path)?)?);
+    if let Some(path) = edits.first() {
         return Err(format!(
             "{} changed after the pull started. Finish the pull to keep that change.",
             path

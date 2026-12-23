@@ -227,6 +227,22 @@ fn diff_line_text(line: &Value) -> String {
     format!("{}{}", prefix, content.strip_suffix('\n').unwrap_or(content))
 }
 
+fn diff_text(hunks: &[Value]) -> Vec<String> {
+    let empty = vec![];
+    let mut text = Vec::new();
+    let mut current_path = None;
+    for hunk in hunks {
+        let path = hunk["file_path"].as_str();
+        if path != current_path {
+            text.extend(path.map(String::from));
+            current_path = path;
+        }
+        text.push(hunk["header"].as_str().unwrap_or("").trim().to_string());
+        text.extend(hunk["lines"].as_array().unwrap_or(&empty).iter().map(diff_line_text));
+    }
+    text
+}
+
 async fn diff(
     client: &CarbideClient,
     vault_id: &str,
@@ -254,13 +270,8 @@ async fn diff(
         if hunks.is_empty() {
             println!("No changes.");
         } else {
-            for hunk in hunks {
-                let header = hunk["header"].as_str().unwrap_or("");
-                println!("{}", header.trim());
-                let lines = hunk["lines"].as_array().unwrap_or(&empty);
-                for line in lines {
-                    println!("{}", diff_line_text(line));
-                }
+            for line in diff_text(hunks) {
+                println!("{}", line);
             }
             println!("\n+{} -{}", additions, deletions);
         }
@@ -387,5 +398,26 @@ mod tests {
         let text: Vec<String> = lines.iter().map(diff_line_text).collect();
 
         assert_eq!(text, [" one", "-two", "\\ No newline at end of file", "+two"]);
+    }
+
+    #[test]
+    fn a_diff_names_each_file_one_time_before_its_first_hunk() {
+        let hunk = |path: &str, header: &str, line: &str| {
+            json!({
+                "file_path": path,
+                "header": format!("{header}\n"),
+                "lines": [{ "type": "addition", "content": line }],
+            })
+        };
+        let hunks = [
+            hunk("a.md", "@@ -1 +1 @@", "one\n"),
+            hunk("a.md", "@@ -9 +9 @@", "nine\n"),
+            hunk("b.md", "@@ -1 +1 @@", "two\n"),
+        ];
+
+        assert_eq!(
+            diff_text(&hunks),
+            ["a.md", "@@ -1 +1 @@", "+one", "@@ -9 +9 @@", "+nine", "b.md", "@@ -1 +1 @@", "+two"]
+        );
     }
 }
