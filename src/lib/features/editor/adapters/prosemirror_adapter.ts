@@ -767,13 +767,8 @@ export function create_prosemirror_editor_port(args?: {
 
       function resync_from_live_doc(doc: ProseNode) {
         if (!view) return;
-        const replacement = compute_doc_diff_replacement(view.state.doc, doc);
-        if (!replacement) return;
-        const tr = view.state.tr.replace(
-          replacement.from,
-          replacement.to,
-          replacement.slice,
-        );
+        const tr = replace_changed_range(view.state.tr, doc);
+        if (!tr.docChanged) return;
         view.updateState(view.state.apply(mark_remote_replay(tr)));
       }
 
@@ -1117,16 +1112,9 @@ export function create_prosemirror_editor_port(args?: {
             return false;
           }
 
-          const replacement = compute_doc_diff_replacement(
-            view.state.doc,
-            new_doc,
-          );
-          if (!replacement) return false;
-
-          const tr = view.state.tr.replace(
-            replacement.from,
-            replacement.to,
-            replacement.slice,
+          const tr = replace_changed_range(
+            view.state.tr,
+            with_trailing_paragraph_of(view.state.doc, new_doc),
           );
           tr.setMeta("addToHistory", false);
           suppress_change_echo = true;
