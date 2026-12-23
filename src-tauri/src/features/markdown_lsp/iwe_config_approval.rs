@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use super::service::{carbide_command_sections, iwe_config_for_provider, MANAGED_TRANSFORMS};
+use super::service::{carbide_command_sections, iwe_config_for_provider, managed_transform};
 use super::types::IweConfigReview;
 use super::vault_write::{real_file_in_vault, replace_file};
 use crate::features::ai::service::AiProviderConfig;
@@ -198,11 +198,11 @@ fn has_escaped_key(line: &str) -> bool {
 /// that this version and each earlier version of Carbide wrote them.
 fn is_carbide_command(section: &str) -> bool {
     let mut lines = code_lines(section);
-    let Some(transform) = lines.next().and_then(|header| {
-        MANAGED_TRANSFORMS
-            .iter()
-            .find(|t| header == format!("[commands.{}]", t.command_name))
-    }) else {
+    let Some(transform) = lines
+        .next()
+        .and_then(|header| header.strip_prefix("[commands.")?.strip_suffix(']'))
+        .and_then(managed_transform)
+    else {
         return false;
     };
 

@@ -1473,13 +1473,13 @@ pub async fn markdown_lsp_config_reset(
 }
 
 pub(crate) struct ManagedTransform {
-    pub(crate) command_name: &'static str,
+    command_name: &'static str,
     action_name: &'static str,
     title_suffix: &'static str,
     pub(crate) prompt: &'static str,
 }
 
-pub(crate) const MANAGED_TRANSFORMS: &[ManagedTransform] = &[
+const MANAGED_TRANSFORMS: &[ManagedTransform] = &[
     ManagedTransform {
         command_name: "ai_rewrite",
         action_name: "rewrite",
@@ -1512,11 +1512,15 @@ pub(crate) const MANAGED_TRANSFORMS: &[ManagedTransform] = &[
     },
 ];
 
-/// Earlier versions named the commands `claude_*`.
-fn is_managed_command(name: &str) -> bool {
-    MANAGED_TRANSFORMS.iter().any(|t| {
-        name == t.command_name || name.strip_prefix("claude_") == Some(t.action_name)
+/// The first version named the commands `claude_*`.
+pub(crate) fn managed_transform(command: &str) -> Option<&'static ManagedTransform> {
+    MANAGED_TRANSFORMS.iter().find(|t| {
+        command == t.command_name || command.strip_prefix("claude_") == Some(t.action_name)
     })
+}
+
+fn is_managed_command(name: &str) -> bool {
+    managed_transform(name).is_some()
 }
 
 fn is_managed_action(name: &str) -> bool {
