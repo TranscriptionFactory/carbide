@@ -3,6 +3,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NodeSelection, TextSelection } from "prosemirror-state";
+import type { Node as ProseNode } from "prosemirror-model";
+import { Transform } from "prosemirror-transform";
 import type { EditorView } from "prosemirror-view";
 import { create_prosemirror_editor_port } from "$lib/features/editor/adapters/prosemirror_adapter";
 import {
@@ -101,6 +103,12 @@ function links(): Array<{ text: string; href: string }> {
       found.push({ text: node.text ?? "", href: String(mark.attrs["href"]) });
   });
   return found;
+}
+
+function without_links(doc: ProseNode): unknown {
+  return new Transform(doc)
+    .removeMark(0, doc.content.size, doc.type.schema.marks.link)
+    .doc.firstChild?.toJSON();
 }
 
 beforeEach(() => {
@@ -373,6 +381,31 @@ describe("a URL pasted over selected text", () => {
       new Set([URL_TEXT]),
     );
   });
+
+  it.each([
+    ["a footnote reference", `<${OLD_URL}>[^1]`],
+    ["an image", `<${OLD_URL}>![x](b.png)`],
+    ["inline math", `<${OLD_URL}>$x^2$`],
+    ["a hard break and a second URL", `<${OLD_URL}>\\\n<https://b.example>`],
+    ["a space after it", `${OLD_URL} `],
+    ["a space before it", ` ${OLD_URL}`],
+  ])(
+    "keeps all of a selection that holds a URL and %s",
+    async (_name, selected) => {
+      await start(note(`see ${selected} now`));
+      const before = view.state.doc;
+      const block_end = (before.firstChild?.nodeSize ?? 0) - 1;
+      select(5, block_end - " now".length);
+      paste({ "text/plain": URL_TEXT });
+
+      expect(without_links(view.state.doc)).toEqual(without_links(before));
+      expect(new Set(links().map(({ href }) => href))).toEqual(
+        new Set([URL_TEXT]),
+      );
+      const saved = session.get_markdown();
+      expect(serialize_markdown(parse_markdown(saved))).toBe(saved);
+    },
+  );
 
   it("inserts the URL as a link when nothing is selected", async () => {
     await start("read \n");
