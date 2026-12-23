@@ -5,6 +5,8 @@ import type { MetadataStore } from "../state/metadata_store.svelte";
 import type { UIStore } from "$lib/app/orchestration/ui_store.svelte";
 import type { VaultStore } from "$lib/features/vault";
 import type { SettingsService } from "$lib/features/settings";
+import { is_note_path } from "$lib/features/assistant";
+import { toast } from "$lib/shared/ui/toast";
 import type { EditorSettings } from "$lib/shared/types/editor_settings";
 
 export function register_metadata_actions(
@@ -75,6 +77,10 @@ export function register_metadata_actions(
         typeof key !== "string" ||
         typeof value !== "string"
       ) {
+        return;
+      }
+      if (!is_note_path(note_path)) {
+        toast.error("Properties work only on Markdown notes.");
         return;
       }
       const vault_id = vault_store.active_vault_id;

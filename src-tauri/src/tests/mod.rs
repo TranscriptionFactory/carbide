@@ -471,3 +471,6 @@ mod context_question_search;
 
 #[path = "../../tests/executable_script.rs"]
 mod executable_script;
+
+#[path = "../../tests/bases_write_file_types.rs"]
+mod bases_write_file_types;
