@@ -744,7 +744,7 @@
             <Copy class="mr-2 h-4 w-4" />
             <span>Copy File Path</span>
           </ContextMenu.Item>
-          {#if node.note && on_set_note_property && !is_linked}
+          {#if node.note && on_set_note_property && !is_linked && is_note_path(node.path)}
             {@render note_visual_menu(node.note.path, "Color", "Icon")}
           {/if}
           {#if is_linked && on_reveal_in_finder}

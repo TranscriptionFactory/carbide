@@ -8,7 +8,7 @@ use crate::shared::storage;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::AppHandle;
 
 #[derive(Debug, Serialize, Deserialize, Type)]
@@ -160,13 +160,29 @@ pub fn bases_save_view_inner(
         return Err("not available in browse mode".to_string());
     }
     let root = storage::vault_path(&app, &vault_id)?;
-    let abs = notes_service::safe_vault_abs_for_write(&root, &path)?;
+    write_view_file(&root, &path, &view)
+}
 
-    let json = serde_json::to_string_pretty(&view).map_err(|e| e.to_string())?;
+fn require_view_path(path: &str) -> Result<(), String> {
+    let candidate = Path::new(path);
+    let is_view = candidate.parent() == Some(Path::new(".carbide/bases"))
+        && candidate.extension().is_some_and(|ext| ext == "json");
+    if is_view {
+        Ok(())
+    } else {
+        Err(format!("{path}: not a saved view in .carbide/bases"))
+    }
+}
 
-    crate::shared::io_utils::atomic_write(&abs, json.as_bytes())?;
-
-    Ok(())
+pub(crate) fn write_view_file(
+    root: &Path,
+    path: &str,
+    view: &BaseViewDefinition,
+) -> Result<(), String> {
+    require_view_path(path)?;
+    let abs = notes_service::safe_vault_abs_for_write(root, path)?;
+    let json = serde_json::to_string_pretty(view).map_err(|e| e.to_string())?;
+    crate::shared::io_utils::atomic_write(&abs, json.as_bytes())
 }
 
 #[tauri::command]
@@ -263,7 +279,12 @@ pub fn bases_delete_view_inner(
     path: String,
 ) -> Result<(), String> {
     let root = storage::vault_path(&app, &vault_id)?;
-    let abs = notes_service::safe_vault_abs(&root, &path)?;
+    delete_view_file(&root, &path)
+}
+
+pub(crate) fn delete_view_file(root: &Path, path: &str) -> Result<(), String> {
+    require_view_path(path)?;
+    let abs = notes_service::safe_vault_abs(root, path)?;
 
     if abs.is_file() {
         std::fs::remove_file(abs).map_err(|e| e.to_string())?;
@@ -488,15 +509,29 @@ pub fn bases_update_property_inner(
     value: String,
 ) -> Result<(), String> {
     let root = storage::vault_path(&app, &vault_id)?;
-    let abs = notes_service::safe_vault_abs_for_write(&root, &note_path)?;
-    let content = crate::shared::io_utils::read_file_to_string(&abs)?;
-
-    let updated = update_frontmatter_key(&content, &key, &value)?;
-    crate::shared::io_utils::atomic_write(&abs, updated.as_bytes())?;
+    let updated = write_note_property(&root, &note_path, &key, &value)?;
 
     search_service::index_upsert_note_with_content(&app, &vault_id, &note_path, updated, None, true)?;
 
     Ok(())
+}
+
+pub(crate) fn write_note_property(
+    root: &Path,
+    note_path: &str,
+    key: &str,
+    value: &str,
+) -> Result<String, String> {
+    if !note_path.to_lowercase().ends_with(".md") {
+        return Err(format!(
+            "{note_path}: properties work only on Markdown notes"
+        ));
+    }
+    let abs = notes_service::safe_vault_abs_for_write(root, note_path)?;
+    let content = crate::shared::io_utils::read_file_to_string(&abs)?;
+    let updated = update_frontmatter_key(&content, key, value)?;
+    crate::shared::io_utils::atomic_write(&abs, updated.as_bytes())?;
+    Ok(updated)
 }
 
 fn update_frontmatter_key(markdown: &str, key: &str, value: &str) -> Result<String, String> {
