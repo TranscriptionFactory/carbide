@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { solve_query } from "$lib/features/query/domain/query_solver";
 import type { QueryBackends } from "$lib/features/query/domain/query_solver";
-import type { ParsedQuery } from "$lib/features/query/types";
+import type { ParsedQuery, QueryClause } from "$lib/features/query/types";
 import type { VaultId } from "$lib/shared/types/ids";
 
 function make_backends(overrides?: Partial<QueryBackends>): QueryBackends {
@@ -299,6 +299,93 @@ describe("query_solver", () => {
         offset: 0,
       });
     }
+  });
+
+  describe("a property with more notes than one page", () => {
+    const paths = [
+      ...Array.from({ length: 450 }, (_, i) => `Other/n${String(i)}.md`),
+      "Work/one.md",
+    ];
+
+    function paged_bases() {
+      return {
+        query: vi.fn(
+          (_vault: string, query: { limit: number; offset: number }) =>
+            Promise.resolve({
+              rows: paths
+                .slice(query.offset, query.offset + query.limit)
+                .map((path) => ({ note: { id: path, path } })),
+              total: paths.length,
+            }),
+        ),
+      };
+    }
+
+    const property: QueryClause = {
+      kind: "clause",
+      type: "with_property",
+      negated: false,
+      value: { kind: "text", value: "open" },
+      property_name: "status",
+      property_operator: "=",
+    };
+
+    it("returns each note one time", async () => {
+      const bases = paged_bases();
+      const result = await solve_query(
+        VAULT_ID,
+        { form: "notes", root: property },
+        make_backends({ bases: bases as never }),
+      );
+      expect(result.items.map((item) => item.note.path)).toEqual(paths);
+      expect(bases.query).toHaveBeenCalledTimes(3);
+    });
+
+    it("finds the notes of a folder that come after the first page", async () => {
+      const result = await solve_query(
+        VAULT_ID,
+        {
+          form: "notes",
+          root: {
+            kind: "group",
+            join: "and",
+            clauses: [
+              property,
+              {
+                kind: "clause",
+                type: "in",
+                negated: false,
+                value: { kind: "text", value: "Work" },
+              },
+            ],
+          },
+        },
+        make_backends({
+          bases: paged_bases() as never,
+          index: {
+            list_note_paths_by_prefix: vi
+              .fn()
+              .mockResolvedValue(["Work/one.md"]),
+          } as never,
+        }),
+      );
+      expect(result.items.map((item) => item.note.path)).toEqual([
+        "Work/one.md",
+      ]);
+    });
+
+    it("stops when the backend has fewer rows than its total", async () => {
+      const bases = {
+        query: vi.fn().mockResolvedValue({ rows: [], total: 5 }),
+      };
+      const result = await solve_query(
+        VAULT_ID,
+        { form: "notes", root: property },
+        make_backends({ bases: bases as never }),
+      );
+      expect(result.items).toEqual([]);
+      expect(bases.query).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("sections form", () => {

@@ -393,15 +393,16 @@ export class GraphService {
     this.search_graph_store.update_query(tab_id, query);
 
     try {
+      const folder_scope =
+        this.search_graph_store.get_instance(tab_id)?.folder_scope ?? null;
       const { hits: pipeline_hits } =
         await this.search_service.run_search_pipeline(vault_id, query, {
           limit: 50,
           include_linked: include_linked_sources,
+          folder_scope,
         });
       if (!is_current()) return;
 
-      const folder_scope =
-        this.search_graph_store.get_instance(tab_id)?.folder_scope ?? null;
       const allowed_paths = folder_scope
         ? await this.search_service.list_folder_note_paths(
             vault_id,
