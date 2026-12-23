@@ -439,6 +439,8 @@ pub fn run() {
             features::markdown_lsp::service::iwe_config_status,
             features::markdown_lsp::service::iwe_config_reset,
             features::markdown_lsp::service::iwe_config_rewrite_provider,
+            features::markdown_lsp::service::iwe_config_review,
+            features::markdown_lsp::service::iwe_config_approve,
             features::markdown_lsp::service::markdown_lsp_config_status,
             features::markdown_lsp::service::markdown_lsp_config_reset,
             features::search::service::tags_list_all,

@@ -227,3 +227,11 @@ pub struct LspProviderConfigStatus {
     pub exists: bool,
     pub config_path: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct IweConfigReview {
+    pub config_path: String,
+    pub content: String,
+    pub content_hash: String,
+    pub unknown_commands: Vec<String>,
+}

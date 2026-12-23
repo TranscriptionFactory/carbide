@@ -26,7 +26,16 @@ fn lock_path(path: &Path) -> MutexGuard<'static, ()> {
 /// Atomically writes content to a file by writing to a temporary file first,
 /// syncing it to disk, and then renaming it to the target path.
 pub fn atomic_write<P: AsRef<Path>, C: AsRef<[u8]>>(path: P, content: C) -> Result<(), String> {
-    let path = path.as_ref();
+    atomic_write_with_mode(path.as_ref(), content.as_ref(), None)
+}
+
+/// `mode` is the Unix permission mode of the new file. `None` gives the default
+/// of the process. Windows ignores it.
+pub fn atomic_write_with_mode(
+    path: &Path,
+    content: &[u8],
+    mode: Option<u32>,
+) -> Result<(), String> {
     let dir = path
         .parent()
         .ok_or_else(|| format!("Invalid path: {}", path.display()))?;
@@ -57,8 +66,16 @@ pub fn atomic_write<P: AsRef<Path>, C: AsRef<[u8]>>(path: P, content: C) -> Resu
             e.to_string()
         })?;
 
+    // Before the content: a temp file that a crash left behind keeps its old mode.
+    if let Some(mode) = mode {
+        set_mode(&tmp_file, mode).map_err(|e| {
+            log::error!("Failed to set the mode of {}: {}", tmp_path.display(), e);
+            e.to_string()
+        })?;
+    }
+
     // Write content
-    tmp_file.write_all(content.as_ref()).map_err(|e| {
+    tmp_file.write_all(content).map_err(|e| {
         log::error!("Failed to write to temp file {}: {}", tmp_path.display(), e);
         e.to_string()
     })?;
@@ -102,6 +119,17 @@ pub fn atomic_write<P: AsRef<Path>, C: AsRef<[u8]>>(path: P, content: C) -> Resu
         }
     }
 
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_mode(file: &std::fs::File, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+fn set_mode(_file: &std::fs::File, _mode: u32) -> std::io::Result<()> {
     Ok(())
 }
 

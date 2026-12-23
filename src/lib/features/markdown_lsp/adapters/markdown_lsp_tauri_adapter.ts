@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import type { MarkdownLspPort } from "$lib/features/markdown_lsp/ports";
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
 import type {
+  IweConfigReview,
   IweConfigStatus,
   LspProviderConfigStatus,
   MarkdownLspCodeAction,
@@ -184,6 +185,17 @@ export function create_markdown_lsp_tauri_adapter(): MarkdownLspPort {
       tauri_invoke<void>("iwe_config_rewrite_provider", {
         vaultId: vault_id,
         providerConfig: provider_config,
+      }),
+
+    iwe_config_review: (vault_id) =>
+      tauri_invoke<IweConfigReview>("iwe_config_review", {
+        vaultId: vault_id,
+      }),
+
+    iwe_config_approve: (vault_id, content_hash) =>
+      tauri_invoke<void>("iwe_config_approve", {
+        vaultId: vault_id,
+        contentHash: content_hash,
       }),
 
     lsp_config_status: (vault_id, provider) =>

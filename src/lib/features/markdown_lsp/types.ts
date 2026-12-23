@@ -172,6 +172,19 @@ export type IweConfigStatus = {
   actions: IweActionInfo[];
 };
 
+export type IweConfigReview = {
+  config_path: string;
+  content: string;
+  content_hash: string;
+  unknown_commands: string[];
+};
+
+const IWE_CONFIG_NOT_APPROVED = "markdown_lsp:iwe_config_not_approved";
+
+export function is_iwe_config_not_approved(message: string): boolean {
+  return message.includes(IWE_CONFIG_NOT_APPROVED);
+}
+
 export type LspProviderConfigStatus = {
   has_config: boolean;
   exists: boolean;

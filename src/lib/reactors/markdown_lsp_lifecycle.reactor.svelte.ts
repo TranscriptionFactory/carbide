@@ -89,7 +89,11 @@ export function create_markdown_lsp_lifecycle_reactor(
         return;
       }
 
-      const requested_start_key = `${vault_id}:${provider}:${custom_path ?? ""}`;
+      const iwe_provider =
+        provider === "iwes"
+          ? resolve_iwe_ai_provider(ui_store.editor_settings)
+          : null;
+      const requested_start_key = `${vault_id}:${provider}:${custom_path ?? ""}:${iwe_provider?.id ?? ""}`;
       if (
         !should_start_markdown_lsp(
           requested_start_key,
@@ -137,6 +141,14 @@ export function create_markdown_lsp_lifecycle_reactor(
             retry_ready = true;
             return;
           }
+          if (markdown_lsp_store?.awaiting_iwe_approval) {
+            active_vault_id = vault_id;
+            last_requested_start_key = requested_start_key;
+            failed_start_key = "";
+            failed_attempts = 0;
+            retry_ready = true;
+            return;
+          }
           failed_start_key = requested_start_key;
           failed_attempts += 1;
           retry_timer = setTimeout(() => {
@@ -163,6 +175,8 @@ export function create_markdown_lsp_lifecycle_reactor(
         const enabled = ui_store.editor_settings.markdown_lsp_enabled;
         const provider = ui_store.editor_settings.markdown_lsp_provider;
         const vault_id = vault_store.active_vault_id;
+        // The start of the server can change the transforms in the config.
+        void markdown_lsp_store.is_running;
         if (!vault_id || !enabled || provider !== "iwes") return;
 
         if (refresh_timer) clearTimeout(refresh_timer);

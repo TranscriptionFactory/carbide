@@ -45,18 +45,7 @@ fn current_exe_path() -> Result<PathBuf, String> {
 pub fn install_cli() -> Result<(), String> {
     let exe = current_exe_path()?;
     let link = install_path();
-    let dir = install_dir();
-
-    if !dir.exists() {
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
-    }
-
-    if link.exists() || link.symlink_metadata().is_ok() {
-        remove_symlink(&link)?;
-    }
-
-    create_symlink(&exe, &link)?;
+    install_link(&exe, &link)?;
 
     eprintln!("installed: {} -> {}", link.display(), exe.display());
     eprintln!("you can now run `carbide` from any terminal.");
@@ -72,27 +61,52 @@ pub fn uninstall_cli() -> Result<(), String> {
         return Ok(());
     }
 
-    if let Ok(target) = std::fs::read_link(&link) {
-        if !is_carbide_binary(&target) {
-            return Err(format!(
-                "{} points to {}, which doesn't look like a Carbide binary. Refusing to remove.",
-                link.display(),
-                target.display()
-            ));
-        }
-    }
-
-    remove_symlink(&link)?;
+    uninstall_link(&link)?;
     eprintln!("removed: {}", link.display());
 
     Ok(())
 }
 
+fn install_link(exe: &Path, link: &Path) -> Result<(), String> {
+    refuse_foreign_file(link)?;
+    if let Some(dir) = link.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
+    }
+    if link.symlink_metadata().is_ok() {
+        remove_symlink(link)?;
+    }
+    create_symlink(exe, link)
+}
+
+fn uninstall_link(link: &Path) -> Result<(), String> {
+    refuse_foreign_file(link)?;
+    remove_symlink(link)
+}
+
 fn is_carbide_binary(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|n| n.to_str())
-        .map(|n| n.starts_with("carbide"))
-        .unwrap_or(false)
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    matches!(name, "carbide" | "carbide-cli") || name.starts_with("carbide-cli-")
+}
+
+/// Windows installs a copy and not a link, so a file at the install path cannot be
+/// told apart from another program there.
+fn refuse_foreign_file(link: &Path) -> Result<(), String> {
+    match std::fs::read_link(link) {
+        Ok(target) if !is_carbide_binary(&target) => Err(format!(
+            "{} points to {}, which Carbide did not install. Move it, then try again.",
+            link.display(),
+            target.display()
+        )),
+        Err(_) if cfg!(unix) && link.symlink_metadata().is_ok() => Err(format!(
+            "{} is a file that Carbide did not install. Move it, then try again.",
+            link.display()
+        )),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(unix)]
@@ -150,5 +164,66 @@ mod tests {
     fn current_exe_returns_path() {
         let result = current_exe_path();
         assert!(result.is_ok());
+    }
+
+    #[cfg(unix)]
+    fn linked(dir: &Path, target: &str) -> PathBuf {
+        let link = dir.join("carbide");
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        link
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_and_uninstall_keep_a_file_that_carbide_did_not_make() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("carbide");
+        std::fs::write(&link, "my own script").unwrap();
+
+        let error = install_link(Path::new("/opt/carbide-cli"), &link).unwrap_err();
+        assert!(error.contains(&link.display().to_string()), "{error}");
+        assert!(uninstall_link(&link).is_err());
+
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "my own script");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_and_uninstall_keep_a_link_to_another_program() {
+        for target in ["/usr/bin/python3", "/opt/carbide-lang/bin/carbide-lang"] {
+            let dir = tempfile::tempdir().unwrap();
+            let link = linked(dir.path(), target);
+
+            assert!(install_link(Path::new("/opt/carbide-cli"), &link).is_err());
+            assert!(uninstall_link(&link).is_err());
+
+            assert_eq!(std::fs::read_link(&link).unwrap(), Path::new(target));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_replaces_a_dead_link_to_an_old_carbide() {
+        for target in ["/gone/carbide-cli", "/gone/carbide-cli-x86_64-unknown-linux-gnu"] {
+            let dir = tempfile::tempdir().unwrap();
+            let link = linked(dir.path(), target);
+
+            install_link(Path::new("/opt/carbide-cli"), &link).unwrap();
+            assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("/opt/carbide-cli"));
+
+            uninstall_link(&link).unwrap();
+            assert!(link.symlink_metadata().is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_creates_the_folder_of_the_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("bin/carbide");
+
+        install_link(Path::new("/opt/carbide-cli"), &link).unwrap();
+
+        assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("/opt/carbide-cli"));
     }
 }

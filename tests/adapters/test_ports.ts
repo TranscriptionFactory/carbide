@@ -254,6 +254,14 @@ export function create_test_ports(): Ports {
         }),
       iwe_config_reset: () => Promise.resolve(),
       iwe_config_rewrite_provider: () => Promise.resolve(),
+      iwe_config_review: () =>
+        Promise.resolve({
+          config_path: "",
+          content: "",
+          content_hash: "",
+          unknown_commands: [],
+        }),
+      iwe_config_approve: () => Promise.resolve(),
       lsp_config_status: () =>
         Promise.resolve({
           has_config: false,

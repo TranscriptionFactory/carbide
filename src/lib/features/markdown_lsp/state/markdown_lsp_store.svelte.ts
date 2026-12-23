@@ -1,5 +1,6 @@
 import type {
   IweActionInfo,
+  IweConfigReview,
   MarkdownLspCapabilities,
   MarkdownLspCodeAction,
   MarkdownLspCompletionItem,
@@ -28,6 +29,8 @@ export class MarkdownLspStore {
   effective_provider = $state<MarkdownLspProvider | null>(null);
   server_capabilities = $state<MarkdownLspServerCapabilities | null>(null);
   loading = $state(false);
+  iwe_config_review = $state<IweConfigReview | null>(null);
+  awaiting_iwe_approval = $state(false);
 
   is_running = $derived(this.status === "running");
   capabilities = $derived<MarkdownLspCapabilities | null>(
@@ -91,7 +94,22 @@ export class MarkdownLspStore {
     this.loading = loading;
   }
 
+  ask_iwe_approval(review: IweConfigReview) {
+    this.iwe_config_review = review;
+    this.awaiting_iwe_approval = true;
+  }
+
+  close_iwe_config_review() {
+    this.iwe_config_review = null;
+  }
+
+  clear_iwe_approval() {
+    this.iwe_config_review = null;
+    this.awaiting_iwe_approval = false;
+  }
+
   reset() {
+    this.clear_iwe_approval();
     this.status = "stopped";
     this.last_hover = null;
     this.references = [];

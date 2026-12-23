@@ -329,6 +329,8 @@ mod specta_export {
                 crate::features::markdown_lsp::service::iwe_config_status,
                 crate::features::markdown_lsp::service::iwe_config_reset,
                 crate::features::markdown_lsp::service::iwe_config_rewrite_provider,
+                crate::features::markdown_lsp::service::iwe_config_review,
+                crate::features::markdown_lsp::service::iwe_config_approve,
                 crate::features::markdown_lsp::service::markdown_lsp_config_status,
                 crate::features::markdown_lsp::service::markdown_lsp_config_reset,
                 crate::features::search::service::tags_list_all,
@@ -505,3 +507,9 @@ mod git_diff_many_files;
 
 #[path = "../../tests/vault_file_copy_aside.rs"]
 mod vault_file_copy_aside;
+
+#[path = "../../tests/iwe_config_provider_change.rs"]
+mod iwe_config_provider_change;
+
+#[path = "../../tests/iwe_config_approval.rs"]
+mod iwe_config_approval;

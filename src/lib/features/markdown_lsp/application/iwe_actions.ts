@@ -205,6 +205,20 @@ export function register_iwe_actions(deps: IweActionDeps): void {
   });
 
   registry.register({
+    id: ACTION_IDS.iwe_approve_config,
+    label: "IWE: Start with the Config of This Vault",
+    execute: () => markdown_lsp_service.approve_iwe_config(),
+  });
+
+  registry.register({
+    id: ACTION_IDS.iwe_decline_config,
+    label: "IWE: Do Not Start with the Config of This Vault",
+    execute: () => {
+      markdown_lsp_service.decline_iwe_config();
+    },
+  });
+
+  registry.register({
     id: ACTION_IDS.iwe_refresh_transforms,
     label: "IWE: Refresh Transforms",
     execute: () => refresh_iwe_transforms(deps, execute_transform),
