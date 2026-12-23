@@ -17,6 +17,11 @@ ask() {
   printf '{"jsonrpc":"2.0","id":"%s","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"%s","title":"Edit note","kind":"edit"},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"}]}}\n' "$1" "$1"
 }
 
+# The request of claude-agent-acp for its ExitPlanMode tool.
+ask_plan() {
+  printf '{"jsonrpc":"2.0","id":"plan-1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"plan-1","title":"Ready to code?","kind":"switch_mode","rawInput":{"plan":"1. Tidy"},"content":[{"type":"content","content":{"type":"text","text":"1. Tidy"}}]},"options":[{"optionId":"auto","name":"Yes, and use \\"auto\\" mode","kind":"allow_always"},{"optionId":"acceptEdits","name":"Yes, and auto-accept edits","kind":"allow_always"},{"optionId":"default","name":"Yes, and manually approve edits","kind":"allow_once"},{"optionId":"plan","name":"No, keep planning","kind":"reject_once"}]}}\n'
+}
+
 explode() {
   echo "adapter exploded" >&2
   exit 3
@@ -29,6 +34,7 @@ on_initialize() {
     exit 3
     ;;
   mute_at_start) ;;
+  speaks_version_*) result "$1" "{\"protocolVersion\":${mode#speaks_version_},\"agentCapabilities\":{}}" ;;
   resume | resume_*) result "$1" '{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}}}}' ;;
   load) result "$1" '{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}' ;;
   *) result "$1" '{"protocolVersion":1,"agentCapabilities":{}}' ;;
@@ -81,6 +87,11 @@ on_prompt() {
       result "$prompt" '{"stopReason":"end_turn"}'
     fi
     ;;
+  stops_with_*)
+    say hello
+    result "$prompt" "{\"stopReason\":\"${mode#stops_with_}\"}"
+    ;;
+  plan) ask_plan ;;
   finish | load | resume | resume_*)
     say hello
     result "$prompt" '{"stopReason":"end_turn"}'
@@ -119,6 +130,7 @@ on_permission_answer() {
   answers=$((answers + 1))
   case $mode in
   ask_after_cancel) result "$prompt" '{"stopReason":"cancelled"}' ;;
+  plan) result "$prompt" '{"stopReason":"end_turn"}' ;;
   two_asks) [ $answers -eq 2 ] && result "$prompt" '{"stopReason":"cancelled"}' ;;
   esac
 }

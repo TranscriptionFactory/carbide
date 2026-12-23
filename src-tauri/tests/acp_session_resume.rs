@@ -69,13 +69,13 @@ impl Chat {
         self.dir.path().join("received.jsonl")
     }
 
-    fn acquire(&self, stored_id: Option<&str>, history: Vec<AiMessage>) -> SessionHandle {
+    fn acquire(&self, stored_id: Option<&str>) -> SessionHandle {
         let key = chat_key(stored_id.unwrap_or("request-1"));
         let script =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake_acp_agent.sh");
         let config = AcpSessionConfig {
             chat_key: key.clone(),
-            earlier: EarlierContext::new(stored_id, self.agent_id, history),
+            earlier: EarlierContext::new(stored_id, self.agent_id),
             launch: AcpLaunch {
                 command: "/bin/sh".to_string(),
                 args: vec![
@@ -102,8 +102,8 @@ impl Chat {
 
     fn turn(&self, stored_id: Option<&str>, history: Vec<AiMessage>, text: &str) -> TurnResult {
         let (sink, events) = recording_sink();
-        self.acquire(stored_id, history)
-            .prompt("turn".to_string(), text.to_string(), sink)
+        self.acquire(stored_id)
+            .prompt("turn".to_string(), text.to_string(), history, sink)
             .unwrap();
         TurnResult::collect(&events)
     }
@@ -121,9 +121,14 @@ impl Chat {
 
     fn stop_in_resume(&self, stored_id: &str) {
         let (sink, events) = recording_sink();
-        let handle = self.acquire(Some(stored_id), earlier_messages());
+        let handle = self.acquire(Some(stored_id));
         handle
-            .prompt("stopped".to_string(), "stopped".to_string(), sink)
+            .prompt(
+                "stopped".to_string(),
+                "stopped".to_string(),
+                earlier_messages(),
+                sink,
+            )
             .unwrap();
         wait_until("the resume request", || !self.requests("session/resume").is_empty());
         handle.cancel("stopped".to_string()).unwrap();
@@ -377,6 +382,22 @@ fn a_stop_in_a_resume_without_an_answer_does_not_block_the_next_message() {
 }
 
 #[test]
+fn the_new_session_after_a_stopped_and_failed_resume_gets_the_stopped_message() {
+    let mut chat = Chat::new("resume_mute");
+    let stored = chat.first_turn();
+    chat.reach_idle_limit();
+    chat.limits.resume = RESUME_LIMIT;
+    chat.stop_in_resume(&stored);
+    let mut with_stopped = earlier_messages();
+    with_stopped.push(message("user", "a message that was stopped"));
+
+    let turn = chat.turn(Some(&stored), with_stopped, "next");
+
+    assert!(chat.prompt_text(1).contains("a message that was stopped"));
+    assert_started_again(&chat, &turn, 1);
+}
+
+#[test]
 fn a_stop_in_a_slow_resume_keeps_the_session_for_the_next_message() {
     let chat = Chat::new("resume_slow");
     let stored = chat.first_turn();
@@ -477,6 +498,17 @@ fn a_prompt_that_the_agent_refuses_does_not_use_up_the_history() {
 }
 
 #[test]
+fn a_new_session_that_refused_its_first_message_gets_the_history_again() {
+    let chat = Chat::new("stops_with_refusal");
+    let refused = chat.turn(Some("request-0"), earlier_messages(), "next");
+    assert!(refused.is_done());
+
+    chat.turn(refused.announced_id().as_deref(), earlier_messages(), "and then");
+
+    assert!(chat.prompt_text(1).contains(EARLIER_ANSWER));
+}
+
+#[test]
 fn a_history_that_is_too_long_to_send_is_reported_as_missing() {
     let chat = Chat::new("finish");
     let long = vec![message("assistant", &"x".repeat(200_000))];
@@ -531,7 +563,7 @@ fn an_id_keeps_each_part_of_a_custom_agent() {
         provider_session_id: "a/b:c".to_string(),
     };
 
-    let earlier = EarlierContext::new(Some(&reference.encode()), &reference.agent_id, Vec::new());
+    let earlier = EarlierContext::new(Some(&reference.encode()), &reference.agent_id);
 
     assert_eq!(chat_key(&reference.encode()), "request-1");
     assert_eq!(earlier.provider_session_id.as_deref(), Some("a/b:c"));

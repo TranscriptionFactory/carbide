@@ -117,6 +117,42 @@ describe("a native turn that stops at the step cap", () => {
   });
 });
 
+describe("a turn that the agent stopped for its own reason", () => {
+  it.each([
+    ["max_tokens", "The agent reached its output limit"],
+    ["max_turn_requests", "The agent reached its limit of steps"],
+    ["refusal", "The agent refused to continue"],
+  ] as const)("says why after %s", async (stop_reason, text) => {
+    const { chat, send } = make_harness(() => [
+      { type: "text", text: "Working." },
+      { type: "done", stats: { num_turns: 1, stop_reason } },
+    ]);
+
+    await send("tag all notes");
+
+    const notice = chat.messages.at(-1);
+    expect(notice?.content).toContain(text);
+    expect(notice).toMatchObject({ role: "assistant", notice: true });
+    expect(chat.messages.filter((m) => m.content.includes(text))).toHaveLength(
+      1,
+    );
+  });
+
+  it("writes no notice when another vault is open at the end", async () => {
+    const { chat, vault_store, send } = make_harness(() => {
+      vault_store.clear();
+      return [
+        { type: "text", text: "Working." },
+        { type: "done", stats: { stop_reason: "refusal" } },
+      ];
+    });
+
+    await send("tag all notes");
+
+    expect(chat.messages.at(-1)?.content).toBe("Working.");
+  });
+});
+
 describe("a follow-up native turn", () => {
   it("sends the tools that the earlier turn ran", async () => {
     const { starter, send } = make_harness(() => [

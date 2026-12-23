@@ -379,7 +379,7 @@ pub(crate) fn handle_scoped_request(
         }
     }
 
-    router.set_session_vault(scope.vault_id.clone());
+    router.set_session_vault(scope.vault_id.clone(), scope.policy.clone());
     let response = router.handle_request(request)?;
 
     if request.method == method::TOOLS_LIST {

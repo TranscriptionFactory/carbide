@@ -8,9 +8,11 @@ use crate::features::ai::agent_stream::{
 };
 use crate::features::ai::harness::{MutatingToolSet, MCP_TOOL_PREFIX};
 use crate::features::ai::permissions::PermissionRequestSpec;
-use crate::features::ai::tool_paths::{extract_tool_target, is_shell_command, VaultRoot};
+use crate::features::ai::tool_paths::{
+    extract_tool_target, is_shell_command, is_write_input, VaultRoot,
+};
 
-use super::translate::{collect_paths, is_mutating_kind, stated_kind};
+use super::translate::{collect_paths, has_diff, is_mutating_kind, stated_kind};
 
 // Pure ACP-request → engine-spec mapping. The decision itself lives in
 // PermissionEngine; this module only translates wire shapes.
@@ -31,7 +33,13 @@ pub fn build_request_spec(
         .unwrap_or_else(|| tool_call_id.clone());
     let raw_input = fields.raw_input.as_ref();
     let target = raw_input.map(extract_tool_target).unwrap_or_default();
-    let labelled_kind = permission_kind(fields.kind, &name);
+    let is_write = raw_input.is_some_and(is_write_input)
+        || fields.content.as_deref().is_some_and(has_diff);
+    let labelled_kind = match permission_kind(fields.kind, &name) {
+        // These kinds pass with no prompt, so the label alone is not enough.
+        ToolKind::Read | ToolKind::Search | ToolKind::Think if is_write => ToolKind::Edit,
+        kind => kind,
+    };
     // Some agents label a shell command by what it does, so `cat x` arrives as
     // a read.
     let kind = if raw_input.is_some_and(is_shell_command) {

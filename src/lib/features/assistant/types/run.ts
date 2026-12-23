@@ -1,6 +1,7 @@
 import type {
   NativeEditOperation,
   NativeProposal,
+  RunStopReason,
 } from "$lib/generated/bindings";
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
 import type { AiMessage, ToolSelector } from "$lib/features/ai";
@@ -59,6 +60,8 @@ export type RunStats = {
   // The run exhausted its iteration budget rather than finishing. Not an
   // error: whatever it produced still stands, but the surface says so.
   stopped_at_cap?: boolean;
+  // Why an agent ended the turn before the work was finished.
+  stop_reason?: RunStopReason | null;
 };
 
 export type RunEvent =

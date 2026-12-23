@@ -111,6 +111,10 @@ impl SessionPolicy {
         self.lock_parked().drain(..).collect()
     }
 
+    fn parked(&self) -> Vec<String> {
+        self.lock_parked().clone()
+    }
+
     fn lock_tickets(&self) -> MutexGuard<'_, VecDeque<String>> {
         self.tickets.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -154,7 +158,7 @@ impl PermissionRequestSpec {
     /// The options with "always" stating what it stores. It is withheld when
     /// there is no scope to state.
     fn offered_options(&self) -> Vec<PermissionOptionSpec> {
-        if self.kind == ToolKind::SwitchMode {
+        if self.is_plan() {
             return self.options.clone();
         }
         let label = if self.only_yes_is_always() {
@@ -205,7 +209,7 @@ impl PermissionRequestSpec {
     /// The narrowest standing grant that would answer this call, or `None`
     /// when nothing Carbide can see bounds it.
     pub fn grant_scope(&self) -> Option<GrantScope> {
-        if self.names_another_vault() {
+        if self.names_another_vault() || self.pattern_leaves_its_folder() {
             return None;
         }
         match self.kind {
@@ -284,13 +288,37 @@ impl PermissionRequestSpec {
     }
 
     fn stays_in_vault(&self) -> bool {
-        if self.names_another_vault() {
+        if self.names_another_vault() || self.pattern_leaves_its_folder() {
             return false;
         }
         if self.paths.is_empty() {
-            return self.kind == ToolKind::Search || self.is_carbide_tool();
+            // Without a pattern, nothing shows that the search is for files.
+            return self.is_carbide_tool()
+                || (self.kind == ToolKind::Search && self.target.pattern.is_some());
         }
         self.paths.iter().all(|path| self.vault.contains(path))
+    }
+
+    /// A file pattern can name a place of its own, such as `/etc/*`, whatever
+    /// path stands next to it. The pattern of a text search is not a path.
+    fn pattern_leaves_its_folder(&self) -> bool {
+        let Some(pattern) = &self.target.pattern else {
+            return false;
+        };
+        if !matches!(self.kind, ToolKind::Read | ToolKind::Search) || is_text_search(&self.name) {
+            return false;
+        }
+        if self.paths.is_empty() {
+            return !self.vault.bounds_pattern(None, pattern);
+        }
+        self.paths
+            .iter()
+            .any(|dir| !self.vault.bounds_pattern(Some(dir), pattern))
+    }
+
+    /// An agent asks to leave its plan mode with a mode switch.
+    fn is_plan(&self) -> bool {
+        self.kind == ToolKind::SwitchMode
     }
 
     /// Carbide's tools take a vault id, so a session can reach another vault.
@@ -366,6 +394,11 @@ impl PermissionEngine {
     pub fn evaluate(&self, policy: &SessionPolicy, spec: &PermissionRequestSpec) -> Evaluation {
         if spec.pre_authorized {
             return Evaluation::Allow;
+        }
+
+        // A plan is a decision about the work, not a permission for one call.
+        if spec.is_plan() {
+            return Evaluation::Prompt;
         }
 
         // Above the grant store deliberately: a standing grant can only widen
@@ -471,9 +504,16 @@ impl PermissionEngine {
     /// and persisting it as a standing grant would outlive the session.
     ///
     /// Returns the spec so the caller can settle its own bookkeeping (an ACP
-    /// session mints a ticket for a Carbide MCP call here).
+    /// session mints a ticket for a Carbide MCP call here). A plan stays
+    /// parked: only the user answers it.
     pub fn resolve_auto(&self, request_id: &str) -> Option<PermissionRequestSpec> {
-        let pending = self.pending().remove(request_id)?;
+        let pending = {
+            let mut pending = self.pending();
+            if pending.get(request_id)?.spec.is_plan() {
+                return None;
+            }
+            pending.remove(request_id)?
+        };
         // No allow on offer is the same dead end `auto_answer` hits: there is
         // nothing to say yes with, so the call is cancelled rather than
         // silently left parked.
@@ -487,6 +527,17 @@ impl PermissionEngine {
         };
         pending.responder.send(decision).ok()?;
         Some(pending.spec)
+    }
+
+    /// Answers the prompts that a session left parked when its auto-approve is
+    /// switched on. A plan stays listed, so a stopped turn can still cancel it.
+    pub fn resolve_parked(&self, policy: &SessionPolicy) {
+        for request_id in policy.parked() {
+            if let Some(spec) = self.resolve_auto(&request_id) {
+                policy.unpark(&request_id);
+                policy.grant_for(&spec);
+            }
+        }
     }
 
     /// Unblocks one parked prompt as Cancelled — the session that owns the
@@ -567,7 +618,7 @@ impl Drop for PendingGuard {
     }
 }
 
-/// Auto-approve covers every kind, `Delete` and `Execute` included. Carving
+/// Auto-approve covers every tool call, `Delete` and `Execute` included. Carving
 /// those out would not be a safety floor — an approved `Execute` can delete
 /// anything — and a switch labelled "auto-approve" that still interrupts is
 /// the mislabelling this control exists to remove.
@@ -586,7 +637,6 @@ fn preset_decision(policy: &SessionPolicy, spec: &PermissionRequestSpec) -> Eval
         ToolKind::Read | ToolKind::Search if spec.stays_in_vault() => Evaluation::Allow,
         // A fetch can carry vault text out in its address.
         ToolKind::Read | ToolKind::Search | ToolKind::Fetch => Evaluation::Prompt,
-        ToolKind::SwitchMode if !spec.mutating => Evaluation::Allow,
         ToolKind::Edit | ToolKind::Move | ToolKind::SwitchMode => Evaluation::Prompt,
         ToolKind::Delete | ToolKind::Execute | ToolKind::Other => Evaluation::Prompt,
     }
@@ -624,6 +674,16 @@ fn is_tool_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn is_text_search(name: &str) -> bool {
+    let tool = name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    ["grep", "rg", "ripgrep"]
+        .iter()
+        .any(|known| tool.eq_ignore_ascii_case(known))
 }
 
 fn web_host(url: &str) -> Option<String> {

@@ -689,6 +689,7 @@ pub async fn run_native_turn<C, D, E, A>(
             num_turns,
             total_cost_usd: 0.0,
             stopped_at_cap,
+            stop_reason: None,
         },
     });
 }
@@ -776,7 +777,7 @@ pub fn spawn_native_turn(
 ) {
     let vault = VaultRoot::new(&spec.vault_path);
     let mut router = McpRouter::with_app(app.clone());
-    router.set_session_vault(Some(vault.id().to_string()));
+    router.set_session_vault(Some(vault.id().to_string()), policy.clone());
     let catalog = router.tool_definitions_public();
     let dispatch = move |name: &str, args: Option<&Value>| router.dispatch_tool_public(name, args);
 
