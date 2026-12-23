@@ -224,6 +224,7 @@ export function register_assistant_edit_actions(
       });
       if (!is_live()) {
         stores.op.reset(op_key);
+        chat_store.restore_queued_prompt(session_id);
         return null;
       }
 
@@ -251,6 +252,7 @@ export function register_assistant_edit_actions(
     } catch (err) {
       if (!is_live()) {
         stores.op.reset(op_key);
+        chat_store.restore_queued_prompt(session_id);
         return null;
       }
       fail(err instanceof Error ? err.message : String(err));

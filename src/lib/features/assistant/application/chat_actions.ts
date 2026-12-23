@@ -534,6 +534,7 @@ export function register_chat_actions(
       }
       if (!is_live()) {
         stores.op.reset(op_key);
+        chat_store.restore_queued_prompt(session_id);
         return null;
       }
       if (!errored) {
@@ -549,6 +550,7 @@ export function register_chat_actions(
     } catch (err) {
       if (!is_live()) {
         stores.op.reset(op_key);
+        chat_store.restore_queued_prompt(session_id);
         return null;
       }
       const message = error_message(err);
@@ -605,6 +607,7 @@ export function register_chat_actions(
       });
     if (!is_live()) {
       stores.op.reset(op_key);
+      chat_store.restore_queued_prompt(session_id);
       return null;
     }
     if (result.status === "done") {
