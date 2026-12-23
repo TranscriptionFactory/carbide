@@ -5,6 +5,8 @@ import {
   TextSelection,
   type Transaction,
 } from "prosemirror-state";
+import { closeHistory, redoDepth, undoDepth } from "prosemirror-history";
+import { ReplaceStep } from "prosemirror-transform";
 import { EditorView } from "prosemirror-view";
 import { Slice, Fragment } from "prosemirror-model";
 import type { Node as ProseNode } from "prosemirror-model";
@@ -456,6 +458,34 @@ export function serialize_clipboard_text(slice: Slice): string {
   );
 }
 
+function is_empty_paragraph(node: ProseNode | null): boolean {
+  return node?.type === schema.nodes.paragraph && node.content.size === 0;
+}
+
+// The live doc ends with an empty paragraph that Markdown does not hold.
+function with_trailing_paragraph_of(
+  live: ProseNode,
+  parsed: ProseNode,
+): ProseNode {
+  if (!is_empty_paragraph(live.lastChild)) return parsed;
+  if (is_empty_paragraph(parsed.lastChild)) return parsed;
+  return parsed.copy(parsed.content.addToEnd(schema.nodes.paragraph.create()));
+}
+
+// Transform.replace fits the slice to its place and can split a node, so the
+// exact step is used, and only when it gives the target.
+function replace_changed_range(
+  tr: Transaction,
+  target: ProseNode,
+): Transaction {
+  const change = compute_doc_diff_replacement(tr.doc, target);
+  if (!change) return tr;
+  const step = new ReplaceStep(change.from, change.to, change.slice);
+  return step.apply(tr.doc).doc?.eq(target)
+    ? tr.step(step)
+    : tr.replaceWith(0, tr.doc.content.size, target.content);
+}
+
 export function create_prosemirror_editor_port(args?: {
   resolve_asset_url_for_vault?: ResolveAssetUrlForVault;
   resolve_vault_file_path?: ResolveVaultFilePath;
@@ -737,13 +767,8 @@ export function create_prosemirror_editor_port(args?: {
 
       function resync_from_live_doc(doc: ProseNode) {
         if (!view) return;
-        const replacement = compute_doc_diff_replacement(view.state.doc, doc);
-        if (!replacement) return;
-        const tr = view.state.tr.replace(
-          replacement.from,
-          replacement.to,
-          replacement.slice,
-        );
+        const tr = replace_changed_range(view.state.tr, doc);
+        if (!tr.docChanged) return;
         view.updateState(view.state.apply(mark_remote_replay(tr)));
       }
 
@@ -911,6 +936,22 @@ export function create_prosemirror_editor_port(args?: {
         );
       }
 
+      // An undo step of the old document, mapped onto a replaced one, can put
+      // old text back. Reconfiguring twice starts only the history again: a
+      // plugin that stays keeps its state.
+      function clear_undo_history(v: EditorView) {
+        const { state } = v;
+        const { plugins } = state;
+        const kept = plugins.filter((plugin) => {
+          const alone = state.reconfigure({ plugins: [plugin] });
+          return !(undoDepth(alone) > 0 || redoDepth(alone) > 0);
+        });
+        if (kept.length === plugins.length) return;
+        v.updateState(
+          state.reconfigure({ plugins: kept }).reconfigure({ plugins }),
+        );
+      }
+
       function dispatch_editor_context_update(v: EditorView) {
         const context_tr = v.state.tr.setMeta(editor_context_plugin_key, {
           action: "update",
@@ -1024,17 +1065,21 @@ export function create_prosemirror_editor_port(args?: {
             return;
           }
 
-          suppress_change_echo = true;
-          try {
-            const tr = view.state.tr.replaceWith(
-              0,
-              view.state.doc.content.size,
-              new_doc.content,
-            );
-            tr.setMeta("addToHistory", false);
-            view.dispatch(tr);
-          } finally {
-            suppress_change_echo = false;
+          const { doc } = view.state;
+          if (!with_trailing_paragraph_of(doc, new_doc).eq(doc)) {
+            suppress_change_echo = true;
+            try {
+              const tr = view.state.tr.replaceWith(
+                0,
+                view.state.doc.content.size,
+                new_doc.content,
+              );
+              tr.setMeta("addToHistory", false);
+              view.dispatch(tr);
+            } finally {
+              suppress_change_echo = false;
+            }
+            clear_undo_history(view);
           }
           cancel_pending_serialize();
 
@@ -1067,16 +1112,9 @@ export function create_prosemirror_editor_port(args?: {
             return false;
           }
 
-          const replacement = compute_doc_diff_replacement(
-            view.state.doc,
-            new_doc,
-          );
-          if (!replacement) return false;
-
-          const tr = view.state.tr.replace(
-            replacement.from,
-            replacement.to,
-            replacement.slice,
+          const tr = replace_changed_range(
+            view.state.tr,
+            with_trailing_paragraph_of(view.state.doc, new_doc),
           );
           tr.setMeta("addToHistory", false);
           suppress_change_echo = true;
@@ -1109,17 +1147,20 @@ export function create_prosemirror_editor_port(args?: {
             return;
           }
 
-          const tr = view.state.tr.replaceWith(
-            0,
-            view.state.doc.content.size,
-            new_doc.content,
+          const tr = replace_changed_range(
+            view.state.tr,
+            with_trailing_paragraph_of(view.state.doc, new_doc),
           );
-          tr.setMeta(SKIP_FRONTMATTER_GUARD, true);
-          suppress_change_echo = true;
-          try {
-            view.dispatch(tr);
-          } finally {
-            suppress_change_echo = false;
+          if (tr.docChanged) {
+            tr.setMeta(SKIP_FRONTMATTER_GUARD, true);
+            // Typing just before a save stays a step of its own.
+            closeHistory(tr);
+            suppress_change_echo = true;
+            try {
+              view.dispatch(tr);
+            } finally {
+              suppress_change_echo = false;
+            }
           }
 
           cancel_pending_serialize();

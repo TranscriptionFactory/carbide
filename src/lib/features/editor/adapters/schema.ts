@@ -4,6 +4,10 @@ import {
   is_inline_html_break,
   sanitize_inline_html_open_tag,
 } from "$lib/shared/html";
+import {
+  canonical_callout_type,
+  sanitize_callout_color,
+} from "$lib/features/editor/domain/callout";
 import { is_web_embed_src } from "./html_embed";
 
 const doc: NodeSpec = {
@@ -528,7 +532,7 @@ const callout: NodeSpec = {
         if (!(dom instanceof HTMLElement)) return false;
         return {
           callout_type: dom.dataset["calloutType"] || "note",
-          callout_color: dom.dataset["calloutColor"] || null,
+          callout_color: dom.dataset["calloutColor"] ?? null,
           foldable: dom.dataset["foldable"] === "true",
           default_folded: dom.dataset["defaultFolded"] === "true",
           folded: dom.dataset["folded"] === "true",
@@ -537,19 +541,19 @@ const callout: NodeSpec = {
     },
   ],
   toDOM(node) {
-    const color = node.attrs["callout_color"] as string | null;
+    const callout_type = node.attrs["callout_type"] as string;
+    const metadata = node.attrs["callout_color"] as string | null;
+    const color = sanitize_callout_color(metadata);
     const attrs: Record<string, string> = {
       "data-callout": "",
-      "data-callout-type": node.attrs["callout_type"] as string,
+      "data-callout-type": callout_type,
       "data-foldable": String(node.attrs["foldable"]),
       "data-default-folded": String(node.attrs["default_folded"]),
       "data-folded": String(node.attrs["folded"]),
-      class: `callout-block callout-block--${node.attrs["callout_type"] as string}`,
+      class: `callout-block callout-block--${canonical_callout_type(callout_type)}`,
     };
-    if (color) {
-      attrs["data-callout-color"] = color;
-      attrs["style"] = `--callout-color: ${color}`;
-    }
+    if (metadata !== null) attrs["data-callout-color"] = metadata;
+    if (color) attrs["style"] = `--callout-color: ${color}`;
     return ["div", attrs, 0];
   },
 };

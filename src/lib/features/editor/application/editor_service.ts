@@ -469,7 +469,7 @@ export class EditorService {
     }
 
     if (this.session && this.editor_store.editor_mode === "visual") {
-      this.session.set_markdown(output);
+      this.sync_visual_from_markdown_undoable(output);
     }
     this.editor_store.set_markdown(open_note.meta.id, as_markdown_text(output));
     this.editor_store.set_dirty(open_note.meta.id, true);
@@ -506,13 +506,33 @@ export class EditorService {
   }
 
   sync_visual_from_markdown_undoable(markdown: string) {
-    if (!this.session?.replace_doc_undoable) {
+    // In source mode the visual doc is behind the note, so an undoable step
+    // from it would hold the source edits and Ctrl+Z would take them back.
+    if (this.is_visual_behind_source() || !this.session?.replace_doc_undoable) {
       this.sync_visual_from_markdown(markdown);
       return;
     }
     const current = this.session.get_markdown();
     if (current === markdown) return;
     this.session.replace_doc_undoable(markdown);
+  }
+
+  replace_markdown_undoable(markdown: string) {
+    this.sync_visual_from_markdown_undoable(markdown);
+    const open_note = this.editor_store.open_note;
+    if (!open_note || this.is_visual_behind_source()) return;
+    this.editor_store.set_markdown(
+      open_note.meta.id,
+      as_markdown_text(markdown),
+    );
+    this.editor_store.set_dirty(open_note.meta.id, true);
+  }
+
+  private is_visual_behind_source(): boolean {
+    return (
+      this.editor_store.editor_mode === "source" &&
+      !this.editor_store.split_view
+    );
   }
 
   sync_visual_from_markdown_diff(markdown: string): boolean {
@@ -1431,9 +1451,7 @@ export class EditorService {
     if (!markdown) return;
 
     const updated = sync_reference_to_markdown(markdown, item);
-    if (updated !== markdown) {
-      this.sync_visual_from_markdown(updated);
-    }
+    if (updated !== markdown) this.replace_markdown_undoable(updated);
   }
 
   private handle_at_palette_note_query(

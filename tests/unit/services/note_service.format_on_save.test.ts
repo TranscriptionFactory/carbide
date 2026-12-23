@@ -47,7 +47,7 @@ function setup(format_on_save?: FormatOnSaveHook) {
     flush: vi.fn().mockReturnValue(null),
     mark_clean: vi.fn(),
     rename_buffer: vi.fn(),
-    sync_visual_from_markdown: vi.fn(),
+    sync_visual_from_markdown_undoable: vi.fn(),
   };
 
   const service = new NoteService(
@@ -94,9 +94,9 @@ describe("NoteService format-on-save", () => {
     expect(editor_store.open_note?.markdown).toBe(
       as_markdown_text("# formatted"),
     );
-    expect(editor_service.sync_visual_from_markdown).toHaveBeenCalledWith(
-      as_markdown_text("# formatted"),
-    );
+    expect(
+      editor_service.sync_visual_from_markdown_undoable,
+    ).toHaveBeenCalledWith(as_markdown_text("# formatted"));
     expect(hook.on_applied).toHaveBeenCalledWith(
       as_note_path(note.path),
       as_markdown_text("# formatted"),
@@ -118,7 +118,9 @@ describe("NoteService format-on-save", () => {
     expect(notes_port._calls.write_note[0]?.markdown).toBe(
       as_markdown_text("# raw"),
     );
-    expect(editor_service.sync_visual_from_markdown).not.toHaveBeenCalled();
+    expect(
+      editor_service.sync_visual_from_markdown_undoable,
+    ).not.toHaveBeenCalled();
     expect(hook.on_applied).not.toHaveBeenCalled();
   });
 
@@ -150,7 +152,9 @@ describe("NoteService format-on-save", () => {
     expect(notes_port._calls.write_note[0]?.markdown).toBe(
       as_markdown_text("# raw"),
     );
-    expect(editor_service.sync_visual_from_markdown).not.toHaveBeenCalled();
+    expect(
+      editor_service.sync_visual_from_markdown_undoable,
+    ).not.toHaveBeenCalled();
     expect(hook.on_applied).not.toHaveBeenCalled();
   });
 
@@ -209,7 +213,9 @@ describe("NoteService format-on-save", () => {
     expect(notes_port._calls.write_note[0]?.markdown).toBe(
       as_markdown_text("# raw plus keystrokes"),
     );
-    expect(editor_service.sync_visual_from_markdown).not.toHaveBeenCalled();
+    expect(
+      editor_service.sync_visual_from_markdown_undoable,
+    ).not.toHaveBeenCalled();
     expect(hook.on_applied).not.toHaveBeenCalled();
     expect(editor_store.open_note?.markdown).toBe(
       as_markdown_text("# raw plus keystrokes"),

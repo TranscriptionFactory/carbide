@@ -13,7 +13,6 @@ import {
   default_callout_title,
   format_callout_directive,
   parse_callout_directive,
-  type CalloutType,
 } from "$lib/features/editor/domain/callout";
 
 function is_blockquote_callout(node: RootContent): node is Blockquote {
@@ -91,7 +90,7 @@ function transform_blockquote_to_callout(bq: Blockquote): MdastNode {
     data: {
       callout_type: data.callout_type,
       title: data.title,
-      color: data.color,
+      color: data.metadata,
       foldable: data.foldable,
       default_folded: data.default_folded,
     },
@@ -224,9 +223,11 @@ export const callout_to_markdown = {
     const d = node.data ?? {};
     const callout_type = d.callout_type || "note";
     const title_node = node.children[0];
+    // A title is one line: text after a line end has no `> ` and leaves it.
     const title_markdown = title_node
       ? state
           .containerPhrasing(title_node, { ...info, before: " ", after: "\n" })
+          .replace(/\\?\n/g, " ")
           .trim()
       : "";
     const title =
@@ -235,9 +236,9 @@ export const callout_to_markdown = {
     const default_folded = d.default_folded ?? false;
 
     const directive = format_callout_directive({
-      callout_type: callout_type as CalloutType,
+      callout_type,
       title,
-      color: d.color ?? null,
+      metadata: d.color ?? null,
       foldable,
       default_folded,
     });

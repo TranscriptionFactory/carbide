@@ -1,8 +1,9 @@
-import type { EditorState, Transaction } from "prosemirror-state";
-import { Selection, TextSelection } from "prosemirror-state";
+import type { Transaction } from "prosemirror-state";
+import { EditorState, Selection, TextSelection } from "prosemirror-state";
 import type {
   Node as ProseNode,
   NodeRange,
+  NodeType,
   ResolvedPos,
 } from "prosemirror-model";
 import { Fragment } from "prosemirror-model";
@@ -276,10 +277,15 @@ function has_checked_items(node: ProseNode): boolean {
   return found;
 }
 
-function selected_list_range({
-  $from,
-  $to,
-}: Pick<Selection, "$from" | "$to">): NodeRange | null {
+// Select-all resolves at the top of the document, outside every list.
+function text_ends(selection: Selection): Selection {
+  return selection.$from.depth > 0
+    ? selection
+    : TextSelection.between(selection.$from, selection.$to);
+}
+
+function selected_list_range(selection: Selection): NodeRange | null {
+  const { $from, $to } = text_ends(selection);
   return $from.blockRange($to, is_list_node);
 }
 
@@ -313,15 +319,18 @@ function wrap_as_todo(state: EditorState, dispatch: Dispatch): boolean {
 
 export type ListKind = "bullet_list" | "ordered_list" | "task_list";
 
-export function list_kind_at($pos: ResolvedPos): ListKind | null {
-  for (let depth = $pos.depth; depth > 0; depth--) {
-    const list = $pos.node(depth);
-    if (!is_list_node(list)) continue;
-    if (list.type === schema.nodes.ordered_list) return "ordered_list";
-    const item = list.child($pos.index(depth));
-    return item.attrs["checked"] === null ? "bullet_list" : "task_list";
-  }
-  return null;
+export function selected_list_kind(selection: Selection): ListKind | null {
+  const range = selected_list_range(selection);
+  if (!range) return null;
+  if (range.parent.type === schema.nodes.ordered_list) return "ordered_list";
+  const item = range.parent.child(range.startIndex);
+  return item.attrs["checked"] === null ? "bullet_list" : "task_list";
+}
+
+function list_type_of(kind: ListKind): NodeType {
+  return kind === "ordered_list"
+    ? schema.nodes.ordered_list
+    : schema.nodes.bullet_list;
 }
 
 function change_list_kind(
@@ -332,10 +341,7 @@ function change_list_kind(
   const range = selected_list_range(state.selection);
   if (!range) return false;
   if (!dispatch) return true;
-  const type =
-    kind === "ordered_list"
-      ? schema.nodes.ordered_list
-      : schema.nodes.bullet_list;
+  const type = list_type_of(kind);
   const tr = state.tr;
   if (range.parent.type !== type) {
     tr.setNodeMarkup(range.$from.before(range.depth), type);
@@ -345,13 +351,72 @@ function change_list_kind(
   return true;
 }
 
+function selected_blocks({ $from, $to }: Selection) {
+  const range = $from.blockRange($to);
+  if (!range) return null;
+  const blocks: ProseNode[] = [];
+  for (let i = range.startIndex; i < range.endIndex; i++) {
+    blocks.push(range.parent.child(i));
+  }
+  return { blocks, end: range.end };
+}
+
+// A list item starts with a paragraph, so a selected list cannot be wrapped:
+// the paragraphs next to it join it as items.
+function join_into_list(
+  kind: ListKind,
+  blocks: ProseNode[],
+  end: number,
+  state: EditorState,
+  dispatch: Dispatch,
+): boolean {
+  const joinable = blocks.every(
+    (block) => is_list_node(block) || block.type === schema.nodes.paragraph,
+  );
+  if (!joinable) return false;
+  if (!dispatch) return true;
+
+  const type = list_type_of(kind);
+  const tr = state.tr;
+  let block_end = end;
+  for (const block of blocks.toReversed()) {
+    const start = block_end - block.nodeSize;
+    if (is_list_node(block)) {
+      if (block.type !== type) tr.setNodeMarkup(start, type);
+    } else {
+      const range = tr.doc.resolve(start + 1).blockRange();
+      if (!range) return false;
+      tr.wrap(range, [{ type }, { type: schema.nodes.list_item }]);
+    }
+    const list_end = start + (tr.doc.nodeAt(start)?.nodeSize ?? 0);
+    if (block_end < end) tr.join(list_end);
+    block_end = start;
+  }
+  set_selected_tasks(tr, kind === "task_list" ? false : null);
+  dispatch(tr.scrollIntoView());
+  return true;
+}
+
+function with_text_selection(state: EditorState): EditorState {
+  const selection = text_ends(state.selection);
+  return selection === state.selection
+    ? state
+    : EditorState.create({ doc: state.doc, selection });
+}
+
 export function toggle_list(kind: ListKind): Command {
-  return (state, dispatch) => {
-    const current = list_kind_at(state.selection.$from);
+  return (view_state, dispatch) => {
+    const state = with_text_selection(view_state);
+    const current = selected_list_kind(state.selection);
     if (current === kind) {
       return liftListItem(schema.nodes.list_item)(state, dispatch);
     }
     if (current) return change_list_kind(kind, state, dispatch);
+    const selected = selected_blocks(state.selection);
+    if (selected?.blocks.some(is_list_node)) {
+      const { blocks, end } = selected;
+      return join_into_list(kind, blocks, end, state, dispatch);
+    }
     if (kind === "task_list") return wrap_as_todo(state, dispatch);
     return wrapInList(schema.nodes[kind])(state, dispatch);
   };
@@ -385,6 +450,21 @@ function selected_textblocks(
   return blocks;
 }
 
+function selection_in_code_block(
+  { selection: { $from } }: EditorState,
+  tr: Transaction,
+): Selection {
+  if ($from.depth === 0) {
+    return Selection.near(tr.doc.resolve(tr.mapping.map($from.pos, -1)));
+  }
+  const start = tr.mapping.map($from.before(), -1);
+  const size = tr.doc.nodeAt(start)?.content.size ?? 0;
+  return TextSelection.create(
+    tr.doc,
+    start + 1 + Math.min($from.parentOffset, size),
+  );
+}
+
 function set_code_block(state: EditorState, dispatch: Dispatch): boolean {
   if (!setBlockType(schema.nodes.code_block)(state)) return false;
   if (!dispatch) return true;
@@ -401,15 +481,7 @@ function set_code_block(state: EditorState, dispatch: Dispatch): boolean {
     const start = tr.mapping.map(pos, -1);
     tr.replaceWith(start, start + node.nodeSize, code_block_from_block(node));
   }
-  const { $from } = state.selection;
-  const start = tr.mapping.map($from.before(), -1);
-  const size = tr.doc.nodeAt(start)?.content.size ?? 0;
-  tr.setSelection(
-    TextSelection.create(
-      tr.doc,
-      start + 1 + Math.min($from.parentOffset, size),
-    ),
-  );
+  tr.setSelection(selection_in_code_block(state, tr));
   dispatch(tr.scrollIntoView());
   return true;
 }
@@ -436,6 +508,20 @@ export function toggle_code_block(
     { pos: $from.before(), end: $from.after() },
     paragraphs_from_code($from.parent),
   );
+}
+
+function line_end_after(line: Fragment, from: number): number {
+  let end = line.size;
+  line.forEach((node, offset) => {
+    if (offset + node.nodeSize <= from || end < line.size) return;
+    const start = Math.max(from - offset, 0);
+    const index =
+      node.type === schema.nodes.hardbreak
+        ? 0
+        : (node.text ?? "").indexOf("\n", start);
+    if (index >= 0) end = offset + index;
+  });
+  return end;
 }
 
 function plain_text_before($pos: ResolvedPos): string | null {
@@ -467,8 +553,9 @@ function quote_marker_length($cursor: ResolvedPos): number | null {
   return text.length - (match.groups?.["title"]?.length ?? 0);
 }
 
-// `title_to` splits the first line of the quote: the content before it is the
-// title, the content after it starts the body.
+// `title_to` splits the first paragraph of the quote: the content before it is
+// the title, the content after it starts the body. A title never goes past the
+// first line, and the line break at the split belongs to neither side.
 export function callout_from_quote(
   state: EditorState,
   title_to: "cursor" | "line_end",
@@ -484,7 +571,11 @@ export function callout_from_quote(
   );
   if (!data) return null;
 
-  const title_end = title_to === "cursor" ? $from.parentOffset : line.size;
+  const cursor = $from.parentOffset;
+  const line_end = line_end_after(line, cursor);
+  const title_end = title_to === "cursor" ? cursor : line_end;
+  const body_start =
+    title_end === line_end ? Math.min(line_end + 1, line.size) : title_end;
   const typed_title = line.cut(marker_length, title_end);
   const has_title = typed_title.textBetween(0, typed_title.size).trim() !== "";
   const title = has_title
@@ -493,9 +584,9 @@ export function callout_from_quote(
 
   const quote = $from.node(-1);
   const body = quote.content.cut(quote.child(0).nodeSize);
-  const first_block = schema.nodes.paragraph.create(null, line.cut(title_end));
+  const first_block = schema.nodes.paragraph.create(null, line.cut(body_start));
   const body_blocks =
-    title_to === "cursor" || body.childCount === 0
+    title_to === "cursor" || first_block.childCount > 0 || body.childCount === 0
       ? Fragment.from(first_block).append(body)
       : body;
 
@@ -503,7 +594,7 @@ export function callout_from_quote(
   const callout = schema.nodes.callout.create(
     {
       callout_type: data.callout_type,
-      callout_color: data.color,
+      callout_color: data.metadata,
       foldable: data.foldable,
       default_folded: folded,
       folded,

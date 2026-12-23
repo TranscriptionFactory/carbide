@@ -1067,7 +1067,7 @@ export class NoteService {
     }
 
     session.editor_store.set_markdown(open_note.meta.id, formatted);
-    session.editor_service.sync_visual_from_markdown(formatted);
+    session.editor_service.sync_visual_from_markdown_undoable(formatted);
     this.format_on_save.on_applied?.(path, formatted);
   }
 

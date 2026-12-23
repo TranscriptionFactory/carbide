@@ -86,6 +86,16 @@ describe("note export callouts", () => {
     expect(title_of(html)).toBe("Mystery");
   });
 
+  it("writes no text of the note into an attribute", async () => {
+    const html = await render(
+      '> [!x" onclick="y|red;background:url(x)]\n> Body',
+    );
+
+    expect(html).toContain('<div class="callout" data-callout="note">');
+    expect(html).not.toContain('onclick="');
+    expect(html).not.toContain("background:url");
+  });
+
   it("renders the type's icon in the title", async () => {
     const html = await render("> [!bug]\n> Body");
 

@@ -7,6 +7,7 @@ import {
   callout_icon_for_type,
   callout_icon_svg,
   canonical_callout_type,
+  sanitize_callout_color,
 } from "$lib/features/editor/domain/callout";
 import { unwrap_callout_at } from "./block_transforms";
 
@@ -106,7 +107,8 @@ class CalloutBlockView implements NodeView {
     this.view.dispatch(tr);
   }
 
-  private apply_color(color: string | null) {
+  private apply_color(metadata: string | null) {
+    const color = sanitize_callout_color(metadata);
     if (color) {
       this.dom.style.setProperty("--callout-color", color);
       this.dom.dataset["calloutColor"] = color;
@@ -141,7 +143,9 @@ class CalloutBlockView implements NodeView {
     const active_type = canonical_callout_type(
       (this.node.attrs["callout_type"] as string) || "note",
     );
-    const active_color = this.node.attrs["callout_color"] as string | null;
+    const active_color = sanitize_callout_color(
+      this.node.attrs["callout_color"] as string | null,
+    );
     const foldable = this.node.attrs["foldable"] as boolean;
 
     const types = document.createElement("div");
