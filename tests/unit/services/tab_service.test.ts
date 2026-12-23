@@ -666,6 +666,22 @@ describe("TabService", () => {
     });
   });
 
+  it("reports why the secondary note did not load", async () => {
+    const { service, tab_store, note_service } = create_setup();
+    const report = as_note_path("report.docx");
+    const refusal = new Error(
+      'cannot read "report.docx": the file is not text',
+    );
+    tab_store.open_tab(as_note_path("docs/main.md"), "main");
+    tab_store.open_tab(report, "report.docx", "secondary");
+    note_service.read_note.mockRejectedValueOnce(refusal);
+
+    expect(await service.load_secondary_note()).toEqual({
+      note_path: report,
+      error: refusal,
+    });
+  });
+
   describe("load_tabs", () => {
     it("reads persisted tab state from vault settings", async () => {
       const { service, vault_settings_port } = create_setup();

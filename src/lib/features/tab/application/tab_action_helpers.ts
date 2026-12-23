@@ -5,11 +5,13 @@ import { is_draft_note_path } from "$lib/features/note";
 import type { NotePath } from "$lib/shared/types/ids";
 import type { OpenNoteState } from "$lib/shared/types/editor";
 import {
+  note_name_from_path,
   parent_folder_path,
   paths_equal_ignore_case,
 } from "$lib/shared/utils/path";
 import { tauri_invoke } from "$lib/shared/adapters/tauri_invoke";
 import { toast } from "$lib/shared/ui/toast";
+import { toast_error } from "$lib/shared/ui/error_toast";
 import { error_message } from "$lib/shared/utils/error_message";
 
 type BatchCloseMode = "all" | "other" | "right";
@@ -175,18 +177,21 @@ export async function capture_secondary_tab_note(
   stores.tab.set_dirty(secondary.id, latest_note.is_dirty);
 }
 
-export async function open_active_tab_note(input: ActionRegistrationInput) {
+/** Returns false when the file of the active tab could not be opened. */
+export async function open_active_tab_note(
+  input: ActionRegistrationInput,
+): Promise<boolean> {
   const { stores, services } = input;
   const active_tab = stores.tab.active_tab;
   if (!active_tab || active_tab.kind !== "note") {
     stores.editor.clear_open_note();
     stores.outline.clear();
-    return;
+    return true;
   }
 
   const current_note = stores.editor.open_note;
   if (current_note && current_note.meta.path === active_tab.note_path) {
-    return;
+    return true;
   }
 
   stores.ui.clear_selected_items();
@@ -209,16 +214,26 @@ export async function open_active_tab_note(input: ActionRegistrationInput) {
     if (snapshot) {
       stores.editor.set_cursor_offset(snapshot.cursor_offset);
     }
-    return;
+    return true;
   }
 
   const result = await services.note.open_note(active_tab.note_path, false);
+  if (result.status === "failed") {
+    toast_error(
+      `Couldn't open ${note_name_from_path(active_tab.note_path)}`,
+      result.error,
+    );
+    stores.editor.clear_open_note();
+    stores.outline.clear();
+    return false;
+  }
   if (result.status === "opened") {
     stores.ui.set_selected_folder_path(result.selected_folder_path);
     if (snapshot) {
       stores.editor.set_cursor_offset(snapshot.cursor_offset);
     }
   }
+  return true;
 }
 
 export function reset_close_confirm(stores: ActionRegistrationInput["stores"]) {

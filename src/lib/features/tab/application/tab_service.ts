@@ -37,6 +37,8 @@ import {
 const log = create_logger("tab_service");
 const TABS_KEY = "open_tabs";
 
+type SecondaryLoadFailure = { note_path: NotePath; error: unknown };
+
 function persisted_active_path(
   tab: Tab | null,
   known_paths: Set<string>,
@@ -227,14 +229,14 @@ export class TabService {
     this.tab_store.remove_tab_by_path(note_path);
   }
 
-  async load_secondary_note(): Promise<void> {
+  async load_secondary_note(): Promise<SecondaryLoadFailure | null> {
     const vault_id = this.get_active_vault_id();
-    if (!vault_id) return;
+    if (!vault_id) return null;
 
     const secondary = this.tab_store.secondary_tab;
-    if (!secondary || secondary.kind !== "note") return;
-    if (this.tab_store.get_cached_note(secondary.id)) return;
-    if (this.secondary_load_path === secondary.note_path) return;
+    if (!secondary || secondary.kind !== "note") return null;
+    if (this.tab_store.get_cached_note(secondary.id)) return null;
+    if (this.secondary_load_path === secondary.note_path) return null;
 
     this.secondary_load_path = secondary.note_path;
     try {
@@ -243,15 +245,17 @@ export class TabService {
         secondary.note_path,
       );
       const current = this.tab_store.secondary_tab;
-      if (!current || current.id !== secondary.id) return;
-      if (this.tab_store.get_cached_note(secondary.id)) return;
+      if (!current || current.id !== secondary.id) return null;
+      if (this.tab_store.get_cached_note(secondary.id)) return null;
       this.tab_store.set_cached_note(secondary.id, to_open_note_state(doc));
+      return null;
     } catch (error) {
       log.error("Load secondary note failed", {
         note_path: secondary.note_path,
         error,
       });
       this.tab_store.close_tab(secondary.id);
+      return { note_path: secondary.note_path, error };
     } finally {
       this.secondary_load_path = null;
     }

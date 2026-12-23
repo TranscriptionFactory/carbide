@@ -65,9 +65,13 @@ export function register_tab_actions(input: ActionRegistrationInput) {
   }
 
   async function open_note_in_primary(note_path: NotePath) {
+    const previous_id = stores.tab.active_tab_id;
     await capture_active_tab_snapshot(input);
     const tab = try_open_tab(input, note_path, note_name_from_path(note_path));
-    if (!tab) return;
+    if (!tab || (await open_active_tab_note(input))) return;
+    stores.tab.close_tab(tab.id);
+    if (previous_id) stores.tab.activate_tab(previous_id);
+    stores.tab.set_active_pane("secondary");
     await open_active_tab_note(input);
   }
 
