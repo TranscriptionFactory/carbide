@@ -542,17 +542,18 @@ describe("AgentRunner end-of-turn proposals", () => {
     expect(h.mutations.ops.is_pending(PROPOSAL_MUTATION_OP)).toBe(false);
   });
 
-  it("refuses to capture an anchor during another proposal mutation", async () => {
+  it("captures no anchor until another proposal mutation ends", async () => {
     const h = make_harness(writing_turn);
     h.mutations.ops.start(PROPOSAL_MUTATION_OP, 1);
-    const result = await h.runner.run_turn(
-      provider,
-      "organize my notes",
-      "acp",
-    );
-    expect(result.status).toBe("error");
+    const turn = h.runner.run_turn(provider, "organize my notes", "acp");
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(h.git.create_checkpoint).not.toHaveBeenCalled();
     expect(h.mutations.ops.is_pending(PROPOSAL_MUTATION_OP)).toBe(true);
+
+    h.mutations.ops.reset(PROPOSAL_MUTATION_OP);
+    expect((await turn).status).toBe("done");
+    expect(h.git.create_checkpoint).toHaveBeenCalledTimes(1);
+    expect(h.mutations.ops.is_pending(PROPOSAL_MUTATION_OP)).toBe(false);
   });
 
   // Producing proposals rolls the notes back, so the vault refresh and the

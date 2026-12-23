@@ -38,6 +38,8 @@ import { build_turn_report_notice } from "$lib/features/assistant/application/ag
 
 const log = create_logger("agent_runner");
 
+const PROPOSAL_MUTATION_POLL_MS = 50;
+
 // Declared structurally rather than imported from the git feature, the same
 // way this runner has always declared its checkpoint dependency. GitService's
 // richer result (which also carries a tag warning on the `created` arm) is
@@ -135,9 +137,18 @@ export class AgentRunner {
       this.chat_store.finish_streaming(session_id);
       return { status: "done" };
     }
+    const can_start = () =>
+      is_live() &&
+      this.is_run_vault_active(vault_id) &&
+      this.chat_store.store.get(session_id) !== null;
     try {
+      await this.proposal_mutation_end(
+        () => can_start() && !this.chat_store.is_stop_requested(session_id),
+      );
       const session = this.chat_store.store.get(session_id);
-      if (!is_live() || !this.is_run_vault_active(vault_id) || !session) {
+      if (!can_start() || !session) return { status: "done" };
+      if (this.chat_store.is_stop_requested(session_id)) {
+        this.chat_store.finish_streaming(session_id);
         return { status: "done" };
       }
       this.chat_store.set_loading_stage("generating", session_id);
@@ -158,6 +169,16 @@ export class AgentRunner {
     this.queue.stop_waiting(session_id);
   }
 
+  // An accept or a revert writes notes and makes its own checkpoint, so the
+  // checkpoint of a run comes after it.
+  private async proposal_mutation_end(is_wanted: () => boolean): Promise<void> {
+    while (this.mutations.ops.is_pending(PROPOSAL_MUTATION_OP) && is_wanted()) {
+      await new Promise((resolve) =>
+        setTimeout(resolve, PROPOSAL_MUTATION_POLL_MS),
+      );
+    }
+  }
+
   private async run_admitted(
     session: AssistantSession,
     vault_id: string,
@@ -165,12 +186,6 @@ export class AgentRunner {
     prompt: string,
     backend: "acp" | "native",
   ): Promise<AgentTurnResult> {
-    if (this.mutations.ops.is_pending(PROPOSAL_MUTATION_OP)) {
-      return this.fail(
-        "Another proposal operation is in progress.",
-        session.id,
-      );
-    }
     this.mutations.ops.start(PROPOSAL_MUTATION_OP, Date.now());
     let checkpoint: TurnCheckpoint;
     const anchor_applied_ids = this.mutations.proposals.proposals
@@ -542,11 +557,8 @@ export class AgentRunner {
     );
   }
 
-  private fail(
-    message: string,
-    session_id: string | null = null,
-  ): AgentTurnResult {
-    this.chat_store.set_error(message, undefined, session_id);
+  private fail(message: string): AgentTurnResult {
+    this.chat_store.set_error(message, undefined, null);
     return { status: "error", message };
   }
 
