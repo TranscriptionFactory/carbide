@@ -27,10 +27,12 @@ import { GraphStore } from "$lib/features/graph";
 import { OutlineStore } from "$lib/features/outline";
 import { ParsedNoteCache } from "$lib/features/note/state/parsed_note_cache.svelte";
 import { ReferenceStore } from "$lib/features/reference/state/reference_store.svelte";
+import { DEFAULT_EDITOR_SETTINGS } from "$lib/shared/types/editor_settings";
 import { as_vault_id, as_vault_path } from "$lib/shared/types/ids";
 import {
   create_open_note_state,
   create_test_note,
+  create_test_vault,
 } from "../helpers/test_fixtures";
 
 function create_vault_actions_harness() {
@@ -147,6 +149,37 @@ function create_vault_actions_harness() {
 }
 
 describe("register_vault_actions", () => {
+  it.each(["vault", "browse"] as const)(
+    "drops the git state of the old vault before it opens a folder in %s mode",
+    async (mode) => {
+      const { registry, stores, services } = create_vault_actions_harness();
+      stores.vault.set_vault(create_test_vault());
+      stores.git.set_enabled(true);
+      stores.git.changed_files = [{ path: "a.md", status: "conflicted" }];
+      stores.git.set_pull_in_progress("merge");
+      stores.git.set_sync_status("error");
+      stores.git.set_error("The pull has conflicts");
+      const next = create_test_vault({ id: as_vault_id("vault-next"), mode });
+      services.vault.change_vault_by_id.mockImplementation(() => {
+        stores.vault.set_vault(next);
+        return Promise.resolve({
+          status: "opened",
+          editor_settings: DEFAULT_EDITOR_SETTINGS,
+          opened_from_vault_switch: true,
+          root_total_count: 0,
+        });
+      });
+
+      await registry.execute(ACTION_IDS.vault_select, next.id);
+
+      expect(stores.git.enabled).toBe(false);
+      expect(stores.git.conflict_count).toBe(0);
+      expect(stores.git.pull_in_progress).toBeNull();
+      expect(stores.git.sync_status).toBe("idle");
+      expect(stores.git.error).toBeNull();
+    },
+  );
+
   it("prompts before switching when current note has unsaved changes", async () => {
     const { registry, stores, services } = create_vault_actions_harness();
     const note = create_test_note("docs/current", "Current");

@@ -16,6 +16,7 @@ async function apply_opened_vault(
   editor_settings: EditorSettings,
   root_total_count: number,
 ) {
+  input.stores.git.reset();
   input.stores.tab.reset();
   input.stores.editor.clear_open_note();
   input.stores.outline.clear();
