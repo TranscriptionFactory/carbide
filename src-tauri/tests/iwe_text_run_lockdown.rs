@@ -5,7 +5,7 @@ use crate::features::markdown_lsp::provider::provider_for;
 use crate::features::markdown_lsp::service::iwe_config_for_provider;
 use crate::features::markdown_lsp::types::MarkdownLspProvider;
 use crate::shared::lsp_client::LspClient;
-use std::os::unix::fs::PermissionsExt;
+use crate::tests::executable_script::write_executable_script;
 use std::path::Path;
 
 const RECORD_ENV: &str = "#!/bin/sh\nprintf '%s|%s' \"${OPENCODE_PERMISSION:-unset}\" \"${OPENCODE_DISABLE_PROJECT_CONFIG:-unset}\" > env.txt\n";
@@ -13,8 +13,7 @@ const RECORD_ENV: &str = "#!/bin/sh\nprintf '%s|%s' \"${OPENCODE_PERMISSION:-uns
 async fn recorded_server_env(provider: MarkdownLspProvider) -> String {
     let vault = tempfile::tempdir().unwrap();
     let server = vault.path().join("server");
-    std::fs::write(&server, RECORD_ENV).unwrap();
-    std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable_script(&server, RECORD_ENV);
 
     let config = provider_for(provider).build_config(
         &server,

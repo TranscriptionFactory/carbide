@@ -499,7 +499,7 @@ fn cancel_after_a_finish_that_met_the_next_conflict_keeps_the_edit() {
 #[cfg(unix)]
 #[test]
 fn cancel_after_a_finish_that_a_hook_stopped_keeps_the_edit() {
-    use std::os::unix::fs::PermissionsExt;
+    use crate::tests::executable_script::write_executable_script;
     let vault = diverged_note();
     vault.pull("rebase");
     keep(&vault, "note.md", GitConflictVersion::Mine);
@@ -507,8 +507,7 @@ fn cancel_after_a_finish_that_a_hook_stopped_keeps_the_edit() {
     run_git(Path::new(&vault.root), &["config", "core.hooksPath", ".git/hooks"]);
     let hook = vault.path(".git/hooks/prepare-commit-msg");
     fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    fs::write(&hook, "#!/bin/sh\necho refused by hook >&2\nexit 1\n").unwrap();
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable_script(&hook, "#!/bin/sh\necho refused by hook >&2\nexit 1\n");
 
     let error = git_finish_pull_inner(vault.root.clone()).unwrap_err();
 
