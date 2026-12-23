@@ -5,7 +5,18 @@
   const {
     stage,
     provider_name,
-  }: { stage: "searching" | "generating"; provider_name: string } = $props();
+  }: {
+    stage: "searching" | "waiting" | "generating";
+    provider_name: string;
+  } = $props();
+
+  const label = $derived.by(() => {
+    if (stage === "generating") return `Waiting for ${provider_name}…`;
+    if (stage === "waiting") {
+      return "Waiting for the agent run in another chat to end…";
+    }
+    return "Searching your vault…";
+  });
 
   let elapsed_ms = $state(0);
 
@@ -25,8 +36,6 @@
   data-testid="chat-wait-indicator"
 >
   <Loader2 class="size-4 animate-spin" />
-  {stage === "generating"
-    ? `Waiting for ${provider_name}…`
-    : "Searching your vault…"}
+  {label}
   <span class="text-xs tabular-nums">{format_wait_elapsed(elapsed_ms)}</span>
 </div>

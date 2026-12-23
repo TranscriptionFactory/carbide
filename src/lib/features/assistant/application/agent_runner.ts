@@ -8,6 +8,7 @@ import type { VaultStore } from "$lib/features/vault";
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
 import type {
   AssistantChatStore,
+  AssistantSession,
   RunEvent,
   RunHandle,
   RunId,
@@ -31,6 +32,7 @@ import type { AgentTurnProposalProducer } from "$lib/features/assistant/applicat
 import { classify_outcome } from "$lib/features/assistant/domain/permission_outcome";
 import { note_moves_from_tools } from "$lib/features/assistant/domain/agent_turn_proposals";
 import { is_link_repair } from "$lib/features/assistant/domain/link_repair_match";
+import { AgentRunQueue } from "$lib/features/assistant/application/agent_run_queue";
 import { create_session_run_sink } from "$lib/features/assistant/application/session_run_sink";
 import { build_turn_report_notice } from "$lib/features/assistant/application/agent_turn_report_notice";
 
@@ -94,6 +96,8 @@ type AgentTurn = {
 };
 
 export class AgentRunner {
+  private readonly queue = new AgentRunQueue();
+
   constructor(
     private readonly run_starter: RunStarter,
     private readonly chat_store: AssistantChatStore,
@@ -116,13 +120,51 @@ export class AgentRunner {
     provider_config: AiProviderConfig,
     prompt: string,
     backend: "acp" | "native",
+    is_live: () => boolean = () => true,
   ): Promise<AgentTurnResult> {
     const vault = this.vault_store.vault;
-    const session = this.chat_store.active;
+    const session_id = this.chat_store.active?.id;
     if (!vault) return this.fail("No active vault");
-    if (!session) return this.fail("No active chat session");
+    if (!session_id) return this.fail("No active chat session");
     const vault_id = String(vault.id);
 
+    if (this.queue.is_held(vault_id)) {
+      this.chat_store.set_loading_stage("waiting", session_id);
+    }
+    if (!(await this.queue.enter(vault_id, session_id))) {
+      this.chat_store.finish_streaming(session_id);
+      return { status: "done" };
+    }
+    try {
+      const session = this.chat_store.store.get(session_id);
+      if (!is_live() || !this.is_run_vault_active(vault_id) || !session) {
+        return { status: "done" };
+      }
+      this.chat_store.set_loading_stage("generating", session_id);
+      return await this.run_admitted(
+        session,
+        vault_id,
+        provider_config,
+        prompt,
+        backend,
+      );
+    } finally {
+      this.queue.release(vault_id);
+    }
+  }
+
+  // Ends the wait of a run that has not started. It has no kernel run to stop.
+  stop_waiting(session_id: string): void {
+    this.queue.stop_waiting(session_id);
+  }
+
+  private async run_admitted(
+    session: AssistantSession,
+    vault_id: string,
+    provider_config: AiProviderConfig,
+    prompt: string,
+    backend: "acp" | "native",
+  ): Promise<AgentTurnResult> {
     if (this.mutations.ops.is_pending(PROPOSAL_MUTATION_OP)) {
       return this.fail(
         "Another proposal operation is in progress.",

@@ -321,6 +321,7 @@ export function register_chat_actions(
   function stop_turn(session_id: string | null) {
     const run_id = chat_store.request_stop(session_id);
     if (run_id !== null) assistant_kernel.stop(run_id);
+    if (session_id !== null) agent_runner.stop_waiting(session_id);
   }
 
   // The mode the composer shows says nothing about the run in flight, so each
@@ -594,7 +595,7 @@ export function register_chat_actions(
     chat_store.set_loading_stage("generating", session_id);
 
     const result = await agent_runner
-      .run_turn(provider, prompt, backend)
+      .run_turn(provider, prompt, backend, is_live)
       .catch((err: unknown) => {
         const message = error_message(err);
         chat_store.fail_streaming(message, undefined, session_id);
