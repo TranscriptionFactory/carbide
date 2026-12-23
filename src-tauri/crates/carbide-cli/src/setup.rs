@@ -1,4 +1,6 @@
-use std::path::PathBuf;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use crate::auth;
 
@@ -60,16 +62,69 @@ fn build_mcp_server_entry_stdio() -> serde_json::Value {
 }
 
 pub fn cli_installed() -> bool {
-    carbide_cli_path().symlink_metadata().is_ok()
+    carbide_cli_path().exists()
+}
+
+/// Writes a temporary file and renames it, so a failed write keeps the old config.
+/// The rename replaces a link, so the write goes to the file behind the link.
+fn write_config(path: &Path, content: &str, mode: Option<u32>) -> Result<(), String> {
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut staged = target.clone().into_os_string();
+    staged.push(format!(".{}.tmp", std::process::id()));
+    let staged = PathBuf::from(staged);
+
+    let written = write_new_file(&staged, content, mode)
+        .and_then(|()| std::fs::rename(&staged, &target));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&staged);
+    }
+    written.map_err(|e| format!("failed to write {}: {e}", path.display()))
+}
+
+fn write_new_file(path: &Path, content: &str, mode: Option<u32>) -> std::io::Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(path)?;
+    #[cfg(unix)]
+    if let Some(mode) = mode {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    file.write_all(content.as_bytes())?;
+    file.sync_all()
+}
+
+#[cfg(unix)]
+fn current_mode(path: &Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = std::fs::metadata(path).ok()?;
+    Some(metadata.permissions().mode() & 0o777)
+}
+
+#[cfg(not(unix))]
+fn current_mode(_path: &Path) -> Option<u32> {
+    None
 }
 
 pub fn setup_desktop() -> Result<(), String> {
-    let token = auth::read_token().map_err(|_| {
+    auth::read_token().map_err(|_| {
         "MCP token not found. Start Carbide at least once to generate it.".to_string()
     })?;
 
     let path = claude_desktop_config_path();
+    write_claude_desktop_config(&path)?;
 
+    eprintln!("configured Claude Desktop: {}", path.display());
+    eprintln!("  uses stdio transport (carbide mcp)");
+    eprintln!("  restart Claude Desktop to pick up changes");
+    Ok(())
+}
+
+fn write_claude_desktop_config(path: &Path) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create Claude config directory: {e}"))?;
@@ -77,7 +132,7 @@ pub fn setup_desktop() -> Result<(), String> {
 
     let mut config: serde_json::Value = if path.exists() {
         let content =
-            std::fs::read_to_string(&path).map_err(|e| format!("failed to read config: {e}"))?;
+            std::fs::read_to_string(path).map_err(|e| format!("failed to read config: {e}"))?;
         serde_json::from_str(&content).map_err(|e| format!("failed to parse config: {e}"))?
     } else {
         serde_json::json!({})
@@ -97,14 +152,7 @@ pub fn setup_desktop() -> Result<(), String> {
     let output =
         serde_json::to_string_pretty(&config).map_err(|e| format!("failed to serialize: {e}"))?;
 
-    std::fs::write(&path, output).map_err(|e| format!("failed to write config: {e}"))?;
-
-    let _ = token;
-
-    eprintln!("configured Claude Desktop: {}", path.display());
-    eprintln!("  uses stdio transport (carbide mcp)");
-    eprintln!("  restart Claude Desktop to pick up changes");
-    Ok(())
+    write_config(path, &output, Some(0o600))
 }
 
 pub fn setup_code(vault_path: &str) -> Result<(), String> {
@@ -159,8 +207,7 @@ fn write_claude_code_config(vault_path: &str, use_stdio: bool) -> Result<String,
     let output =
         serde_json::to_string_pretty(&config).map_err(|e| format!("failed to serialize: {e}"))?;
 
-    std::fs::write(&mcp_json_path, output)
-        .map_err(|e| format!("failed to write .mcp.json: {e}"))?;
+    write_config(&mcp_json_path, &output, current_mode(&mcp_json_path))?;
 
     let transport = if use_stdio {
         "uses stdio transport (carbide mcp)".to_string()
@@ -265,5 +312,65 @@ mod tests {
     #[test]
     fn cli_installed_returns_bool() {
         let _ = cli_installed();
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn inode_of(path: &Path) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).unwrap().ino()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_desktop_config_is_replaced_in_one_step_and_is_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("claude/config.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"theme":"dark"}"#).unwrap();
+        set_mode(&path, 0o644);
+        let old = dir.path().join("old.json");
+        std::fs::hard_link(&path, &old).unwrap();
+
+        write_claude_desktop_config(&path).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), r#"{"theme":"dark"}"#);
+        assert_ne!(inode_of(&path), inode_of(&old));
+        assert_eq!(mode_of(&path), 0o600);
+        let config: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(config["theme"], "dark");
+        assert_eq!(config["mcpServers"]["carbide"], build_mcp_server_entry_stdio());
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_code_config_stays_a_link_and_keeps_its_mode() {
+        let vault = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let real = elsewhere.path().join("mcp.json");
+        std::fs::write(&real, "{}").unwrap();
+        set_mode(&real, 0o640);
+        let old_inode = inode_of(&real);
+        std::os::unix::fs::symlink(&real, vault.path().join(".mcp.json")).unwrap();
+
+        let (_, _, config) = set_up(&vault, true);
+
+        assert!(config["mcpServers"]["carbide"].is_object());
+        assert_eq!(std::fs::read_link(vault.path().join(".mcp.json")).unwrap(), real);
+        assert_ne!(inode_of(&real), old_inode);
+        assert_eq!(mode_of(&real), 0o640);
     }
 }

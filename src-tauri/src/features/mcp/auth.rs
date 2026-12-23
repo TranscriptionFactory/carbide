@@ -5,7 +5,9 @@ use subtle::ConstantTimeEq;
 
 use crate::features::ai::agent_stream::ToolSelector;
 use crate::features::ai::permissions::SessionPolicy;
+use crate::shared::io_utils::atomic_write_with_mode;
 
+pub(crate) const OWNER_ONLY: u32 = 0o600;
 const TOKEN_BYTES: usize = 32;
 
 pub fn token_path() -> PathBuf {
@@ -87,22 +89,13 @@ fn read_or_create_token_in(config_dir: &Path) -> Result<String, String> {
 }
 
 fn generate_and_save_token_in(config_dir: &Path) -> Result<String, String> {
-    std::fs::create_dir_all(config_dir)
-        .map_err(|e| format!("Failed to create config dir: {}", e))?;
-
-    let path = config_dir.join("mcp-token");
-
     let token = random_token();
-
-    std::fs::write(&path, &token).map_err(|e| format!("Failed to write MCP token: {}", e))?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let perms = std::fs::Permissions::from_mode(0o600);
-        std::fs::set_permissions(&path, perms)
-            .map_err(|e| format!("Failed to set token permissions: {}", e))?;
-    }
+    atomic_write_with_mode(
+        &config_dir.join("mcp-token"),
+        token.as_bytes(),
+        Some(OWNER_ONLY),
+    )
+    .map_err(|e| format!("Failed to write MCP token: {}", e))?;
 
     Ok(token)
 }
@@ -312,5 +305,25 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_token_replaces_the_file_and_never_has_a_wide_mode() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp-token");
+        std::fs::write(&path, "old_token").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let old = dir.path().join("old");
+        std::fs::hard_link(&path, &old).unwrap();
+
+        let token = generate_and_save_token_in(dir.path()).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), token);
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "old_token");
+        let metadata = std::fs::metadata(&path).unwrap();
+        assert_ne!(metadata.ino(), std::fs::metadata(&old).unwrap().ino());
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
     }
 }
