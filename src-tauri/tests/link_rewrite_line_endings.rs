@@ -71,3 +71,27 @@ fn proposal_rename_keeps_crlf_bytes_in_the_linking_and_the_renamed_note() {
     assert_eq!(std::fs::read(dir.path().join("links.md")).unwrap(), expected);
     assert_eq!(std::fs::read(dir.path().join("New.md")).unwrap(), expected);
 }
+
+fn text_after_moves(text: &str, note_paths: &[&str], moves: &[(&str, &str)]) -> String {
+    let moves: HashMap<String, String> =
+        moves.iter().map(|(from, to)| (from.to_string(), to.to_string())).collect();
+    let note_paths = note_paths.iter().map(|path| path.to_string());
+    let links = LinkMoves::new(note_paths, &moves);
+    rewrite_links(text.to_string(), "c.md", "c.md", &links).markdown
+}
+
+// An agent turn renames one note at a time and each rename repairs the links. The
+// checkpoint text gets all renames of the turn at the same time.
+#[test]
+fn a_swap_in_one_pass_gives_the_text_of_its_three_renames() {
+    let text = "[[a|1]] [[b|2]] [[n/a]] [x](a.md \"t\")\n[r]: b.md\n";
+    let first = text_after_moves(text, &["b.md", "c.md", "tmp.md"], &[("a.md", "tmp.md")]);
+    let second = text_after_moves(&first, &["a.md", "c.md", "tmp.md"], &[("b.md", "a.md")]);
+    let third = text_after_moves(&second, &["a.md", "b.md", "c.md"], &[("tmp.md", "b.md")]);
+
+    let in_one_pass =
+        text_after_moves(text, &["a.md", "b.md", "c.md"], &[("a.md", "b.md"), ("b.md", "a.md")]);
+
+    assert_eq!(in_one_pass, "[[b|1]] [[a|2]] [[n/a]] [x](b.md \"t\")\n[r]: a.md\n");
+    assert_eq!(in_one_pass, third);
+}

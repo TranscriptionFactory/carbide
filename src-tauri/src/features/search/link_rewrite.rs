@@ -1,10 +1,30 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
+use std::sync::LazyLock;
 
+use regex::{Captures, Regex};
 use rusqlite::Connection;
 
-use super::db::{mask_inline_code, simple_percent_decode, MD_LINK_RE, WIKI_LINK_RE};
+use super::db::{mask_inline_code, simple_percent_decode, WIKI_LINK_RE};
 use super::service::{resolve_relative_path, source_dir, RewriteLinksResult};
+
+const TITLE: &str =
+    r#"(?:[ \t]+(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\((?:[^()\\\n]|\\.)*\)))?[ \t]*"#;
+
+// `link_repair_match.ts` reads the same forms.
+static INLINE_LINK_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"\[[^\]\n]*\]\([ \t]*(?:<(?<angle>[^<>\n]+)>|(?<plain>[^>)\n]+?)){TITLE}\)"
+    ))
+    .unwrap()
+});
+
+static DEFINITION_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"^[ \t>]*\[(?:[^\]\\\n^]|\\.)(?:[^\]\\\n]|\\.)*\]:[ \t]*(?:<(?<angle>[^<>\n]+)>|(?<plain>[^\s<>]+)){TITLE}\r?\n?$"
+    ))
+    .unwrap()
+});
 
 #[derive(Default)]
 pub(crate) struct FenceTracker {
@@ -225,11 +245,42 @@ fn trimmed_range(text: &str, range: Range<usize>) -> Range<usize> {
 }
 
 /// The range of the target in a link, without the part from the first delimiter.
+/// In a table cell a `\` comes before the `|` of an alias.
 fn target_range(line: &str, range: Range<usize>, delimiters: &[char]) -> Range<usize> {
-    let end = line[range.clone()]
-        .find(delimiters)
-        .map_or(range.end, |offset| range.start + offset);
-    trimmed_range(line, range.start..end)
+    let link = &line[range.clone()];
+    let target = link.find(delimiters).map_or(link, |end| {
+        let target = &link[..end];
+        if link[end..].starts_with('|') {
+            target.strip_suffix('\\').unwrap_or(target)
+        } else {
+            target
+        }
+    });
+    trimmed_range(line, range.start..range.start + target.len())
+}
+
+struct UrlTarget {
+    range: Range<usize>,
+    in_angle_brackets: bool,
+}
+
+/// The targets of the Markdown links and of the reference definition in a line,
+/// without a title, a query and a fragment.
+fn url_targets(line: &str, masked: &str) -> Vec<UrlTarget> {
+    let target_of = |caps: Captures| {
+        let angle = caps.name("angle");
+        let url = angle.or_else(|| caps.name("plain")).expect("link url");
+        UrlTarget {
+            range: target_range(line, url.range(), &['?', '#']),
+            in_angle_brackets: angle.is_some(),
+        }
+    };
+    INLINE_LINK_RE
+        .captures_iter(masked)
+        .chain(DEFINITION_RE.captures_iter(masked))
+        .map(target_of)
+        .filter(|target| !target.range.is_empty())
+        .collect()
 }
 
 type TargetEdit = (Range<usize>, String);
@@ -244,14 +295,8 @@ fn line_edits(line: &str, source: &Source, links: &LinkMoves) -> Vec<TargetEdit>
             edits.push((range, target));
         }
     }
-    for caps in MD_LINK_RE.captures_iter(&masked) {
-        let url = caps.get(3).expect("link url").range();
-        let in_angle_brackets = line[..url.start].ends_with('<');
-        let range = target_range(line, url, &['?', '#']);
+    for UrlTarget { range, in_angle_brackets } in url_targets(line, &masked) {
         let old_target = simple_percent_decode(&line[range.clone()]);
-        if old_target.is_empty() {
-            continue;
-        }
         if let Some(target) = new_markdown_target(&old_target, source, links) {
             edits.push((range, encode_url_path(&target, in_angle_brackets)));
         }
@@ -304,30 +349,64 @@ pub fn rewrite_links(
 }
 
 /// The notes that can hold a link to a moved note, without the moved notes.
+/// The names are compared here and `rewrite_links` decides on each link.
 /// `note_links` has each link as its note writes it, also an embed and a link
-/// that `outlinks` does not resolve, so the names are compared here and
-/// `rewrite_links` decides on each link.
+/// that `outlinks` does not resolve. It has no reference definition, no link with
+/// a title after angle brackets and no link with a `>` in its title, so these
+/// come from the indexed text.
 pub fn find_link_sources(
     conn: &Connection,
     moves: &HashMap<String, String>,
 ) -> Result<Vec<String>, String> {
     let names: HashSet<String> = moves.keys().map(|path| name_key(path)).collect();
     let moved: HashSet<&String> = moves.iter().flat_map(|(old, new)| [old, new]).collect();
-    let mut stmt = conn
-        .prepare("SELECT DISTINCT source_path, target_path FROM note_links WHERE source_path NOT LIKE '@linked/%'")
-        .map_err(|e| e.to_string())?;
-    let links = stmt
-        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
-        .map_err(|e| e.to_string())?;
-
     let mut sources = BTreeSet::new();
-    for link in links {
-        let (source, target) = link.map_err(|e| e.to_string())?;
-        if names.contains(&name_key(target.trim())) && !moved.contains(&source) {
-            sources.insert(source);
-        }
-    }
+
+    for_each_pair(
+        conn,
+        "SELECT DISTINCT source_path, target_path FROM note_links WHERE source_path NOT LIKE '@linked/%'",
+        |source, target| {
+            if names.contains(&name_key(target.trim().trim_end_matches('\\').trim_end())) {
+                sources.insert(source);
+            }
+        },
+    )?;
+    for_each_pair(
+        conn,
+        "SELECT path, body FROM notes_fts
+         WHERE path LIKE '%.md' AND path NOT LIKE '@linked/%'
+           AND (instr(body, ']:') OR instr(body, '](<') OR instr(body, '.md '))",
+        |source, body| {
+            if body.lines().any(|line| has_url_to(line, &names)) {
+                sources.insert(source);
+            }
+        },
+    )?;
+
+    sources.retain(|source| !moved.contains(source));
     Ok(sources.into_iter().collect())
+}
+
+fn has_url_to(line: &str, names: &HashSet<String>) -> bool {
+    url_targets(line, line)
+        .into_iter()
+        .any(|target| names.contains(&name_key(&simple_percent_decode(&line[target.range]))))
+}
+
+fn for_each_pair(
+    conn: &Connection,
+    query: &str,
+    mut visit: impl FnMut(String, String),
+) -> Result<(), String> {
+    let mut stmt = conn.prepare(query).map_err(|e| e.to_string())?;
+    let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        visit(
+            row.get(0).map_err(|e| e.to_string())?,
+            row.get(1).map_err(|e| e.to_string())?,
+        );
+    }
+    Ok(())
 }
 
 pub fn list_note_paths(conn: &Connection) -> Result<Vec<String>, String> {

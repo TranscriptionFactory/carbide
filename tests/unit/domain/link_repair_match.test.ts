@@ -41,6 +41,13 @@ describe("is_link_repair", () => {
     ["the fragment of a Markdown link", "[a](old.md#a)", "[a](new.md#b)"],
     ["a link outside the moved note", "[a](c.md)", "[a](../drafts/c.md)"],
     ["the form of a link", "[[old]]", "[a](new.md)"],
+    ["the title of a link", '[a](old.md "x")', '[a](new.md "y")'],
+    ["a title that is added", "[a](old.md)", '[a](new.md "y")'],
+    ["the alias in a table", "[[old\\|a]]", "[[new\\|b]]"],
+    ["the escape in a table", "[[old\\|a]]", "[[new|a]]"],
+    ["the name of a definition", "[a]: old.md", "[b]: new.md"],
+    ["a definition of another note", "[a]: old.md", "[a]: third.md"],
+    ["a footnote", "[^1]: old.md", "[^1]: new.md"],
     ["an added link", "[[notes/old]]", "[[archive/new]] [[archive/new]]"],
   ])("rejects an edit of %s", (_case, before, after) => {
     expect(is_link_repair(before, after, rename)).toBe(false);

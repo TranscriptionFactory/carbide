@@ -1,5 +1,20 @@
-const LINK_TARGET =
-  /(\[\[[^\S\n]*)([^\]|#\n]*?)(?=[^\S\n]*(?:[|#][^\]\n]*)?]])|(\]\(<?)([^>)#?\n]*)(?=(?:[#?][^>)\n]*)?>?\))/g;
+const TITLE = String.raw`(?:[ \t]+(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\((?:[^()\\\n]|\\.)*\)))?[ \t]*`;
+const WIKI_TARGET = String.raw`(?<wiki>\[\[[^\S\n]*)([^\]|#\n]*?)(?=[^\S\n]*(?:(?:\\?\||#)[^\]\n]*)?]])`;
+const ANGLE_URL = String.raw`([^<>#?\n]*)(?=(?:[#?][^<>\n]*)?>`;
+const INLINE_TARGET =
+  String.raw`(?<angle>\]\([ \t]*<)${ANGLE_URL}${TITLE}\))` +
+  String.raw`|(?<plain>\]\([ \t]*)([^>)#?\n]*?)(?=(?:[#?][^>)\n]*?)?${TITLE}\))`;
+const DEFINITION = String.raw`^[ \t>]*\[(?:[^\]\\\n^]|\\.)(?:[^\]\\\n]|\\.)*\]:[ \t]*`;
+const DEFINITION_TARGET =
+  String.raw`(?<angle_definition>${DEFINITION}<)${ANGLE_URL}${TITLE}\r?$)` +
+  String.raw`|(?<definition>${DEFINITION})([^\s<>#?]*)(?=(?:[#?][^\s<>]*)?${TITLE}\r?$)`;
+
+// The same forms as link_rewrite.rs: each match is the text before a target and
+// the target.
+const LINK_TARGET = new RegExp(
+  `${WIKI_TARGET}|${INLINE_TARGET}|${DEFINITION_TARGET}`,
+  "gm",
+);
 
 type Rename = { from: string; to: string };
 type LinkKind = "wiki" | "markdown";
@@ -9,12 +24,16 @@ function split_link_targets(markdown: string): TextPart[] {
   const parts: TextPart[] = [];
   let end = 0;
   for (const match of markdown.matchAll(LINK_TARGET)) {
-    const prefix = match[1] ?? match[3] ?? "";
-    const target = match[2] ?? match[4] ?? "";
+    const [prefix = "", target = ""] = match
+      .slice(1)
+      .filter((group) => group !== undefined);
     const start = match.index + prefix.length;
     parts.push(
       { text: markdown.slice(end, start), link: null },
-      { text: target, link: match[1] === undefined ? "markdown" : "wiki" },
+      {
+        text: target,
+        link: match.groups?.wiki === undefined ? "markdown" : "wiki",
+      },
     );
     end = start + target.length;
   }
