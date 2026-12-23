@@ -35,16 +35,16 @@ export class AssistantProposalStore {
   // Shipping a constructor param with no consumer is the `detached_ids`
   // mistake from W0; the producer owns its own clock.
 
-  get reviewable(): Proposal[] {
-    return this.proposals.filter(is_reviewable);
-  }
-
   get summaries(): ProposalSummary[] {
     return this.proposals.map(to_proposal_summary);
   }
 
   // Cached: read reactively by the status bar, chat panel and sync reactor,
   // which would each re-filter per read through a plain getter.
+  readonly reviewable: Proposal[] = $derived(
+    this.proposals.filter(is_reviewable),
+  );
+
   readonly pending: Proposal[] = $derived(
     this.proposals.filter((proposal) => proposal.status === "pending"),
   );

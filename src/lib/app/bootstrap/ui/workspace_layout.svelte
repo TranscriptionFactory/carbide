@@ -504,7 +504,8 @@
         assistant_runs={stores.assistant_runs.all}
         on_assistant_stop={(run_id) =>
           void action_registry.execute(ACTION_IDS.assistant_stop_run, run_id)}
-        assistant_pending_proposals={stores.assistant_proposals.pending.length}
+        assistant_pending_proposals={stores.assistant_proposals.reviewable
+          .length}
         on_assistant_open_proposals={() =>
           void action_registry.execute(ACTION_IDS.assistant_open_proposals)}
         on_assistant_open_session={(session_id) =>

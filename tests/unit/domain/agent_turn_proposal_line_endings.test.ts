@@ -103,6 +103,61 @@ describe("line endings of an accepted agent edit", () => {
     });
   });
 
+  it.each([
+    ["CRLF", "two\r\n", "three\r\n"],
+    ["LF", "two\n", "three\n"],
+  ])(
+    "leaves no lone CR when the agent ends the last line with %s",
+    (_case, second, third) => {
+      const base = "one\r\ntwo";
+      const expected = "one\r\ntwo\r\nthree";
+      const hunk: GitDiffHunk = {
+        file_path: "note.md",
+        header: "@@ -1,2 +1,3 @@",
+        lines: [
+          line("context", "one\r\n", 1, 1),
+          line("deletion", "two", 2, null),
+          line("addition", second, null, 2),
+          line("addition", third, null, 3),
+        ],
+      };
+
+      expect(accept(base, [hunk])).toEqual({
+        typed: expected,
+        untyped: expected,
+      });
+    },
+  );
+
+  it("leaves no lone CR when the agent removes an unterminated last line", () => {
+    const hunk: GitDiffHunk = {
+      file_path: "note.md",
+      header: "@@ -1,2 +1 @@",
+      lines: [
+        line("context", "one\r\n", 1, 1),
+        line("deletion", "two", 2, null),
+      ],
+    };
+
+    expect(accept("one\r\ntwo", [hunk])).toEqual({
+      typed: "one",
+      untyped: "one",
+    });
+  });
+
+  it("proposes nothing when the agent only ended the last line", () => {
+    const hunk: GitDiffHunk = {
+      file_path: "note.md",
+      header: "@@ -2 +2 @@",
+      lines: [
+        line("deletion", "two", 2, null),
+        line("addition", "two\r\n", null, 2),
+      ],
+    };
+
+    expect(build("one\r\ntwo", [hunk])).toEqual([]);
+  });
+
   it("proposes nothing when the agent changed only the line endings", () => {
     const only_endings = (text: string, at: number): GitDiffHunk => ({
       file_path: "note.md",

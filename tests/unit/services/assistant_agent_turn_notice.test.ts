@@ -83,6 +83,7 @@ async function run_turn_with_report(result: AgentTurnProposalReport) {
     { produce },
     vi.fn(() => Promise.resolve(1_000)),
     { proposals: new AssistantProposalStore(), ops: new OpStore() },
+    () => Promise.resolve(),
   );
 
   await runner.run_turn(provider, "organize my notes", "acp");

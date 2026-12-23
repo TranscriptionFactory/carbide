@@ -125,6 +125,8 @@ export type AssistantMessage = {
   // other status field, and reusing it here would re-merge the two states the
   // run stream exists to keep apart (C1 amendment D1-4).
   stopped?: boolean;
+  // The app wrote this about the turn. It is not the agent's reply.
+  notice?: boolean;
 };
 
 // A turn that ran tools or reasoned before it stopped is worth keeping even

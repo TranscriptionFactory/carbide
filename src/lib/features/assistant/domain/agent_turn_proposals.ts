@@ -54,13 +54,15 @@ const NO_MOVES: AgentNoteMoves = { renames: [], approved_deletions: [] };
 // renames is one rename. A rename needs no approval to stand: it loses no text,
 // and restoring its old path alone would leave two notes. A delete does, and an
 // unapproved delete of a renamed note drops the rename, so that the original is
-// restored.
+// restored. A rename that ends on a note deleted without approval is dropped
+// also: standing, it would hide the text of that note.
 export function note_moves_from_tools(
   calls: readonly AgentToolCall[],
   vault_path: string,
 ): AgentNoteMoves {
   const renamed = new Map<string, string>();
   const deleted = new Set<string>();
+  const deleted_unapproved = new Set<string>();
   const origin_of = (path: string) =>
     [...renamed].find(([, current]) => current === path)?.[0] ?? path;
 
@@ -78,14 +80,18 @@ export function note_moves_from_tools(
       else renamed.set(origin, to);
     } else if (tool === "delete_note") {
       renamed.delete(origin);
-      if (call.approved) deleted.add(origin);
-      else deleted.delete(origin);
+      if (!call.approved) deleted_unapproved.add(origin);
+      deleted.add(origin);
     }
   }
 
   return {
-    renames: [...renamed].map(([from, to]) => ({ from, to })),
-    approved_deletions: [...deleted],
+    renames: [...renamed]
+      .map(([from, to]) => ({ from, to }))
+      .filter(({ to }) => !deleted_unapproved.has(to)),
+    approved_deletions: [...deleted].filter(
+      (path) => !deleted_unapproved.has(path),
+    ),
   };
 }
 
