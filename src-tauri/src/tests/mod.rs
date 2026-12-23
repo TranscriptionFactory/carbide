@@ -462,3 +462,6 @@ mod mcp_note_concurrent_changes;
 
 #[path = "../../tests/mcp_frontmatter_local_day.rs"]
 mod mcp_frontmatter_local_day;
+
+#[path = "../../tests/note_buffers_per_vault.rs"]
+mod note_buffers_per_vault;
