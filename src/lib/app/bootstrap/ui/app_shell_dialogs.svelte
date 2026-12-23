@@ -625,8 +625,10 @@
   on_close={() => void action_registry.execute(ACTION_IDS.welcome_close)}
   on_choose_vault={() => void action_registry.execute(ACTION_IDS.vault_choose)}
   on_open_help={() => void action_registry.execute(ACTION_IDS.help_open)}
-  on_open_settings={(category) =>
-    void action_registry.execute(ACTION_IDS.settings_open, category)}
+  on_open_settings={(category) => {
+    void action_registry.execute(ACTION_IDS.welcome_close);
+    void action_registry.execute(ACTION_IDS.settings_open, category);
+  }}
   on_open_omnibar={() => void action_registry.execute(ACTION_IDS.omnibar_open)}
   on_open_docs={(url) =>
     void action_registry.execute(ACTION_IDS.shell_open_url, url)}

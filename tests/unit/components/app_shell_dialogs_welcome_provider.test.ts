@@ -75,3 +75,20 @@ describe("the AI step of the welcome dialog", () => {
     expect(ai_step()).toContain("Done");
   });
 });
+
+describe("the settings buttons of the welcome dialog", () => {
+  it.each([
+    ["Configure AI", "ai"],
+    ["Graph & search settings", "semantic"],
+  ])("%s closes the dialog that would cover the tab", (label, category) => {
+    const { execute } = open_welcome();
+    execute.mockClear();
+    [...document.querySelectorAll("button")]
+      .find((el) => el.textContent?.trim() === label)
+      ?.click();
+    expect(execute.mock.calls).toEqual([
+      [ACTION_IDS.welcome_close],
+      [ACTION_IDS.settings_open, category],
+    ]);
+  });
+});
