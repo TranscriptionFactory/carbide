@@ -19,6 +19,7 @@
     CircleHelp,
     FolderOpen,
     FolderPlus,
+    Loader2,
     Pin,
     Settings,
     X,
@@ -56,6 +57,7 @@
 
   let vault_query = $state("");
   let selected_vault_index = $state(0);
+  let opening_vault_id = $state<VaultId | null>(null);
   let search_input_ref: HTMLInputElement | null = $state(null);
 
   const filtered_recent_vaults = $derived(
@@ -81,14 +83,19 @@
     );
   });
 
+  $effect(() => {
+    if (!is_loading) opening_vault_id = null;
+  });
+
   onMount(() => {
     setTimeout(() => search_input_ref?.focus(), 0);
   });
 
   function handle_select_vault(vault: Vault) {
-    if (is_loading || !is_vault_available(vault)) {
+    if (is_loading) {
       return;
     }
+    opening_vault_id = vault.id;
     on_select_vault(vault.id);
   }
 
@@ -292,7 +299,7 @@
     class="VaultLauncher__row"
     class:VaultLauncher__row--highlighted={index === selected_vault_index}
     class:VaultLauncher__row--unavailable={!available}
-    data-disabled={is_loading || !available}
+    data-disabled={is_loading}
     data-testid="vault-launcher-row"
   >
     <button
@@ -303,7 +310,7 @@
       onmouseenter={() => {
         selected_vault_index = index;
       }}
-      disabled={is_loading || !available}
+      disabled={is_loading}
       class="VaultLauncher__row-btn"
     >
       <span class="VaultLauncher__row-icon" aria-hidden="true">
@@ -341,10 +348,17 @@
         class="VaultLauncher__row-meta"
         class:VaultLauncher__row-meta--dimmed={!available}
       >
-        <span>{format_note_count(vault)}</span>
-        <span class="VaultLauncher__row-meta-time"
-          >{format_last_opened(vault, Date.now())}</span
-        >
+        {#if is_loading && opening_vault_id === vault.id}
+          <span class="flex items-center gap-1.5" role="status">
+            <Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
+            Opening {vault.name}…
+          </span>
+        {:else}
+          <span>{format_note_count(vault)}</span>
+          <span class="VaultLauncher__row-meta-time"
+            >{format_last_opened(vault, Date.now())}</span
+          >
+        {/if}
       </span>
     </button>
     <div class="VaultLauncher__row-actions">

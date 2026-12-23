@@ -539,6 +539,8 @@
           void action_registry.execute(ACTION_IDS.git_add_remote)}
         on_sync_click={() =>
           void action_registry.execute(ACTION_IDS.vault_sync_index)}
+        on_embedding_retry={() =>
+          void action_registry.execute(ACTION_IDS.vault_update_embeddings)}
         lint_is_running={stores.lint.is_running}
         lint_error_count={stores.diagnostics.error_count}
         lint_warning_count={stores.diagnostics.warning_count}

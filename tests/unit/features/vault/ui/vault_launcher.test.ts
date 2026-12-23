@@ -7,6 +7,7 @@ import VaultLauncher from "$lib/features/vault/ui/vault_launcher.svelte";
 import type { Vault } from "$lib/shared/types/vault";
 import type { VaultId, VaultPath } from "$lib/shared/types/ids";
 import { create_test_vault } from "../../../helpers/test_fixtures";
+import { create_replaceable_props } from "../../../helpers/reactive_props.svelte";
 import {
   flushSync,
   mount,
@@ -48,20 +49,23 @@ function render(props: LauncherProps = {}) {
   const on_open_settings = vi.fn();
   const on_open_help = vi.fn();
 
+  const base_props = {
+    recent_vaults: [research, personal, lab, archive],
+    pinned_vault_ids: ["research" as VaultId],
+    on_choose_vault_dir,
+    on_create_vault,
+    on_select_vault,
+    on_toggle_pin_vault,
+    on_remove_vault,
+    on_open_settings,
+    on_open_help,
+  };
   const app = mount(VaultLauncher, {
     target,
-    props: {
-      recent_vaults: [research, personal, lab, archive],
-      pinned_vault_ids: ["research" as VaultId],
-      on_choose_vault_dir,
-      on_create_vault,
-      on_select_vault,
-      on_toggle_pin_vault,
-      on_remove_vault,
-      on_open_settings,
-      on_open_help,
-      ...props,
-    },
+    props: Object.defineProperties(
+      base_props,
+      Object.getOwnPropertyDescriptors(props),
+    ),
   });
   flushSync();
 
@@ -147,15 +151,17 @@ describe("vault_launcher rendering", () => {
     ]);
   });
 
-  it("marks unavailable vaults and disables their select button", () => {
+  it("marks unavailable vaults and lets the user try them again", () => {
     const view = render();
     const archive_row = row_at(view, 3);
-    expect(archive_row.dataset.disabled).toBe("true");
+    expect(archive_row.dataset.disabled).toBe("false");
     expect(archive_row.textContent).toContain("Unavailable");
     const btn = archive_row.querySelector<HTMLButtonElement>(
       ".VaultLauncher__row-btn",
     );
-    expect(btn?.disabled).toBe(true);
+    expect(btn?.disabled).toBe(false);
+    btn?.click();
+    expect(view.on_select_vault).toHaveBeenCalledWith("archive");
   });
 
   it("shows the vault count and app version", () => {
@@ -198,13 +204,13 @@ describe("vault_launcher selection", () => {
     expect(view.on_select_vault).toHaveBeenCalledWith("personal");
   });
 
-  it("does not open an unavailable vault via Enter", () => {
+  it("tries an unavailable vault again via Enter", () => {
     const view = render();
     view.keydown("ArrowDown");
     view.keydown("ArrowDown");
     view.keydown("ArrowDown");
     view.keydown("Enter");
-    expect(view.on_select_vault).not.toHaveBeenCalled();
+    expect(view.on_select_vault).toHaveBeenCalledWith("archive");
   });
 
   it("does not open anything while loading", () => {
@@ -310,5 +316,49 @@ describe("vault_launcher Create Vault", () => {
 
     expect(view.on_create_vault).toHaveBeenCalledTimes(1);
     expect(view.on_choose_vault_dir).not.toHaveBeenCalled();
+  });
+});
+
+describe("vault_launcher while a vault opens", () => {
+  function render_opening() {
+    const source = create_replaceable_props({ is_loading: false });
+    const view = render(source.props);
+    const set_loading = (is_loading: boolean) => {
+      flushSync(() => {
+        source.replace({ is_loading });
+      });
+    };
+    view.on_select_vault.mockImplementation(() => {
+      source.replace({ is_loading: true });
+    });
+    const opening = () =>
+      view
+        .rows()
+        .flatMap((row) => row.textContent?.match(/Opening .*?…/)?.[0] ?? []);
+    return { view, set_loading, opening };
+  }
+
+  it("names the chosen vault on its row until the open ends", () => {
+    const { view, set_loading, opening } = render_opening();
+    expect(opening()).toEqual([]);
+
+    row_at(view, 1)
+      .querySelector<HTMLButtonElement>(".VaultLauncher__row-btn")
+      ?.click();
+    flushSync();
+    expect(opening()).toEqual(["Opening Personal…"]);
+
+    set_loading(false);
+    expect(opening()).toEqual([]);
+  });
+
+  it("does not name an earlier vault while a different job runs", () => {
+    const { view, set_loading, opening } = render_opening();
+    view.keydown("Enter");
+    expect(opening()).toEqual(["Opening Research Vault…"]);
+    set_loading(false);
+
+    set_loading(true);
+    expect(opening()).toEqual([]);
   });
 });
