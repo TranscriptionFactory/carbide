@@ -497,19 +497,22 @@ async function resolve_with_property(
   const filters = [
     { property: property_name, operator: bases_operator, value: text },
   ];
-  const rows: BasePage["rows"] = [];
+  // The index can change between two pages, and a row then moves to the next page.
+  const rows = new Map<string, BasePage["rows"][number]>();
+  let offset = 0;
   let has_more = true;
   while (has_more) {
     const page = await backends.bases.query(vault_id, {
       filters,
       sort: [],
       limit: PROPERTY_PAGE_SIZE,
-      offset: rows.length,
+      offset,
     });
-    rows.push(...page.rows);
-    has_more = page.rows.length > 0 && rows.length < page.total;
+    for (const row of page.rows) rows.set(row.note.path, row);
+    offset += page.rows.length;
+    has_more = page.rows.length > 0 && offset < page.total;
   }
-  return rows.map((row) => ({
+  return [...rows.values()].map((row) => ({
     note: row.note,
     matched_clauses: [`${property_name}${operator}${text}`],
   }));
