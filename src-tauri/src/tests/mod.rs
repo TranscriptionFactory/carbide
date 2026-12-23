@@ -474,3 +474,6 @@ mod executable_script;
 
 #[path = "../../tests/bases_write_file_types.rs"]
 mod bases_write_file_types;
+
+#[path = "../../tests/git_diff_no_final_newline.rs"]
+mod git_diff_no_final_newline;

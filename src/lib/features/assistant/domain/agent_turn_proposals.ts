@@ -95,7 +95,11 @@ export function note_moves_from_tools(
   };
 }
 
-const LINE_KIND: Record<GitDiffLine["type"], ProposalLineKind> = {
+type ContentLine = GitDiffLine & {
+  type: Exclude<GitDiffLine["type"], "no_newline">;
+};
+
+const LINE_KIND: Record<ContentLine["type"], ProposalLineKind> = {
   addition: "add",
   deletion: "del",
   context: "context",
@@ -241,15 +245,45 @@ function to_proposal_hunk(
   index: number,
   is_crlf: boolean,
 ): ProposalHunk {
+  const lines = content_lines(hunk);
   return {
     id: `${proposal}#${String(index)}`,
     header: hunk.header,
-    lines: content_lines(hunk).map((line) => to_proposal_line(line, is_crlf)),
+    lines: [
+      ...lines.map((line) => to_proposal_line(line, is_crlf)),
+      ...last_line_end_change(lines),
+    ],
     selected: true,
   };
 }
 
-function to_proposal_line(line: GitDiffLine, is_crlf: boolean): ProposalLine {
+// apply_proposal_hunks splits a note on "\n", so a last line end is an empty
+// line after the last line. Only the last line of a file can have no "\n".
+function last_line_end_change(lines: readonly ContentLine[]): ProposalLine[] {
+  const old_last = lines.findLast((line) => line.old_line !== null);
+  const new_last = lines.findLast((line) => line.new_line !== null);
+  if (!old_last || !new_last) return [];
+  const old_ends = old_last.content.endsWith("\n");
+  const new_ends = new_last.content.endsWith("\n");
+  if (old_ends === new_ends) return [];
+  return old_ends
+    ? [empty_line("del", line_after(old_last.old_line), null)]
+    : [empty_line("add", null, line_after(new_last.new_line))];
+}
+
+function line_after(line_number: number | null): number | null {
+  return line_number === null ? null : line_number + 1;
+}
+
+function empty_line(
+  kind: ProposalLineKind,
+  old_line: number | null,
+  new_line: number | null,
+): ProposalLine {
+  return { kind, content: "", old_line, new_line };
+}
+
+function to_proposal_line(line: ContentLine, is_crlf: boolean): ProposalLine {
   return {
     kind: LINE_KIND[line.type],
     content: strip_newline(is_crlf ? with_crlf(line.content) : line.content),
@@ -276,15 +310,16 @@ function with_crlf(content: string): string {
   return content.replace(/\r?\n$/, "\r\n");
 }
 
-// A unified diff's line stream also carries file headers, hunk headers and the
-// "\ No newline at end of file" marker, and the Rust side maps every origin it
-// does not recognise to "context" (features/git/service.rs, line_type). Those
-// pseudo-lines are exactly the ones libgit2 assigns no line number to, on
-// either side — real content always has at least one. Splicing them into a
-// note would inject "@@ -1,3 +1,4 @@" into the user's prose.
-function content_lines(hunk: GitDiffHunk): GitDiffLine[] {
+// A unified diff's line stream also carries the "no_newline" marker, file
+// headers and hunk headers. The Rust side maps the headers to "context"
+// (features/git/service.rs, line_type) and they have no line number on either
+// side — real content always has at least one. Splicing them into a note would
+// inject "@@ -1,3 +1,4 @@" into the user's prose.
+function content_lines(hunk: GitDiffHunk): ContentLine[] {
   return hunk.lines.filter(
-    (line) => line.old_line !== null || line.new_line !== null,
+    (line): line is ContentLine =>
+      line.type !== "no_newline" &&
+      (line.old_line !== null || line.new_line !== null),
   );
 }
 

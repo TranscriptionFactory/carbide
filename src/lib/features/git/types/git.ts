@@ -45,7 +45,7 @@ export type GitCommit = {
 export const CHECKPOINT_PREFIX = "Checkpoint:";
 
 export type GitDiffLine = {
-  type: "context" | "addition" | "deletion";
+  type: "context" | "addition" | "deletion" | "no_newline";
   content: string;
   old_line: number | null;
   new_line: number | null;

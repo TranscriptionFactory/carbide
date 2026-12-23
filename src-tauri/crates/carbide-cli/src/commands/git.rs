@@ -216,6 +216,17 @@ async fn log(
     Ok(())
 }
 
+fn diff_line_text(line: &Value) -> String {
+    let content = line["content"].as_str().unwrap_or("");
+    let prefix = match line["type"].as_str().unwrap_or("context") {
+        "addition" => "+",
+        "deletion" => "-",
+        "no_newline" => "",
+        _ => " ",
+    };
+    format!("{}{}", prefix, content.strip_suffix('\n').unwrap_or(content))
+}
+
 async fn diff(
     client: &CarbideClient,
     vault_id: &str,
@@ -248,14 +259,7 @@ async fn diff(
                 println!("{}", header.trim());
                 let lines = hunk["lines"].as_array().unwrap_or(&empty);
                 for line in lines {
-                    let lt = line["type"].as_str().unwrap_or("context");
-                    let content = line["content"].as_str().unwrap_or("");
-                    let prefix = match lt {
-                        "addition" => "+",
-                        "deletion" => "-",
-                        _ => " ",
-                    };
-                    print!("{}{}", prefix, content);
+                    println!("{}", diff_line_text(line));
                 }
             }
             println!("\n+{} -{}", additions, deletions);
@@ -364,4 +368,24 @@ async fn init(client: &CarbideClient, vault_id: &str, json: bool) -> Result<(), 
         println!("Git initialized in vault");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_diff_line_with_no_final_newline_does_not_join_the_next_line() {
+        let lines = [
+            json!({ "type": "context", "content": "one\n" }),
+            json!({ "type": "deletion", "content": "two" }),
+            json!({ "type": "no_newline", "content": "\\ No newline at end of file" }),
+            json!({ "type": "addition", "content": "two\n" }),
+        ];
+
+        let text: Vec<String> = lines.iter().map(diff_line_text).collect();
+
+        assert_eq!(text, [" one", "-two", "\\ No newline at end of file", "+two"]);
+    }
 }

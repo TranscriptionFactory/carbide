@@ -194,7 +194,7 @@ describe("triage_turn_diff", () => {
           line("context", "@@ -1,2 +1,2 @@\n", null, null),
           line("deletion", "one\n", 1, null),
           line("addition", "ONE\n", null, 1),
-          line("context", "\\ No newline at end of file\n", null, null),
+          line("no_newline", "\\ No newline at end of file", null, null),
         ]),
       ],
       ["note.md"],
