@@ -303,13 +303,7 @@ export function register_vault_actions(input: ActionRegistrationInput) {
         typeof services.vault.change_vault_by_id
       >[0];
       await run_with_unsaved_confirm(async () => {
-        const request_revision = ++change_vault_request_revision;
-        stores.ui.change_vault = {
-          ...stores.ui.change_vault,
-          is_loading: true,
-          error: null,
-        };
-
+        const request_revision = start_change();
         const result =
           await services.vault.change_vault_by_id(selected_vault_id);
         await handle_open_result(request_revision, result, selected_vault_id);
@@ -326,13 +320,7 @@ export function register_vault_actions(input: ActionRegistrationInput) {
       }
 
       await run_with_unsaved_confirm(async () => {
-        stores.ui.change_vault = {
-          ...stores.ui.change_vault,
-          is_loading: true,
-          error: null,
-        };
-
-        const request_revision = ++change_vault_request_revision;
+        const request_revision = start_change();
         const result = await services.vault.select_pinned_vault_by_slot(slot);
         await handle_open_result(request_revision, result);
       });
