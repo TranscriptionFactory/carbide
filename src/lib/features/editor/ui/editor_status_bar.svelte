@@ -90,6 +90,7 @@
     on_git_sync: () => void;
     on_git_add_remote: () => void;
     on_sync_click: () => void;
+    on_embedding_retry: () => void;
     on_mode_toggle: () => void;
     show_line_numbers: boolean;
     on_line_numbers_toggle: () => void;
@@ -155,6 +156,7 @@
     on_git_sync,
     on_git_add_remote,
     on_sync_click,
+    on_embedding_retry,
     on_mode_toggle,
     split_view,
     on_split_toggle,
@@ -639,12 +641,15 @@
       {/if}
     </span>
   {:else}
-    <span
-      class="StatusBar__item StatusBar__item--failed"
+    <button
+      type="button"
+      class="StatusBar__item StatusBar__item--failed StatusBar__item--clickable"
       title={embedding_progress.error ?? undefined}
+      onclick={on_embedding_retry}
+      aria-label="Embedding failed — click to retry"
     >
-      <span>Embedding failed</span>
-    </span>
+      <span>Embedding failed — retry</span>
+    </button>
   {/if}
 {/snippet}
 

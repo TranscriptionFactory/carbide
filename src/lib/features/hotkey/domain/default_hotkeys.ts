@@ -78,7 +78,7 @@ export const DEFAULT_HOTKEYS: HotkeyBinding[] = [
     key: "CmdOrCtrl+Shift+V",
     phase: "capture",
     label: "Quick Switch Vault",
-    description: "Open the vault switcher dropdown",
+    description: "Open the vault list",
     category: "navigation",
   },
   {

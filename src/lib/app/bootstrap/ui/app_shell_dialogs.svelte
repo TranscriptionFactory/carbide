@@ -625,8 +625,10 @@
   on_close={() => void action_registry.execute(ACTION_IDS.welcome_close)}
   on_choose_vault={() => void action_registry.execute(ACTION_IDS.vault_choose)}
   on_open_help={() => void action_registry.execute(ACTION_IDS.help_open)}
-  on_open_settings={(category) =>
-    void action_registry.execute(ACTION_IDS.settings_open, category)}
+  on_open_settings={(category) => {
+    void action_registry.execute(ACTION_IDS.welcome_close);
+    void action_registry.execute(ACTION_IDS.settings_open, category);
+  }}
   on_open_omnibar={() => void action_registry.execute(ACTION_IDS.omnibar_open)}
   on_open_docs={(url) =>
     void action_registry.execute(ACTION_IDS.shell_open_url, url)}
@@ -662,28 +664,18 @@
   on_record={(key: string) => {
     const recorder = stores.ui.hotkey_recorder;
     if (recorder.action_id) {
-      const binding =
-        stores.ui.settings_dialog.hotkey_draft_config.bindings.find(
-          (b) => b.action_id === recorder.action_id,
-        );
       void action_registry.execute(ACTION_IDS.hotkey_set_binding, {
         action_id: recorder.action_id,
         key,
-        phase: binding?.phase ?? "capture",
       });
     }
   }}
   on_save={() => {
     const recorder = stores.ui.hotkey_recorder;
     if (recorder.action_id && recorder.pending_key) {
-      const binding =
-        stores.ui.settings_dialog.hotkey_draft_config.bindings.find(
-          (b) => b.action_id === recorder.action_id,
-        );
       void action_registry.execute(ACTION_IDS.hotkey_set_binding, {
         action_id: recorder.action_id,
         key: recorder.pending_key,
-        phase: binding?.phase ?? "capture",
         force: true,
       });
     }

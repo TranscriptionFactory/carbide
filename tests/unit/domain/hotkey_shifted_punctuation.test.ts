@@ -118,17 +118,11 @@ describe("terminal toggle vs last-used tab bindings", () => {
   it("does not shadow one another", () => {
     expect(terminal_key).not.toBe(last_tab_key);
     expect(
-      service.detect_conflict(
-        terminal_key,
-        "capture",
-        ACTION_IDS.terminal_toggle,
-        config,
-      ),
+      service.detect_conflict(terminal_key, ACTION_IDS.terminal_toggle, config),
     ).toBeNull();
     expect(
       service.detect_conflict(
         last_tab_key,
-        "capture",
         ACTION_IDS.tab_go_to_last_used,
         config,
       ),

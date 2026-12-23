@@ -5,10 +5,7 @@ import {
   is_valid_hotkey,
   is_reserved_key,
 } from "$lib/features/hotkey/domain/hotkey_validation";
-import type {
-  HotkeyOverride,
-  HotkeyPhase,
-} from "$lib/features/hotkey/types/hotkey_config";
+import type { HotkeyOverride } from "$lib/features/hotkey/types/hotkey_config";
 
 const CLOSED_HOTKEY_RECORDER = {
   open: false,
@@ -27,7 +24,6 @@ type OpenHotkeyEditorPayload = {
 type SetHotkeyBindingPayload = {
   action_id: string;
   key: string;
-  phase: HotkeyPhase;
   force?: boolean;
 };
 
@@ -67,7 +63,6 @@ function parse_set_binding_payload(payload: unknown): SetHotkeyBindingPayload {
   return {
     action_id: typeof record.action_id === "string" ? record.action_id : "",
     key: typeof record.key === "string" ? record.key : "",
-    phase: (record.phase as HotkeyPhase) ?? "capture",
     force: Boolean(record.force),
   };
 }
@@ -114,8 +109,7 @@ export function register_hotkey_actions(input: ActionRegistrationInput) {
     id: ACTION_IDS.hotkey_set_binding,
     label: "Set Hotkey Binding",
     execute: (payload: unknown) => {
-      const { action_id, key, phase, force } =
-        parse_set_binding_payload(payload);
+      const { action_id, key, force } = parse_set_binding_payload(payload);
       if (!action_id || !key) {
         return;
       }
@@ -140,7 +134,6 @@ export function register_hotkey_actions(input: ActionRegistrationInput) {
       const draft_config = stores.ui.settings_dialog.hotkey_draft_config;
       const conflict = services.hotkey.detect_conflict(
         key,
-        phase,
         action_id,
         draft_config,
       );

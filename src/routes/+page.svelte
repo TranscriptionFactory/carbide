@@ -138,9 +138,15 @@
   let destroyed = false;
 
   onMount(() => {
-    const unlisten_promise = getCurrentWindow().onCloseRequested((event) => {
+    const current_window = getCurrentWindow();
+    const unlisten_promise = current_window.onCloseRequested((event) => {
       if (window_init.kind !== "viewer") {
         event.preventDefault();
+        // The backend answers a close of "main": it hides the window to the
+        // tray or sends the close request back to the frontend.
+        if (current_window.label !== "main") {
+          void app.action_registry.execute(ACTION_IDS.app_close_requested);
+        }
         return;
       }
       if (!destroyed) {

@@ -11,10 +11,11 @@
     format_last_opened,
     format_note_count,
     format_vault_path,
+    initial_vault_selection,
     is_vault_available,
     move_vault_selection,
   } from "$lib/features/vault/domain/vault_switcher";
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { Plus, Check, Pin, Trash2, X } from "@lucide/svelte";
 
   interface Props {
@@ -45,7 +46,9 @@
     hide_choose_vault_button = false,
   }: Props = $props();
   let vault_query = $state("");
-  let selected_vault_index = $state(0);
+  let selected_vault_index = $state(
+    untrack(() => initial_vault_selection(recent_vaults, current_vault_id)),
+  );
   let search_input_ref: HTMLInputElement | null = $state(null);
 
   const filtered_recent_vaults = $derived(
@@ -92,9 +95,6 @@
       event.stopPropagation();
       event.preventDefault();
     }
-    if (!is_vault_available(vault)) {
-      return;
-    }
     on_select_vault(vault.id);
   }
 
@@ -118,11 +118,7 @@
     if (!selected_vault) {
       return;
     }
-    if (
-      is_loading ||
-      selected_vault.id === current_vault_id ||
-      !is_vault_available(selected_vault)
-    ) {
+    if (is_loading || selected_vault.id === current_vault_id) {
       return;
     }
     on_select_vault(selected_vault.id);
@@ -202,9 +198,7 @@
     class:VaultPanel__vault-item--active={current_vault_id === vault.id}
     class:VaultPanel__vault-item--highlighted={index === selected_vault_index}
     class:VaultPanel__vault-item--unavailable={!is_vault_available(vault)}
-    data-disabled={is_loading ||
-      current_vault_id === vault.id ||
-      !is_vault_available(vault)}
+    data-disabled={is_loading || current_vault_id === vault.id}
   >
     <button
       type="button"
@@ -214,9 +208,7 @@
       onmouseenter={() => {
         selected_vault_index = index;
       }}
-      disabled={is_loading ||
-        current_vault_id === vault.id ||
-        !is_vault_available(vault)}
+      disabled={is_loading || current_vault_id === vault.id}
       class="VaultPanel__vault-select-btn"
     >
       <div class="VaultPanel__vault-info">
@@ -311,7 +303,10 @@
           value={vault_query}
           oninput={(event: Event & { currentTarget: HTMLInputElement }) => {
             vault_query = event.currentTarget.value;
-            selected_vault_index = 0;
+            selected_vault_index = initial_vault_selection(
+              filtered_recent_vaults,
+              current_vault_id,
+            );
           }}
           onkeydown={handle_search_keydown}
           placeholder="Search vaults..."

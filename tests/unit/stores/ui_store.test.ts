@@ -32,6 +32,16 @@ describe("UIStore", () => {
     expect(store.zen_mode).toBe(false);
   });
 
+  it.each([true, false])(
+    "reset_for_new_vault leaves the welcome dialog as it is (open: %s)",
+    (open) => {
+      const store = new UIStore();
+      store.welcome_dialog = { open };
+      store.reset_for_new_vault();
+      expect(store.welcome_dialog.open).toBe(open);
+    },
+  );
+
   it("set_editor_settings does not overwrite an open settings draft", () => {
     const store = new UIStore();
     store.settings_dialog = {

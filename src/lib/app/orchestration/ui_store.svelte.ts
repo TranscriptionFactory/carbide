@@ -662,10 +662,6 @@ export class UIStore {
     this.filetree_revealed_note_path = path;
   }
 
-  toggle_vault_switcher() {
-    this.vault_switcher_open = !this.vault_switcher_open;
-  }
-
   view_location(id: WorkbenchViewId): WorkbenchLocation {
     return resolve_view_location(id, this.editor_settings.view_locations);
   }
@@ -784,7 +780,6 @@ export class UIStore {
     };
     this.cross_vault_open_confirm = { ...INITIAL_CROSS_VAULT_OPEN_CONFIRM };
     this.help_dialog = { ...INITIAL_HELP_DIALOG };
-    this.welcome_dialog = { ...INITIAL_WELCOME_DIALOG };
     this.vault_dashboard = { ...INITIAL_VAULT_DASHBOARD };
     this.sidebar_switcher = { ...INITIAL_SIDEBAR_SWITCHER };
     this.tab_close_confirm = { ...INITIAL_TAB_CLOSE_CONFIRM };
