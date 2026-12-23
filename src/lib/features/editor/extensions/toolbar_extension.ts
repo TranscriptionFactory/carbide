@@ -49,10 +49,8 @@ export function create_toolbar_extension(
     return toolbar_container;
   }
 
-  function mount_toolbar() {
+  function mount_toolbar(container: HTMLElement) {
     if (svelte_app) return;
-    const container = ensure_container();
-    container.style.display = "";
     svelte_app = mount(FormattingToolbar, {
       target: container,
       props: {
@@ -82,9 +80,6 @@ export function create_toolbar_extension(
       void unmount(svelte_app);
       svelte_app = undefined;
     }
-    if (toolbar_container) {
-      toolbar_container.style.display = "none";
-    }
     toolbar_view = null;
   }
 
@@ -102,8 +97,7 @@ export function create_toolbar_extension(
 
   function mount_sticky(view: EditorView) {
     close_link_popover();
-    place_sticky_container(view);
-    mount_toolbar();
+    mount_toolbar(place_sticky_container(view));
   }
 
   function open_link_popover(view: EditorView) {

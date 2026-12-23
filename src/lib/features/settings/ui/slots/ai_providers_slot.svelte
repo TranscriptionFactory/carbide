@@ -10,6 +10,12 @@
   import type { EditorSettings } from "$lib/shared/types/editor_settings";
   import type { SettingEntry } from "$lib/features/settings/domain/settings_schema";
   import {
+    format_cli_args,
+    parse_cli_args,
+    text_run_args,
+    with_text_run_args,
+  } from "$lib/features/settings/domain/cli_args";
+  import {
     acp_agent_label,
     agent_capability,
     describe_default_provider,
@@ -21,7 +27,6 @@
   import type { AcpPresetId } from "$lib/generated/bindings";
   import type {
     AcpAgentSpec,
-    AiCliTransport,
     AiProviderConfig,
     AiTransport,
   } from "$lib/shared/types/ai_provider_config";
@@ -76,32 +81,6 @@
       .trim()
       .split(/\s+/)
       .filter((a) => a.length > 0);
-  }
-
-  function parse_cli_args(value: string): string[] {
-    return Array.from(
-      value.matchAll(/"([^"]*)"(?=\s|$)|\S+/g),
-      (match) => match[1] ?? match[0],
-    );
-  }
-
-  function format_cli_args(args: string[]): string {
-    return args
-      .map((arg) => (arg === "" || /\s/.test(arg) ? `"${arg}"` : arg))
-      .join(" ");
-  }
-
-  function text_run_args(transport: AiCliTransport): string[] {
-    return transport.stream_args ?? transport.args;
-  }
-
-  function with_text_run_args(
-    transport: AiCliTransport,
-    args: string[],
-  ): AiCliTransport {
-    return transport.stream_args
-      ? { ...transport, stream_args: args }
-      : { ...transport, args };
   }
 
   function acp_option_value(spec: AcpAgentSpec | undefined): string {

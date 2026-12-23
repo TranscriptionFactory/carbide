@@ -53,9 +53,6 @@ function make_stores(
   if (overrides.editor?.selection !== undefined) {
     editor.selection = overrides.editor.selection;
   }
-  if (overrides.editor?.split_view !== undefined) {
-    editor.split_view = overrides.editor.split_view;
-  }
   if (overrides.git?.enabled !== undefined) {
     git.enabled = overrides.git.enabled;
   }
@@ -99,7 +96,6 @@ describe("build_command_context", () => {
     expect(ctx.has_open_note).toBe(false);
     expect(ctx.has_git_repo).toBe(false);
     expect(ctx.has_git_remote).toBe(false);
-    expect(ctx.is_split_view).toBe(false);
     expect(ctx.has_selection).toBe(false);
     expect(ctx.is_canvas_file).toBe(false);
     expect(ctx.is_excalidraw_file).toBe(false);
@@ -143,14 +139,6 @@ describe("build_command_context", () => {
     const ctx = build_command_context(stores);
     expect(ctx.has_git_repo).toBe(true);
     expect(ctx.has_git_remote).toBe(true);
-  });
-
-  it("detects split view", () => {
-    const stores = make_stores({
-      editor: { split_view: true },
-    });
-    const ctx = build_command_context(stores);
-    expect(ctx.is_split_view).toBe(true);
   });
 
   it("detects selection with non-empty text", () => {

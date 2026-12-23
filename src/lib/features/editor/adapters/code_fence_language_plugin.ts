@@ -15,7 +15,7 @@ import {
   POPULAR_LANGUAGES,
   type LanguageEntry,
 } from "./language_registry";
-import { inline_source_text } from "./inline_source_text";
+import { code_block_from_inline } from "./inline_source_text";
 import { schema } from "./schema";
 
 export const code_fence_language_plugin_key = new PluginKey<CodeFenceLangState>(
@@ -102,10 +102,10 @@ export function replace_block_with_code_block(
 
   const block_start = $from.before();
   const block_end = $from.after();
-  const rest = inline_source_text($from.parent.content.cut($from.parentOffset));
-  const code_block_node = schema.nodes.code_block.create(
-    { language },
-    rest ? schema.text(rest) : null,
+  const code_block_node = code_block_from_inline(
+    schema.nodes.code_block,
+    language,
+    $from.parent.content.cut($from.parentOffset),
   );
   const tr = state.tr.replaceWith(block_start, block_end, code_block_node);
   // A list item must start with a paragraph, so ProseMirror can add an empty

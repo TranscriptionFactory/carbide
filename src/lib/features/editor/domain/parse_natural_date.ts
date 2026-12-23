@@ -1,7 +1,5 @@
 import { local_date_key } from "$lib/shared/utils/local_date";
 
-export { local_date_key as format_date };
-
 const DAYS_OF_WEEK = [
   "sunday",
   "monday",

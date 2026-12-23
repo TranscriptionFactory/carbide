@@ -7,6 +7,14 @@ function has_open_file(ctx: CommandContext): boolean {
   return ctx.has_open_note || !!ctx.has_open_document;
 }
 
+function has_editable_note(ctx: CommandContext): boolean {
+  return ctx.has_open_note && !ctx.is_read_only;
+}
+
+function has_other_tabs(ctx: CommandContext): boolean {
+  return ctx.pane_tab_count > 1;
+}
+
 const BASE_COMMANDS: CommandDefinition[] = [
   {
     id: "note.copy_block_link",
@@ -14,7 +22,7 @@ const BASE_COMMANDS: CommandDefinition[] = [
     description: "Copy a link to the block at the caret",
     keywords: ["copy", "block", "link", "reference"],
     icon: "copy",
-    when: (ctx) => ctx.has_open_note && !ctx.is_read_only,
+    when: has_editable_note,
   },
   {
     id: "save_file_as",
@@ -617,7 +625,7 @@ const BASE_COMMANDS: CommandDefinition[] = [
     description: "Show or hide the source editor beside the visual editor",
     keywords: ["split", "view", "source", "markdown", "editor", "dual"],
     icon: "columns",
-    when: (ctx) => ctx.has_open_note && !ctx.is_read_only,
+    when: has_editable_note,
   },
   {
     id: "update_embeddings",
@@ -915,7 +923,7 @@ const BASE_COMMANDS: CommandDefinition[] = [
     description: "Switch to the next tab",
     keywords: ["next", "tab", "switch"],
     icon: "files",
-    when: (ctx) => ctx.pane_tab_count > 1,
+    when: has_other_tabs,
   },
   {
     id: "previous_tab",
@@ -923,7 +931,7 @@ const BASE_COMMANDS: CommandDefinition[] = [
     description: "Switch to the previous tab",
     keywords: ["previous", "tab", "switch"],
     icon: "files",
-    when: (ctx) => ctx.pane_tab_count > 1,
+    when: has_other_tabs,
   },
   {
     id: "last_used_tab",
@@ -931,7 +939,7 @@ const BASE_COMMANDS: CommandDefinition[] = [
     description: "Switch to the previously active tab",
     keywords: ["last", "recent", "tab", "switch"],
     icon: "history",
-    when: (ctx) => ctx.pane_tab_count > 1,
+    when: has_other_tabs,
   },
   {
     id: "move_tab_left",
@@ -939,7 +947,7 @@ const BASE_COMMANDS: CommandDefinition[] = [
     description: "Move the current tab to the left",
     keywords: ["move", "tab", "left", "reorder"],
     icon: "files",
-    when: (ctx) => ctx.pane_tab_count > 1,
+    when: has_other_tabs,
   },
   {
     id: "move_tab_right",
@@ -947,7 +955,7 @@ const BASE_COMMANDS: CommandDefinition[] = [
     description: "Move the current tab to the right",
     keywords: ["move", "tab", "right", "reorder"],
     icon: "files",
-    when: (ctx) => ctx.pane_tab_count > 1,
+    when: has_other_tabs,
   },
   {
     id: "inline_ai",
@@ -963,7 +971,7 @@ const BASE_COMMANDS: CommandDefinition[] = [
     description: "Add or edit a link on the selected text",
     keywords: ["link", "url", "hyperlink", "insert"],
     icon: "link",
-    when: (ctx) => ctx.has_open_note && !ctx.is_read_only,
+    when: has_editable_note,
   },
   {
     id: "turn_into_code_block",
@@ -971,7 +979,7 @@ const BASE_COMMANDS: CommandDefinition[] = [
     description: "Turn the current block into a code block",
     keywords: ["code", "block", "fence", "turn into"],
     icon: "blocks",
-    when: (ctx) => ctx.has_open_note && !ctx.is_read_only,
+    when: has_editable_note,
   },
   {
     id: "duplicate_block",
@@ -979,7 +987,7 @@ const BASE_COMMANDS: CommandDefinition[] = [
     description: "Duplicate the current block below itself",
     keywords: ["duplicate", "copy", "block"],
     icon: "files",
-    when: (ctx) => ctx.has_open_note && !ctx.is_read_only,
+    when: has_editable_note,
   },
   {
     id: "chat_with_vault",
