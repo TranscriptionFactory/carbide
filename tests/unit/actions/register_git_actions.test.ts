@@ -22,7 +22,12 @@ import { TaskStore } from "$lib/features/task/state/task_store.svelte";
 import { OutlineStore } from "$lib/features/outline";
 import { ParsedNoteCache } from "$lib/features/note/state/parsed_note_cache.svelte";
 import { ReferenceStore } from "$lib/features/reference/state/reference_store.svelte";
-import { as_markdown_text, as_note_path } from "$lib/shared/types/ids";
+import {
+  as_markdown_text,
+  as_note_path,
+  as_vault_id,
+  as_vault_path,
+} from "$lib/shared/types/ids";
 import { toast } from "svelte-sonner";
 import {
   create_open_note_state,
@@ -973,5 +978,238 @@ describe("register_git_actions", () => {
       title,
       expect.objectContaining({ id: "toast-id", description: "why" }),
     );
+  });
+
+  it.each([
+    [ACTION_IDS.git_pull, "pull"],
+    [ACTION_IDS.git_push, "push"],
+  ] as const)(
+    "%s starts after a failure and while another git operation runs",
+    async (action_id, method) => {
+      const { registry, stores, services } = create_harness();
+
+      stores.git.set_sync_status("error");
+      await registry.execute(action_id);
+      stores.git.set_sync_status("committing");
+      await registry.execute(action_id);
+
+      expect(services.git[method]).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each([
+    [ACTION_IDS.git_pull, "pull"],
+    [ACTION_IDS.git_push, "push"],
+  ] as const)(
+    "%s points to the pull that is not finished",
+    async (action_id, method) => {
+      const { registry, stores, services } = create_harness();
+      stores.git.set_pull_in_progress("merge");
+
+      await registry.execute(action_id);
+
+      expect(services.git[method]).not.toHaveBeenCalled();
+      const [title, options] = vi.mocked(toast.error).mock.lastCall ?? [];
+      expect(title).toBe("The last pull is not finished");
+      expect(options?.action).toMatchObject({ label: "Open Source Control" });
+    },
+  );
+
+  it("git_pull runs when the pull was finished outside the app", async () => {
+    const { registry, stores, services } = create_harness();
+    stores.git.set_pull_in_progress("merge");
+    services.git.refresh_status.mockImplementation(() => {
+      stores.git.set_pull_in_progress(null);
+      return Promise.resolve();
+    });
+
+    await registry.execute(ACTION_IDS.git_pull);
+
+    expect(services.git.pull).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("git actions when the vault changes before the result", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function create_vault_harness() {
+    const harness = create_harness();
+    const { stores } = harness;
+    stores.vault.set_vault(create_test_vault());
+    const open_other_vault = () => {
+      stores.vault.set_vault(
+        create_test_vault({
+          id: as_vault_id("other"),
+          path: as_vault_path("/other"),
+        }),
+      );
+      stores.git.reset();
+      stores.ui.reset_for_new_vault();
+      stores.editor.set_open_note({
+        ...create_open_note_state(create_test_note("a", "A")),
+        is_dirty: true,
+      });
+    };
+    return { ...harness, open_other_vault };
+  }
+
+  type Harness = ReturnType<typeof create_vault_harness>;
+
+  const rewrites: [string, (h: Harness) => Promise<unknown>][] = [
+    [
+      "discard",
+      (h) => {
+        h.services.git.discard_file.mockImplementation((path: string) => {
+          h.open_other_vault();
+          return Promise.resolve({ status: "discarded", paths: [path] });
+        });
+        h.stores.ui.discard_changes_dialog = { open: true, paths: ["a.md"] };
+        return h.registry.execute(ACTION_IDS.git_confirm_discard);
+      },
+    ],
+    [
+      "keep mine",
+      (h) => {
+        h.services.git.resolve_conflict.mockImplementation(() => {
+          h.open_other_vault();
+          return Promise.resolve({ status: "done" });
+        });
+        return h.registry.execute(ACTION_IDS.git_resolve_conflict, {
+          file_path: "a.md",
+          version: "mine",
+        });
+      },
+    ],
+    [
+      "restore version",
+      (h) => {
+        h.services.git.restore_version.mockImplementation(() => {
+          h.open_other_vault();
+          return Promise.resolve();
+        });
+        h.stores.ui.version_history_dialog = {
+          open: true,
+          note_path: as_note_path("a.md"),
+        };
+        return h.registry.execute(ACTION_IDS.git_restore_version, {
+          hash: "sha",
+        });
+      },
+    ],
+  ];
+
+  it.each(rewrites)(
+    "%s keeps the unsaved note of the same name in the new vault",
+    async (_name, run) => {
+      const harness = create_vault_harness();
+
+      await run(harness);
+
+      expect(harness.services.editor.close_buffer).not.toHaveBeenCalled();
+      expect(harness.services.note.open_note).not.toHaveBeenCalled();
+    },
+  );
+
+  it("the button to discard unsaved text does nothing in another vault", async () => {
+    const { registry, stores, services, open_other_vault } =
+      create_vault_harness();
+    stores.editor.set_open_note({
+      ...create_open_note_state(create_test_note("a", "A")),
+      is_dirty: true,
+    });
+    await registry.execute(ACTION_IDS.git_resolve_conflict, {
+      file_path: "a.md",
+      version: "mine",
+    });
+    const [, options] = vi.mocked(toast.warning).mock.calls[0] ?? [];
+    const action = options?.action as {
+      label: string;
+      onClick: (event: MouseEvent) => void;
+    };
+
+    open_other_vault();
+    action.onClick({} as MouseEvent);
+
+    expect(services.git.resolve_conflict).not.toHaveBeenCalled();
+  });
+
+  it("the button to initialize does nothing in another vault", async () => {
+    const { registry, stores, services, open_other_vault } =
+      create_vault_harness();
+    services.git.create_checkpoint.mockResolvedValue({ status: "no_repo" });
+    stores.ui.checkpoint_dialog = { open: true, description: "x" };
+    await registry.execute(ACTION_IDS.git_confirm_checkpoint);
+    const [, options] = vi.mocked(toast.error).mock.calls[0] ?? [];
+    const action = options?.action as {
+      label: string;
+      onClick: (event: MouseEvent) => void;
+    };
+
+    open_other_vault();
+    action.onClick({} as MouseEvent);
+
+    expect(services.git.init_repo).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [ACTION_IDS.git_pull, "pull"],
+    [ACTION_IDS.git_push, "push"],
+  ] as const)(
+    "%s does not run in a vault that opened during the check",
+    async (action_id, method) => {
+      const { registry, stores, services, open_other_vault } =
+        create_vault_harness();
+      stores.git.set_pull_in_progress("merge");
+      services.git.refresh_status.mockImplementation(() => {
+        open_other_vault();
+        return Promise.resolve();
+      });
+
+      await registry.execute(action_id);
+
+      expect(services.git[method]).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
+    },
+  );
+
+  it("a failed pull does not point to the conflicts of the new vault", async () => {
+    const { registry, stores, services, open_other_vault } =
+      create_vault_harness();
+    services.git.pull.mockImplementation(() => {
+      open_other_vault();
+      stores.git.set_pull_in_progress("merge");
+      return Promise.resolve({ success: false, message: null, error: "why" });
+    });
+
+    await registry.execute(ACTION_IDS.git_pull);
+
+    expect(toast.error).toHaveBeenCalledWith(
+      "Couldn't pull",
+      expect.objectContaining({ description: "why" }),
+    );
+  });
+
+  it("a file diff and a commit preview stay out of the new vault", async () => {
+    const { registry, stores, services, open_other_vault } =
+      create_vault_harness();
+    const diff = { additions: 1, deletions: 0, hunks: [] };
+    const get_working_diff = vi.fn(() => {
+      open_other_vault();
+      stores.ui.diff_viewer_dialog = { open: true, file_path: "a.md" };
+      return Promise.resolve(diff);
+    });
+    Object.assign(services.git, { get_working_diff });
+    await registry.execute(ACTION_IDS.git_open_diff, { file_path: "a.md" });
+    expect(stores.git.working_diff).toBeNull();
+
+    stores.vault.set_vault(create_test_vault());
+    services.git.get_diff.mockImplementation(() => {
+      open_other_vault();
+      return Promise.resolve(diff);
+    });
+    await registry.execute(ACTION_IDS.git_select_commit, { hash: "sha" });
+    expect(stores.git.selected_diff).toBeNull();
   });
 });

@@ -23,7 +23,7 @@ export function create_git_auto_fetch_reactor(
         if (!git_store.enabled || !git_store.has_remote) {
           return;
         }
-        if (git_store.sync_status !== "idle") {
+        if (git_store.is_busy) {
           return;
         }
         void git_service.fetch_remote();

@@ -57,6 +57,13 @@
 
   let history_loaded = false;
 
+  $effect(() => {
+    void stores.vault.active_vault_id;
+    history_open = false;
+    history_loaded = false;
+    confirm_cancel_open = false;
+  });
+
   function toggle_stage(path: string) {
     void action_registry.execute(ACTION_IDS.git_toggle_stage, path);
   }
@@ -159,7 +166,7 @@
         <button
           type="button"
           class="SourceControlPanel__sync-btn"
-          disabled={stores.git.sync_status !== "idle" || needs_resolution}
+          disabled={!stores.git.can_pull_and_push}
           onclick={() => action_registry.execute(ACTION_IDS.git_pull)}
           aria-label="Pull"
         >
@@ -168,7 +175,7 @@
         <button
           type="button"
           class="SourceControlPanel__sync-btn"
-          disabled={stores.git.sync_status !== "idle" || needs_resolution}
+          disabled={!stores.git.can_pull_and_push}
           onclick={() => action_registry.execute(ACTION_IDS.git_push)}
           aria-label="Push"
         >
@@ -177,6 +184,12 @@
       </div>
     {/if}
   </div>
+
+  {#if stores.git.sync_status === "error" && stores.git.error}
+    <p class="px-3 py-2 text-xs break-words text-destructive" role="alert">
+      {stores.git.error}
+    </p>
+  {/if}
 
   <div class="SourceControlPanel__stats">
     <span class="SourceControlPanel__stat">

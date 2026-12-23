@@ -71,6 +71,11 @@ export function register_git_actions(
     null;
   let selection = 0;
 
+  function watch_vault(): () => boolean {
+    const vault_id = stores.vault.active_vault_id;
+    return () => stores.vault.active_vault_id === vault_id;
+  }
+
   function open_version_history_dialog(tab_id: unknown) {
     const active =
       typeof tab_id === "string"
@@ -195,23 +200,16 @@ export function register_git_actions(
     }
   }
 
-  function report_failed_pull(
-    title: string,
-    result: GitRemoteResult,
-    toast_id: string | number,
+  function show_unfinished_pull(
+    options: { id?: string | number; description?: string } = {},
   ) {
-    if (!stores.git.needs_resolution) {
-      toast_error(title, result.error, { id: toast_id });
-      return;
-    }
     const has_conflicts = stores.git.conflict_count > 0;
     toast.error(
       has_conflicts
         ? "The pull has conflicts"
         : "The last pull is not finished",
       {
-        id: toast_id,
-        description: result.error ?? "",
+        ...options,
         action: {
           label: has_conflicts ? "Show conflicts" : "Open Source Control",
           onClick: () => {
@@ -220,6 +218,33 @@ export function register_git_actions(
         },
       },
     );
+  }
+
+  function report_failed_pull(
+    title: string,
+    result: GitRemoteResult,
+    toast_id: string | number,
+    is_same_vault: () => boolean,
+  ) {
+    if (!is_same_vault() || !stores.git.needs_resolution) {
+      toast_error(title, result.error, { id: toast_id });
+      return;
+    }
+    show_unfinished_pull({ id: toast_id, description: result.error ?? "" });
+  }
+
+  // The pull can end outside the app, so the status is read again before the
+  // action refuses.
+  async function is_stopped_by_unfinished_pull(): Promise<boolean> {
+    if (stores.git.can_pull_and_push || !stores.git.needs_resolution) {
+      return false;
+    }
+    const is_same_vault = watch_vault();
+    await services.git.refresh_status();
+    if (!is_same_vault()) return true;
+    if (!stores.git.needs_resolution) return false;
+    show_unfinished_pull();
+    return true;
   }
 
   function has_unsaved_edits(path: string): boolean {
@@ -232,22 +257,25 @@ export function register_git_actions(
   }
 
   async function keep_version(path: string, version: GitConflictVersion) {
+    const is_same_vault = watch_vault();
     const result = await services.git.resolve_conflict(path, version);
     if (result.status === "failed") {
       toast_error("Couldn't resolve the conflict", result.error);
       return;
     }
+    if (!is_same_vault()) return;
     await resync_open_note(path);
   }
 
   function ask_to_drop_unsaved_text(path: string, version: GitConflictVersion) {
+    const is_same_vault = watch_vault();
     toast.warning(`${path} has unsaved text`, {
       description:
         "To keep that text, save the file, then use Mark resolved. If you keep one version, the text is lost.",
       action: {
         label: `Discard and keep ${version}`,
         onClick: () => {
-          void keep_version(path, version);
+          if (is_same_vault()) void keep_version(path, version);
         },
       },
     });
@@ -410,6 +438,7 @@ export function register_git_actions(
 
       const note_path = stores.ui.version_history_dialog.note_path;
       const request = ++selection;
+      const is_same_vault = watch_vault();
       stores.git.set_loading_diff(true);
       const matching = stores.git.history.find((c) => c.hash === commit.hash);
 
@@ -424,6 +453,7 @@ export function register_git_actions(
           );
       if (
         selection === request &&
+        is_same_vault() &&
         stores.ui.version_history_dialog.note_path === note_path
       ) {
         stores.git.set_selected_commit(
@@ -476,7 +506,9 @@ export function register_git_actions(
         }
         return;
       }
+      const is_same_vault = watch_vault();
       await services.git.restore_version(note_path, commit.hash);
+      if (!is_same_vault()) return;
 
       stores.tab.invalidate_cache_by_path(note_path);
       services.editor.close_buffer(note_path);
@@ -512,6 +544,7 @@ export function register_git_actions(
       const description = stores.ui.checkpoint_dialog.description.trim();
       if (!description) return;
       close_checkpoint_dialog();
+      const is_same_vault = watch_vault();
       const toast_id = toast.loading("Creating checkpoint commit...");
       const result = await services.git.create_checkpoint(description);
       if (result.status === "created") {
@@ -530,7 +563,7 @@ export function register_git_actions(
           action: {
             label: "Initialize",
             onClick: () => {
-              void registry.execute(ACTION_IDS.git_init);
+              if (is_same_vault()) void registry.execute(ACTION_IDS.git_init);
             },
           },
         });
@@ -558,6 +591,7 @@ export function register_git_actions(
     id: ACTION_IDS.git_push,
     label: "Git Push",
     execute: async () => {
+      if (await is_stopped_by_unfinished_pull()) return;
       const toast_id = toast.loading("Pushing...");
       const result = await services.git.push();
       if (result.success) {
@@ -590,6 +624,8 @@ export function register_git_actions(
     id: ACTION_IDS.git_pull,
     label: "Git Pull",
     execute: async () => {
+      if (await is_stopped_by_unfinished_pull()) return;
+      const is_same_vault = watch_vault();
       const toast_id = toast.loading("Pulling...");
       const result = await services.git.pull(
         stores.ui.editor_settings.git_pull_strategy,
@@ -599,7 +635,7 @@ export function register_git_actions(
           id: toast_id,
         });
       } else {
-        report_failed_pull("Couldn't pull", result, toast_id);
+        report_failed_pull("Couldn't pull", result, toast_id, is_same_vault);
       }
     },
   });
@@ -608,6 +644,7 @@ export function register_git_actions(
     id: ACTION_IDS.git_sync,
     label: "Git Sync",
     execute: async () => {
+      const is_same_vault = watch_vault();
       const toast_id = toast.loading("Syncing...");
       const result = await services.git.sync(
         stores.ui.editor_settings.git_pull_strategy,
@@ -615,7 +652,7 @@ export function register_git_actions(
       if (result.success) {
         toast.success("Synced successfully", { id: toast_id });
       } else {
-        report_failed_pull("Couldn't sync", result, toast_id);
+        report_failed_pull("Couldn't sync", result, toast_id, is_same_vault);
       }
     },
   });
@@ -727,10 +764,11 @@ export function register_git_actions(
       if (!url) {
         return;
       }
+      const is_same_vault = watch_vault();
       const toast_id = toast.loading("Adding remote...");
       const result = await services.git.add_remote(url);
       if (result.success) {
-        close_add_remote_dialog();
+        if (is_same_vault()) close_add_remote_dialog();
         toast.success(result.message ?? "Remote added", { id: toast_id });
       } else {
         toast_error("Couldn't add the remote", result.error, { id: toast_id });
@@ -827,13 +865,16 @@ export function register_git_actions(
 
       stores.ui.diff_viewer_dialog = { open: true, file_path };
       stores.git.is_loading_working_diff = true;
+      const is_same_vault = watch_vault();
+      const is_current = () =>
+        is_same_vault() && stores.ui.diff_viewer_dialog.file_path === file_path;
 
       try {
         const diff = await services.git.get_working_diff(file_path);
-        if (stores.ui.diff_viewer_dialog.file_path !== file_path) return;
+        if (!is_current()) return;
         stores.git.set_working_diff(diff);
       } catch {
-        if (stores.ui.diff_viewer_dialog.file_path !== file_path) return;
+        if (!is_current()) return;
         stores.git.set_working_diff(null);
       }
     },
@@ -883,12 +924,13 @@ export function register_git_actions(
       if (paths.length === 0) return;
 
       const only = paths[0];
+      const is_same_vault = watch_vault();
       const toast_id = toast.loading("Discarding changes...");
       const result =
         paths.length === 1 && only !== undefined
           ? await services.git.discard_file(only)
           : await services.git.discard_all(paths);
-      close_discard_dialog();
+      if (is_same_vault()) close_discard_dialog();
 
       if (result.status === "failed") {
         toast_error("Couldn't discard changes", result.error, { id: toast_id });
@@ -896,9 +938,11 @@ export function register_git_actions(
       }
 
       for (const path of result.paths) {
+        if (!is_same_vault()) break;
         await resync_open_note(path);
       }
       if (
+        is_same_vault() &&
         stores.ui.diff_viewer_dialog.file_path !== null &&
         result.paths.includes(stores.ui.diff_viewer_dialog.file_path)
       ) {

@@ -222,6 +222,50 @@ describe("GitStore", () => {
     expect(store.restore_history_from_cache("notes/test.md", 20)).toBe(false);
   });
 
+  it("reset forgets the timeline", () => {
+    const store = new GitStore();
+    store.set_timeline(
+      [
+        {
+          hash: "x",
+          short_hash: "x",
+          author: "a",
+          timestamp_ms: 0,
+          message: "m",
+        },
+      ],
+      "notes/a.md",
+    );
+    store.set_loading_timeline(true);
+
+    store.reset();
+
+    expect(store.timeline).toEqual([]);
+    expect(store.timeline_note_path).toBeNull();
+    expect(store.is_loading_timeline).toBe(false);
+  });
+
+  it.each([
+    ["idle", true],
+    ["error", true],
+    ["committing", false],
+    ["discarding", false],
+    ["fetching", false],
+    ["pushing", false],
+    ["pulling", false],
+  ] as const)("permits pull and push while %s: %s", (status, permitted) => {
+    const store = new GitStore();
+    store.set_sync_status(status);
+    expect(store.can_pull_and_push).toBe(permitted);
+  });
+
+  it("permits no pull and no push while a pull is not finished", () => {
+    const store = new GitStore();
+    store.set_sync_status("error");
+    store.set_pull_in_progress("merge");
+    expect(store.can_pull_and_push).toBe(false);
+  });
+
   it("resets all state", () => {
     const store = new GitStore();
     store.set_enabled(true);

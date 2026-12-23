@@ -68,6 +68,14 @@ export class GitStore {
     return this.pull_in_progress !== null || this.conflict_count > 0;
   }
 
+  get is_busy() {
+    return this.sync_status !== "idle" && this.sync_status !== "error";
+  }
+
+  get can_pull_and_push() {
+    return !this.is_busy && !this.needs_resolution;
+  }
+
   set_pull_in_progress(kind: GitPullKind | null) {
     this.pull_in_progress = kind;
   }
@@ -307,7 +315,6 @@ export class GitStore {
     this.changed_files = [];
     this.staged_paths = new SvelteSet<string>();
     this.clear_working_diff();
-    this.clear_history();
-    this.history_cache.clear();
+    this.invalidate_history_cache();
   }
 }
