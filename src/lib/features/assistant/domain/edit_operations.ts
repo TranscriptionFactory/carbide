@@ -2,7 +2,7 @@ import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkFrontmatter from "remark-frontmatter";
 import { apply_proposal_hunks } from "$lib/features/assistant/domain/apply_proposal_hunks";
-import { isMap, parseDocument } from "yaml";
+import { Document, isMap, isScalar, parseDocument } from "yaml";
 import { compute_note_revision } from "$lib/features/assistant/domain/note_revision";
 import type {
   EditOperation,
@@ -215,16 +215,96 @@ function parse_frontmatter(content: string) {
     (document.contents !== null && !isMap(document.contents))
   )
     throw new Error("Invalid frontmatter mapping");
-  return { block: match?.[0] ?? "", document };
+  return { block: match?.[0] ?? "", source: match?.[1] ?? "", document };
 }
 
 // Undefined means that the property is absent.
 function frontmatter_value(content: string, key: string): string | undefined {
-  const properties = (parse_frontmatter(content).document.toJS() ??
-    {}) as Record<string, unknown>;
+  return property_value(parse_frontmatter(content).document, key);
+}
+
+function property_value(document: Document, key: string): string | undefined {
+  const properties = (document.toJS() ?? {}) as Record<string, unknown>;
   return Object.hasOwn(properties, key)
     ? JSON.stringify(properties[key])
     : undefined;
+}
+
+function set_frontmatter_block(
+  base: string,
+  { key, value }: FrontmatterOperation,
+): { before: string; after: string } {
+  const { block: before, source, document } = parse_frontmatter(base);
+  if (property_value(document, key) === JSON.stringify(value))
+    return { before, after: before };
+  const line_end = /\r?\n/.exec(base)?.[0] ?? "\n";
+  const own_lines = replace_property_lines(
+    source,
+    document,
+    { key, value },
+    line_end,
+  );
+  document.set(key, value);
+  const text =
+    own_lines !== null && holds_same_properties(own_lines, document)
+      ? own_lines
+      : yaml_text(document, line_end);
+  if (before === "")
+    return { before, after: `---${line_end}${text}---${line_end}` };
+  const source_start = before.indexOf("\n") + 1;
+  return {
+    before,
+    after:
+      before.slice(0, source_start) +
+      text +
+      before.slice(source_start + source.length),
+  };
+}
+
+function yaml_text(document: Document, line_end: string): string {
+  return document.toString({ lineWidth: 0 }).replace(/\r?\n/g, line_end);
+}
+
+// Null means that the property has no lines of its own, for example in a flow
+// mapping, or that its lines are not valid without the others.
+function replace_property_lines(
+  source: string,
+  document: Document,
+  { key, value }: { key: string; value: unknown },
+  line_end: string,
+): string | null {
+  const { contents } = document;
+  const pair = isMap(contents)
+    ? contents.items.find(
+        (item) => isScalar(item.key) && item.key.value === key,
+      )
+    : undefined;
+  if (!pair)
+    return source + yaml_text(new Document({ [key]: value }), line_end);
+  const key_start = isScalar(pair.key) ? pair.key.range?.[0] : undefined;
+  const value_end = (
+    pair.value as { range?: [number, number, number] | null } | null
+  )?.range?.[1];
+  if (key_start === undefined || value_end === undefined) return null;
+  const start = source.lastIndexOf("\n", key_start - 1) + 1;
+  const end =
+    source[value_end - 1] === "\n"
+      ? value_end
+      : source.indexOf("\n", value_end) + 1;
+  const property = parseDocument(source.slice(start, end));
+  if (property.errors.length || !isMap(property.contents)) return null;
+  property.set(key, value);
+  return (
+    source.slice(0, start) + yaml_text(property, line_end) + source.slice(end)
+  );
+}
+
+function holds_same_properties(source: string, expected: Document): boolean {
+  const document = parseDocument(source);
+  return (
+    document.errors.length === 0 &&
+    JSON.stringify(document.toJS()) === JSON.stringify(expected.toJS())
+  );
 }
 
 function operation_span(base: string, operation: EditOperation): Span {
@@ -257,9 +337,7 @@ function operation_span(base: string, operation: EditOperation): Span {
       };
     }
     case "set_frontmatter": {
-      const { block: before, document } = parse_frontmatter(base);
-      document.set(operation.key, operation.value);
-      const after = `---\n${document.toString()}---\n`;
+      const { before, after } = set_frontmatter_block(base, operation);
       let start = 0;
       while (
         start < Math.min(before.length, after.length) &&
