@@ -415,7 +415,10 @@ describe("LinksService", () => {
 
     service.update_local_note_links("docs/a.md", markdown);
 
-    expect(links_store.local_outlink_paths).toContain("target");
+    expect(links_store.local_outlinks).toContainEqual({
+      target: "target",
+      source: "wiki",
+    });
     expect(links_store.external_links).toEqual([
       { url: "https://example.com", text: "site" },
     ]);
@@ -436,11 +439,11 @@ describe("LinksService", () => {
     const markdown = "[[target]] [site](https://example.com)";
 
     service.update_local_note_links("docs/a.md", markdown);
-    const first_outlinks = [...links_store.local_outlink_paths];
+    const first_outlinks = [...links_store.local_outlinks];
 
     service.update_local_note_links("docs/a.md", markdown);
 
-    expect(links_store.local_outlink_paths).toEqual(first_outlinks);
+    expect(links_store.local_outlinks).toEqual(first_outlinks);
   });
 
   it("updates local links when markdown changes", () => {
@@ -457,11 +460,20 @@ describe("LinksService", () => {
     );
 
     service.update_local_note_links("docs/a.md", "[[first]]");
-    expect(links_store.local_outlink_paths).toContain("first");
+    expect(links_store.local_outlinks).toContainEqual({
+      target: "first",
+      source: "wiki",
+    });
 
     service.update_local_note_links("docs/a.md", "[[second]]");
-    expect(links_store.local_outlink_paths).toContain("second");
-    expect(links_store.local_outlink_paths).not.toContain("first");
+    expect(links_store.local_outlinks).toContainEqual({
+      target: "second",
+      source: "wiki",
+    });
+    expect(links_store.local_outlinks).not.toContainEqual({
+      target: "first",
+      source: "wiki",
+    });
   });
 });
 

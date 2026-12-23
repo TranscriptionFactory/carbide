@@ -374,6 +374,22 @@ describe("query_solver", () => {
       ]);
     });
 
+    it("returns each note one time when the index gets a note between two pages", async () => {
+      const bases = paged_bases();
+      const all = [...paths];
+      bases.query.mockImplementationOnce(async (vault, query) => {
+        const first_page = await paged_bases().query(vault, query);
+        paths.unshift("Early/new.md");
+        return first_page;
+      });
+      const result = await solve_query(
+        VAULT_ID,
+        { form: "notes", root: property },
+        make_backends({ bases: bases as never }),
+      ).finally(() => paths.shift());
+      expect(result.items.map((item) => item.note.path)).toEqual(all);
+    });
+
     it("stops when the backend has fewer rows than its total", async () => {
       const bases = {
         query: vi.fn().mockResolvedValue({ rows: [], total: 5 }),

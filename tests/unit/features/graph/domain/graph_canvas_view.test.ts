@@ -57,6 +57,7 @@ describe("resolve_graph_canvas_view", () => {
       {
         target_path: "orphan.md",
         ref_count: 1,
+        source: "wiki",
       },
     ],
     stats: {
@@ -98,13 +99,14 @@ describe("resolve_graph_canvas_view", () => {
 
     const back_node = view.nodes.find((n) => n.kind === "backlink");
     expect(back_node?.hovered).toBe(true);
+    expect(back_node?.orphan_link).toBeNull();
 
     const both_node = view.nodes.find((n) => n.kind === "both");
     expect(both_node?.path).toBe("both.md");
 
     const orphan_node = view.nodes.find((n) => n.kind === "orphan");
     expect(orphan_node?.path).toBe("orphan.md");
-    expect(orphan_node?.existing).toBe(false);
+    expect(orphan_node?.orphan_link).toBe(mock_snapshot.orphan_links[0]);
 
     expect(view.edges).toHaveLength(4); // from center to others
   });

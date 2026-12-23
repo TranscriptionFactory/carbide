@@ -1,5 +1,6 @@
 import type { VaultId } from "$lib/shared/types/ids";
 import type { NoteMeta } from "$lib/shared/types/note";
+import type { LocalOutlink } from "$lib/features/links";
 import type { OrphanLink } from "$lib/shared/types/search";
 
 export type VaultGraphNode = {
@@ -38,11 +39,13 @@ export type GraphNeighborhoodStats = {
   bidirectional_count: number;
 };
 
+export type GraphOrphanLink = OrphanLink & Pick<LocalOutlink, "source">;
+
 export type GraphNeighborhoodSnapshot = {
   center: NoteMeta;
   backlinks: NoteMeta[];
   outlinks: NoteMeta[];
-  orphan_links: OrphanLink[];
+  orphan_links: GraphOrphanLink[];
   stats: GraphNeighborhoodStats;
 };
 

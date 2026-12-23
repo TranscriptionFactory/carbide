@@ -24,7 +24,8 @@ import { flushSync } from "../helpers/svelte_client_runtime";
 
 const CENTER = "docs/center.md";
 const MARKDOWN =
-  "[[New idea]] [[plans/Trip]] [[../Up]] [near](near%20by.md) [up](../top.md)";
+  "[[New idea]] [[plans/Trip]] [[../Up]] [near](near%20by.md) [up](../top.md) " +
+  "[plan](my%20plan) [[file.md]]";
 
 const TARGETS = [
   ["New idea", "New idea.md"],
@@ -32,7 +33,12 @@ const TARGETS = [
   ["../Up", "Up.md"],
   ["near%20by.md", "docs/near by.md"],
   ["../top.md", "top.md"],
+  ["my%20plan", "docs/my plan.md"],
+  ["file.md", "file.md"],
 ] as const;
+
+const BOTH_KINDS = "[[plan]] [plan](plan)";
+const BOTH_PATHS = ["plan.md", "docs/plan.md"];
 
 function join(base: string, target: string): string | null {
   const parts = base.split("/").slice(0, -1);
@@ -97,10 +103,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function click_link(target: HTMLElement, path: string) {
-  const item = [...target.querySelectorAll<HTMLElement>(".LinkItem")].find(
+function link_items(target: HTMLElement, path: string) {
+  return [...target.querySelectorAll<HTMLElement>(".LinkItem")].filter(
     (element) => element.querySelector(".LinkItem__path")?.textContent === path,
   );
+}
+
+function click_link(target: HTMLElement, path: string) {
+  const item = link_items(target, path)[0];
   if (!item) throw new Error(`No link item for ${path}`);
   item.click();
 }
@@ -148,19 +158,29 @@ describe("the links panel", () => {
       });
     },
   );
+
+  it("opens a wiki link and a Markdown link with the same text at their own paths", async () => {
+    const h = render((links) => {
+      links.set_local_snapshot(CENTER, extract_local_links(BOTH_KINDS));
+    });
+    for (const item of link_items(h.target, "plan")) item.click();
+    await vi.waitFor(() => {
+      expect(h.opened().toSorted()).toEqual(BOTH_PATHS.toSorted());
+    });
+  });
 });
 
 describe.each([
   ["graph panel", GraphPanel],
   ["graph tab", GraphTabView],
 ] as const)("a planned node of the %s", (_name, component) => {
-  it.each(TARGETS)("opens %s", async (raw, path) => {
+  async function render(markdown: string) {
     const h = harness();
     const adapter = create_graph_remark_adapter(
       {
         list_notes: () => Promise.resolve([make_note(CENTER).meta]),
       } as never,
-      () => Promise.resolve(MARKDOWN),
+      () => Promise.resolve(markdown),
     );
     const snapshot = await adapter.load_note_neighborhood(
       as_vault_id("v"),
@@ -174,13 +194,36 @@ describe.each([
       view.cleanup();
     };
     flushSync();
-    const node = view.target.querySelectorAll<HTMLElement>(
-      ".GraphCanvas__node--orphan",
-    )[snapshot.orphan_links.findIndex((link) => link.target_path === raw)];
-    expect(node).toBeDefined();
+    const nodes = [
+      ...view.target.querySelectorAll<HTMLElement>(
+        ".GraphCanvas__node--orphan",
+      ),
+    ];
+    return { ...h, snapshot, nodes };
+  }
+
+  function open(node: HTMLElement | undefined) {
     node?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+  }
+
+  it.each(TARGETS)("opens %s", async (raw, path) => {
+    const h = await render(MARKDOWN);
+    const node =
+      h.nodes[
+        h.snapshot.orphan_links.findIndex((link) => link.target_path === raw)
+      ];
+    expect(node).toBeDefined();
+    open(node);
     await vi.waitFor(() => {
       expect(h.opened()).toContain(path);
+    });
+  });
+
+  it("opens a wiki link and a Markdown link with the same text at their own paths", async () => {
+    const h = await render(BOTH_KINDS);
+    h.nodes.forEach(open);
+    await vi.waitFor(() => {
+      expect(h.opened().toSorted()).toEqual(BOTH_PATHS.toSorted());
     });
   });
 });

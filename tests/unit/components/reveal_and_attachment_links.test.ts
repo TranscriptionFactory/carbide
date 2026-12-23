@@ -106,7 +106,7 @@ describe("an attachment in the links panel", () => {
       stores.links.start_global_load("notes/source.md");
       if (source === "local") {
         stores.links.set_local_snapshot("notes/source.md", {
-          outlink_paths: [],
+          outlinks: [],
           attachment_paths: ["../files/data.zip"],
           external_links: [],
         });
@@ -156,7 +156,7 @@ describe("an attachment in the links panel", () => {
     stores.vault.set_vault(create_test_vault());
     stores.links.start_global_load("notes/source.md");
     stores.links.set_local_snapshot("notes/source.md", {
-      outlink_paths: [],
+      outlinks: [],
       attachment_paths: ["file:///outside/a%20b.zip"],
       external_links: [],
     });

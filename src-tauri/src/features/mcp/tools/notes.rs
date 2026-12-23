@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::AppHandle;
 
-use crate::features::mcp::shared_ops::{self, yaml_quote, CreateResult, OpError, VAULT_ID_OPTIONAL_DESC};
+use crate::features::mcp::shared_ops::{
+    self, yaml_quote, CreateResult, NoteText, OpError, VAULT_ID_OPTIONAL_DESC,
+};
 use crate::features::mcp::tools::{op_err_to_tool_result, parse_args, prop};
 use crate::features::mcp::types::{ContentBlock, InputSchema, PropertySchema, ToolDefinition, ToolResult};
 use crate::features::search::db as search_db;
@@ -39,6 +41,8 @@ pub(crate) struct ReadNoteArgs {
     pub offset: Option<usize>,
     #[serde(default)]
     pub limit: Option<usize>,
+    #[serde(default)]
+    pub expected_mtime: Option<i64>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -162,11 +166,15 @@ fn read_note_def() -> ToolDefinition {
         "limit".into(),
         prop("integer", "Optional. Maximum number of characters to return. Omit to read to the end of the note."),
     );
+    properties.insert(
+        "expected_mtime".into(),
+        prop("integer", "Optional. Send it with an offset: the mtime that the first page returned. If the note changed after that time, the page gives no mtime and tells you to read the note again from the start."),
+    );
 
     ToolDefinition {
         name: "read_note".into(),
         mutating: false,
-        description: "Read the markdown content of a note, including frontmatter. The first text block is the raw markdown. If it stops before the end of the note, its last line gives the offset for the next call. The second text block gives the mtime of the note: send it as expected_mtime when you change the note. Use get_note_metadata instead if you only need title, tags, properties, or stats.".into(),
+        description: "Read the markdown content of a note, including frontmatter. The first text block is the raw markdown. If it stops before the end of the note, its last line gives the offset for the next call. The second text block gives the mtime of the note: send it as expected_mtime when you read the next page and when you change the note. Use get_note_metadata instead if you only need title, tags, properties, or stats.".into(),
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
@@ -362,22 +370,43 @@ fn handle_read_note(app: &AppHandle, arguments: Option<&Value>) -> ToolResult {
     };
 
     match shared_ops::read_note(app, &args.vault_id, &args.path) {
-        Ok(note) => with_mtime(
-            note_page_result(&note.content, args.offset.unwrap_or(0), args.limit),
-            note.mtime_ms,
-        ),
+        Ok(note) => read_result(&note, &args),
         Err(e) => op_err_to_tool_result(e),
     }
 }
+
+pub(crate) fn read_result(note: &NoteText, args: &ReadNoteArgs) -> ToolResult {
+    let offset = args.offset.unwrap_or(0);
+    let mut page = note_page_result(&note.content, offset, args.limit);
+    if offset == 0 || args.expected_mtime == Some(note.mtime_ms) {
+        return with_mtime(page, note.mtime_ms);
+    }
+    let notice = if args.expected_mtime.is_some() {
+        "[The note changed after you read its first page, so this page gives no mtime. Read the note again from offset 0 before you replace it.]"
+    } else {
+        "[This page gives no mtime. To get it, send the mtime of the first page as expected_mtime.]"
+    };
+    page.content.push(ContentBlock::Text { text: notice.into() });
+    page
+}
+
+const MTIME_MARK: &str = "[mtime=";
 
 /// A separate block, so that the time does not become part of the note text.
 pub(crate) fn with_mtime(mut result: ToolResult, mtime_ms: i64) -> ToolResult {
     if !result.is_error {
         result.content.push(ContentBlock::Text {
-            text: format!("[mtime={mtime_ms}. Send it as expected_mtime when you change this note.]"),
+            text: format!("{MTIME_MARK}{mtime_ms}. Send it as expected_mtime when you read the next page of this note and when you change it.]"),
         });
     }
     result
+}
+
+/// The time that `with_mtime` put in a result.
+pub(crate) fn shown_mtime(result: &ToolResult) -> Option<i64> {
+    result.content.iter().skip(1).find_map(|ContentBlock::Text { text }| {
+        text.strip_prefix(MTIME_MARK)?.split('.').next()?.parse().ok()
+    })
 }
 
 pub(crate) fn note_page_result(content: &str, offset: usize, limit: Option<usize>) -> ToolResult {

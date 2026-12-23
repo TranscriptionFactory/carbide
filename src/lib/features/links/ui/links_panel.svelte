@@ -1,6 +1,7 @@
 <script lang="ts">
   import { decode_href } from "$lib/shared/utils/decode_href";
   import { outlink_open_payload } from "$lib/features/links/domain/outlink_open_payload";
+  import type { LocalOutlink } from "$lib/features/links/types/link";
   import LinkSection from "$lib/features/links/ui/link_section.svelte";
   import LinkItem from "$lib/features/links/ui/link_item.svelte";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
@@ -19,13 +20,11 @@
 
   const backlinks = $derived(stores.links.backlinks);
   const global_outlinks = $derived(stores.links.outlinks);
-  const local_outlink_paths = $derived(stores.links.local_outlink_paths);
+  const local_outlinks = $derived(stores.links.local_outlinks);
   const orphan_links = $derived(stores.links.orphan_links);
   const external_links = $derived(stores.links.external_links);
-  const outlinks = $derived.by(() =>
-    global_status === "ready"
-      ? global_outlinks.map((entry) => entry.path)
-      : local_outlink_paths,
+  const outlink_count = $derived(
+    global_status === "ready" ? global_outlinks.length : local_outlinks.length,
   );
 
   const attachments = $derived.by(() => {
@@ -53,10 +52,10 @@
     });
   }
 
-  function open_local_outlink(target: string) {
+  function open_local_outlink(link: LocalOutlink) {
     void action_registry.execute(
       ACTION_IDS.note_open_wiki_link,
-      outlink_open_payload(target, stores.links.active_note_path ?? ""),
+      outlink_open_payload(link, stores.links.active_note_path ?? ""),
     );
   }
 
@@ -110,8 +109,8 @@
     {/if}
   </LinkSection>
 
-  <LinkSection title="Outlinks" count={outlinks.length}>
-    {#if outlinks.length === 0}
+  <LinkSection title="Outlinks" count={outlink_count}>
+    {#if outlink_count === 0}
       <p class="LinksPanel__empty">No outlinks</p>
     {:else if global_status === "ready"}
       {#each global_outlinks as link (link.path)}
@@ -122,11 +121,11 @@
         />
       {/each}
     {:else}
-      {#each outlinks as path (path)}
+      {#each local_outlinks as link (`${link.source}:${link.target}`)}
         <LinkItem
-          title={title_from_path(path)}
-          {path}
-          onclick={() => open_local_outlink(path)}
+          title={title_from_path(link.target)}
+          path={link.target}
+          onclick={() => open_local_outlink(link)}
         />
       {/each}
     {/if}

@@ -519,3 +519,9 @@ mod link_rename_forms;
 
 #[path = "../../tests/link_rename_sources.rs"]
 mod link_rename_sources;
+
+#[path = "../../tests/mcp_note_index_wait.rs"]
+mod mcp_note_index_wait;
+
+#[path = "../../tests/mcp_note_paged_reads.rs"]
+mod mcp_note_paged_reads;

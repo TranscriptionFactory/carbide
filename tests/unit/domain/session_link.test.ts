@@ -72,8 +72,8 @@ describe("session wiki targets", () => {
 it("excludes session links from local note backlinks", () => {
   expect(
     extract_local_links("[[◈ session-1]] [[◈ Title #3|label]] [[ordinary]]")
-      .outlink_paths,
-  ).toEqual(["ordinary"]);
+      .outlinks,
+  ).toEqual([{ target: "ordinary", source: "wiki" }]);
 });
 
 it("does not resolve a reserved session target against similarly named notes", () => {
@@ -121,8 +121,8 @@ describe("the ~ typing alias", () => {
     expect(is_session_link("~session-1")).toBe(false);
     expect(session_link_target("~session-1")).toBeNull();
     expect(resolve_session_link("~session-1", [session])).toBeNull();
-    expect(extract_local_links("[[~session-1]]").outlink_paths).toEqual([
-      "~session-1",
+    expect(extract_local_links("[[~session-1]]").outlinks).toEqual([
+      { target: "~session-1", source: "wiki" },
     ]);
   });
 });

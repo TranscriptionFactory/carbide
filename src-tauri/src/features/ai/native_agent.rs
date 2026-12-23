@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 
 use crate::features::mcp::auth;
 use crate::features::mcp::router::McpRouter;
-use crate::features::mcp::tools::notes::page_note;
+use crate::features::mcp::tools::notes::{page_note, shown_mtime, NotePage};
 use crate::features::mcp::types::{ContentBlock, ToolDefinition, ToolResult};
 
 use super::permissions::{
@@ -128,6 +128,9 @@ struct ReadProgress {
     /// The note is known from its start to here, with no gap.
     read_to: usize,
     total: usize,
+    /// The time of the first page. A page with a different time, or with none,
+    /// shows that the known text is not the text of one version of the note.
+    mtime: Option<i64>,
 }
 
 /// How far the model read each note in this turn. A tool that replaces a whole
@@ -166,7 +169,7 @@ impl NoteReads {
             return None;
         }
         let progress = self.notes.get(&note_key(vault, args, "path")?)?;
-        let ReadProgress { read_to, total } = progress;
+        let ReadProgress { read_to, total, .. } = progress;
         (read_to < total).then(|| {
             format!(
                 "Tool '{name}' was not executed. It replaces the whole note, and you read only \
@@ -176,9 +179,16 @@ impl NoteReads {
         })
     }
 
-    fn record_page(&mut self, key: NoteKey, offset: usize, end: usize, total: usize) {
-        let progress = self.notes.entry(key).or_insert(ReadProgress { read_to: 0, total });
+    fn record_page(&mut self, key: NoteKey, offset: usize, page: &NotePage, mtime: Option<i64>) {
+        let NotePage { end, total, .. } = *page;
+        let progress = self.notes.entry(key).or_insert(ReadProgress { read_to: 0, total, mtime });
         progress.total = total;
+        if progress.mtime != mtime {
+            progress.read_to = 0;
+        }
+        if offset == 0 {
+            progress.mtime = mtime;
+        }
         if offset <= progress.read_to {
             progress.read_to = progress.read_to.max(end);
         }
@@ -196,22 +206,29 @@ impl NoteReads {
             .filter(|limit| *limit > 0)
             .unwrap_or(READ_NOTE_MAX_CHARS)
             .min(READ_NOTE_MAX_CHARS);
+        let key = note_key(vault, args, "path");
+        let first_mtime = key.as_ref().and_then(|key| self.notes.get(key)?.mtime);
         let mut to_end = args.clone();
         if let Some(fields) = to_end.as_object_mut() {
             fields.remove("limit");
+            let expected = fields.entry("expected_mtime").or_insert(Value::Null);
+            if expected.is_null() {
+                *expected = first_mtime.into();
+            }
         }
         let result = dispatch("read_note", Some(&to_end));
         if result.is_error {
             return result;
         }
+        let mtime = shown_mtime(&result);
         // Only the first block is note text. The others are data about the note.
         let mut blocks = result.content.into_iter();
         let Some(ContentBlock::Text { text }) = blocks.next() else {
             return ToolResult::error("read_note gave no text".into());
         };
         let page = page_note(&text, offset, Some(limit));
-        if let Some(key) = note_key(vault, args, "path") {
-            self.record_page(key, offset, page.end, page.total);
+        if let Some(key) = key {
+            self.record_page(key, offset, &page, mtime);
         }
         let mut shown = ToolResult::text(page.text);
         shown.content.extend(blocks);

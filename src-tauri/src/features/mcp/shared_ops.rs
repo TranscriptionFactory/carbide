@@ -22,6 +22,7 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
@@ -268,16 +269,26 @@ fn note_changes<'a>(
     })
 }
 
-/// The write is complete at this point, so a failure of the index is not a
-/// failure of the tool. The next sync of the vault repairs the index.
 fn index_note(app: &AppHandle, vault_id: &str, path: &str) {
-    let indexed = search_service::index_upsert_note_inner(
-        app.clone(),
-        vault_id.to_string(),
-        path.to_string(),
-    );
-    if let Err(error) = indexed {
-        log::warn!("cannot index {path} of vault {vault_id} after a note tool changed it: {error}");
+    let (app, vault_id, note) = (app.clone(), vault_id.to_string(), path.to_string());
+    index_in_time(path, move || search_service::index_upsert_note_inner(app, vault_id, note));
+}
+
+/// The writer thread of the index does nothing else while it loads a model, and
+/// a first download takes minutes.
+const INDEX_WAIT: Duration = Duration::from_secs(2);
+
+/// The write is complete at this point, so the tool answers also when the index
+/// is late or fails. A late update continues after the wait. An update reads the
+/// note when it runs, and one thread runs them all, so the last update of a note
+/// gives its present text in whatever order the updates arrive. The next sync of
+/// the vault repairs a failed update.
+pub(crate) fn index_in_time(
+    path: &str,
+    index: impl FnOnce() -> Result<(), String> + Send + 'static,
+) {
+    if let Err(error) = search_service::run_with_deadline(INDEX_WAIT, index) {
+        log::warn!("{path} is written, but its index update is late or failed: {error}");
     }
 }
 

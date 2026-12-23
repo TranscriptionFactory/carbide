@@ -1,12 +1,30 @@
 import { describe, expect, it } from "vitest";
-import { extract_local_links } from "$lib/features/links/domain/extract_local_links";
+import {
+  extract_local_links,
+  type LocalLinksResult,
+} from "$lib/features/links/domain/extract_local_links";
+
+function targets(result: LocalLinksResult): string[] {
+  return result.outlinks.map((link) => link.target);
+}
 
 describe("extract_local_links", () => {
+  it("keeps the kind of each link", () => {
+    const md = "[Plan](my%20plan) [[my plan]] [both](x.md) [[x.md]]";
+
+    expect(extract_local_links(md).outlinks).toEqual([
+      { target: "my%20plan", source: "markdown" },
+      { target: "x.md", source: "markdown" },
+      { target: "my plan", source: "wiki" },
+      { target: "x.md", source: "wiki" },
+    ]);
+  });
+
   it("extracts standard markdown links as outlink paths", () => {
     const md = "See [other note](./notes/other.md) for details.";
     const result = extract_local_links(md);
 
-    expect(result.outlink_paths).toContain("./notes/other.md");
+    expect(targets(result)).toContain("./notes/other.md");
     expect(result.external_links).toEqual([]);
   });
 
@@ -14,7 +32,7 @@ describe("extract_local_links", () => {
     const md = "[section](./notes/other.md#heading)";
     const result = extract_local_links(md);
 
-    expect(result.outlink_paths).toContain("./notes/other.md");
+    expect(targets(result)).toContain("./notes/other.md");
   });
 
   it("extracts external URLs as external links", () => {
@@ -26,29 +44,29 @@ describe("extract_local_links", () => {
       { url: "https://example.com", text: "Example" },
       { url: "http://google.com", text: "Google" },
     ]);
-    expect(result.outlink_paths).toEqual([]);
+    expect(targets(result)).toEqual([]);
   });
 
   it("extracts wikilinks as outlink paths", () => {
     const md = "Link to [[other note]] and [[folder/nested]].";
     const result = extract_local_links(md);
 
-    expect(result.outlink_paths).toContain("other note");
-    expect(result.outlink_paths).toContain("folder/nested");
+    expect(targets(result)).toContain("other note");
+    expect(targets(result)).toContain("folder/nested");
   });
 
   it("extracts wikilinks with display text", () => {
     const md = "Link to [[target|display text]].";
     const result = extract_local_links(md);
 
-    expect(result.outlink_paths).toContain("target");
+    expect(targets(result)).toContain("target");
   });
 
   it("deduplicates outlink paths", () => {
     const md = "[[note]] and [[note]] again.";
     const result = extract_local_links(md);
 
-    expect(result.outlink_paths.filter((p) => p === "note")).toHaveLength(1);
+    expect(targets(result).filter((p) => p === "note")).toHaveLength(1);
   });
 
   it("deduplicates external links by URL", () => {
@@ -62,7 +80,7 @@ describe("extract_local_links", () => {
     const md = "Just some plain text with no links.";
     const result = extract_local_links(md);
 
-    expect(result.outlink_paths).toEqual([]);
+    expect(targets(result)).toEqual([]);
     expect(result.external_links).toEqual([]);
   });
 
@@ -71,8 +89,8 @@ describe("extract_local_links", () => {
       "See [docs](./docs.md), [[wiki page]], and [site](https://example.com).";
     const result = extract_local_links(md);
 
-    expect(result.outlink_paths).toContain("./docs.md");
-    expect(result.outlink_paths).toContain("wiki page");
+    expect(targets(result)).toContain("./docs.md");
+    expect(targets(result)).toContain("wiki page");
     expect(result.external_links).toEqual([
       { url: "https://example.com", text: "site" },
     ]);
@@ -85,9 +103,9 @@ describe("extract_local_links", () => {
 
     expect(result.attachment_paths).toContain("doc.pdf");
     expect(result.attachment_paths).toContain("images/photo.png");
-    expect(result.outlink_paths).toContain("related.md");
-    expect(result.outlink_paths).not.toContain("doc.pdf");
-    expect(result.outlink_paths).not.toContain("images/photo.png");
+    expect(targets(result)).toContain("related.md");
+    expect(targets(result)).not.toContain("doc.pdf");
+    expect(targets(result)).not.toContain("images/photo.png");
   });
 
   it("separates attachment paths from outlink paths (wikilinks)", () => {
@@ -95,8 +113,8 @@ describe("extract_local_links", () => {
     const result = extract_local_links(md);
 
     expect(result.attachment_paths).toContain("image.png");
-    expect(result.outlink_paths).toContain("other note");
-    expect(result.outlink_paths).not.toContain("image.png");
+    expect(targets(result)).toContain("other note");
+    expect(targets(result)).not.toContain("image.png");
   });
 
   it("deduplicates attachment paths", () => {
@@ -122,8 +140,8 @@ describe("extract_local_links", () => {
     expect(result.attachment_paths).toContain("page.html");
     expect(result.attachment_paths).toContain("old.htm");
     expect(result.attachment_paths).toContain("dash.html");
-    expect(result.outlink_paths).not.toContain("page.html");
-    expect(result.outlink_paths).not.toContain("old.htm");
-    expect(result.outlink_paths).not.toContain("dash.html");
+    expect(targets(result)).not.toContain("page.html");
+    expect(targets(result)).not.toContain("old.htm");
+    expect(targets(result)).not.toContain("dash.html");
   });
 });

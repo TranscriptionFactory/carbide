@@ -77,7 +77,7 @@ export class LinksService {
 
   private set_empty_local_snapshot(note_path: string): void {
     this.links_store.set_local_snapshot(note_path, {
-      outlink_paths: [],
+      outlinks: [],
       attachment_paths: [],
       external_links: [],
     });
