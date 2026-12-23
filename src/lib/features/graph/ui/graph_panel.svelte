@@ -13,6 +13,7 @@
   import { ACTION_IDS } from "$lib/app";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import { detect_file_type } from "$lib/features/document";
+  import { outlink_open_payload } from "$lib/features/links";
   import { is_linked_note_path } from "$lib/shared/types/note";
   import {
     GRAPH_GROUP_MODE_OPTIONS,
@@ -93,7 +94,10 @@
   }
 
   async function open_orphan_node(path: string) {
-    await action_registry.execute(ACTION_IDS.note_open_wiki_link, path);
+    await action_registry.execute(
+      ACTION_IDS.note_open_wiki_link,
+      outlink_open_payload(path, snapshot?.center.path ?? ""),
+    );
     await action_registry.execute(ACTION_IDS.graph_focus_active_note);
   }
 </script>

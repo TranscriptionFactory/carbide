@@ -375,12 +375,18 @@ export class NoteService {
     }
   }
 
-  create_new_note(open_titles: string[], template?: string, folder?: string) {
+  create_new_note(
+    open_titles: string[],
+    template?: string,
+    folder?: string,
+    title?: string,
+  ) {
     const open_note = create_untitled_open_note({
       open_titles,
       now_ms: this.now_ms(),
       ...(template && { template }),
       ...(folder !== undefined && { folder }),
+      ...(title !== undefined && { title }),
     });
 
     this.editor_store.set_open_note(open_note);

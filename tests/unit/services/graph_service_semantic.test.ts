@@ -488,8 +488,9 @@ describe("GraphService.execute_search_graph", () => {
     const vault_store = new VaultStore();
     vault_store.set_vault(create_test_vault({ id: "vault-1" as VaultId }));
     const search_graph_store = new SearchGraphStore();
+    const run_search_pipeline = vi.fn().mockResolvedValue({ hits });
     const search_service = {
-      run_search_pipeline: vi.fn().mockResolvedValue({ hits }),
+      run_search_pipeline,
       list_folder_note_paths,
     } as unknown as SearchService;
 
@@ -509,6 +510,11 @@ describe("GraphService.execute_search_graph", () => {
     await service.execute_search_graph("tab-1", "query");
 
     expect(list_folder_note_paths).toHaveBeenCalledWith("vault-1", "Projects");
+    expect(run_search_pipeline).toHaveBeenCalledWith("vault-1", "query", {
+      limit: 50,
+      include_linked: true,
+      folder_scope: "Projects",
+    });
     const snapshot = search_graph_store.get_instance("tab-1")?.snapshot;
     expect(snapshot?.stats.hit_count).toBe(1);
     expect(snapshot?.nodes.map((n) => n.path).sort()).toEqual([

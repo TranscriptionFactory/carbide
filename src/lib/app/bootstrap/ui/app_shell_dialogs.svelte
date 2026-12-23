@@ -122,7 +122,16 @@
     })),
   );
 
-  const recent_notes_for_display = $derived(stores.notes.recent_notes);
+  const recent_notes_for_display = $derived.by(() => {
+    const tab = stores.tab.focused_tab;
+    const open_path =
+      tab?.kind === "note"
+        ? tab.note_path
+        : tab?.kind === "document"
+          ? tab.file_path
+          : null;
+    return stores.notes.recent_notes.filter((note) => note.path !== open_path);
+  });
 
   const has_multiple_vaults = $derived(stores.vault.recent_vaults.length > 1);
 
@@ -199,7 +208,7 @@
     on_search_vault={() =>
       void action_registry.execute(ACTION_IDS.omnibar_open)}
     on_open_recent={() => {
-      const recent_note = stores.notes.recent_notes[0];
+      const recent_note = recent_notes_for_display[0];
       if (recent_note) {
         void action_registry.execute(ACTION_IDS.note_open, recent_note.id);
         return;
@@ -440,6 +449,7 @@
   query={stores.ui.omnibar.query}
   selected_index={stores.ui.omnibar.selected_index}
   is_searching={stores.ui.omnibar.is_searching}
+  search_failed={stores.ui.omnibar.search_failed}
   scope={stores.ui.omnibar.scope}
   file_type_filters={stores.ui.omnibar.file_type_filters}
   kind_filters={stores.ui.omnibar.kind_filters}

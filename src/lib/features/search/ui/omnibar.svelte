@@ -1,6 +1,7 @@
 <script lang="ts">
   import { SvelteSet } from "svelte/reactivity";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
+  import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
   import SearchIcon from "@lucide/svelte/icons/search";
   import SearchSnippet from "$lib/features/search/ui/search_snippet.svelte";
@@ -124,6 +125,7 @@
     }
   }
 
+  const LIST_ID = "omnibar-results";
   const SCOPES: OmnibarScope[] = ["current_vault", "all_vaults"];
 
   type Props = {
@@ -131,6 +133,7 @@
     query: string;
     selected_index: number;
     is_searching: boolean;
+    search_failed: boolean;
     scope: OmnibarScope;
     file_type_filters: OmnibarFileTypeFilter[];
     kind_filters: OmnibarKindFilter[];
@@ -162,6 +165,7 @@
     query,
     selected_index,
     is_searching,
+    search_failed,
     scope,
     file_type_filters,
     kind_filters,
@@ -420,7 +424,10 @@
   });
 
   const can_view_as_graph = $derived(
-    has_query && !is_command_mode && !is_all_vaults && items.length > 0,
+    has_query &&
+      !is_command_mode &&
+      !is_all_vaults &&
+      items.some((item) => item.kind !== "create_note"),
   );
 
   const visible_recent_count = $derived(
@@ -448,35 +455,57 @@
   function get_item_id(item: OmnibarItem): string {
     switch (item.kind) {
       case "note":
-        return `omni-note-${item.note.id}`;
+        return `omni-note-${encodeURIComponent(item.note.id)}`;
       case "cross_vault_note":
-        return `omni-xv-${item.vault_id}-${item.note.id}`;
+        return `omni-xv-${encodeURIComponent(`${item.vault_id}/${item.note.id}`)}`;
       case "planned_note":
         return `omni-planned-${encodeURIComponent(item.target_path)}`;
       case "recent_note":
-        return `omni-recent-${item.note.id}`;
+        return `omni-recent-${encodeURIComponent(item.note.id)}`;
       case "command":
-        return `omni-cmd-${item.command.id}`;
+        return `omni-cmd-${encodeURIComponent(item.command.id)}`;
       case "setting":
         return `omni-setting-${item.setting.key}`;
       case "folder":
         return `omni-folder-${encodeURIComponent(item.path)}`;
       case "heading":
-        return `omni-heading-${item.heading_id}`;
+        return `omni-heading-${encodeURIComponent(item.heading_id)}`;
       case "tag":
         return `omni-tag-${encodeURIComponent(item.tag)}`;
       case "line":
         return `omni-line-${item.line}`;
       case "hint":
         return "omni-hint";
+      case "create_note":
+        return "omni-create-note";
     }
   }
 
   function get_row_id(row: OmnibarRow): string {
     if (row.kind === "vault_group_header") {
-      return `omni-vault-${row.group.vault_id}`;
+      return `omni-vault-${encodeURIComponent(row.group.vault_id)}`;
     }
     return get_item_id(row);
+  }
+
+  const active_row_id = $derived.by(() => {
+    const row = visible_items[selected_index];
+    return row ? get_row_id(row) : undefined;
+  });
+
+  const empty_message = $derived.by(() => {
+    if (search_failed) return null;
+    if (is_all_vaults && !has_query) {
+      return is_searching ? null : "Type to search across all vaults";
+    }
+    if (visible_items.length > 0) return null;
+    if (is_all_vaults) return is_searching ? null : "No results across vaults";
+    return has_query ? "No results found" : "No recent notes";
+  });
+
+  function search_again() {
+    on_query_change(query);
+    input_ref?.focus();
   }
 
   function toggle_vault_group(vault_id: string) {
@@ -653,6 +682,7 @@
 
 <Dialog.Root {open} onOpenChange={on_open_change}>
   <Dialog.Content class="Omnibar" showCloseButton={false}>
+    <Dialog.Title class="sr-only">Search</Dialog.Title>
     {#if ask_mode && ask}
       <OmnibarAsk {...ask} on_mode_change={set_ask_mode} />
     {:else}
@@ -661,6 +691,12 @@
         <Input
           bind:ref={input_ref}
           type="text"
+          role="combobox"
+          aria-label="Search"
+          aria-autocomplete="list"
+          aria-expanded={visible_items.length > 0}
+          aria-controls={LIST_ID}
+          aria-activedescendant={active_row_id}
           placeholder={is_all_vaults
             ? "Search across all vaults..."
             : "Search notes, commands, settings..."}
@@ -847,13 +883,24 @@
         </div>
       {/if}
 
+      {#if search_failed}
+        <div
+          role="alert"
+          class="Omnibar__error"
+          data-testid="omnibar-search-error"
+        >
+          <span>Search failed</span>
+          <Button variant="outline" size="sm" onclick={search_again}
+            >Retry</Button
+          >
+        </div>
+      {/if}
+
       <div
         bind:this={list_element}
+        id={LIST_ID}
         role="listbox"
-        tabindex="0"
-        aria-activedescendant={visible_items[selected_index]
-          ? get_row_id(visible_items[selected_index])
-          : undefined}
+        aria-label="Results"
         class="Omnibar__list"
       >
         {#if is_all_vaults && has_query}
@@ -865,6 +912,7 @@
                 <button
                   id={get_row_id(row)}
                   role="option"
+                  tabindex="-1"
                   aria-selected={row_idx === selected_index}
                   class="Omnibar__vault-facet"
                   class:Omnibar__vault-facet--bordered={row_idx > 0}
@@ -912,6 +960,7 @@
                 <button
                   id={get_item_id(item)}
                   role="option"
+                  tabindex="-1"
                   aria-selected={row_idx === selected_index}
                   class="Omnibar__item"
                   class:Omnibar__item--selected={row_idx === selected_index}
@@ -951,19 +1000,17 @@
                 </button>
               {/if}
             {/each}
-          {:else if !is_searching}
-            <div class="Omnibar__empty">No results across vaults</div>
           {/if}
         {:else}
           {#if show_recent_header && recent_notes.length > 0}
-            <div class="Omnibar__header">
+            <div role="presentation" class="Omnibar__header">
               <ClockIcon />
               <span>Recent</span>
             </div>
           {/if}
 
           {#if show_commands_header && commands_start_index === 0}
-            <div class="Omnibar__header">
+            <div role="presentation" class="Omnibar__header">
               <CommandIcon />
               <span>Commands</span>
             </div>
@@ -971,7 +1018,10 @@
 
           {#each display_items as item, index (get_item_id(item))}
             {#if show_commands_header && index === commands_start_index && commands_start_index > 0}
-              <div class="Omnibar__header Omnibar__header--bordered">
+              <div
+                role="presentation"
+                class="Omnibar__header Omnibar__header--bordered"
+              >
                 <CommandIcon />
                 <span>Commands</span>
               </div>
@@ -980,6 +1030,7 @@
             <button
               id={get_item_id(item)}
               role="option"
+              tabindex="-1"
               aria-selected={index === selected_index}
               class="Omnibar__item"
               class:Omnibar__item--selected={index === selected_index}
@@ -1064,6 +1115,13 @@
                 <div class="Omnibar__item-desc">{item.setting.description}</div>
               {:else if item.kind === "heading" || item.kind === "tag" || item.kind === "line" || item.kind === "hint"}
                 <OmnibarPrefixRow {item} />
+              {:else if item.kind === "create_note"}
+                <div class="Omnibar__item-row">
+                  <FilePlusIcon />
+                  <span class="Omnibar__item-title"
+                    >Create note "{item.title}"</span
+                  >
+                </div>
               {:else if item.kind === "planned_note"}
                 <div class="Omnibar__item-row">
                   <LinkIcon />
@@ -1077,22 +1135,12 @@
               {/if}
             </button>
           {/each}
-
-          {#if display_items.length === 0}
-            <div class="Omnibar__empty">
-              {#if has_query}
-                No results found
-              {:else}
-                No recent notes
-              {/if}
-            </div>
-          {/if}
-        {/if}
-
-        {#if is_all_vaults && !has_query && !is_searching}
-          <div class="Omnibar__empty">Type to search across all vaults</div>
         {/if}
       </div>
+
+      {#if empty_message}
+        <div class="Omnibar__empty" role="status">{empty_message}</div>
+      {/if}
 
       {#if !is_all_vaults && query.trim() === ""}
         <OmnibarLegend />
@@ -1221,6 +1269,17 @@
     max-height: var(--size-dialog-list-height-lg);
     overflow-y: auto;
     padding-block: var(--space-2);
+  }
+
+  .Omnibar__error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    font-size: var(--text-sm);
+    color: var(--destructive);
+    border-bottom: 1px solid var(--border);
   }
 
   .Omnibar__header {

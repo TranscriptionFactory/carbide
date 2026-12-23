@@ -135,6 +135,7 @@ const INITIAL_OMNIBAR: {
   query: string;
   selected_index: number;
   is_searching: boolean;
+  search_failed: boolean;
   scope: OmnibarScope;
   file_type_filters: OmnibarFileTypeFilter[];
   kind_filters: OmnibarKindFilter[];
@@ -145,6 +146,7 @@ const INITIAL_OMNIBAR: {
   query: "",
   selected_index: 0,
   is_searching: false,
+  search_failed: false,
   scope: "current_vault",
   file_type_filters: [],
   kind_filters: [],

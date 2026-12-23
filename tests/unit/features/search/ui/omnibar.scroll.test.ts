@@ -42,6 +42,7 @@ function render_omnibar(overrides: Partial<OmnibarProps>) {
     query: "",
     selected_index: 0,
     is_searching: false,
+    search_failed: false,
     scope: "current_vault",
     file_type_filters: [],
     kind_filters: [],

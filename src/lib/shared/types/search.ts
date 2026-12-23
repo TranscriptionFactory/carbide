@@ -243,6 +243,7 @@ export type OmnibarItem =
   | { kind: "setting"; setting: SearchSettingDefinition; score: number }
   | { kind: "recent_note"; note: NoteMeta }
   | { kind: "folder"; path: string }
+  | { kind: "create_note"; title: string }
   | { kind: "heading"; heading_id: string; text: string; level: number }
   | { kind: "tag"; tag: string; count: number }
   | { kind: "line"; line: number }

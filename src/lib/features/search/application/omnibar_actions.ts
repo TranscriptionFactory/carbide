@@ -22,6 +22,8 @@ import {
   build_heading_items,
   build_line_items,
 } from "$lib/features/search/domain/omnibar_prefix_items";
+import { build_create_note_items } from "$lib/features/search/domain/omnibar_create_note";
+import { looks_structured } from "$lib/features/search/application/search_service";
 import { parse_search_query } from "$lib/features/search/domain/search_query_parser";
 import { as_note_path, type VaultId } from "$lib/shared/types/ids";
 import { error_message } from "$lib/shared/utils/error_message";
@@ -202,6 +204,27 @@ function map_cross_vault_items(
   );
 }
 
+function create_note_items(input: ActionRegistrationInput): OmnibarItem[] {
+  const { query, scope, search_failed, kind_filters } = input.stores.ui.omnibar;
+  const parsed = parse_search_query(query);
+  const can_create =
+    input.stores.vault.vault !== null &&
+    scope === "current_vault" &&
+    !search_failed &&
+    (kind_filters.length === 0 || kind_filters.includes("notes"));
+  const is_plain_text =
+    parsed.domain === "notes" &&
+    parsed.scope === "all" &&
+    !parsed.path_filter &&
+    !looks_structured(query);
+  if (!can_create || !is_plain_text) return [];
+  return build_create_note_items(
+    query,
+    input.stores.search.omnibar_items_raw,
+    input.stores.notes.notes,
+  );
+}
+
 function apply_omnibar_view(input: ActionRegistrationInput) {
   const { file_type_filters, sort_mode, sort_ascending, query, scope } =
     input.stores.ui.omnibar;
@@ -225,17 +248,19 @@ function apply_omnibar_view(input: ActionRegistrationInput) {
     apply_file_type_filters([...raw, ...folder_items], file_type_filters),
     kind_filters,
   );
-  input.stores.search.set_omnibar_items(
-    sort_omnibar_items(
-      filtered,
-      sort_mode,
-      {
-        access_history: input.stores.notes.note_access_history,
-        recent_command_ids: input.stores.ui.recent_command_ids,
-      },
-      sort_ascending,
-    ),
+  const sorted = sort_omnibar_items(
+    filtered,
+    sort_mode,
+    {
+      access_history: input.stores.notes.note_access_history,
+      recent_command_ids: input.stores.ui.recent_command_ids,
+    },
+    sort_ascending,
   );
+  input.stores.search.set_omnibar_items([
+    ...sorted,
+    ...create_note_items(input),
+  ]);
 }
 
 function clamp_selected_index(input: ActionRegistrationInput) {
@@ -280,6 +305,7 @@ async function refresh_results(
   debounce_ms = 0,
 ) {
   cancel_search(run);
+  set_omnibar_state(input, { search_failed: false });
   const { query, scope } = input.stores.ui.omnibar;
 
   if (has_no_search_text(query)) {
@@ -318,6 +344,7 @@ async function run_search(
   } catch (error) {
     if (!is_current()) return;
     log.error("Omnibar search failed", { error: error_message(error) });
+    set_omnibar_state(input, { search_failed: true });
     input.stores.search.clear_omnibar();
   }
   if (is_current()) await settle_search(input, run);
@@ -333,8 +360,11 @@ async function settle_search(
   });
   if (!run.confirm_first_result) return;
   run.confirm_first_result = false;
+  if (input.stores.ui.omnibar.search_failed) return;
   const first = input.stores.search.omnibar_items[0];
-  if (first) await confirm_item(input, run, first);
+  if (first && first.kind !== "create_note") {
+    await confirm_item(input, run, first);
+  }
 }
 
 function open_omnibar(input: ActionRegistrationInput, run: OmnibarSearchRun) {
@@ -360,6 +390,7 @@ function close_omnibar(input: ActionRegistrationInput, run: OmnibarSearchRun) {
     open: false,
     selected_index: 0,
     is_searching: false,
+    search_failed: false,
   });
   input.stores.search.set_folder_scope(null);
   input.services.search.reset_search_notes_operation();
@@ -456,6 +487,7 @@ async function search_omnibar_query(
       include_linked,
     );
     if (!is_current()) return;
+    set_omnibar_state(input, { search_failed: result.status === "failed" });
     const raw = map_cross_vault_items(result);
     input.stores.search.set_omnibar_items_raw(raw);
     apply_omnibar_view(input);
@@ -470,6 +502,7 @@ async function search_omnibar_query(
     input.stores.search.folder_scope,
   );
   if (!is_current()) return;
+  set_omnibar_state(input, { search_failed: result.status === "failed" });
   if (parsed_query.domain === "tags") {
     set_prefix_items(input, result.items);
     return;
@@ -570,11 +603,21 @@ async function confirm_item(
       break;
     case "planned_note":
       close_omnibar(input, run);
-      await registry.execute(
-        ACTION_IDS.note_open_wiki_link,
-        as_note_path(item.target_path),
-      );
+      await registry.execute(ACTION_IDS.note_open_wiki_link, {
+        raw_path: item.target_path,
+        base_note_path: "",
+        source: "wiki",
+      });
       break;
+    case "create_note": {
+      const folder = input.stores.search.folder_scope;
+      close_omnibar(input, run);
+      await registry.execute(ACTION_IDS.note_create, {
+        title: item.title,
+        ...(folder !== null && { folder }),
+      });
+      break;
+    }
     case "heading":
       close_omnibar(input, run);
       await registry.execute(

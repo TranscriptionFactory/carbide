@@ -249,6 +249,7 @@ describe("GraphService uses shared search pipeline", () => {
     expect(run_pipeline_spy).toHaveBeenCalledWith("vault-1", "test query", {
       limit: 50,
       include_linked: true,
+      folder_scope: null,
     });
     expect(search_port.hybrid_search).toHaveBeenCalledTimes(1);
   });

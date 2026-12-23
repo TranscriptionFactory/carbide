@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import * as ContextMenu from "$lib/components/ui/context-menu";
   import * as Tooltip from "$lib/components/ui/tooltip/index.js";
   import {
@@ -13,6 +14,7 @@
   import { ACTION_IDS } from "$lib/app";
   import type { Pane, Tab, TabId } from "$lib/features/tab/types/tab";
   import type { NoteMeta } from "$lib/shared/types/note";
+  import { move_tab_focus } from "$lib/shared/a11y/tablist_keys";
   import { DRAG_MIME } from "$lib/shared/constants/drag_types";
   import { can_open_in_secondary } from "$lib/features/tab/state/tab_store.svelte";
   import NewTabMenu from "$lib/features/tab/ui/new_tab_menu.svelte";
@@ -49,6 +51,9 @@
 
   const tabs = $derived(stores.tab.pane_tabs(pane));
   const active_tab_id = $derived(stores.tab.active_tab_id_of(pane));
+  const tab_stop = $derived(
+    tabs.some((tab) => tab.id === active_tab_id) ? active_tab_id : tabs[0]?.id,
+  );
   const is_focused = $derived(
     stores.tab.is_split && stores.tab.active_pane === pane,
   );
@@ -115,6 +120,27 @@
       return;
     }
     void action_registry.execute(ACTION_IDS.tab_activate, tab_id);
+  }
+
+  function handle_tab_keydown(event: KeyboardEvent, tab_id: TabId) {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      activate(tab_id);
+    } else if (event.key === "Delete") {
+      event.preventDefault();
+      void close_focused_tab(tab_id);
+    } else {
+      move_tab_focus(event);
+    }
+  }
+
+  async function close_focused_tab(tab_id: TabId) {
+    await action_registry.execute(ACTION_IDS.tab_close, tab_id);
+    await tick();
+    if (document.activeElement !== document.body) return;
+    scroll_container
+      ?.querySelector<HTMLElement>('[role="tab"][tabindex="0"]')
+      ?.focus();
   }
 
   function side_reason(tab: Tab): string | null {
@@ -204,7 +230,6 @@
   <div
     class="TabBar"
     role="tablist"
-    tabindex="0"
     aria-label={pane === "primary" ? "Open tabs" : "Open tabs in side pane"}
     data-testid="tab-bar"
     data-pane={pane}
@@ -215,6 +240,7 @@
         type="button"
         class="TabBar__scroll-btn TabBar__scroll-btn--left"
         data-testid="tab-bar-scroll-left"
+        tabindex="-1"
         onclick={scroll_left}
         aria-label="Scroll tabs left"
       >
@@ -256,7 +282,7 @@
                       data-tab-id={tab.id}
                       data-testid="tab-bar-tab"
                       aria-selected={is_active}
-                      tabindex="0"
+                      tabindex={tab.id === tab_stop ? 0 : -1}
                       onclick={() => activate(tab.id)}
                       onauxclick={(e: MouseEvent) => handle_auxclick(e, tab.id)}
                       draggable={true}
@@ -265,12 +291,8 @@
                       ondragleave={handle_dragleave}
                       ondrop={(e: DragEvent) => handle_drop(e, tab)}
                       ondragend={handle_dragend}
-                      onkeydown={(e: KeyboardEvent) => {
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          activate(tab.id);
-                        }
-                      }}
+                      onkeydown={(e: KeyboardEvent) =>
+                        handle_tab_keydown(e, tab.id)}
                     >
                       {#if tab.is_pinned}
                         <span class="TabBar__tab-icon">
@@ -291,6 +313,7 @@
                         class:TabBar__close-btn--dirty={tab.is_dirty}
                         class:TabBar__close-btn--visible={is_active}
                         data-testid="tab-bar-close"
+                        tabindex="-1"
                         onclick={(e: MouseEvent) => close(e, tab.id)}
                         aria-label="Close tab"
                       >
@@ -551,6 +574,7 @@
         type="button"
         class="TabBar__scroll-btn TabBar__scroll-btn--right"
         data-testid="tab-bar-scroll-right"
+        tabindex="-1"
         onclick={scroll_right}
         aria-label="Scroll tabs right"
       >

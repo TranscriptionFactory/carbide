@@ -2,6 +2,7 @@
   import { X } from "@lucide/svelte";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import { ACTION_IDS } from "$lib/app";
+  import { move_tab_focus } from "$lib/shared/a11y/tablist_keys";
   import WorkbenchViewStack from "$lib/app/bootstrap/ui/workbench_view_stack.svelte";
   import ViewLocationMenu from "$lib/app/bootstrap/ui/view_location_menu.svelte";
   import {
@@ -20,6 +21,10 @@
   const { stores, action_registry } = use_app_context();
 
   const active_view = $derived(stores.ui.active_view(location));
+
+  const tab_stop = $derived(
+    views.some((view) => view.id === active_view) ? active_view : views[0]?.id,
+  );
 
   const badges: Partial<Record<string, () => number>> = {
     problems: () =>
@@ -70,10 +75,12 @@
               role="tab"
               class="WorkbenchTabHost__tab"
               aria-selected={view.id === active_view}
+              tabindex={view.id === tab_stop ? 0 : -1}
               data-state={view.id === active_view ? "active" : "inactive"}
               data-issues={view.id === "problems" && badge > 0 ? "" : undefined}
               data-testid={"workbench-tab-" + view.id}
               onclick={() => show(view.id)}
+              onkeydown={move_tab_focus}
             >
               <view.icon class="WorkbenchTabHost__tab-icon" />
               {view.label}

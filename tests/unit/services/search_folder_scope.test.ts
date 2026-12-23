@@ -49,6 +49,15 @@ function harness(outside: string[]) {
   const query_sections = vi.fn(
     (_vault: string, _filter: { path_prefix?: string }) => Promise.resolve([]),
   );
+  const bases_query = vi.fn(
+    (_vault: string, query: { limit: number; offset: number }) =>
+      Promise.resolve({
+        rows: ranked
+          .slice(query.offset, query.offset + query.limit)
+          .map((path) => ({ note: hit(path).note })),
+        total: ranked.length,
+      }),
+  );
   const index = {
     list_note_paths_by_prefix: (_vault: string, prefix: string) =>
       Promise.resolve(ranked.filter((path) => path.startsWith(prefix))),
@@ -65,7 +74,7 @@ function harness(outside: string[]) {
     undefined,
     undefined,
     { list_all_tags: () => Promise.resolve([]) } as never,
-    {} as never,
+    { query: bases_query } as never,
   );
   const search = async (query: string, semantic: boolean, folder = "Work") => {
     const result = await service.search_omnibar(query, semantic, true, folder);
@@ -86,6 +95,7 @@ describe("search in a folder", () => {
     ["full-text search", "common", false],
     ["a title: search", "title:common", false],
     ["a structured query", 'with "common"', true],
+    ["a property query", "with status = open", true],
   ])(
     "finds the folder's matches behind better matches elsewhere with %s",
     async (_name, query, semantic) => {

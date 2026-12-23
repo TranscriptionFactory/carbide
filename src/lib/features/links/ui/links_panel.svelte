@@ -1,5 +1,6 @@
 <script lang="ts">
   import { decode_href } from "$lib/shared/utils/decode_href";
+  import { outlink_open_payload } from "$lib/features/links/domain/outlink_open_payload";
   import LinkSection from "$lib/features/links/ui/link_section.svelte";
   import LinkItem from "$lib/features/links/ui/link_item.svelte";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
@@ -44,8 +45,19 @@
     void action_registry.execute(ACTION_IDS.note_open, path);
   }
 
-  function open_or_create_note(path: string) {
-    void action_registry.execute(ACTION_IDS.note_open_wiki_link, path);
+  function open_planned_note(vault_path: string) {
+    void action_registry.execute(ACTION_IDS.note_open_wiki_link, {
+      raw_path: vault_path,
+      base_note_path: "",
+      source: "wiki",
+    });
+  }
+
+  function open_local_outlink(target: string) {
+    void action_registry.execute(
+      ACTION_IDS.note_open_wiki_link,
+      outlink_open_payload(target, stores.links.active_note_path ?? ""),
+    );
   }
 
   function open_url(url: string) {
@@ -114,7 +126,7 @@
         <LinkItem
           title={title_from_path(path)}
           {path}
-          onclick={() => open_or_create_note(path)}
+          onclick={() => open_local_outlink(path)}
         />
       {/each}
     {/if}
@@ -139,7 +151,7 @@
           title={title_from_path(link.target_path)}
           path={link.target_path}
           meta={`${String(link.ref_count)} refs`}
-          onclick={() => open_or_create_note(link.target_path)}
+          onclick={() => open_planned_note(link.target_path)}
         />
       {/each}
     {/if}
