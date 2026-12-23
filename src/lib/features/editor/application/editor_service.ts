@@ -506,7 +506,12 @@ export class EditorService {
   }
 
   sync_visual_from_markdown_undoable(markdown: string) {
-    if (!this.session?.replace_doc_undoable) {
+    // In source mode the visual doc is behind the note, so an undoable step
+    // from it would hold the source edits and Ctrl+Z would take them back.
+    const is_visual_behind =
+      this.editor_store.editor_mode === "source" &&
+      !this.editor_store.split_view;
+    if (is_visual_behind || !this.session?.replace_doc_undoable) {
       this.sync_visual_from_markdown(markdown);
       return;
     }
