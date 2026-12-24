@@ -22,7 +22,10 @@ import {
   html_embed_plugin_key,
 } from "../adapters/html_embed_input_plugin";
 import { as_asset_path } from "$lib/shared/types/ids";
+import { create_logger } from "$lib/shared/utils/logger";
 import type { EditorExtension, PluginContext } from "./types";
+
+const log = create_logger("embed_extension");
 
 export function create_embed_path_resolver(
   ctx: Pick<PluginContext, "get_vault_id" | "resolve_vault_file_path">,
@@ -45,15 +48,22 @@ export function create_embed_path_resolver(
 export function create_embed_extension(ctx: PluginContext): EditorExtension {
   const plugins: Plugin[] = [];
 
-  const open_document = (path: string) => {
-    ctx.events.on_open_document?.(path, ctx.get_note_path());
+  const resolve_embed_path = create_embed_path_resolver(ctx);
+
+  const open_document = async (src: string) => {
+    const note_path = ctx.get_note_path();
+    const target = await resolve_embed_path(src).catch((error: unknown) => {
+      log.from_error("Failed to resolve the path of an embedded file", error);
+      return null;
+    });
+    ctx.events.on_open_document?.(target ?? src, note_path);
   };
 
   plugins.push(create_excalidraw_embed_plugin());
   plugins.push(create_html_embed_plugin());
 
   const embed_callbacks: ExcalidrawEmbedCallbacks = {
-    on_open_file: open_document,
+    on_open_file: (src) => void open_document(src),
   };
   if (ctx.load_svg_preview) {
     const load_svg = ctx.load_svg_preview;
@@ -66,11 +76,10 @@ export function create_embed_extension(ctx: PluginContext): EditorExtension {
   plugins.push(create_excalidraw_embed_view_plugin(embed_callbacks));
 
   plugins.push(create_file_embed_plugin());
-  const resolve_embed_path = create_embed_path_resolver(ctx);
   const resolve_asset_url_for_vault = ctx.resolve_asset_url_for_vault;
   plugins.push(
     create_file_embed_view_plugin({
-      on_open_file: open_document,
+      on_open_file: (src) => void open_document(src),
       inline_html_trust: ctx.inline_html_trust,
       resolve_vault_path: resolve_embed_path,
       resolve_asset_url: resolve_asset_url_for_vault
