@@ -146,7 +146,7 @@ export function register_reference_actions(input: {
       const item = await reference_service.ensure_in_library(citekey);
       if (!item) return;
       editor_service.insert_text(`[@${citekey}]`);
-      const markdown = editor_service.get_markdown();
+      const markdown = editor_service.get_live_markdown();
       if (markdown) {
         const updated = sync_reference_to_markdown(markdown, item);
         if (updated !== markdown) {
