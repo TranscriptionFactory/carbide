@@ -8,6 +8,8 @@ import type {
   ToolKind,
 } from "$lib/features/assistant/types/agent_events";
 
+import { MCP_TOOL_PREFIX } from "$lib/features/assistant/domain/agent_file_ops";
+
 export type ToolEventStatus = "running" | "completed" | "failed";
 
 export function tool_event_status(event: AssistantToolEvent): ToolEventStatus {
@@ -88,6 +90,12 @@ export function is_placeholder_summary(
   return trimmed === "" || trimmed === "{}";
 }
 
+// The user answers for the input and the tool that the request states, so no
+// later message of the agent replaces them while the prompt waits.
+function is_waiting_for_answer(event: AssistantToolEvent): boolean {
+  return event.permission !== undefined && !event.permission.resolved;
+}
+
 type ToolUpdatePatch = {
   id: string;
   content?: ToolContent[];
@@ -116,10 +124,13 @@ export function apply_tool_update(
           ? { paths: merge_paths(event.paths, update.paths) }
           : {}),
         ...(update.input_summary &&
+        !is_waiting_for_answer(event) &&
         !is_placeholder_summary(update.input_summary)
           ? { input_summary: update.input_summary }
           : {}),
-        ...(update.name ? { name: update.name } : {}),
+        ...(update.name && !is_waiting_for_answer(event)
+          ? { name: update.name }
+          : {}),
       }),
     ) ?? events
   );
@@ -164,6 +175,14 @@ function find_open_event(
   return -1;
 }
 
+// Other agents state a title there that says less than the name of the call.
+function is_other_carbide_tool(requested: string, shown: string): boolean {
+  return (
+    requested.startsWith(MCP_TOOL_PREFIX) &&
+    requested !== MCP_TOOL_PREFIX + shown.replace(MCP_TOOL_PREFIX, "")
+  );
+}
+
 type PermissionRequestPatch = {
   request_id: string;
   tool_call_id?: string | null | undefined;
@@ -176,9 +195,9 @@ type PermissionRequestPatch = {
 
 // Attaches a prompt to the tool event it gates. A request can outrun its
 // tool_start, so a miss inserts a placeholder event the later tool_start
-// hydrates in place — either arrival order works. The request is built from the
-// complete tool input, so its summary repairs a stored placeholder even when no
-// update ever refines the call.
+// hydrates in place — either arrival order works. The approval pays for the input
+// of the request, so its summary and paths replace the stored ones. The backend
+// already put the input of an earlier message in a request that states none.
 export function apply_permission_request(
   events: AssistantToolEvent[],
   request: PermissionRequestPatch,
@@ -194,9 +213,11 @@ export function apply_permission_request(
       (event) => ({
         ...event,
         permission,
-        ...(is_placeholder_summary(event.input_summary) &&
-        !is_placeholder_summary(request.input_summary)
-          ? { input_summary: request.input_summary }
+        ...(is_placeholder_summary(request.input_summary)
+          ? {}
+          : { input_summary: request.input_summary, paths: request.paths }),
+        ...(is_other_carbide_tool(request.name, event.name)
+          ? { name: request.name }
           : {}),
       }),
     );
@@ -228,6 +249,9 @@ export function hydrate_placeholder(
     (event) => ({
       ...start,
       ...(event.permission ? { permission: event.permission } : {}),
+      ...(is_waiting_for_answer(event)
+        ? { name: event.name, input_summary: event.input_summary }
+        : {}),
     }),
   );
 }

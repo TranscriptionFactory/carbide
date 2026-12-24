@@ -533,8 +533,9 @@ async fn run_agent(
             agent_client_protocol::on_receive_notification!(),
         )
         .on_receive_request(
-            async move |request: RequestPermissionRequest, responder, cx| {
+            async move |mut request: RequestPermissionRequest, responder, cx| {
                 let state = permission_state.clone();
+                state.translator.lock().unwrap().complete_request(&mut request);
                 let spec = build_request_spec(&state.agent_id, &handler_vault, &request, &mutating);
                 let request_id = mint_request_id();
 
