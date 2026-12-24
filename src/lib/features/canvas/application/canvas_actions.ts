@@ -154,11 +154,21 @@ export function register_canvas_actions(
       const last_slash = file_path.lastIndexOf("/");
       const filename =
         last_slash >= 0 ? file_path.slice(last_slash + 1) : file_path;
-      const is_excalidraw = file_path.endsWith(".excalidraw");
-      const file_type = is_excalidraw ? "excalidraw" : "canvas";
+      const type_of_name = file_path.endsWith(".excalidraw")
+        ? "excalidraw"
+        : "canvas";
 
       input.services.note.keep_unsaved_open_note();
-      const tab = stores.tab.open_document_tab(file_path, filename, file_type);
+      const tab = stores.tab.open_document_tab(
+        file_path,
+        filename,
+        type_of_name,
+      );
+      // A drawing can have a name with no extension. Its tab has the type.
+      const file_type =
+        tab.kind === "document" && tab.file_type === "excalidraw"
+          ? "excalidraw"
+          : type_of_name;
       await canvas_service.open_canvas(tab.id, file_path, file_type);
     },
   });

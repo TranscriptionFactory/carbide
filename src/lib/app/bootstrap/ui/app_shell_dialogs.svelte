@@ -130,9 +130,9 @@
     is_vault_mode && stores.ui.vault_dashboard.open,
   );
 
-  // Equal z-index lets the page order decide, so the welcome dialog would cover
-  // what its steps open. Each condition is the `open` of a mounted dialog: a
-  // flag with no dialog on the screen would hide the welcome dialog for good.
+  // The welcome dialog leaves the screen while a different dialog is open. Each
+  // condition is the `open` of a mounted dialog: a flag with no dialog on the
+  // screen would hide the welcome dialog for good.
   const is_other_dialog_open = $derived(
     vault_dashboard_open ||
       (has_vault &&
