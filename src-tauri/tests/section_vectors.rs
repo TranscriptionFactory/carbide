@@ -613,6 +613,15 @@ fn a_save_with_too_much_new_text_leaves_the_sections_to_the_background_pass() {
 }
 
 #[test]
+fn a_save_of_a_long_journal_does_not_hold_the_other_writes() {
+    let vault = Vault::new();
+    let journal = |bytes: usize| format!("# Log\n\n{}", "ten bytes ".repeat(bytes / 10));
+
+    assert_eq!(vault.save("short.md", &journal(4_000), "none"), SaveEmbedding::Done);
+    assert_eq!(vault.save("long.md", &journal(25_000), "none"), SaveEmbedding::Deferred);
+}
+
+#[test]
 fn a_long_text_that_is_tokenized_in_parts_has_the_same_windows() {
     let unbroken = "x".repeat(100_000);
     let texts = [

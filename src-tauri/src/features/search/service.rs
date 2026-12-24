@@ -1608,10 +1608,11 @@ fn embed_note_on_save(
     }
 }
 
-/// The most windows that one save encodes, about one second of work. The save runs on
-/// the writer thread, where every other write waits for it. The background pass, which
-/// lets other writes run between its batches, embeds the sections of a larger save.
-pub(crate) const MAX_SAVE_WINDOWS: usize = 32;
+/// The most windows that one save encodes, about one second of work: a full window
+/// takes 0.15 s on a desktop CPU in an optimized build. The save runs on the writer
+/// thread, where every other write waits for it. The background pass, which lets other
+/// writes run between its batches, embeds the sections of a larger save.
+pub(crate) const MAX_SAVE_WINDOWS: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SaveEmbedding {
