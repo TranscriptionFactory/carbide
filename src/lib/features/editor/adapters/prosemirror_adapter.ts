@@ -982,6 +982,38 @@ export function create_prosemirror_editor_port(args?: {
         );
       }
 
+      function without_change_echo(run: () => void) {
+        suppress_change_echo = true;
+        try {
+          run();
+        } finally {
+          suppress_change_echo = false;
+        }
+      }
+
+      function dispatch_without_echo(v: EditorView, tr: Transaction) {
+        without_change_echo(() => {
+          v.dispatch(tr);
+        });
+      }
+
+      function replace_as_undo_step(v: EditorView, target: ProseNode) {
+        const tr = replace_changed_range(v.state.tr, target);
+        tr.setMeta(SKIP_FRONTMATTER_GUARD, true);
+        without_change_echo(() => {
+          v.dispatch(closeHistory(tr));
+          v.dispatch(closeHistory(v.state.tr));
+        });
+      }
+
+      function replace_without_undo(v: EditorView, new_doc: ProseNode) {
+        const { tr, doc } = v.state;
+        tr.replaceWith(0, doc.content.size, new_doc.content);
+        tr.setMeta("addToHistory", false);
+        dispatch_without_echo(v, tr);
+        clear_undo_history(v);
+      }
+
       function dispatch_editor_context_update(v: EditorView) {
         const context_tr = v.state.tr.setMeta(editor_context_plugin_key, {
           action: "update",
@@ -1015,12 +1047,9 @@ export function create_prosemirror_editor_port(args?: {
 
       if (!is_large_note) {
         run_view_action((v) => {
-          suppress_change_echo = true;
-          try {
+          without_change_echo(() => {
             dispatch_full_scan(v);
-          } finally {
-            suppress_change_echo = false;
-          }
+          });
           cancel_pending_serialize();
         });
       }
@@ -1099,38 +1128,12 @@ export function create_prosemirror_editor_port(args?: {
 
           const { doc } = view.state;
           const target = with_trailing_paragraph_of(doc, new_doc);
-          if (options?.undoable && !target.eq(doc)) {
-            const tr = replace_changed_range(view.state.tr, target);
-            tr.setMeta(SKIP_FRONTMATTER_GUARD, true);
-            suppress_change_echo = true;
-            try {
-              view.dispatch(closeHistory(tr));
-              view.dispatch(closeHistory(view.state.tr));
-            } finally {
-              suppress_change_echo = false;
-            }
-          } else if (!target.eq(doc)) {
-            suppress_change_echo = true;
-            try {
-              const tr = view.state.tr.replaceWith(
-                0,
-                view.state.doc.content.size,
-                new_doc.content,
-              );
-              tr.setMeta("addToHistory", false);
-              view.dispatch(tr);
-            } finally {
-              suppress_change_echo = false;
-            }
-            clear_undo_history(view);
+          if (!target.eq(doc)) {
+            if (options?.undoable) replace_as_undo_step(view, target);
+            else replace_without_undo(view, new_doc);
           }
           cancel_pending_serialize();
-
-          const now_dirty = current_markdown !== saved_markdown;
-          if (now_dirty !== current_is_dirty) {
-            current_is_dirty = now_dirty;
-            on_dirty_state_change(now_dirty);
-          }
+          reconcile_dirty();
 
           // Converge a non-canonical input the way the inline serialize used
           // to: doc and cache must agree before the next edit diffs them.
@@ -1165,12 +1168,7 @@ export function create_prosemirror_editor_port(args?: {
             with_trailing_paragraph_of(view.state.doc, new_doc),
           );
           tr.setMeta("addToHistory", false);
-          suppress_change_echo = true;
-          try {
-            view.dispatch(tr);
-          } finally {
-            suppress_change_echo = false;
-          }
+          dispatch_without_echo(view, tr);
 
           // The suppressed dispatch left any pending serialize pointing at
           // the pre-diff doc; it must not overwrite the replacement later.
@@ -1204,12 +1202,7 @@ export function create_prosemirror_editor_port(args?: {
             tr.setMeta(SKIP_FRONTMATTER_GUARD, true);
             // Typing just before a save stays a step of its own.
             closeHistory(tr);
-            suppress_change_echo = true;
-            try {
-              view.dispatch(tr);
-            } finally {
-              suppress_change_echo = false;
-            }
+            dispatch_without_echo(view, tr);
           }
 
           cancel_pending_serialize();
