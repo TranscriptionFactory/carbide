@@ -2,7 +2,8 @@ use crate::features::canvas::watched_board::WatchedBoard;
 use crate::features::search::db as search_db;
 use crate::features::search::service as search_service;
 use super::trash::{self, RestoredEntry, TrashedEntry};
-use crate::shared::buffer::BufferManager;
+use crate::shared::buffer::{open_note, save_note};
+use crate::features::search::service::NoteTextIndex;
 use crate::shared::constants;
 use crate::shared::io_utils;
 use crate::shared::note_lock::{lock_every_note, lock_note};
@@ -610,10 +611,9 @@ pub fn read_note_inner(
     vault_id: String,
     note_id: String,
 ) -> Result<NoteDoc, String> {
-    let buffer_manager = app.state::<BufferManager>();
     log::debug!("read_note phase=begin vault_id={} note_id={}", vault_id, note_id);
     let root = storage::vault_path(&app, &vault_id)?;
-    let markdown = buffer_manager.open_note(&root, &vault_id, &note_id)?;
+    let markdown = open_note(&root, &note_id)?;
 
     Ok(NoteDoc {
         meta: build_note_meta(&root, &note_id, None)?,
@@ -633,6 +633,17 @@ pub(crate) fn save_if_unchanged(
     expected_mtime_ms: Option<i64>,
     save: impl FnOnce() -> Result<(), String>,
 ) -> Result<i64, String> {
+    save_and_queue(abs, expected_mtime_ms, save, |_| ()).map(|(mtime_ms, ())| mtime_ms)
+}
+
+/// `queue` gets the new time and runs under the same lock, so the index queue has
+/// the writes of a note in the order of the disk. It must not wait.
+pub(crate) fn save_and_queue<T>(
+    abs: &Path,
+    expected_mtime_ms: Option<i64>,
+    save: impl FnOnce() -> Result<(), String>,
+    queue: impl FnOnce(i64) -> T,
+) -> Result<(i64, T), String> {
     let _lock = lock_note(abs);
     if let Some(expected) = expected_mtime_ms {
         match file_meta(abs) {
@@ -646,11 +657,11 @@ pub(crate) fn save_if_unchanged(
         }
     }
     save()?;
-    file_meta(abs).map(|(mtime_ms, _, _)| mtime_ms)
+    let (mtime_ms, _, _) = file_meta(abs)?;
+    Ok((mtime_ms, queue(mtime_ms)))
 }
 
 pub fn write_note_inner(args: NoteWriteArgs, app: AppHandle) -> Result<i64, String> {
-    let buffer_manager = app.state::<BufferManager>();
     log::debug!(
         "Writing note vault_id={} note_id={}",
         args.vault_id,
@@ -660,13 +671,7 @@ pub fn write_note_inner(args: NoteWriteArgs, app: AppHandle) -> Result<i64, Stri
     let abs = safe_vault_abs_for_write(&root, &args.note_id)?;
 
     save_if_unchanged(&abs, args.expected_mtime_ms, || {
-        buffer_manager.save_note(
-            &app.state::<WatchedBoard>(),
-            &args.vault_id,
-            &args.note_id,
-            &abs,
-            &args.markdown,
-        )
+        save_note(&app.state::<WatchedBoard>(), &abs, &args.markdown)
     })
 }
 
@@ -696,7 +701,6 @@ pub fn write_and_index_note_inner(
     args: NoteWriteArgs,
     app: AppHandle,
 ) -> Result<WriteAndIndexResult, String> {
-    let buffer_manager = app.state::<BufferManager>();
     log::debug!(
         "Write+index note vault_id={} note_id={}",
         args.vault_id,
@@ -705,29 +709,23 @@ pub fn write_and_index_note_inner(
     let root = storage::vault_path(&app, &args.vault_id)?;
     let abs = safe_vault_abs_for_write(&root, &args.note_id)?;
 
-    let new_mtime = save_if_unchanged(&abs, args.expected_mtime_ms, || {
-        buffer_manager.save_note(
-            &app.state::<WatchedBoard>(),
-            &args.vault_id,
-            &args.note_id,
-            &abs,
-            &args.markdown,
-        )
-    })?;
+    // Opens the index before the lock. The save does not depend on its result.
+    let index = NoteTextIndex::open(&app, &args.vault_id, &args.note_id);
+    // The writer emits metadata-changed post-commit for this upsert; the save
+    // reply depends only on the file write.
+    let (new_mtime, queued) = save_and_queue(
+        &abs,
+        args.expected_mtime_ms,
+        || save_note(&app.state::<WatchedBoard>(), &abs, &args.markdown),
+        |mtime_ms| index?.queue(args.markdown.clone(), Some(mtime_ms)),
+    )?;
+    let index_reply = queued?;
+    if args.wait_for_index.unwrap_or(false) {
+        index_reply.recv().map_err(|e| e.to_string())??;
+    }
     let blurb = extract_blurb_from_content(&args.markdown);
     let color = extract_frontmatter_str_field(&args.markdown, "color");
     let icon = extract_frontmatter_str_field(&args.markdown, "icon");
-
-    // The writer emits metadata-changed post-commit for this upsert; the save
-    // reply depends only on the file write above.
-    crate::features::search::service::index_upsert_note_with_content(
-        &app,
-        &args.vault_id,
-        &args.note_id,
-        args.markdown,
-        Some(new_mtime),
-        args.wait_for_index.unwrap_or(false),
-    )?;
 
     Ok(WriteAndIndexResult {
         new_mtime,
@@ -2432,19 +2430,29 @@ fn write_vault_file_inner(
     }
     let root = storage::vault_path(&app, &vault_id)?;
     let abs = safe_vault_abs(&root, &relative_path)?;
-    let board = app.state::<crate::features::canvas::watched_board::WatchedBoard>();
+    write_vault_text(&app.state(), &abs, &content, create_only, expected_content.as_deref())
+}
+
+pub(crate) fn write_vault_text(
+    board: &WatchedBoard,
+    abs: &Path,
+    content: &str,
+    create_only: bool,
+    expected_content: Option<&str>,
+) -> Result<(), String> {
+    let _lock = lock_note(abs);
     if let Some(expected) = expected_content {
         if create_only {
             return Err("Cannot compare existing content when creating a file".into());
         }
-        return board.save_local_board(&abs, &content, &expected);
+        return board.save_local_board(abs, content, expected);
     }
     if create_only {
         return board
-            .local_write(&abs, || io_utils::create_file(&abs, content.as_bytes()))?
+            .local_write(abs, || io_utils::create_file(abs, content.as_bytes()))?
             .ok_or_else(|| "This agent-managed canvas is watch-only".into());
     }
-    board.write_local_file(&abs, content.as_bytes())
+    board.write_local_file(abs, content.as_bytes())
 }
 
 #[tauri::command]

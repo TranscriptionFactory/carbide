@@ -84,6 +84,16 @@ fn back_up(path: &Path, backup: &Path, mutation: &ProposalMutation) -> Result<()
     Ok(())
 }
 
+/// Never replaces a file at `path`, also not one that arrives during the call. A
+/// link keeps the file time. A file system with no links (exFAT) gets a copy.
+pub(crate) fn put_back(path: &Path, backup: &Path) -> Result<(), String> {
+    match std::fs::hard_link(backup, path) {
+        Ok(()) => std::fs::remove_file(backup).map_err(|error| error.to_string()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(error.to_string()),
+        Err(_) => io_utils::copy_to_new_file(backup, path),
+    }
+}
+
 fn roll_back(path: &Path, backup: &Path, rejected: &Path, mutation: &ProposalMutation) -> Result<(), String> {
     match (&mutation.before, &mutation.after) {
         (Some(before), Some(_)) => {
@@ -91,8 +101,11 @@ fn roll_back(path: &Path, backup: &Path, rejected: &Path, mutation: &ProposalMut
             if path.exists() { std::fs::copy(path, rejected).map_err(|error| error.to_string())?; }
             io_utils::atomic_write(path, before)
         }
-        (Some(_), None) if std::fs::symlink_metadata(path).is_ok() => Err(format!("conflict: {} exists again, its removed text stays in the archive", mutation.path)),
-        (Some(_), None) => std::fs::rename(backup, path).map_err(|error| error.to_string()),
+        (Some(before), None) => put_back(path, backup).or_else(|error| {
+            if read_optional(path).is_ok_and(|content| content.as_ref() == Some(before)) { return Ok(()); }
+            if std::fs::symlink_metadata(path).is_ok() { return Err(format!("conflict: {} exists again, its removed text stays in the archive", mutation.path)); }
+            Err(format!("{}: {error}", mutation.path))
+        }),
         (None, _) if path.exists() => std::fs::rename(path, rejected).map_err(|error| error.to_string()),
         (None, _) => Ok(()),
     }

@@ -28,7 +28,7 @@ fn a_property_write_refuses_a_file_that_is_not_a_markdown_note() {
     for rel in ["image.png", "data.json", "docs/report.docx", "LICENSE", "a.md.bak"] {
         let vault = vault_with(rel, BINARY);
 
-        let result = write_note_property(vault.path(), rel, "color", "blue");
+        let result = write_note_property(vault.path(), rel, "color", "blue", |text| text);
 
         let bytes = fs::read(vault.path().join(rel)).expect("read file");
         assert_eq!(bytes, BINARY, "{rel} changed");
@@ -42,7 +42,8 @@ fn a_property_write_changes_a_markdown_note() {
     for rel in ["docs/demo.md", "docs/DEMO.MD"] {
         let vault = vault_with(rel, b"body\n");
 
-        let updated = write_note_property(vault.path(), rel, "color", "blue").expect(rel);
+        let updated =
+            write_note_property(vault.path(), rel, "color", "blue", |text| text).expect(rel);
 
         assert_eq!(updated, "---\ncolor: blue\n---\nbody\n");
         let on_disk = fs::read_to_string(vault.path().join(rel)).expect("read note");

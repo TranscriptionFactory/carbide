@@ -2,6 +2,7 @@ use crate::features::canvas::watched_board::WatchedBoard;
 use crate::features::notes::service::safe_vault_abs;
 use crate::features::search::text_extractor::{classify_file, FileCategory};
 use crate::shared::io_utils;
+use crate::shared::note_lock::lock_note;
 use crate::shared::storage;
 use ropey::Rope;
 use std::collections::{HashMap, VecDeque};
@@ -31,8 +32,26 @@ pub(crate) fn read_note_text(path: &Path) -> Result<String, String> {
     }
 }
 
-fn note_buffer_id(vault_id: &str, note_id: &str) -> String {
-    format!("note:{vault_id}:{note_id}")
+pub(crate) fn open_note(root: &Path, note_id: &str) -> Result<String, String> {
+    read_note_text(&safe_vault_abs(root, note_id)?)
+}
+
+pub(crate) fn save_note(board: &WatchedBoard, abs: &Path, markdown: &str) -> Result<(), String> {
+    if abs.exists() {
+        refuse_binary_target(abs)?;
+    }
+    board.write_local_file(abs, markdown.as_bytes())
+}
+
+/// A UTF-8 file is text here also when it holds a NUL, because Carbide can have
+/// written it.
+fn refuse_binary_target(abs: &Path) -> Result<(), String> {
+    let is_document = matches!(classify_file(abs), FileCategory::Pdf | FileCategory::Epub);
+    let bytes = std::fs::read(abs).map_err(|e| format!("{}: {e}", abs.display()))?;
+    if is_document || std::str::from_utf8(&bytes).is_err() {
+        read_note_text(abs)?;
+    }
+    Ok(())
 }
 
 impl BufferManager {
@@ -106,39 +125,9 @@ impl BufferManager {
     pub fn save_buffer(&self, id: &str, board: &WatchedBoard) -> Result<(), String> {
         let buffer = self.get_buffer(id).ok_or("Buffer not found")?;
         let content = buffer.rope.to_string();
-        board.write_local_file(Path::new(&buffer.path), content.as_bytes())
-    }
-
-    pub(crate) fn open_note(
-        &self,
-        root: &Path,
-        vault_id: &str,
-        note_id: &str,
-    ) -> Result<String, String> {
-        let abs = safe_vault_abs(root, note_id)?;
-        let content = read_note_text(&abs)?;
-        self.create_buffer(note_buffer_id(vault_id, note_id), &abs, &content);
-        Ok(content)
-    }
-
-    pub(crate) fn save_note(
-        &self,
-        board: &WatchedBoard,
-        vault_id: &str,
-        note_id: &str,
-        abs: &Path,
-        markdown: &str,
-    ) -> Result<(), String> {
-        let id = note_buffer_id(vault_id, note_id);
-        let is_open = self
-            .get_buffer(&id)
-            .is_some_and(|buffer| Path::new(&buffer.path) == abs);
-        if !is_open && abs.exists() {
-            // Refuses to replace a file that is not text.
-            read_note_text(abs)?;
-        }
-        self.create_buffer(id.clone(), abs, markdown);
-        self.save_buffer(&id, board)
+        let path = Path::new(&buffer.path);
+        let _lock = lock_note(path);
+        board.write_local_file(path, content.as_bytes())
     }
 
     pub fn get_buffer(&self, id: &str) -> Option<Arc<ManagedBuffer>> {
