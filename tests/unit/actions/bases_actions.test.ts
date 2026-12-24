@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { register_bases_actions } from "$lib/features/bases/application/bases_actions";
+import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import type { BasesService } from "$lib/features/bases/application/bases_service";
@@ -13,6 +14,8 @@ function create_mock_tab_store() {
     open_bases_tab: vi.fn(),
   } as unknown as TabStore;
 }
+
+const NO_UNDO = {} as ActionRegistrationInput;
 
 type MockAction = { id: string; execute: () => unknown };
 
@@ -69,6 +72,7 @@ describe("register_bases_actions", () => {
       vault_store,
       ui_store,
       create_mock_tab_store(),
+      NO_UNDO,
     );
 
     expect(actions.has(ACTION_IDS.bases_toggle_panel)).toBe(true);
@@ -85,6 +89,7 @@ describe("register_bases_actions", () => {
       create_mock_vault_store(),
       ui_store,
       create_mock_tab_store(),
+      NO_UNDO,
     );
 
     run(actions, ACTION_IDS.bases_toggle_panel);
@@ -102,6 +107,7 @@ describe("register_bases_actions", () => {
       create_mock_vault_store(),
       ui_store,
       create_mock_tab_store(),
+      NO_UNDO,
     );
 
     run(actions, ACTION_IDS.bases_toggle_panel);
@@ -122,6 +128,7 @@ describe("register_bases_actions", () => {
       create_mock_vault_store("v1"),
       create_ui_store(),
       create_mock_tab_store(),
+      NO_UNDO,
     );
 
     await run(actions, ACTION_IDS.bases_refresh);
@@ -140,6 +147,7 @@ describe("register_bases_actions", () => {
       create_mock_vault_store("v1"),
       create_ui_store(),
       create_mock_tab_store(),
+      NO_UNDO,
     );
 
     await run(actions, ACTION_IDS.bases_refresh_properties);
@@ -158,6 +166,7 @@ describe("register_bases_actions", () => {
       create_mock_vault_store(null),
       create_ui_store(),
       create_mock_tab_store(),
+      NO_UNDO,
     );
 
     await run(actions, ACTION_IDS.bases_refresh);

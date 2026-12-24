@@ -9,6 +9,7 @@ import {
   is_path_same_or_descendant,
   paths_equal_ignore_case,
 } from "$lib/shared/utils/path";
+import type { TrashListEntry } from "$lib/features/note/types/trash";
 import type { ClosedTabsSnapshot } from "$lib/features/tab";
 
 function normalized_note_path(path: NotePath): NotePath {
@@ -62,6 +63,7 @@ export type DeletedItem = {
   removed: RemovedSubtree;
   closed_tabs: ClosedTabsSnapshot | null;
   proposal_ids?: string[];
+  chat_ids?: (string | null)[];
 };
 
 function merge_by_path<T extends { path: string }>(
@@ -78,6 +80,7 @@ function merge_by_path<T extends { path: string }>(
 export class NotesStore {
   notes = $state<NoteMeta[]>([]);
   deleted_items = $state.raw<DeletedItem[]>([]);
+  trashed_entries = $state.raw<TrashListEntry[]>([]);
   folder_paths = $state<string[]>([]);
   files = $state<FileMeta[]>([]);
   recent_notes = $state<NoteMeta[]>([]);
@@ -352,6 +355,10 @@ export class NotesStore {
     return item;
   }
 
+  set_trashed_entries(entries: TrashListEntry[]) {
+    this.trashed_entries = entries;
+  }
+
   rename_folder(old_path: string, new_path: string) {
     const old_prefix = `${old_path}/`;
     const new_prefix = `${new_path}/`;
@@ -528,6 +535,7 @@ export class NotesStore {
     this.starred_paths = [];
     this.note_access_history = new Map();
     this.deleted_items = [];
+    this.trashed_entries = [];
     this.clear_dashboard_stats();
   }
 }

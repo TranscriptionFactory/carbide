@@ -227,6 +227,14 @@ export function create_notes_tauri_adapter(): NotesPort {
       });
       return unwrap_result(result);
     },
+    async list_trash(vault_id: VaultId) {
+      assert_tauri();
+      return unwrap_result(await commands.listTrash(vault_id));
+    },
+    async delete_trashed_entries(vault_id: VaultId, trash_ids: string[]) {
+      assert_tauri();
+      unwrap_result(await commands.deleteTrashedEntries(vault_id, trash_ids));
+    },
     async purge_expired_trash(vault_id: VaultId) {
       assert_tauri();
       return unwrap_result(await commands.purgeExpiredTrash(vault_id));

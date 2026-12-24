@@ -7,28 +7,54 @@ import type { AssistantProposalStore } from "$lib/features/assistant/state/assis
 import type { ProposalId } from "$lib/features/assistant/types/proposal";
 import type { VaultId } from "$lib/shared/types/ids";
 
+// Null names the chat that has no session yet.
+export type ChatId = string | null;
+
+export type OnPathsMoved = (
+  moves: readonly PathMove[],
+  chat_ids?: readonly ChatId[],
+) => void;
+
+// What named the old path at the time of a delete. A path can hold a newer note
+// by the time of the Undo, and what names that note stays.
+export type PathFollowers = {
+  proposal_ids: readonly ProposalId[];
+  chat_ids: readonly ChatId[];
+};
+
 // Only proposals in review follow. A finished one is the record of a write, and
 // Revert finds the text of the note in the checkpoint by its old path.
 export function follow_moves_in_review(
   proposals: Pick<AssistantProposalStore, "update_reviewable">,
   moves: readonly PathMove[],
-  only_ids?: readonly ProposalId[],
+  on_paths_moved?: OnPathsMoved,
+  only?: PathFollowers,
 ): void {
+  const only_ids = only?.proposal_ids;
   proposals.update_reviewable((proposal) =>
     only_ids && !only_ids.includes(proposal.id)
       ? proposal
       : follow_moves(proposal, moves),
   );
+  if (moves.length > 0) on_paths_moved?.(moves, only?.chat_ids);
 }
 
-// A move can end after the user opened another vault. The store then holds the
-// proposals of that vault, where the same path is a different note.
-export function follow_moved_proposals(
-  { stores }: Pick<ActionRegistrationInput, "stores">,
+// A move can end after the user opened another vault. The stores then hold the
+// proposals and chats of that vault, where the same path is a different note.
+export function follow_moved_paths(
+  {
+    stores,
+    on_paths_moved,
+  }: Pick<ActionRegistrationInput, "stores" | "on_paths_moved">,
   vault_id: VaultId | undefined,
   moves: readonly PathMove[],
-  only_ids?: readonly ProposalId[],
+  only?: PathFollowers,
 ): void {
   if (stores.vault.vault?.id !== vault_id) return;
-  follow_moves_in_review(stores.assistant_proposals, moves, only_ids);
+  follow_moves_in_review(
+    stores.assistant_proposals,
+    moves,
+    on_paths_moved,
+    only,
+  );
 }

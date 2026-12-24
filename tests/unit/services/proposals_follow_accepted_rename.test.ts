@@ -14,6 +14,7 @@ import {
   proposal_path,
   type Proposal,
 } from "$lib/features/assistant/types/proposal";
+import type { PathMove } from "$lib/features/assistant/domain/follow_moves";
 import { make_proposal } from "../helpers/assistant_proposal_fixtures";
 import { require_fixture } from "../helpers/require_fixture";
 
@@ -107,6 +108,10 @@ function setup(proposals_in: Proposal[], links: Record<string, string> = {}) {
     },
   };
   const ops = new OpStore();
+  const moved: PathMove[] = [];
+  const on_paths_moved = (moves: readonly PathMove[]) => {
+    moved.push(...moves);
+  };
   const apply = new ProposalApplyService({
     proposals,
     ops,
@@ -114,6 +119,7 @@ function setup(proposals_in: Proposal[], links: Record<string, string> = {}) {
     notes,
     git,
     documents: { read_document: () => null, stage_document: () => false },
+    on_paths_moved,
   });
   const revert = new ProposalRevertService({
     proposals,
@@ -121,6 +127,7 @@ function setup(proposals_in: Proposal[], links: Record<string, string> = {}) {
     mutations,
     notes,
     checkpoint: git,
+    on_paths_moved,
     git: {
       get_file_at_commit: (path) =>
         Promise.resolve(require_fixture(at_anchor.get(path))),
@@ -130,7 +137,7 @@ function setup(proposals_in: Proposal[], links: Record<string, string> = {}) {
     const proposal = require_fixture(proposals.get(id));
     return [proposal_path(proposal.target), proposal.status];
   };
-  return { files, proposals, apply, revert, state, vault };
+  return { files, proposals, apply, revert, state, vault, moved };
 }
 
 describe("a pending edit of a note that an accepted proposal renames", () => {
@@ -220,5 +227,29 @@ describe("a pending edit of a note that an accepted proposal renames", () => {
 
     await h.revert.revert_turn("1", { confirmed: true });
     expect(h.state("e")).toEqual(["z.md", "pending"]);
+  });
+});
+
+describe("the chat scopes when an accepted proposal renames a note", () => {
+  const there = { from: "a.md", to: "b.md" };
+  const back = { from: "b.md", to: "a.md" };
+
+  it("get the new path, and the old path after Revert", async () => {
+    const h = setup([rename("r", "1", "a.md", "b.md")]);
+
+    await h.apply.apply_batch(["r"]);
+    expect(h.moved).toEqual([there]);
+
+    await h.revert.revert_turn("1", { confirmed: true });
+    expect(h.moved).toEqual([there, back]);
+  });
+
+  it("stay when another vault opened during the accept", async () => {
+    const h = setup([rename("r", "1", "a.md", "b.md")]);
+    h.vault.after_write = "other";
+
+    await h.apply.apply_batch(["r"]);
+
+    expect(h.moved).toEqual([]);
   });
 });

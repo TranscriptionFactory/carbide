@@ -112,6 +112,8 @@ const INITIAL_CREATE_CANVAS_DIALOG = {
   canvas_name: "",
 } as const;
 
+const INITIAL_TRASH_DIALOG = { open: false, pending_delete: null } as const;
+
 const INITIAL_BOARD_CONNECT_DIALOG = {
   open: false,
   credential: "",
@@ -407,6 +409,11 @@ export class UIStore {
     folder_path: string;
     canvas_name: string;
   }>({ ...INITIAL_CREATE_CANVAS_DIALOG });
+
+  trash_dialog = $state<{
+    open: boolean;
+    pending_delete: { trash_ids: string[]; label: string } | null;
+  }>({ ...INITIAL_TRASH_DIALOG });
 
   board_connect_dialog = $state<{
     open: boolean;
@@ -767,6 +774,7 @@ export class UIStore {
     };
     this.create_folder_dialog = { ...INITIAL_CREATE_FOLDER_DIALOG };
     this.create_canvas_dialog = { ...INITIAL_CREATE_CANVAS_DIALOG };
+    this.trash_dialog = { ...INITIAL_TRASH_DIALOG };
     this.board_connect_dialog = { ...INITIAL_BOARD_CONNECT_DIALOG };
     this.rename_folder_dialog = { ...INITIAL_RENAME_FOLDER_DIALOG };
     this.inline_rename = null;

@@ -22,6 +22,10 @@ import type { RetrievalReadiness } from "$lib/features/assistant/types/retrieval
 import type { ProviderCheck, RunId } from "$lib/features/assistant/types/run";
 import type { DocumentAttachment } from "$lib/features/assistant/types/attachment";
 import { dismiss_open_permissions } from "$lib/features/assistant/types/tool_event_fold";
+import {
+  is_path_same_or_descendant,
+  normalize_path_key,
+} from "$lib/shared/utils/path";
 
 const CHAT_KIND = "chat";
 const NO_VAULT_DRAFT_KEY = "new:";
@@ -74,14 +78,47 @@ function waiting_text(view: TurnView): string | null {
   return join_prompts(composer_restore, queued_prompt.text);
 }
 
-function scope_with_note_moved(
+type PathMove = { from: string; to: string };
+
+function is_at_or_under(path: string, parent: string): boolean {
+  return is_path_same_or_descendant(
+    normalize_path_key(path),
+    normalize_path_key(parent),
+  );
+}
+
+// The moves happened together, so each path takes one move.
+function paths_after_moves(
+  paths: string[],
+  moves: readonly PathMove[],
+): string[] {
+  const moved = paths.map((path) => {
+    const move = moves.find(({ from }) => is_at_or_under(path, from));
+    return move ? `${move.to}${path.slice(move.from.length)}` : path;
+  });
+  return moved.some((path, index) => path !== paths[index])
+    ? [...new Set(moved)]
+    : paths;
+}
+
+function scope_after_moves(
   scope: AssistantScope,
-  from: string,
-  to: string,
+  moves: readonly PathMove[],
 ): AssistantScope {
-  if (!scope.notes?.includes(from)) return scope;
-  const moved = scope.notes.map((path) => (path === from ? to : path));
-  return { ...scope, notes: [...new Set(moved)] };
+  const notes = scope.notes && paths_after_moves(scope.notes, moves);
+  const folders = scope.folders && paths_after_moves(scope.folders, moves);
+  if (notes === scope.notes && folders === scope.folders) return scope;
+  return {
+    ...scope,
+    ...(notes ? { notes } : {}),
+    ...(folders ? { folders } : {}),
+  };
+}
+
+function scope_names(scope: AssistantScope, path: string): boolean {
+  return [...(scope.notes ?? []), ...(scope.folders ?? [])].some((named) =>
+    is_at_or_under(named, path),
+  );
 }
 
 function new_message(
@@ -212,15 +249,31 @@ export class AssistantChatStore {
     this.patch_active({ scope });
   }
 
-  // A scope names its notes by path. Returns the sessions that changed.
-  move_scope_note(from: string, to: string): string[] {
-    this.scope = scope_with_note_moved(this.scope, from, to);
+  // A scope names its notes and folders by path. Null is the chat that has no
+  // session yet.
+  chats_scoped_to(path: string): (string | null)[] {
+    const ids: (string | null)[] = this.sessions
+      .filter(({ scope }) => scope_names(scope, path))
+      .map(({ id }) => id);
+    const is_unsaved = this.active_id === null && scope_names(this.scope, path);
+    return is_unsaved ? [...ids, null] : ids;
+  }
+
+  // Returns the sessions that changed.
+  move_scope_paths(
+    moves: readonly PathMove[],
+    only_ids?: readonly (string | null)[],
+  ): string[] {
+    const can_move = (id: string | null) => !only_ids || only_ids.includes(id);
+    if (can_move(this.active_id)) {
+      this.scope = scope_after_moves(this.scope, moves);
+    }
     const changed: string[] = [];
     for (const { id, scope } of this.sessions) {
-      if (!scope.notes?.includes(from)) continue;
-      this.store.patch_session(id, {
-        scope: scope_with_note_moved(scope, from, to),
-      });
+      if (!can_move(id)) continue;
+      const moved = scope_after_moves(scope, moves);
+      if (moved === scope) continue;
+      this.store.patch_session(id, { scope: moved });
       changed.push(id);
     }
     return changed;

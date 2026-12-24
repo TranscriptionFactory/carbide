@@ -17,6 +17,19 @@ export type NoteOpenResult =
       error: string;
     };
 
+export type FileTrashResult =
+  | {
+      status: "deleted";
+      trash_id: string;
+    }
+  | {
+      status: "skipped";
+    }
+  | {
+      status: "failed";
+      error: string;
+    };
+
 export type TrashDeleteResult =
   | {
       status: "deleted";
@@ -30,6 +43,11 @@ export type TrashDeleteResult =
       status: "failed";
       error: string;
     };
+
+export type TrashedEntriesDeleteResult =
+  | { status: "deleted" }
+  | { status: "skipped" }
+  | { status: "failed"; error: string };
 
 export type NoteRenameResult =
   | {

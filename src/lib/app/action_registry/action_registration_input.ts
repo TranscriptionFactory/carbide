@@ -30,7 +30,11 @@ import type { ParsedNoteCache } from "$lib/features/note";
 import type { WorkspaceReconcile } from "$lib/app/orchestration/workspace_reconcile";
 import type { ReferenceStore } from "$lib/features/reference";
 import type { ReferenceService } from "$lib/features/reference";
-import type { AssistantProposalStore } from "$lib/features/assistant";
+import type {
+  AssistantProposalStore,
+  ChatId,
+  OnPathsMoved,
+} from "$lib/features/assistant";
 import type { DocumentService } from "$lib/features/document";
 
 export type ActionRegistrationInput = {
@@ -72,6 +76,7 @@ export type ActionRegistrationInput = {
     clip: ClipService;
   };
   secondary_editor?: () => EditorService | null;
-  on_note_path_changed?: (from: string, to: string) => void;
+  on_paths_moved?: OnPathsMoved;
+  chats_scoped_to?: (path: string) => ChatId[];
   default_mount_config: AppMountConfig;
 };

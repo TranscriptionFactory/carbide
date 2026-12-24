@@ -1,4 +1,5 @@
 import type { VaultId } from "$lib/shared/types/ids";
+import type { TrashedEntry } from "$lib/features/note";
 import type { NoteMeta } from "$lib/shared/types/note";
 import type { NoteStats } from "$lib/features/search";
 
@@ -106,7 +107,7 @@ export interface BasesPort {
   ): Promise<void>;
   load_view(vault_id: VaultId, path: string): Promise<BaseViewDefinition>;
   list_views(vault_id: VaultId): Promise<SavedViewInfo[]>;
-  delete_view(vault_id: VaultId, path: string): Promise<void>;
+  delete_view(vault_id: VaultId, path: string): Promise<TrashedEntry>;
   update_property(
     vault_id: VaultId,
     note_path: string,

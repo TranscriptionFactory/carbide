@@ -5,7 +5,10 @@ import {
 import type { ProposalMutation } from "$lib/features/assistant/types/edit_operation";
 import { error_message } from "$lib/shared/utils/error_message";
 import { apply_proposal_hunks } from "$lib/features/assistant/domain/apply_proposal_hunks";
-import { follow_moves_in_review } from "$lib/features/assistant/application/follow_moved_proposals";
+import {
+  follow_moves_in_review,
+  type OnPathsMoved,
+} from "$lib/features/assistant/application/follow_moved_proposals";
 import type { PathMove } from "$lib/features/assistant/domain/follow_moves";
 import { is_stale } from "$lib/features/assistant/domain/note_revision";
 import type { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
@@ -56,6 +59,7 @@ export type ProposalApplyDeps = {
   git: ProposalCheckpointPort;
   documents: AssistantDocumentPort;
   mutations?: ProposalMutationPort;
+  on_paths_moved?: OnPathsMoved;
 };
 
 export class ProposalApplyService {
@@ -362,7 +366,11 @@ export class ProposalApplyService {
             this.deps.proposals.set_mutations(write.id, write.mutations);
             this.deps.proposals.set_status(write.id, "applied");
             if (vault === this.deps.mutations.current_vault())
-              follow_moves_in_review(this.deps.proposals, write.moves);
+              follow_moves_in_review(
+                this.deps.proposals,
+                write.moves,
+                this.deps.on_paths_moved,
+              );
             applied.push(write.id);
             written_note_paths.push(
               ...write.mutations.map((mutation) => mutation.path),

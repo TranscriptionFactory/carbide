@@ -2,6 +2,8 @@ export { register_folder_actions } from "$lib/features/folder/application/folder
 export { FolderService } from "$lib/features/folder/application/folder_service";
 export {
   delete_with_undo,
+  delete_saved_file_with_undo,
+  restore_trashed_entry,
   undo_deleted_item,
 } from "$lib/features/folder/application/deleted_item_undo";
 export {

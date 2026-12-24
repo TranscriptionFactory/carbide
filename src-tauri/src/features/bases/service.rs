@@ -1,4 +1,5 @@
 use crate::features::notes::service as notes_service;
+use crate::features::notes::trash::TrashedEntry;
 use crate::features::search::db as search_db;
 use crate::features::search::model::{
     BaseFilter, BaseQuery, BaseQueryResults, BaseSort, PropertyInfo,
@@ -266,7 +267,7 @@ pub async fn bases_delete_view(
     app: AppHandle,
     vault_id: String,
     path: String,
-) -> Result<(), String> {
+) -> Result<TrashedEntry, String> {
     crate::shared::blocking::blocking("bases_delete_view", move || {
         bases_delete_view_inner(app, vault_id, path)
     })
@@ -277,20 +278,18 @@ pub fn bases_delete_view_inner(
     app: AppHandle,
     vault_id: String,
     path: String,
-) -> Result<(), String> {
-    let root = storage::vault_path(&app, &vault_id)?;
-    delete_view_file(&root, &path)
+) -> Result<TrashedEntry, String> {
+    let (root, trash_root) = notes_service::vault_and_trash_roots(&app, &vault_id)?;
+    delete_view_file(&root, &trash_root, &path)
 }
 
-pub(crate) fn delete_view_file(root: &Path, path: &str) -> Result<(), String> {
+pub(crate) fn delete_view_file(
+    root: &Path,
+    trash_root: &Path,
+    path: &str,
+) -> Result<TrashedEntry, String> {
     require_view_path(path)?;
-    let abs = notes_service::safe_vault_abs(root, path)?;
-
-    if abs.is_file() {
-        std::fs::remove_file(abs).map_err(|e| e.to_string())?;
-    }
-
-    Ok(())
+    notes_service::trash_file(root, trash_root, path)
 }
 
 const SEED_SENTINEL: &str = ".seeded";

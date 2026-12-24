@@ -1,7 +1,7 @@
 use crate::features::canvas::watched_board::WatchedBoard;
 use crate::features::search::db as search_db;
 use crate::features::search::service as search_service;
-use super::trash::{self, RestoredEntry, TrashedEntry};
+use super::trash::{self, RestoredEntry, TrashListEntry, TrashedEntry};
 use crate::shared::buffer::{open_note, save_note};
 use crate::features::search::service::NoteTextIndex;
 use crate::shared::constants;
@@ -1472,11 +1472,7 @@ pub fn delete_note_inner(args: NoteDeleteArgs, app: AppHandle) -> Result<Trashed
         args.note_id
     );
     let (root, trash_root) = vault_and_trash_roots(&app, &args.vault_id)?;
-    let abs = safe_vault_abs(&root, &args.note_id)?;
-    if abs.is_dir() {
-        return Err(format!("cannot delete {}: path is a directory", args.note_id));
-    }
-    let trashed = trash::move_to_trash(&trash_root, &abs, &args.note_id, storage::now_ms())?;
+    let trashed = trash_file(&root, &trash_root, &args.note_id)?;
     invalidate_note_parent_folder_cache(&args.vault_id, &args.note_id);
     emit_metadata_changed(
         &app,
@@ -2131,6 +2127,59 @@ fn restore_trashed_entry_inner(
     let restored = trash::restore_from_trash(&trash_root, &root, &args.trash_id)?;
     invalidate_folder_parent_cache(&args.vault_id, &restored.path);
     Ok(restored)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_trash(app: AppHandle, vault_id: String) -> Result<Vec<TrashListEntry>, String> {
+    crate::shared::blocking::blocking("list_trash", move || {
+        let (_, trash_root) = vault_and_trash_roots(&app, &vault_id)?;
+        trash::list_trash(&trash_root)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_trashed_entries(
+    app: AppHandle,
+    vault_id: String,
+    trash_ids: Vec<String>,
+) -> Result<(), String> {
+    crate::shared::blocking::blocking("delete_trashed_entries", move || {
+        let _locks = lock_every_note();
+        let (_, trash_root) = vault_and_trash_roots(&app, &vault_id)?;
+        trash::delete_entries(&trash_root, &trash_ids)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn trash_vault_file(
+    app: AppHandle,
+    vault_id: String,
+    relative_path: String,
+) -> Result<TrashedEntry, String> {
+    crate::shared::blocking::blocking("trash_vault_file", move || {
+        let (root, trash_root) = vault_and_trash_roots(&app, &vault_id)?;
+        let trashed = trash_file(&root, &trash_root, &relative_path)?;
+        invalidate_note_parent_folder_cache(&vault_id, &relative_path);
+        Ok(trashed)
+    })
+    .await
+}
+
+pub(crate) fn trash_file(
+    root: &Path,
+    trash_root: &Path,
+    relative_path: &str,
+) -> Result<TrashedEntry, String> {
+    let abs = safe_vault_abs(root, relative_path)?;
+    if abs.is_dir() {
+        return Err(format!("cannot delete {relative_path}: path is a directory"));
+    }
+    trash::move_to_trash(trash_root, &abs, relative_path, storage::now_ms())
 }
 
 #[tauri::command]

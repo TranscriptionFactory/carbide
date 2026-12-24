@@ -1,3 +1,4 @@
+import { register_trash_actions } from "$lib/features/note/application/trash_actions";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import {
@@ -59,10 +60,7 @@ import {
 import { find_frontmatter_span } from "$lib/shared/domain/frontmatter_parser";
 import { inject_initial_frontmatter } from "$lib/features/metadata";
 import { local_date_key } from "$lib/shared/utils/local_date";
-import {
-  follow_moved_proposals,
-  is_session_link,
-} from "$lib/features/assistant";
+import { follow_moved_paths, is_session_link } from "$lib/features/assistant";
 import { toast } from "$lib/shared/ui/toast";
 import { toast_error } from "$lib/shared/ui/error_toast";
 
@@ -418,7 +416,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
   ) {
     update_active_tab_path(saved_path);
     if (previous_path && previous_path !== saved_path) {
-      input.on_note_path_changed?.(previous_path, saved_path);
+      input.on_paths_moved?.([{ from: previous_path, to: saved_path }]);
     }
     clear_parent_folder_filetree(saved_path);
     if (close_dialog) {
@@ -499,9 +497,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
     const vault_id = stores.vault.vault?.id;
     const result = await services.note.rename_note(note, new_path, overwrite);
     if (result.status === "renamed") {
-      follow_moved_proposals(input, vault_id, [
-        { from: note.path, to: new_path },
-      ]);
+      follow_moved_paths(input, vault_id, [{ from: note.path, to: new_path }]);
       apply_note_rename(note.path, new_path);
       close_rename_dialog(input);
       await registry.execute(
@@ -1364,6 +1360,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
   register_open_actions();
   register_image_actions();
   register_delete_actions();
+  register_trash_actions(input);
   register_rename_actions();
   register_save_actions();
   register_star_actions();

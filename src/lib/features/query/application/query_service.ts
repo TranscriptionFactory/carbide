@@ -1,3 +1,5 @@
+import type { FileTrashResult } from "$lib/features/note";
+import { error_message } from "$lib/shared/utils/error_message";
 import type { VaultStore } from "$lib/features/vault";
 import type { OpStore } from "$lib/app/orchestration/op_store.svelte";
 import type { QueryBackends } from "../domain/query_solver";
@@ -149,18 +151,21 @@ export class QueryService {
     }
   }
 
-  async delete_saved(path: string): Promise<void> {
+  async delete_saved(path: string): Promise<FileTrashResult> {
     const vault = this.vault_store.vault;
-    if (!vault) return;
+    if (!vault) return { status: "skipped" };
 
     try {
-      await this.saved_query_port.remove(vault.id, path);
-      this.store.remove_saved_query(path);
-    } catch (e) {
-      this.op_store.fail(
-        QUERY_OP_KEYS.delete,
-        e instanceof Error ? e.message : "Failed to delete query",
+      const { trash_id } = await this.saved_query_port.move_to_trash(
+        vault.id,
+        path,
       );
+      this.store.remove_saved_query(path);
+      return { status: "deleted", trash_id };
+    } catch (e) {
+      const error = error_message(e);
+      this.op_store.fail(QUERY_OP_KEYS.delete, error);
+      return { status: "failed", error };
     }
   }
 }

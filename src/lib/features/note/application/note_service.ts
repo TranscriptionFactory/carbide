@@ -21,6 +21,7 @@ import type { AssetsPort } from "$lib/features/note/ports";
 import type {
   DeletedItemRestoreResult,
   TrashDeleteResult,
+  TrashedEntriesDeleteResult,
   NoteOpenResult,
   NoteRenameResult,
   NoteSaveResult,
@@ -719,6 +720,46 @@ export class NoteService {
       const message = this.fail_operation(
         "note.restore",
         "Restore deleted item failed",
+        error,
+      );
+      return { status: "failed", error: message };
+    }
+  }
+
+  async load_trash(): Promise<void> {
+    const vault_id = this.get_active_vault_id();
+    if (!vault_id) return;
+
+    this.start_operation("note.trash_list");
+    try {
+      const entries = await this.notes_port.list_trash(vault_id);
+      if (this.get_active_vault_id() === vault_id) {
+        this.notes_store.set_trashed_entries(entries);
+      }
+      this.succeed_operation("note.trash_list");
+    } catch (error) {
+      this.fail_operation("note.trash_list", "List trash failed", error);
+    }
+  }
+
+  async delete_trashed_entries(
+    trash_ids: string[],
+  ): Promise<TrashedEntriesDeleteResult> {
+    const vault_id = this.get_active_vault_id();
+    if (!vault_id) return { status: "skipped" };
+
+    this.start_operation("note.trash_delete");
+    try {
+      await this.notes_port.delete_trashed_entries(vault_id, trash_ids);
+      for (const trash_id of trash_ids) {
+        this.notes_store.take_deleted_item(trash_id);
+      }
+      this.succeed_operation("note.trash_delete");
+      return { status: "deleted" };
+    } catch (error) {
+      const message = this.fail_operation(
+        "note.trash_delete",
+        "Delete from trash failed",
         error,
       );
       return { status: "failed", error: message };

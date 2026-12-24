@@ -588,6 +588,13 @@ const BASE_COMMANDS: CommandDefinition[] = [
     icon: "rotate-ccw",
   },
   {
+    id: "recently_deleted",
+    label: "Recently Deleted",
+    description: "Restore or delete for good what is in the trash",
+    keywords: ["trash", "bin", "restore", "deleted", "recover", "version"],
+    icon: "trash",
+  },
+  {
     id: "duplicate_note",
     label: "Duplicate Note",
     description: "Create a copy of the current note",

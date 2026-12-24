@@ -1,3 +1,5 @@
+import type { FileTrashResult } from "$lib/features/note";
+import { error_message } from "$lib/shared/utils/error_message";
 import type { VaultId } from "$lib/shared/types/ids";
 import type {
   BaseQuery,
@@ -99,14 +101,15 @@ export class BasesService {
     }
   }
 
-  async delete_view(vault_id: VaultId, path: string) {
+  async delete_view(vault_id: VaultId, path: string): Promise<FileTrashResult> {
     try {
-      await this.port.delete_view(vault_id, path);
+      const { trash_id } = await this.port.delete_view(vault_id, path);
       this.store.saved_views = this.store.saved_views.filter(
         (v) => v.path !== path,
       );
+      return { status: "deleted", trash_id };
     } catch (e) {
-      this.store.error = String(e);
+      return { status: "failed", error: error_message(e) };
     }
   }
 

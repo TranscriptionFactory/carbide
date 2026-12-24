@@ -12,6 +12,7 @@
     RenameNoteDialog,
     SaveNoteDialog,
     ImagePasteDialog,
+    TrashDialog,
   } from "$lib/features/note";
   import {
     RenameFolderDialog,
@@ -132,6 +133,7 @@
       stores.ui.clip_web_page_dialog.open ||
       stores.ui.pdf_export_dialog.open ||
       stores.ui.board_connect_dialog.open ||
+      stores.ui.trash_dialog.open ||
       stores.ui.image_paste_dialog.open ||
       stores.ui.tab_close_confirm.open ||
       stores.ui.checkpoint_dialog.open ||
@@ -362,6 +364,28 @@
   on_cancel={() =>
     void action_registry.execute(ACTION_IDS.folder_cancel_rename)}
   on_retry={() => void action_registry.execute(ACTION_IDS.folder_retry_rename)}
+/>
+
+<TrashDialog
+  open={stores.ui.trash_dialog.open}
+  entries={stores.notes.trashed_entries}
+  pending_delete={stores.ui.trash_dialog.pending_delete}
+  is_loading={stores.op.is_pending("note.trash_list")}
+  is_restoring={stores.op.is_pending("note.restore")}
+  is_deleting={stores.op.is_pending("note.trash_delete")}
+  error={stores.op.get("note.trash_list").error}
+  on_restore={(trash_id: string) =>
+    void action_registry.execute(ACTION_IDS.trash_restore, trash_id)}
+  on_request_delete={(trash_ids: string[], label: string) =>
+    void action_registry.execute(ACTION_IDS.trash_request_delete, {
+      trash_ids,
+      label,
+    })}
+  on_confirm_delete={() =>
+    void action_registry.execute(ACTION_IDS.trash_confirm_delete)}
+  on_cancel_delete={() =>
+    void action_registry.execute(ACTION_IDS.trash_cancel_delete)}
+  on_close={() => void action_registry.execute(ACTION_IDS.trash_close)}
 />
 
 <FiletreeMoveConflictDialog

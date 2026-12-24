@@ -158,9 +158,11 @@ function setup(options: {
     { repair_links } as unknown as LinkRepairService,
   );
   const registry = new ActionRegistry();
+  const on_paths_moved = vi.fn();
   register_folder_actions({
     registry,
     stores,
+    on_paths_moved,
     services: { folder, note: { secondary_open_note: () => null } },
     default_mount_config: {
       reset_app_state: false,
@@ -173,6 +175,7 @@ function setup(options: {
     stores,
     index_port,
     index,
+    on_paths_moved,
     move_items,
     repairs: () =>
       repair_links.mock.calls.map(([, path_map]) =>
@@ -431,5 +434,30 @@ describe("pending proposals of the notes in a moved closed folder", () => {
     expect(ctx.stores.notes.deleted_items[0]?.proposal_ids).toEqual([
       "dest/docs/new.md",
     ]);
+  });
+});
+
+describe("the chat scopes after a move", () => {
+  it("get the new path of the closed folder, and the old path after Undo", async () => {
+    const ctx = setup({
+      vault_paths: ["top/sub/a.md"],
+      root_folders: ["dest", "top"],
+    });
+
+    await ctx.move(["top/sub"], "dest");
+    expect(ctx.on_paths_moved.mock.calls).toEqual([
+      [[{ from: "top/sub", to: "dest/sub" }], undefined],
+    ]);
+
+    const undo = vi.mocked(toast).mock.calls.at(-1)?.[1] as unknown as {
+      action: { onClick: () => void };
+    };
+    undo.action.onClick();
+    await vi.waitFor(() => {
+      expect(ctx.on_paths_moved.mock.calls[1]).toEqual([
+        [{ from: "dest/sub", to: "top/sub" }],
+        undefined,
+      ]);
+    });
   });
 });

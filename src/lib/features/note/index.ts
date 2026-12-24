@@ -36,6 +36,8 @@ export { default as DeleteNoteDialog } from "$lib/features/note/ui/delete_note_d
 export { default as RenameNoteDialog } from "$lib/features/note/ui/rename_note_dialog.svelte";
 export { default as SaveNoteDialog } from "$lib/features/note/ui/save_note_dialog.svelte";
 export { default as ImagePasteDialog } from "$lib/features/note/ui/image_paste_dialog.svelte";
+export { default as TrashDialog } from "$lib/features/note/ui/trash_dialog.svelte";
+export type { TrashListEntry } from "$lib/features/note/types/trash";
 export type { NoteMeta, NoteDoc } from "$lib/shared/types/note";
 export type {
   DeletedItem,
@@ -44,5 +46,6 @@ export type {
 export type {
   NoteOpenResult,
   NoteSaveResult,
+  FileTrashResult,
   TrashDeleteResult,
 } from "$lib/features/note/types/note_service_result";

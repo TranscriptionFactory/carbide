@@ -23,7 +23,7 @@ function make_port(overrides: Partial<BasesPort> = {}): BasesPort {
       view_mode: "table",
     }),
     list_views: vi.fn().mockResolvedValue([]),
-    delete_view: vi.fn().mockResolvedValue(undefined),
+    delete_view: vi.fn().mockResolvedValue({ trash_id: "t1" }),
     update_property: vi.fn().mockResolvedValue(undefined),
     seed_default_views: vi.fn().mockResolvedValue(0),
     ...overrides,

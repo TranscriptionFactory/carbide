@@ -14,6 +14,7 @@ import type {
   GitDiffHunk,
   GitDiffLine,
 } from "$lib/features/assistant/domain/agent_turn_proposals";
+import type { PathMove } from "$lib/features/assistant/domain/follow_moves";
 import type { GitDiff } from "$lib/features/git";
 import { VaultStore } from "$lib/features/vault";
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
@@ -242,6 +243,7 @@ export async function run_turn(
     yield { type: "done", stats: {} };
   }
 
+  const moved: PathMove[] = [];
   const producer = new AgentProposalService(
     {
       get_working_diff: () =>
@@ -268,6 +270,9 @@ export async function run_turn(
     {
       rewrite_links_in_text: (_vault_id, text, _old, _new, target_map) =>
         rewrite_links(text, target_map, vault),
+    },
+    (moves) => {
+      moved.push(...moves);
     },
   );
   const refresh_vault = vi.fn();
@@ -302,7 +307,7 @@ export async function run_turn(
     .map((message) => message.content)
     .filter((content) => /^(Not everything|No proposals)/.test(content))
     .join("\n");
-  return { files: disk.files(), notice, proposals, chat, refresh_vault };
+  return { files: disk.files(), notice, proposals, chat, refresh_vault, moved };
 }
 
 export function rename(
