@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import { TabService } from "$lib/features/tab/application/tab_service";
 import { VaultStore } from "$lib/features/vault/state/vault_store.svelte";
 import { TabStore } from "$lib/features/tab/state/tab_store.svelte";
-import { NotesStore } from "$lib/features/note/state/note_store.svelte";
 import {
   SETTINGS_TAB_ID,
   SETTINGS_TAB_TITLE,
