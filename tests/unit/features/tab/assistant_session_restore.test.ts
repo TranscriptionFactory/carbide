@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import { TabService } from "$lib/features/tab/application/tab_service";
 import { VaultStore } from "$lib/features/vault/state/vault_store.svelte";
 import { TabStore } from "$lib/features/tab/state/tab_store.svelte";
-import { NotesStore } from "$lib/features/note/state/note_store.svelte";
 import {
   assistant_session_tab_id,
   ASSISTANT_SESSION_TAB_TITLE,
@@ -21,7 +20,6 @@ function create_setup() {
   const vault_store = new VaultStore();
   vault_store.set_vault(create_test_vault({ id: as_vault_id("vault-a") }));
   const tab_store = new TabStore();
-  const notes_store = new NotesStore();
   const note_service = {
     open_note: vi.fn().mockResolvedValue({ status: "opened" }),
     read_note: vi.fn(),
@@ -30,7 +28,6 @@ function create_setup() {
     vault_settings_port as never,
     vault_store,
     tab_store,
-    notes_store,
     note_service as never,
   );
 
@@ -248,7 +245,7 @@ describe("restore_tabs for assistant_session tabs", () => {
           },
         ]),
       ),
-    ).resolves.toBeUndefined();
+    ).resolves.toBeNull();
 
     expect(tab_store.tabs).toHaveLength(1);
     expect(tab_store.tabs[0]).toMatchObject({

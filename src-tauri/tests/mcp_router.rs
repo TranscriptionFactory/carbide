@@ -141,13 +141,12 @@ fn tools_call_without_app_returns_no_context_error() {
 }
 
 #[test]
-fn tools_call_unknown_tool_returns_error_result() {
+fn tools_call_unknown_tool_returns_a_protocol_error() {
     let mut router = McpRouter::new();
     let req = make_request("tools/call", Some(json!({ "name": "nonexistent_tool" })), 1);
-    let resp = router.handle_request(&req).unwrap();
-    assert!(resp.error.is_none());
-    let result = resp.result.unwrap();
-    assert!(result["isError"].as_bool().unwrap());
+    let error = router.handle_request(&req).unwrap().error.expect("an error");
+    assert_eq!(error.code, INVALID_PARAMS);
+    assert!(error.message.contains("nonexistent_tool"), "{}", error.message);
 }
 
 #[test]
@@ -248,4 +247,28 @@ fn response_id_matches_request_id() {
     let req = make_request("ping", None, 42);
     let resp = router.handle_request(&req).unwrap();
     assert_eq!(resp.id, Some(JsonRpcId::Number(42)));
+}
+
+fn initialize_with(version: &str) -> serde_json::Value {
+    let params = json!({
+        "protocolVersion": version,
+        "capabilities": {},
+        "clientInfo": { "name": "test" }
+    });
+    let request = make_request("initialize", Some(params), 1);
+    McpRouter::new().handle_request(&request).unwrap().result.unwrap()
+}
+
+#[test]
+fn initialize_answers_with_the_version_that_the_client_asks_for() {
+    for version in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] {
+        assert_eq!(initialize_with(version)["protocolVersion"], version);
+    }
+}
+
+#[test]
+fn initialize_answers_an_unknown_version_with_the_newest_one() {
+    for version in ["2026-07-28", "1.0", ""] {
+        assert_eq!(initialize_with(version)["protocolVersion"], "2025-11-25", "{version}");
+    }
 }

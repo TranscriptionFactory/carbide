@@ -71,6 +71,9 @@ export function create_mock_vault_port(): VaultPort & {
     get_last_vault_id() {
       return Promise.resolve(null);
     },
+    approve_vault_links() {
+      return Promise.resolve();
+    },
     resolve_file_to_vault() {
       return Promise.resolve(null);
     },
@@ -102,6 +105,8 @@ type MockTrashEntry = {
   is_dir: boolean;
   notes: NoteMeta[];
   folders: string[];
+  is_copy?: boolean;
+  deleted_at_ms?: number;
 };
 
 function free_restore_path(
@@ -148,6 +153,7 @@ export function create_mock_notes_port(): NotesPort & {
     delete_folder: { vault_id: VaultId; folder_path: string }[];
     restore_trashed_entry: { vault_id: VaultId; trash_id: string }[];
     purge_expired_trash: VaultId[];
+    delete_trashed_entries: { vault_id: VaultId; trash_ids: string[] }[];
     get_folder_stats: { vault_id: VaultId; folder_path: string }[];
     move_items: {
       vault_id: VaultId;
@@ -197,6 +203,10 @@ export function create_mock_notes_port(): NotesPort & {
       delete_folder: [] as { vault_id: VaultId; folder_path: string }[],
       restore_trashed_entry: [] as { vault_id: VaultId; trash_id: string }[],
       purge_expired_trash: [] as VaultId[],
+      delete_trashed_entries: [] as {
+        vault_id: VaultId;
+        trash_ids: string[];
+      }[],
       get_folder_stats: [] as { vault_id: VaultId; folder_path: string }[],
       move_items: [] as {
         vault_id: VaultId;
@@ -336,6 +346,25 @@ export function create_mock_notes_port(): NotesPort & {
         is_dir: entry.is_dir,
         note_paths: restored_notes.map((note) => note.path).sort(),
       });
+    },
+    list_trash(vault_id: VaultId) {
+      return Promise.resolve(
+        [...mock._mock_trash]
+          .filter(([, entry]) => entry.vault_id === vault_id)
+          .map(([trash_id, entry]) => ({
+            trash_id,
+            original_path: entry.path,
+            is_dir: entry.is_dir,
+            is_copy: entry.is_copy ?? false,
+            deleted_at_ms: entry.deleted_at_ms ?? 0,
+            expires_at_ms: (entry.deleted_at_ms ?? 0) + 7 * 24 * 60 * 60 * 1000,
+          })),
+      );
+    },
+    delete_trashed_entries(vault_id: VaultId, trash_ids: string[]) {
+      mock._calls.delete_trashed_entries.push({ vault_id, trash_ids });
+      for (const trash_id of trash_ids) mock._mock_trash.delete(trash_id);
+      return Promise.resolve();
     },
     purge_expired_trash(vault_id: VaultId) {
       mock._calls.purge_expired_trash.push(vault_id);
@@ -772,7 +801,8 @@ export function create_mock_search_port(): SearchPort {
       }),
     extract_local_note_links: () =>
       Promise.resolve({ outlink_paths: [], external_links: [] }),
-    rewrite_note_links: (markdown: string) =>
+    find_link_sources: () => Promise.resolve([]),
+    rewrite_note_links: (_vault_id: VaultId, markdown: string) =>
       Promise.resolve({ markdown, changed: false }),
     resolve_note_link: () => Promise.resolve(null),
     resolve_wiki_link: () => Promise.resolve(null),

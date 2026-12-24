@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushSync } from "svelte";
+import { follow_moves_in_review } from "$lib/features/assistant/application/follow_moved_proposals";
 import { AssistantProposalStore } from "$lib/features/assistant";
 import type {
   Proposal,
@@ -152,6 +153,58 @@ describe("assistant_proposals_sync reactor", () => {
     flushSync();
 
     expect(persistence.save_pending).toHaveBeenCalledWith("v1", [fresh]);
+    cleanup();
+  });
+
+  it.each([
+    ["the note", { from: "hybrid-retrieval.md", to: "ranking.md" }],
+    ["the folder of a proposed name", { from: "docs", to: "papers" }],
+  ])("saves the new path after a move of %s", async (_case, move) => {
+    const operations = [
+      {
+        kind: "rename_with_repair" as const,
+        base_revision: "rev-base",
+        hunk_id: "h",
+        to_path: "docs/next.md",
+      },
+    ];
+    const stored = make_proposal({
+      id: "persisted",
+      operations,
+      hunks: [
+        {
+          id: "h",
+          header: "Rename to docs/next.md",
+          lines: [],
+          selected: true,
+        },
+      ],
+    });
+    const proposals = new AssistantProposalStore();
+    const persistence = fake_persistence({ v1: [stored] });
+    const cleanup = create_assistant_proposals_sync_reactor(
+      proposals,
+      persistence,
+      vault_store_for("v1"),
+    );
+    flushSync();
+    await settle();
+    proposals.set_hunk_selected("persisted", "h", false);
+    flushSync();
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+    expect(persistence.save_pending).toHaveBeenCalledTimes(1);
+    persistence.save_pending.mockClear();
+    const before_move = proposals.proposals[0];
+
+    follow_moves_in_review(proposals, [move]);
+    flushSync();
+    await vi.advanceTimersByTimeAsync(DEBOUNCE_MS);
+
+    expect(proposals.proposals[0]).not.toEqual(before_move);
+    expect(persistence.save_pending).toHaveBeenCalledExactlyOnceWith(
+      "v1",
+      proposals.proposals,
+    );
     cleanup();
   });
 

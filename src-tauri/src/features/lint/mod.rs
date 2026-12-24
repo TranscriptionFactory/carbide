@@ -12,6 +12,7 @@ use tauri::{AppHandle, State};
 
 use super::settings;
 use super::toolchain;
+use super::vault::link_approval::link_approvals;
 
 fn resolve_uri(vault_path: &Path, rel_path: &str) -> String {
     let abs = vault_path.join(rel_path);
@@ -48,7 +49,9 @@ pub async fn lint_start(
         if user_overrides.is_empty() {
             config::write_default_config(&vault).map_err(|e| e.to_string())?;
         } else {
-            config::write_merged_config(&vault, &user_overrides).map_err(|e| e.to_string())?;
+            let approvals = link_approvals(&app)?;
+            config::write_merged_config(&approvals, &vault_id, &vault, &user_overrides)
+                .map_err(|e| e.to_string())?;
         }
     }
     state

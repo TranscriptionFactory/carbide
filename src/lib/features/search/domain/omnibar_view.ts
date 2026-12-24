@@ -114,6 +114,8 @@ function item_title(item: OmnibarItem): string {
       return item.setting.label;
     case "folder":
       return item.path;
+    case "create_note":
+      return item.title;
     case "heading":
       return item.text;
     case "tag":

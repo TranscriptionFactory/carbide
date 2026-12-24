@@ -1,3 +1,4 @@
+import { UNCHANGED_LINKS } from "./test_agent_proposals";
 import { vi } from "vitest";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
@@ -47,6 +48,7 @@ export function create_assistant_run_harness(
     probe_gate?: Promise<void>;
     probe_status?: "present" | "missing";
     services?: Record<string, unknown>;
+    permissions?: Record<string, unknown>;
   } = {},
 ) {
   const registry = new ActionRegistry();
@@ -67,7 +69,7 @@ export function create_assistant_run_harness(
     op: new OpStore(),
     vault,
     editor: { open_note: null as unknown },
-    tab: null as unknown,
+    tab: { conflicted_note_paths: new Map() } as unknown,
     git: { pull_in_progress: null as "merge" | "rebase" | null },
   };
 
@@ -116,6 +118,7 @@ export function create_assistant_run_harness(
               title: "n",
               markdown: "some note text",
               sections: [],
+              matched_lines: [],
               score: 1,
               source_tag: "fts",
             },
@@ -126,6 +129,7 @@ export function create_assistant_run_harness(
     } as never,
     { list_memory_paths: () => Promise.resolve([]) },
     kernel,
+    () => vault.active_vault_id,
   );
 
   const save_session = vi.fn((_vault_id: string, _session: AssistantSession) =>
@@ -134,7 +138,9 @@ export function create_assistant_run_harness(
   const session_service = {
     save_session,
     delete_session: vi.fn(() => Promise.resolve()),
-    load_session: vi.fn(() => Promise.resolve(null)),
+    load_session: vi.fn(
+      (): Promise<AssistantSession | null> => Promise.resolve(null),
+    ),
     list_sessions: vi.fn(() => Promise.resolve([])),
     generate_title: vi.fn(() => Promise.resolve(null)),
   };
@@ -160,11 +166,12 @@ export function create_assistant_run_harness(
     documents: { read_document: () => null, stage_document: () => false },
   };
   register_chat_actions({
+    note_links: UNCHANGED_LINKS,
     ...common,
     assistant_sessions: sessions,
     chat_service,
     session_service: session_service as never,
-    permissions: { set_auto_approve } as never,
+    permissions: { set_auto_approve, ...options.permissions } as never,
   });
   register_assistant_edit_actions({
     ...common,

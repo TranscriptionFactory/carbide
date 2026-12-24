@@ -19,6 +19,7 @@ export async function load_assistant_sessions(
 ): Promise<void> {
   const summaries = await session_service.list_sessions(vault_id);
   if (!is_current()) return;
+  chat_store.move_waiting_text_to_drafts();
   sessions.hydrate_summaries(summaries, vault_id);
   prune_stale_sessions(sessions, session_service, vault_id, retention_days);
   chat_store.reset_view_state();

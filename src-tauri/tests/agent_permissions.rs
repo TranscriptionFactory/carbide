@@ -1,3 +1,4 @@
+use serde_json::json;
 use std::path::Path;
 
 use crate::features::ai::permission_store::{GrantScope, GrantStore, GrantTool};
@@ -9,7 +10,7 @@ use crate::features::ai::agent_stream::{
     infer_tool_kind, AgentEvent, PermissionOptionKind, PermissionOptionSpec, ToolKind,
 };
 
-use crate::features::ai::tool_paths::{ToolTarget, VaultRoot};
+use crate::features::ai::tool_paths::{extract_tool_target, ToolTarget, VaultRoot};
 use crate::shared::storage::vault_id_for_path;
 
 const AGENT: &str = "claude-code";
@@ -53,6 +54,7 @@ fn spec(name: &str, kind: ToolKind, paths: &[&str]) -> PermissionRequestSpec {
         name: name.to_string(),
         kind,
         input_summary: "summary".to_string(),
+        arguments: None,
         paths: paths.iter().map(|p| p.to_string()).collect(),
         target: ToolTarget::default(),
         vault: VaultRoot::new(VAULT),
@@ -121,7 +123,8 @@ fn preset_matrix_covers_every_kind_with_auto_approve_off_and_on() {
         (ToolKind::Delete, Evaluation::Prompt, Evaluation::Allow),
         (ToolKind::Execute, Evaluation::Prompt, Evaluation::Allow),
         (ToolKind::Other, Evaluation::Prompt, Evaluation::Allow),
-        (ToolKind::SwitchMode, Evaluation::Allow, Evaluation::Allow),
+        // A plan is the user's own decision, whatever the switch says.
+        (ToolKind::SwitchMode, Evaluation::Prompt, Evaluation::Prompt),
     ];
 
     for (kind, closed, open) in matrix {
@@ -155,13 +158,15 @@ fn a_flip_changes_the_answer_for_the_very_next_call() {
 }
 
 #[test]
-fn mutating_switch_mode_prompts_only_while_auto_approve_is_off() {
+fn a_plan_prompts_whatever_the_switch_and_the_mutating_flag_say() {
     let (_dir, engine) = temp_engine();
-    let mut request = spec("switch", ToolKind::SwitchMode, &[]);
-    request.mutating = true;
+    for mutating in [false, true] {
+        let mut request = spec("Ready to code?", ToolKind::SwitchMode, &[]);
+        request.mutating = mutating;
 
-    assert_eq!(engine.evaluate(&off(), &request), Evaluation::Prompt);
-    assert_eq!(engine.evaluate(&on(), &request), Evaluation::Allow);
+        assert_eq!(engine.evaluate(&off(), &request), Evaluation::Prompt, "{mutating}");
+        assert_eq!(engine.evaluate(&on(), &request), Evaluation::Prompt, "{mutating}");
+    }
 }
 
 #[test]
@@ -196,32 +201,100 @@ fn an_mcp_shaped_name_alone_does_not_bypass_the_preset() {
 #[test]
 fn a_ticket_is_single_use() {
     let policy = off();
-    policy.grant_ticket("note_write");
+    policy.grant_ticket("note_write", None);
 
-    assert!(policy.consume_ticket("note_write"));
-    assert!(!policy.consume_ticket("note_write"));
+    assert!(policy.consume_ticket("note_write", None, false));
+    assert!(!policy.consume_ticket("note_write", None, false));
 }
 
 #[test]
 fn a_ticket_does_not_answer_for_a_different_tool() {
     let policy = off();
-    policy.grant_ticket("note_write");
+    policy.grant_ticket("note_write", None);
 
-    assert!(!policy.consume_ticket("delete_note"));
-    assert!(policy.consume_ticket("note_write"));
+    assert!(!policy.consume_ticket("delete_note", None, false));
+    assert!(policy.consume_ticket("note_write", None, false));
+}
+
+#[test]
+fn a_ticket_pays_only_for_the_arguments_that_the_user_approved() {
+    let policy = off();
+    let approved = json!({ "path": "a.md", "content": "x" });
+    policy.grant_ticket("update_note", Some(&approved));
+
+    for other in [
+        Some(json!({ "path": "b.md", "content": "x" })),
+        Some(json!({ "path": "a.md", "content": "y" })),
+        Some(json!({ "path": "a.md", "content": "x", "vault_id": "other" })),
+        Some(json!({ "path": "a.md" })),
+        None,
+    ] {
+        assert!(!policy.consume_ticket("update_note", other.as_ref(), false), "{other:?}");
+    }
+    let reordered = json!({ "content": "x", "path": "a.md" });
+    assert!(policy.consume_ticket("update_note", Some(&reordered), false));
+    assert!(!policy.consume_ticket("update_note", Some(&approved), false));
+}
+
+#[test]
+fn two_equal_calls_need_two_tickets() {
+    let policy = off();
+    let call = json!({ "path": "a.md" });
+    policy.grant_ticket("append_note", Some(&call));
+    policy.grant_ticket("append_note", Some(&call));
+
+    assert!(policy.consume_ticket("append_note", Some(&call), false));
+    assert!(policy.consume_ticket("append_note", Some(&call), false));
+    assert!(!policy.consume_ticket("append_note", Some(&call), false));
+}
+
+#[test]
+fn an_empty_object_is_a_stated_input() {
+    let policy = off();
+    policy.grant_ticket("create_checkpoint", Some(&json!({})));
+    let call = json!({ "message": "x" });
+    assert!(!policy.consume_ticket("create_checkpoint", Some(&call), false));
+
+    for no_arguments in [None, Some(json!(null)), Some(json!({}))] {
+        assert!(policy.consume_ticket("create_checkpoint", no_arguments.as_ref(), false));
+        policy.grant_ticket("create_checkpoint", Some(&json!({})));
+    }
+}
+
+#[test]
+fn an_approval_with_no_stated_input_pays_for_one_call_in_the_vault() {
+    let policy = off();
+    let call = json!({ "path": "a.md" });
+    policy.grant_ticket("append_note", None);
+
+    assert!(!policy.consume_ticket("update_note", Some(&call), false));
+    assert!(!policy.consume_ticket("append_note", Some(&call), true));
+    assert!(policy.consume_ticket("append_note", Some(&call), false));
+    assert!(!policy.consume_ticket("append_note", Some(&call), false));
+}
+
+#[test]
+fn a_call_uses_the_approval_that_states_its_arguments_first() {
+    let policy = off();
+    let call = json!({ "path": "a.md" });
+    policy.grant_ticket("append_note", None);
+    policy.grant_ticket("append_note", Some(&call));
+
+    assert!(policy.consume_ticket("append_note", Some(&call), false));
+    assert!(policy.consume_ticket("append_note", Some(&json!({ "path": "b.md" })), false));
 }
 
 #[test]
 fn unconsumed_tickets_do_not_grow_without_bound() {
     let policy = off();
     for index in 0..100 {
-        policy.grant_ticket(&format!("tool_{index}"));
+        policy.grant_ticket(&format!("tool_{index}"), None);
     }
 
     // The oldest are dropped, so an agent that asks and never calls cannot
     // accumulate approvals forever.
-    assert!(!policy.consume_ticket("tool_0"));
-    assert!(policy.consume_ticket("tool_99"));
+    assert!(!policy.consume_ticket("tool_0", None, false));
+    assert!(policy.consume_ticket("tool_99", None, false));
 }
 
 #[test]
@@ -485,7 +558,8 @@ fn a_read_with_no_visible_path_is_allowed_for_carbide_tools_only() {
     let mut native = spec("list_memories", ToolKind::Read, &[]);
     native.agent_id = "native".to_string();
     let unknown = spec("Read File", ToolKind::Read, &[]);
-    let pathless_search = spec("grep \"todo\"", ToolKind::Search, &[]);
+    let mut pathless_search = spec("grep \"todo\"", ToolKind::Search, &[]);
+    pathless_search.target = extract_tool_target(&serde_json::json!({ "pattern": "todo" }));
 
     assert_eq!(engine.evaluate(&off(), &carbide), Evaluation::Allow);
     assert_eq!(engine.evaluate(&off(), &native), Evaluation::Allow);
@@ -893,9 +967,7 @@ async fn resolve_auto_is_none_for_an_unknown_request() {
 /// is polled: this is what `agent_run_set_auto_approve` does.
 fn flip_on(engine: &PermissionEngine, policy: &SessionPolicy) {
     policy.set_auto_approve(true);
-    for request_id in policy.take_parked() {
-        engine.resolve_auto(&request_id);
-    }
+    engine.resolve_parked(policy);
 }
 
 #[tokio::test]
@@ -930,6 +1002,56 @@ async fn a_flip_just_before_or_just_after_the_park_answers_the_prompt() {
         );
         assert!(policy.take_parked().is_empty());
     }
+}
+
+#[tokio::test]
+async fn a_flip_leaves_a_plan_for_the_user_to_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = std::sync::Arc::new(engine(dir.path()));
+
+    for flips_first in [true, false] {
+        let policy = std::sync::Arc::new(off());
+        let plan = with_always(spec("Ready to code?", ToolKind::SwitchMode, &[]));
+        if flips_first {
+            flip_on(&engine, &policy);
+        }
+        let waiting = engine.ask(&policy, "perm-1".to_string(), plan);
+        if !flips_first {
+            flip_on(&engine, &policy);
+        }
+
+        assert!(
+            engine.resolve("perm-1", "allow-always", PermissionOptionKind::AllowAlways),
+            "the plan still waits, flips_first: {flips_first}"
+        );
+        assert_eq!(
+            waiting.await,
+            ParkOutcome::Selected {
+                option_id: "allow-always".to_string(),
+                kind: PermissionOptionKind::AllowAlways,
+                auto: false,
+            }
+        );
+        assert!(engine.grants().is_empty());
+    }
+}
+
+// A stopped turn cancels what the policy lists, so a plan must stay listed.
+#[tokio::test]
+async fn a_flip_answers_the_other_prompts_and_keeps_the_plan_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = std::sync::Arc::new(engine(dir.path()));
+    let policy = std::sync::Arc::new(off());
+    let plan = with_always(spec("Ready to code?", ToolKind::SwitchMode, &[]));
+    let edit = with_always(spec("Edit", ToolKind::Edit, &["/vault/a.md"]));
+    let _plan = engine.ask(&policy, "plan".to_string(), plan);
+    let edit = engine.ask(&policy, "edit".to_string(), edit);
+
+    flip_on(&engine, &policy);
+
+    assert!(matches!(edit.await, ParkOutcome::Selected { auto: true, .. }));
+    assert_eq!(policy.take_parked(), vec!["plan".to_string()]);
+    assert!(engine.cancel("plan"));
 }
 
 // --- recording choices ---------------------------------------------------

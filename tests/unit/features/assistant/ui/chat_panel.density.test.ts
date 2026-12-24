@@ -40,7 +40,7 @@ function render_panel(messages: AssistantMessage[]): HTMLElement {
           is_loading: false,
           loading_stage: "searching",
           streaming_id: null,
-          queued_prompt: null,
+          queued_prompts: [],
           error: null,
           provider_id: "claude",
           scope: {},
@@ -58,7 +58,7 @@ function render_panel(messages: AssistantMessage[]): HTMLElement {
         },
         assistant_sessions: { summaries: [] },
         assistant_runs: { all: [] },
-        assistant_proposals: { reviewable: [] },
+        assistant_proposals: { proposals: [], reviewable: [] },
         editor: { open_note: null },
         vault: { vault: { id: "vault-1", path: "/vault/root" } },
         tab: { active_tab: null, tabs: [] },
@@ -67,7 +67,13 @@ function render_panel(messages: AssistantMessage[]): HTMLElement {
         bases: { saved_views: [] },
         ui: {
           editor_settings: {
-            ai_providers: [{ id: "claude", name: "Claude" }],
+            ai_providers: [
+              {
+                id: "claude",
+                name: "Claude",
+                transport: { kind: "cli", command: "claude", args: [] },
+              },
+            ],
             ai_default_provider_id: "claude",
             ai_question_recipes: [],
           },

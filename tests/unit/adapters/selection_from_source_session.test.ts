@@ -45,7 +45,7 @@ describe("a delimiter typed on a selection that starts in text shown as source",
     for (const word of ["some", "bo", "ld", "tail", "next para", "here"]) {
       expect(markdown).toContain(word);
     }
-    expect(markdown).toContain("```\nld");
+    expect(markdown).toContain("```\n**ld** tail\nnext para\n```");
 
     undo(editor.view.state, editor.view.dispatch);
     expect(editor.markdown()).toBe(NOTE);

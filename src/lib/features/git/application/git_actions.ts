@@ -8,6 +8,7 @@ import type {
 } from "$lib/features/git/types/git";
 import { toast } from "$lib/shared/ui/toast";
 import { toast_error } from "$lib/shared/ui/error_toast";
+import { close_removed_note } from "$lib/features/tab";
 import { as_note_path } from "$lib/shared/types/ids";
 
 import type { CanvasService, CanvasStore } from "$lib/features/canvas";
@@ -195,8 +196,7 @@ export function register_git_actions(
       cleanup_if_missing: true,
     });
     if (result.status === "not_found") {
-      services.note.clear_open_note();
-      services.tab.remove_tab(note_path);
+      await close_removed_note(input, note_path);
     }
   }
 
@@ -283,8 +283,15 @@ export function register_git_actions(
 
   // The visual editor can rewrite marker lines on save. A clean conflicted note
   // that is open in it changes mode with no flush, because a flush serializes it.
+  // Only the primary pane has a source mode.
   async function show_source_mode(path: string) {
-    if (stores.editor.editor_mode !== "visual") return;
+    stores.tab.set_active_pane("primary");
+    if (stores.editor.editor_mode === "source") return;
+    if (stores.editor.editor_mode === "read_only") {
+      services.editor.set_editable(true);
+      stores.editor.set_editor_mode("source");
+      return;
+    }
     const open_note = stores.editor.open_note;
     if (open_note && (open_note.meta.path !== path || open_note.is_dirty)) {
       await registry.execute(ACTION_IDS.editor_toggle_mode);

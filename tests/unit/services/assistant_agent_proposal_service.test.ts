@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { UNCHANGED_LINKS } from "../helpers/test_agent_proposals";
 import { AgentProposalService } from "$lib/features/assistant/application/agent_proposal_service";
 import { AssistantProposalStore } from "$lib/features/assistant";
 import { compute_note_revision } from "$lib/features/assistant";
@@ -107,7 +108,13 @@ function create_harness(options?: {
 
   const queue = new AssistantProposalStore();
   const add_many = vi.spyOn(queue, "add_many");
-  const service = new AgentProposalService(git, notes, queue, () => 1700);
+  const service = new AgentProposalService(
+    git,
+    notes,
+    queue,
+    () => 1700,
+    UNCHANGED_LINKS,
+  );
 
   return {
     service,

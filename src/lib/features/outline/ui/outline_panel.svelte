@@ -111,7 +111,9 @@
               )}
               onclick={(e) => toggle_collapsed(e, heading)}
               onkeydown={(e) => {
-                if (e.key === "Enter") toggle_collapsed(e, heading);
+                if (e.key !== "Enter") return;
+                e.preventDefault();
+                toggle_collapsed(e, heading);
               }}
             >
               <ChevronRightIcon />

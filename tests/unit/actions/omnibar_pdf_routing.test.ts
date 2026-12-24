@@ -118,16 +118,16 @@ describe("omnibar confirm_item routing through note_open", () => {
     expect(document_open).not.toHaveBeenCalled();
   });
 
-  it("opens a note item with no recognized document extension in the editor", async () => {
+  it("opens a Markdown note item in the editor", async () => {
     const { registry, document_open, services } = create_harness();
 
     await registry.execute(
       ACTION_IDS.omnibar_confirm_item,
-      make_note_item("docs/readme"),
+      make_note_item("docs/readme.md"),
     );
 
     expect(services.note.open_note).toHaveBeenCalledWith(
-      as_note_path("docs/readme"),
+      as_note_path("docs/readme.md"),
       false,
       { cleanup_if_missing: true },
     );

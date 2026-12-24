@@ -52,6 +52,17 @@ export class ClipboardService {
     }
   }
 
+  /** Gives null when the clipboard holds no text or the system refuses the read. */
+  async read_rich(): Promise<RichClipboardPayload | null> {
+    try {
+      const payload = await this.clipboard_port.read_rich();
+      return payload.html || payload.text ? payload : null;
+    } catch (error) {
+      log.warn("Clipboard read failed", { error: error_message(error) });
+      return null;
+    }
+  }
+
   async copy_open_note_markdown(): Promise<void> {
     const markdown = this.editor_store.open_note?.markdown;
     if (!markdown) return;

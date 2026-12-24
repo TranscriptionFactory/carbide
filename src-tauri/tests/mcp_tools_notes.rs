@@ -7,24 +7,10 @@ fn tool_definitions_count() {
 }
 
 #[test]
-fn most_tools_require_vault_id_except_active_vault_fallback_tools() {
-    // append_note, prepend_note, edit_note and the memory tools resolve
-    // vault_id from the active vault when omitted, so they declare it optional.
-    let optional_vault = [
-        "append_note",
-        "prepend_note",
-        "edit_note",
-        "list_memories",
-        "save_memory",
-    ];
-    let defs = notes::tool_definitions();
-    for def in &defs {
-        let requires = def.input_schema.required.contains(&"vault_id".to_string());
-        if optional_vault.contains(&def.name.as_str()) {
-            assert!(!requires, "{} should not require vault_id", def.name);
-        } else {
-            assert!(requires, "{} should require vault_id", def.name);
-        }
+fn no_tool_requires_a_vault_id() {
+    for def in &notes::tool_definitions() {
+        assert!(def.input_schema.properties.contains_key("vault_id"), "{}", def.name);
+        assert!(!def.input_schema.required.contains(&"vault_id".to_string()), "{}", def.name);
     }
 }
 

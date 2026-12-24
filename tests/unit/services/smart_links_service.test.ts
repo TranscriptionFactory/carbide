@@ -21,6 +21,7 @@ function make_search_port(
       outlink_paths: [],
       external_links: [],
     }),
+    find_link_sources: vi.fn().mockResolvedValue([]),
     rewrite_note_links: vi
       .fn()
       .mockResolvedValue({ markdown: "", changed: false }),

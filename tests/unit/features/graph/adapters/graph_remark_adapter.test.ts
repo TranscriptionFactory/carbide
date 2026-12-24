@@ -116,6 +116,71 @@ describe("create_graph_remark_adapter", () => {
     expect(snapshot.stats.orphan_count).toBe(1);
   });
 
+  it("counts a note one time when both link kinds name it", async () => {
+    const docs = [make_doc("a.md", "[[b]] [b](b)"), make_doc("b.md", "")];
+    const adapter = create_graph_remark_adapter(
+      make_notes_port(docs),
+      make_read_raw(docs),
+    );
+    const snapshot = await adapter.load_note_neighborhood(VAULT_ID, "a.md");
+
+    expect(snapshot.outlinks.map((note) => note.path)).toEqual(["b.md"]);
+    expect(snapshot.stats.edge_count).toBe(1);
+  });
+
+  it.each([
+    ["proj/a.md", "[x](seven.md)"],
+    ["proj/a.md", "[x](./seven.md#part)"],
+    ["proj/a.md", "[x](s%65ven)"],
+    ["proj/deep/a.md", "[x](../seven.md)"],
+    ["proj/deep/a.md", "[[../seven]]"],
+    ["other/a.md", "[x](proj/seven.md)"],
+    ["other/a.md", "[x](/proj/seven.md)"],
+    ["other/a.md", "[[/proj/seven]]"],
+    ["other/a.md", "![[proj/seven]]"],
+  ])("has an edge from %s for %s", async (source, markdown) => {
+    const docs = [
+      make_doc("seven.md", ""),
+      make_doc("proj/seven.md", ""),
+      make_doc(source, markdown),
+    ];
+    const adapter = create_graph_remark_adapter(
+      make_notes_port(docs),
+      make_read_raw(docs),
+    );
+
+    const { edges } = await adapter.load_vault_graph(VAULT_ID);
+    expect(edges).toEqual([{ source, target: "proj/seven.md" }]);
+
+    const { orphan_links } = await adapter.load_note_neighborhood(
+      VAULT_ID,
+      source,
+    );
+    expect(orphan_links).toEqual([]);
+  });
+
+  it("keeps the edges of relative links when one note changes", async () => {
+    const docs = [
+      make_doc("proj/a.md", ""),
+      make_doc("proj/deep/b.md", ""),
+      make_doc("proj/deep/c.md", "[x](../a.md)"),
+    ];
+    const read_raw = make_read_raw(docs);
+    const adapter = create_graph_remark_adapter(
+      make_notes_port(docs),
+      read_raw,
+    );
+    await adapter.load_vault_graph(VAULT_ID);
+    read_raw.mockResolvedValue("[x](../a.md)");
+    await adapter.invalidate_cache(VAULT_ID, "proj/deep/b.md");
+
+    const { edges } = await adapter.load_vault_graph(VAULT_ID);
+    expect(edges).toEqual([
+      { source: "proj/deep/b.md", target: "proj/a.md" },
+      { source: "proj/deep/c.md", target: "proj/a.md" },
+    ]);
+  });
+
   it("resolves wikilinks without .md extension", async () => {
     const docs = [
       make_doc("a.md", "Links to [[b]]"),

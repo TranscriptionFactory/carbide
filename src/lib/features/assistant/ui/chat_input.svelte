@@ -6,10 +6,11 @@
   import { Textarea } from "$lib/components/ui/textarea";
   import { DslSuggestController } from "$lib/components/ui/dsl_suggest.svelte";
   import DslSuggestDropdown from "$lib/components/ui/dsl_suggest_dropdown.svelte";
+  import ChatModelPicker from "$lib/features/assistant/ui/chat_model_picker.svelte";
   import ChatScopeBar from "$lib/features/assistant/ui/chat_scope_bar.svelte";
   import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
   import { is_mod_enter, is_plain_enter } from "$lib/shared/utils/keyboard";
-  import { filter_folder_paths } from "$lib/shared/utils/filter_folder_paths";
+  import { note_name_from_path } from "$lib/shared/utils/path";
   import type { TagInfo } from "$lib/features/tags";
   import type { SavedViewInfo } from "$lib/features/bases";
   import type {
@@ -25,6 +26,15 @@
     parse_mentions,
     strip_mention,
   } from "$lib/features/assistant/domain/mention_tokens";
+  import {
+    find_mention_trigger,
+    keep_spaced_matches,
+  } from "$lib/features/assistant/domain/mention_trigger";
+  import {
+    build_scope_suggestions,
+    type ScopeKind,
+  } from "$lib/features/assistant/domain/scope_suggest";
+  import { takes_chat_model } from "$lib/features/assistant/domain/chat_model";
   import type { RetrievalReadiness } from "$lib/features/assistant/types/retrieval";
 
   type MentionSuggestion = { path: string; title: string };
@@ -64,6 +74,15 @@
     // A queued prompt handed back by a stopped or failed turn, consumed once.
     restore_text?: string | null;
     on_restore_consumed?: (() => void) | undefined;
+    // The model of this chat, null for the one of the provider.
+    chat_model?: string | null;
+    // An ACP agent takes no model from Carbide.
+    agent_picks_model?: boolean;
+    on_model_change?: ((model: string | null) => void) | undefined;
+    // The note that an agent turn names, unless the user removed it.
+    agent_note_path?: string | null;
+    omit_open_note?: boolean;
+    on_omit_open_note_change?: ((omit: boolean) => void) | undefined;
   };
 
   let {
@@ -95,6 +114,12 @@
     on_edit = undefined,
     restore_text = null,
     on_restore_consumed = undefined,
+    chat_model = null,
+    agent_picks_model = false,
+    on_model_change = undefined,
+    agent_note_path = null,
+    omit_open_note = false,
+    on_omit_open_note_change = undefined,
   }: Props = $props();
 
   let textarea_el = $state<HTMLTextAreaElement | null>(null);
@@ -103,20 +128,27 @@
     textarea_el?.focus();
   }
 
-  const MENTION_TRIGGER_RE = /(^|\s)@([^\s@]*)$/;
+  const SCOPE_KEY = {
+    folder: "folders",
+    tag: "tags",
+    base: "bases",
+  } as const satisfies Record<ScopeKind, keyof AssistantScope>;
+  const SCOPE_DETAIL: Record<ScopeKind, string> = {
+    folder: "Folder scope",
+    tag: "Tag scope",
+    base: "Base scope",
+  };
+  // The list shows 20 rows, and the search gives up to 8 notes.
+  const SCOPE_ROWS_PER_KIND = 4;
 
   let mention_items: DslSuggestion[] = [];
   let mention_error = $state<string | null>(null);
   let fetch_token = 0;
 
   function mention_provider(text_before_cursor: string): DslSuggestResult {
-    const match = MENTION_TRIGGER_RE.exec(text_before_cursor);
-    if (!match) return { from: text_before_cursor.length, items: [] };
-    const partial = match[2] ?? "";
-    return {
-      from: text_before_cursor.length - partial.length - 1,
-      items: mention_items,
-    };
+    const trigger = find_mention_trigger(text_before_cursor);
+    if (!trigger) return { from: text_before_cursor.length, items: [] };
+    return { from: trigger.from, items: mention_items };
   }
 
   const suggest = new DslSuggestController({
@@ -136,10 +168,11 @@
     item?: DslSuggestion,
   ) {
     fetch_token += 1;
-    if (item?.kind === "folder") {
-      const folders = scope.folders ?? [];
-      if (!folders.includes(insert)) {
-        on_scope_change({ ...scope, folders: [...folders, insert] });
+    if (item?.kind && item.kind !== "note") {
+      const key = SCOPE_KEY[item.kind];
+      const chosen = scope[key] ?? [];
+      if (!chosen.includes(insert)) {
+        on_scope_change({ ...scope, [key]: [...chosen, insert] });
       }
       value =
         value.slice(0, from) +
@@ -158,33 +191,53 @@
     el?.focus();
   }
 
+  function scope_items(partial: string): DslSuggestion[] {
+    const groups = build_scope_suggestions(
+      partial.replace(/^#/, ""),
+      { folder_paths, tags, saved_views },
+      scope,
+    );
+    const kinds = partial.startsWith("#")
+      ? [groups.tags]
+      : [groups.folders, groups.tags, groups.bases];
+    return kinds.flatMap((group) =>
+      group.slice(0, SCOPE_ROWS_PER_KIND).map(({ kind, value, label }) => ({
+        label,
+        insert: value,
+        detail: SCOPE_DETAIL[kind],
+        kind,
+      })),
+    );
+  }
+
   async function refresh_mentions() {
     mention_error = null;
-    const match = MENTION_TRIGGER_RE.exec(before_cursor());
-    if (!match) {
+    const token = ++fetch_token;
+    const trigger = find_mention_trigger(before_cursor());
+    if (!trigger) {
       mention_items = [];
       suggest.close();
       return;
     }
-    const token = ++fetch_token;
-    const notes = await suggest_notes(match[2] ?? "");
+    const { partial, notes_only } = trigger;
+    // The rows of the last search must not take an Enter that sends.
+    if (/\s/.test(partial)) {
+      mention_items = keep_spaced_matches(mention_items, partial);
+      suggest.update(before_cursor());
+    }
+    const notes = await suggest_notes(partial).catch(() => null);
     if (token !== fetch_token) return;
-    mention_items = notes.map((note) => ({
+    if (notes === null) mention_error = "Could not search the notes";
+    mention_items = (notes ?? []).map((note) => ({
       label: note.title,
       insert: `${format_mention_token(note.path)} `,
       detail: note.path,
       kind: "note",
     }));
-    if (mode !== "agent") {
-      mention_items.push(
-        ...filter_folder_paths(match[2] ?? "", folder_paths).map((path) => ({
-          label: path || "(vault root)",
-          insert: path,
-          detail: "Folder scope",
-          kind: "folder" as const,
-        })),
-      );
+    if (mode !== "agent" && !notes_only) {
+      mention_items.push(...scope_items(partial));
     }
+    mention_items = keep_spaced_matches(mention_items, partial);
     suggest.update(before_cursor());
   }
 
@@ -375,8 +428,43 @@
       {on_attach_document}
       {on_detach_document}
     />
+  {:else if agent_note_path !== null}
+    {#if omit_open_note}
+      <Button
+        variant="outline"
+        size="xs"
+        class="self-start text-xs font-normal text-muted-foreground"
+        data-testid="agent-add-open-note"
+        title="Tell the agent which note is open"
+        onclick={() => on_omit_open_note_change?.(false)}
+      >
+        <FileText class="size-3" />
+        <span>This note</span>
+      </Button>
+    {:else}
+      <div class="ChatInput__chips">
+        <span
+          class="ChatInput__chip"
+          data-testid="agent-open-note"
+          title={`The agent is told that "${agent_note_path}" is open`}
+        >
+          <FileText class="size-3" />
+          <span class="ChatInput__chip-label"
+            >Open note: {note_name_from_path(agent_note_path)}</span
+          >
+          <button
+            type="button"
+            class="ChatInput__chip-remove"
+            aria-label="Do not tell the agent which note is open"
+            onclick={() => on_omit_open_note_change?.(true)}
+          >
+            <X class="size-3" />
+          </button>
+        </span>
+      </div>
+    {/if}
   {/if}
-  <div class="flex flex-wrap items-center justify-between gap-2">
+  <div class="flex flex-wrap items-center gap-2">
     <Select.Root
       type="single"
       value={provider_id}
@@ -396,22 +484,46 @@
       </Select.Content>
     </Select.Root>
 
-    {#if is_loading || is_streaming}
-      <Button
-        size="sm"
-        variant="secondary"
-        disabled={is_stopping}
-        data-testid="chat-input-stop"
-        onclick={on_stop}
-        title={is_stopping ? "Waiting for the run to end" : "Stop"}
-      >
-        <Square class="size-4" />
-        {#if is_stopping}
-          Stopping…
-        {/if}
-      </Button>
-    {:else}
-      <div class="ml-auto flex shrink-0 items-center gap-1">
+    {#if on_model_change && provider_config}
+      {#if agent_picks_model}
+        <span class="text-xs text-muted-foreground">Model set by the agent</span
+        >
+      {:else if takes_chat_model(provider_config)}
+        <ChatModelPicker
+          provider={provider_config}
+          {providers}
+          chosen={chat_model}
+          on_change={on_model_change}
+        />
+      {/if}
+    {/if}
+
+    <div class="ml-auto flex shrink-0 items-center gap-1">
+      {#if is_loading || is_streaming}
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={is_stopping}
+          data-testid="chat-input-stop"
+          onclick={on_stop}
+          title={is_stopping ? "Waiting for the run to end" : "Stop"}
+        >
+          <Square class="size-4" />
+          {#if is_stopping}
+            Stopping…
+          {/if}
+        </Button>
+        <Button
+          size="sm"
+          disabled={!can_submit}
+          data-testid="chat-input-queue"
+          title="Send this prompt after the current reply"
+          onclick={submit}
+        >
+          <SendHorizontal class="size-4" />
+          Queue
+        </Button>
+      {:else}
         {#if can_edit && on_edit}
           <Button
             size="sm"
@@ -429,8 +541,8 @@
           <SendHorizontal class="size-4" />
           {mode === "agent" ? "Run" : "Ask"}
         </Button>
-      </div>
-    {/if}
+      {/if}
+    </div>
   </div>
 </div>
 

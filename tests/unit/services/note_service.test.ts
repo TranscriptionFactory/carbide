@@ -631,7 +631,10 @@ describe("NoteService", () => {
     expect(editor_service.repath_open_note).toHaveBeenCalledWith(alpha, beta);
   });
 
-  it("calls link repair with correct path map when renaming a note", async () => {
+  it.each([
+    ["to a free path", false],
+    ["onto a note that it replaces", true],
+  ])("repairs links one time in a rename %s", async (_case, overwrite) => {
     const vault_store = new VaultStore();
     const notes_store = new NotesStore();
     const editor_store = new EditorStore();
@@ -683,9 +686,20 @@ describe("NoteService", () => {
       link_repair,
     );
 
-    await service.rename_note(note_meta, as_note_path("docs/new.md"), false);
+    if (overwrite) {
+      vi.spyOn(notes_port, "rename_note").mockRejectedValueOnce(
+        new Error("note already exists"),
+      );
+    }
+
+    await service.rename_note(
+      note_meta,
+      as_note_path("docs/new.md"),
+      overwrite,
+    );
 
     const vault_id = vault_store.vault?.id;
+    expect(repair_links).toHaveBeenCalledTimes(1);
     expect(repair_links).toHaveBeenCalledWith(
       vault_id,
       new Map([["docs/old.md", "docs/new.md"]]),

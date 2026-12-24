@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 
 use super::transport::{LspClient, ServerNotification};
@@ -49,6 +50,23 @@ impl LspRequestHandle {
     }
 }
 
+/// Runs before each start of the process, also after a crash. An error ends the
+/// session.
+#[derive(Clone)]
+pub struct StartCheck(Arc<dyn Fn() -> Result<(), String> + Send + Sync>);
+
+impl StartCheck {
+    pub fn new(check: impl Fn() -> Result<(), String> + Send + Sync + 'static) -> Self {
+        Self(Arc::new(check))
+    }
+}
+
+impl std::fmt::Debug for StartCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StartCheck")
+    }
+}
+
 const DEFAULT_MAX_RESTARTS: u32 = 3;
 const DEFAULT_BACKOFF_MS: &[u64] = &[1000, 2000, 4000];
 
@@ -58,6 +76,7 @@ pub struct RestartableConfig {
     pub max_restarts: u32,
     pub backoff_ms: Vec<u64>,
     pub stable_running_ms: u64,
+    pub start_check: Option<StartCheck>,
 }
 
 impl RestartableConfig {
@@ -67,6 +86,7 @@ impl RestartableConfig {
             max_restarts: DEFAULT_MAX_RESTARTS,
             backoff_ms: DEFAULT_BACKOFF_MS.to_vec(),
             stable_running_ms: 30_000,
+            start_check: None,
         }
     }
 }
@@ -266,7 +286,7 @@ async fn run_loop(
                 emit_status(&status_tx, LspSessionStatus::Stopped);
                 return;
             }
-            result = LspClient::start(config.lsp_config.clone()) => result,
+            result = start_checked(&config) => result,
         };
         let mut client = match client_result {
             Ok(c) => c,
@@ -399,6 +419,16 @@ async fn run_loop(
     }
 }
 
+async fn start_checked(config: &RestartableConfig) -> Result<LspClient, LspClientError> {
+    if let Some(StartCheck(check)) = &config.start_check {
+        check().map_err(|message| LspClientError::InitFailed {
+            message,
+            stderr_excerpt: String::new(),
+        })?;
+    }
+    LspClient::start(config.lsp_config.clone()).await
+}
+
 fn backoff_delay(backoff_ms: &[u64], attempt: u32) -> u64 {
     let idx = (attempt as usize).min(backoff_ms.len().saturating_sub(1));
     backoff_ms.get(idx).copied().unwrap_or(4000)
@@ -456,6 +486,7 @@ mod tests {
             max_restarts: 2,
             backoff_ms: vec![5, 10],
             stable_running_ms: 1_000,
+            start_check: None,
         }
     }
 

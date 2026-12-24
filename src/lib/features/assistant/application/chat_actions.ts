@@ -14,6 +14,11 @@ import type {
   AssistantTurnRun,
 } from "$lib/features/assistant/types/session";
 import { should_attach_open_note_images } from "$lib/features/assistant/domain/open_note_images";
+import { paths_changed_by } from "$lib/features/assistant/domain/agent_file_ops";
+import { agent_open_note_path } from "$lib/features/assistant/domain/agent_open_note";
+import { provider_for_chat } from "$lib/features/assistant/domain/chat_model";
+import { chat_op_key } from "$lib/features/assistant/domain/chat_op_key";
+import type { RestoredNote } from "$lib/features/assistant/domain/agent_note_sync";
 import { should_autotitle } from "$lib/features/assistant";
 import type { AssistantChatService } from "$lib/features/assistant/application/assistant_chat_service";
 import { build_chat_query_input } from "$lib/features/assistant/application/chat_query_input";
@@ -29,23 +34,30 @@ import type {
 import {
   AgentRunner,
   type AgentCheckpointOutcome,
+  type AgentNoteSnapshot,
 } from "$lib/features/assistant/application/agent_runner";
 import type { ProviderAvailability } from "$lib/features/assistant/types/run";
 import type {
   AssistantPermissionPort,
   PermissionResponse,
 } from "$lib/features/assistant/ports";
-import { AgentProposalService } from "$lib/features/assistant/application/agent_proposal_service";
+import {
+  AgentProposalService,
+  type AgentProposalLinks,
+} from "$lib/features/assistant/application/agent_proposal_service";
 import { sync_changed_notes as sync_notes } from "$lib/features/assistant/application/note_sync_actions";
 import type { AssistantProposalStore } from "$lib/features/assistant";
+import {
+  is_same_permission,
+  type DeletedChat,
+} from "$lib/features/assistant/state/assistant_chat_store.svelte";
+import type { Grant } from "$lib/generated/bindings";
 import { as_markdown_text, as_note_path } from "$lib/shared/types/ids";
+import { create_logger } from "$lib/shared/utils/logger";
 
-// An edit is a turn of the same conversation, so register_assistant_edit_actions
-// shares this in-flight slot. One slot for each chat: a turn that runs in one
-// chat must not block another.
-export function chat_op_key(session_id: string | null): string {
-  return session_id ? `rag.ask:${session_id}` : "rag.ask";
-}
+const log = create_logger("chat_actions");
+
+const DELETE_UNDO_DURATION_MS = 10_000;
 
 type ChatTurn = {
   readonly session_id: string;
@@ -57,11 +69,13 @@ type ChatTurn = {
 };
 
 export type ChatTurnClaim = {
-  readonly asked_in: string | null;
+  // The vault of the chat, which is not the open one while the chats of the
+  // next vault load.
   readonly vault_id: string | null;
   is_current(): boolean;
-  // Gives the slot back when no turn starts, with any prompt that waited for it.
-  release(): void;
+  // Gives the slot back when no turn starts, with the prompt that asked for it.
+  // A rerun has no prompt to give back.
+  refuse(prompt: string | null): void;
   // Starts the turn and moves the slot to the session that holds it, which the
   // prompt can create. A null prompt answers the last question again.
   begin(prompt: string | null, run: AssistantTurnRun): ChatTurn | null;
@@ -75,31 +89,32 @@ export function claim_chat_turn(
   stores: Pick<ActionRegistrationInput["stores"], "op" | "vault">,
 ): ChatTurnClaim | null {
   const asked_in = chat_store.active_id;
-  const vault_id = stores.vault.active_vault_id;
+  const vault_id = chat_store.store.vault_id ?? stores.vault.active_vault_id;
   const revision = chat_store.revision;
   const claimed_key = chat_op_key(asked_in);
   if (stores.op.is_pending(claimed_key)) return null;
   stores.op.start(claimed_key, Date.now());
 
-  const release = () => {
+  const refuse = (prompt: string | null) => {
     stores.op.reset(claimed_key);
-    chat_store.restore_queued_prompt(asked_in);
+    if (prompt !== null) {
+      chat_store.return_prompt(prompt, { session_id: asked_in, vault_id });
+    }
   };
 
   return {
-    asked_in,
     vault_id,
     // The open vault changes before its sessions load, and the revision only
     // changes after.
     is_current: () =>
       revision === chat_store.revision &&
       vault_id === stores.vault.active_vault_id,
-    release,
+    refuse,
     begin: (prompt, run) => {
       if (prompt !== null) chat_store.add_user_message(prompt, run);
       const session_id = chat_store.active_id;
       if (!session_id) {
-        release();
+        refuse(null);
         return null;
       }
       const op_key = chat_op_key(session_id);
@@ -125,29 +140,17 @@ export function claim_chat_turn(
   };
 }
 
-export async function resolve_or_release<T>(
+export async function resolve_or_refuse<T>(
   claim: ChatTurnClaim,
+  prompt: string | null,
   resolving: Promise<T>,
 ): Promise<T> {
   try {
     return await resolving;
   } catch (error) {
-    claim.release();
+    claim.refuse(prompt);
     throw error;
   }
-}
-
-// A queued prompt sends only into the chat the user is looking at. In a chat
-// they left, it goes back to that chat's composer.
-export function take_sendable_prompt(
-  chat_store: AssistantChatStore,
-  session_id: string,
-): string | null {
-  if (session_id !== chat_store.active_id) {
-    chat_store.restore_queued_prompt(session_id);
-    return null;
-  }
-  return chat_store.take_queued_prompt(session_id);
 }
 
 // Both open surfaces (sidebar rag.open, panel assistant.open_panel) prime the
@@ -171,8 +174,9 @@ function payload_field(payload: unknown, field: string): string {
   return String((payload as Record<string, unknown>)?.[field] ?? "");
 }
 
-// A permission prompt passes a callback, because its buttons must work again when
-// the answer did not reach the agent.
+// A button passes a callback, because an action returns no result: a permission
+// prompt must work again when its answer did not reach the agent, and a copy
+// button says "Copied" only when the text reached the clipboard.
 function call_if_function(callback: unknown) {
   if (typeof callback === "function") (callback as () => void)();
 }
@@ -187,6 +191,7 @@ export function register_chat_actions(
     permissions: AssistantPermissionPort;
     assistant_proposals: AssistantProposalStore;
     documents: AssistantDocumentPort;
+    note_links: AgentProposalLinks;
   },
 ) {
   const {
@@ -201,10 +206,13 @@ export function register_chat_actions(
     permissions,
     assistant_proposals,
     documents,
+    note_links,
   } = input;
 
-  const sync_changed_notes = (paths: string[]) =>
-    sync_notes({ stores, services }, paths);
+  const sync_changed_notes = (
+    paths: string[],
+    restored: readonly RestoredNote[],
+  ) => sync_notes({ stores, services }, paths, restored);
 
   const agent_proposals = new AgentProposalService(
     services.git,
@@ -219,18 +227,22 @@ export function register_chat_actions(
     },
     assistant_proposals,
     () => Date.now(),
+    note_links,
+    input.on_paths_moved,
   );
 
   // Disk, not the editor store: a note that has been through "Keep my changes"
   // carries a stored mtime of 0, which resolves to no guard at all.
-  async function read_note_mtime(note_path: string): Promise<number | null> {
+  async function read_note_snapshot(
+    note_path: string,
+  ): Promise<AgentNoteSnapshot | null> {
     const vault_id = stores.vault.active_vault_id;
     if (!vault_id) return null;
     const doc = await services.note.read_note(
       vault_id,
       as_note_path(note_path),
     );
-    return doc.meta.mtime_ms;
+    return { mtime_ms: doc.meta.mtime_ms, markdown: String(doc.markdown) };
   }
 
   // A failed commit refreshes the git status first, so the store tells whether
@@ -265,9 +277,10 @@ export function register_chat_actions(
     () => registry.execute(ACTION_IDS.folder_refresh_tree),
     sync_changed_notes,
     agent_proposals,
-    read_note_mtime,
+    read_note_snapshot,
     { proposals: assistant_proposals, ops: stores.op },
     push_auto_approve,
+    () => [...stores.tab.conflicted_note_paths.values()].map(String),
   );
 
   function get_providers(): AiProviderConfig[] {
@@ -276,10 +289,13 @@ export function register_chat_actions(
 
   // The sessions name their own vault: the open one changes before the next
   // vault's sessions replace these.
+  function sessions_vault_id(): string | null {
+    return assistant_sessions.vault_id ?? stores.vault.active_vault_id;
+  }
+
   function persist_session(
     id: string,
-    vault_id: string | null = assistant_sessions.vault_id ??
-      stores.vault.active_vault_id,
+    vault_id: string | null = sessions_vault_id(),
   ) {
     const session = assistant_sessions.get_loaded(id);
     if (!vault_id || !session) return;
@@ -288,6 +304,28 @@ export function register_chat_actions(
 
   function persist_open_session() {
     if (chat_store.active_id) persist_session(chat_store.active_id);
+  }
+
+  // The standing permission that the answer made, by the sentence that the user
+  // clicked. The newest one is last in the list.
+  async function record_standing_grant(request_id: string) {
+    const label = chat_store.messages
+      .flatMap((message) => message.tool_events ?? [])
+      .find((event) => event.permission?.request_id === request_id)
+      ?.permission?.options.find(
+        (option) => option.kind === "allow_always",
+      )?.label;
+    if (label === undefined) return;
+    try {
+      const grant = (await permissions.grants()).findLast(
+        ({ description }) => label === `Always allow ${description}`,
+      );
+      if (grant) chat_store.standing_grants.set(request_id, grant);
+    } catch (e) {
+      log.warn("Agent permission grants were not read", {
+        error: error_message(e),
+      });
+    }
   }
 
   // Sessions hydrate as summary stubs; anything that reads or saves a body
@@ -318,30 +356,17 @@ export function register_chat_actions(
   function stop_turn(session_id: string | null) {
     const run_id = chat_store.request_stop(session_id);
     if (run_id !== null) assistant_kernel.stop(run_id);
+    if (session_id !== null) agent_runner.stop_waiting(session_id);
   }
 
   // The mode the composer shows says nothing about the run in flight, so each
   // stop action ends the turn whatever its kind.
   function stop_open_turn() {
-    // An aborted agent turn still resolves as `done`, so the stop itself is
-    // the only signal that the queued prompt must not send.
-    chat_store.restore_queued_prompt();
     stop_turn(chat_store.active_id);
   }
 
   function claim_turn(): ChatTurnClaim | null {
     return claim_chat_turn(chat_store, stores);
-  }
-
-  // A regenerated question never came from the composer, so it has nothing to
-  // go back to.
-  function refuse_turn(
-    claim: ChatTurnClaim,
-    prompt: string,
-    is_rerun: boolean,
-  ) {
-    if (!is_rerun) chat_store.restore_to_composer(prompt, claim.asked_in);
-    claim.release();
   }
 
   function settle_turn(session_id: string, vault_id: string | null) {
@@ -364,7 +389,7 @@ export function register_chat_actions(
     const session = assistant_sessions.get(session_id);
     if (!session || !should_autotitle(session)) return;
     const replies = session.messages.filter(
-      (m) => m.role === "assistant" && !m.notice,
+      (m) => m.role === "assistant" && !m.notice && !m.stopped,
     );
     if (replies.length !== 1) return;
     const title = await session_service.generate_title(
@@ -422,19 +447,25 @@ export function register_chat_actions(
       if (check.status === "missing") toast.error(check.reason);
       return null;
     }
-    return provider;
+    return provider_for_chat(provider, chat_store.model_choice);
   }
 
-  // A runner returns the chat its turn ended in, or null when no turn ran to
-  // its end there. The caller drains that chat's queued prompt.
+  // D4: a turn that was stopped or failed is not consent to send what waited.
+  // A runner returns the chat of a turn that completed, or null, and the caller
+  // continues the queue of that chat.
   async function run_ask(
     claim: ChatTurnClaim,
     question: string,
     reuse_last_user: boolean,
   ): Promise<string | null> {
-    const provider = await resolve_or_release(claim, resolve_ask_provider());
+    const typed = reuse_last_user ? null : question;
+    const provider = await resolve_or_refuse(
+      claim,
+      typed,
+      resolve_ask_provider(),
+    );
     if (!provider || !claim.is_current()) {
-      refuse_turn(claim, question, reuse_last_user);
+      claim.refuse(typed);
       return null;
     }
 
@@ -446,43 +477,49 @@ export function register_chat_actions(
           messages.findLastIndex((m) => m.role === "user"),
         )
       : messages;
-    const turn = claim.begin(reuse_last_user ? null : question, {
-      kind: "ask",
-    });
+    const turn = claim.begin(typed, { kind: "ask" });
     if (!turn) return null;
     const { session_id, op_key, is_live } = turn;
     const { vault_id } = claim;
     const { scope, attached_document: attached } = chat_store;
 
     const open_note = stores.editor.open_note;
-    let image_parts: AiImagePart[] = [];
-    if (
-      open_note &&
+    const has_note_images =
+      open_note !== null &&
       should_attach_open_note_images({
         question,
         scope,
         note_path: String(open_note.meta.path),
         note_title: String(open_note.meta.title),
-      })
-    ) {
-      image_parts = await collect_open_note_image_parts(input);
-    }
-
-    // The attachment resolves fresh from the open buffer at submit time
-    // (snapshot chip, live content). A closed tab silently drops out of the
-    // turn — the chip renders "(closed)" as the signal.
-    const attachment = attached
-      ? (documents.read_document(attached.path) ?? undefined)
-      : undefined;
+      });
+    const abandon = () => {
+      stores.op.reset(op_key);
+      return null;
+    };
 
     let context_stats: AssistantContextStats | null = null;
     let run_started = false;
+    // The service yields `done` only on a natural finish: a stopped run ends the
+    // stream without it, and an errored one yields `error` instead.
+    let completed = false;
     try {
+      const image_parts: AiImagePart[] = has_note_images
+        ? await collect_open_note_image_parts(input)
+        : [];
+      // The query searches the vault that is open when it starts.
+      if (!is_live() || vault_id !== stores.vault.active_vault_id) {
+        return abandon();
+      }
+
+      // The attachment resolves fresh from the open buffer at submit time
+      // (snapshot chip, live content). A closed tab silently drops out of the
+      // turn — the chip renders "(closed)" as the signal.
+      const attachment = attached
+        ? (documents.read_document(attached.path) ?? undefined)
+        : undefined;
+
       let errored = false;
-      // The service yields `done` only on a natural finish: a stopped run ends
-      // the stream without it, and an errored one yields `error` instead.
-      let completed = false;
-      for await (const event of chat_service.query(
+      const query_input = () =>
         build_chat_query_input({
           question,
           provider_config: provider,
@@ -496,8 +533,11 @@ export function register_chat_actions(
             run_started = true;
             turn.on_run_started(handle);
           },
-        }),
-      )) {
+        });
+      const events = chat_store.is_stop_requested(session_id)
+        ? []
+        : chat_service.query(query_input());
+      for await (const event of events) {
         if (!is_live()) break;
         // Stopped while retrieval ran: leave before the service starts a run.
         if (!run_started && chat_store.is_stop_requested(session_id)) break;
@@ -528,33 +568,26 @@ export function register_chat_actions(
           completed = true;
         }
       }
-      if (!is_live()) {
-        stores.op.reset(op_key);
-        return null;
-      }
+      if (!is_live()) return abandon();
       if (!errored) {
         if (completed) chat_store.finish_streaming(session_id);
         else chat_store.stop_streaming(session_id);
         stores.op.succeed(op_key);
-        if (completed) announce("Vault chat reply ready");
+      }
+      if (completed) {
+        announce("Vault chat reply ready");
         void maybe_autotitle(provider, session_id, vault_id);
       }
-      // D4: a turn that never completed was stopped or failed, and neither is
-      // consent to send. The queued prompt goes back to the composer.
-      if (!completed) chat_store.restore_queued_prompt(session_id);
     } catch (err) {
-      if (!is_live()) {
-        stores.op.reset(op_key);
-        return null;
-      }
+      if (!is_live()) return abandon();
       const message = error_message(err);
       chat_store.fail_streaming(message, undefined, session_id);
       stores.op.fail(op_key, message);
-      chat_store.restore_queued_prompt(session_id);
     }
+    const continues = completed && !chat_store.is_stop_requested(session_id);
     // persist failed turns too, so the exchange survives a reload
     settle_turn(session_id, vault_id);
-    return session_id;
+    return continues ? session_id : null;
   }
 
   async function resolve_agent_run() {
@@ -571,19 +604,23 @@ export function register_chat_actions(
   async function run_agent(
     claim: ChatTurnClaim,
     prompt: string,
+    open_note: string | null,
     reuse_last_user: boolean,
   ): Promise<string | null> {
-    const run = await resolve_or_release(claim, resolve_agent_run());
+    const typed = reuse_last_user ? null : prompt;
+    const run = await resolve_or_refuse(claim, typed, resolve_agent_run());
     if (!run || !claim.is_current()) {
-      refuse_turn(claim, prompt, reuse_last_user);
+      claim.refuse(typed);
       return null;
     }
     const { provider, backend } = run;
 
     const messages_before = chat_store.messages;
+    const agent_session_before = chat_store.active?.agent_session_id;
     if (reuse_last_user) chat_store.drop_last_reply();
-    const turn = claim.begin(reuse_last_user ? null : prompt, {
+    const turn = claim.begin(typed, {
       kind: "agent",
+      ...(open_note === null ? {} : { open_note }),
     });
     if (!turn) return null;
     const { session_id, op_key, is_live } = turn;
@@ -591,7 +628,7 @@ export function register_chat_actions(
     chat_store.set_loading_stage("generating", session_id);
 
     const result = await agent_runner
-      .run_turn(provider, prompt, backend)
+      .run_turn(provider, prompt, backend, is_live, open_note)
       .catch((err: unknown) => {
         const message = error_message(err);
         chat_store.fail_streaming(message, undefined, session_id);
@@ -599,53 +636,75 @@ export function register_chat_actions(
       });
     if (!is_live()) {
       stores.op.reset(op_key);
+      // Undo can bring a deleted chat back while its run still ends.
+      persist_session(session_id, vault_id);
       return null;
     }
     if (result.status === "done") {
       stores.op.succeed(op_key);
       announce("Vault chat reply ready");
       void maybe_autotitle(provider, session_id, vault_id);
+    } else if (result.status === "stopped") {
+      stores.op.succeed(op_key);
     } else if (result.status === "refused") {
       stores.op.reset(op_key);
       toast.error(result.message);
       assistant_sessions.replace_messages(session_id, messages_before);
-      if (!reuse_last_user) chat_store.restore_to_composer(prompt, session_id);
-      chat_store.restore_queued_prompt(session_id);
+      assistant_sessions.patch_session(session_id, {
+        agent_session_id: agent_session_before,
+      });
+      if (typed !== null) chat_store.restore_to_composer(typed, session_id);
     } else {
       stores.op.fail(op_key, result.message);
-      chat_store.restore_queued_prompt(session_id);
     }
+    const continues =
+      result.status === "done" && !chat_store.is_stop_requested(session_id);
     settle_turn(session_id, vault_id);
-    return session_id;
+    return continues ? session_id : null;
   }
 
   function run_chat_turn(
     claim: ChatTurnClaim,
     question: string,
-    mode: AssistantChatMode,
+    run: { kind: AssistantChatMode; open_note: string | null },
     reuse_last_user: boolean,
   ): Promise<string | null> {
-    return mode === "agent"
-      ? run_agent(claim, question, reuse_last_user)
+    return run.kind === "agent"
+      ? run_agent(claim, question, run.open_note, reuse_last_user)
       : run_ask(claim, question, reuse_last_user);
   }
 
-  async function submit_prompt(prompt: string): Promise<string | null> {
-    const claim = claim_turn();
-    if (!claim) {
-      chat_store.queue_prompt(prompt);
-      return null;
-    }
-    return await run_chat_turn(claim, prompt, chat_store.mode, false);
+  function open_note_to_send(): string | null {
+    if (chat_store.omit_open_note) return null;
+    return agent_open_note_path(stores.editor.open_note, stores.tab.active_tab);
   }
 
-  async function drain_queued_prompts(ended_in: string | null) {
-    let session_id = ended_in;
-    while (session_id !== null) {
-      const queued = take_sendable_prompt(chat_store, session_id);
-      if (queued === null) return;
-      session_id = await submit_prompt(queued);
+  async function submit_prompt(
+    prompt: string,
+    open_note: string | null,
+  ): Promise<string | null> {
+    const claim = claim_turn();
+    if (!claim) {
+      chat_store.queue_prompt(prompt, open_note);
+      return null;
     }
+    const run = { kind: chat_store.mode, open_note };
+    return await run_chat_turn(claim, prompt, run, false);
+  }
+
+  // Sends the waiting prompts of the open chat, one turn each, until one does not
+  // complete or the user opens another chat.
+  async function send_queued_prompts() {
+    const { active_id } = chat_store;
+    if (stores.op.is_pending(chat_op_key(active_id))) return;
+    const next = chat_store.take_queued_prompt();
+    if (next)
+      await continue_queue(await submit_prompt(next.text, next.open_note));
+  }
+
+  async function continue_queue(completed_in: string | null) {
+    if (completed_in === null || completed_in !== chat_store.active_id) return;
+    await send_queued_prompts();
   }
 
   registry.register({
@@ -654,7 +713,29 @@ export function register_chat_actions(
     execute: async (payload: unknown) => {
       const question = payload_field(payload, "question").trim();
       if (!question) return;
-      await drain_queued_prompts(await submit_prompt(question));
+      await continue_queue(await submit_prompt(question, open_note_to_send()));
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.rag_send_queued_prompts,
+    label: "Send Queued Vault Chat Prompts",
+    execute: send_queued_prompts,
+  });
+
+  registry.register({
+    id: ACTION_IDS.rag_edit_queued_prompt,
+    label: "Edit Queued Vault Chat Prompt",
+    execute: (...args: unknown[]) => {
+      if (typeof args[0] === "string") chat_store.edit_queued_prompt(args[0]);
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.rag_remove_queued_prompt,
+    label: "Remove Queued Vault Chat Prompt",
+    execute: (...args: unknown[]) => {
+      if (typeof args[0] === "string") chat_store.remove_queued_prompt(args[0]);
     },
   });
 
@@ -664,7 +745,9 @@ export function register_chat_actions(
     const question = chat_store.last_question;
     if (!question) return;
     // A question saved before runs were recorded is asked: that changes no note.
-    const run = chat_store.last_user_message?.run ?? { kind: "ask" };
+    const run = chat_store.last_user_message?.run ?? {
+      kind: "ask" as const,
+    };
     if (run.kind === "edit") {
       await registry.execute(
         ACTION_IDS.assistant_edit_open_tab,
@@ -675,16 +758,18 @@ export function register_chat_actions(
     }
     const claim = claim_turn();
     if (!claim) return;
-    const runnable = await resolve_or_release<unknown>(
+    const runnable = await resolve_or_refuse<unknown>(
       claim,
+      null,
       run.kind === "agent" ? resolve_agent_run() : resolve_ask_provider(),
     );
     if (!runnable || !claim.is_current()) {
-      claim.release();
+      claim.refuse(null);
       return;
     }
-    await drain_queued_prompts(
-      await run_chat_turn(claim, question, run.kind, true),
+    const { kind, open_note = null } = run;
+    await continue_queue(
+      await run_chat_turn(claim, question, { kind, open_note }, true),
     );
   }
 
@@ -718,6 +803,34 @@ export function register_chat_actions(
       } catch (e) {
         toast_error("Couldn't send the permission answer to the agent", e);
         call_if_function(on_failed);
+        return;
+      }
+      if ((response as PermissionResponse).kind === "allow_always") {
+        await record_standing_grant(request_id);
+      }
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.assistant_undo_always_allow,
+    label: "Undo Always Allow",
+    execute: async (...args: unknown[]) => {
+      // A card names its request, and Settings names the grant.
+      const target = args[0] as string | Grant | undefined;
+      const made =
+        typeof target === "string"
+          ? chat_store.standing_grants.get(target)
+          : target;
+      if (!made) return;
+      try {
+        // A second answer with the same scope replaces the grant under a new id.
+        const grant = (await permissions.grants()).find((stored) =>
+          is_same_permission(stored, made),
+        );
+        if (grant) await permissions.revoke(grant.id);
+        chat_store.forget_standing_grants(made);
+      } catch (e) {
+        toast_error("Couldn't remove the standing permission", e);
       }
     },
   });
@@ -760,6 +873,15 @@ export function register_chat_actions(
     },
   });
 
+  async function copy_text(text: string, on_copied: unknown, failure: string) {
+    try {
+      await services.clipboard.copy_text(text);
+      call_if_function(on_copied);
+    } catch {
+      toast.error(failure);
+    }
+  }
+
   registry.register({
     id: ACTION_IDS.rag_copy_message,
     label: "Copy Vault Chat Message",
@@ -767,11 +889,7 @@ export function register_chat_actions(
       const id = typeof args[0] === "string" ? args[0] : "";
       const message = chat_store.messages.find((m) => m.id === id);
       if (!message) return;
-      try {
-        await services.clipboard.copy_text(message.content);
-      } catch {
-        toast.error("Failed to copy message");
-      }
+      await copy_text(message.content, args[1], "Failed to copy message");
     },
   });
 
@@ -791,11 +909,7 @@ export function register_chat_actions(
     execute: async (...args: unknown[]) => {
       const detail = typeof args[0] === "string" ? args[0] : "";
       if (!detail) return;
-      try {
-        await services.clipboard.copy_text(detail);
-      } catch {
-        toast.error("Failed to copy error details");
-      }
+      await copy_text(detail, args[1], "Failed to copy error details");
     },
   });
 
@@ -816,8 +930,20 @@ export function register_chat_actions(
     execute: (...args: unknown[]) => {
       const id = typeof args[0] === "string" ? args[0] : "";
       if (!id) return;
+      const changed_files = chat_store.active?.changed_files ?? [];
       const new_id = chat_store.fork_session(id);
       if (!new_id) return;
+      const kept_calls = chat_store.messages.flatMap(
+        (m) => m.tool_events ?? [],
+      );
+      chat_store.add_changed_files(
+        paths_changed_by(
+          kept_calls,
+          changed_files,
+          String(stores.vault.vault?.path ?? ""),
+        ),
+        new_id,
+      );
       persist_session(new_id);
     },
   });
@@ -862,16 +988,49 @@ export function register_chat_actions(
     },
   });
 
+  function undo_delete(deleted: DeletedChat, vault_id: string | null) {
+    chat_store.restore_deleted(deleted, sessions_vault_id() === vault_id);
+    if (vault_id) void session_service.save_session(vault_id, deleted.session);
+  }
+
   registry.register({
     id: ACTION_IDS.rag_delete_session,
     label: "Delete Vault Chat Session",
-    execute: (...args: unknown[]) => {
+    execute: async (...args: unknown[]) => {
       const id = typeof args[0] === "string" ? args[0] : "";
       if (!id) return;
-      const vault_id = stores.vault.active_vault_id;
+      const listed_in = assistant_sessions.vault_id;
+      const vault_id = sessions_vault_id();
       stop_turn(id);
-      chat_store.delete_session(id);
+      // Undo needs the text of a chat that the list knows only by its title.
+      if (!assistant_sessions.is_loaded(id)) {
+        await ensure_assistant_session_loaded(
+          assistant_sessions,
+          session_service,
+          id,
+        );
+        if (assistant_sessions.vault_id !== listed_in) return;
+      }
+      const title = assistant_sessions.get(id)?.title;
+      if (title === undefined) return;
+      chat_store.stop_streaming(id);
+      const deleted = chat_store.delete_session(id);
       if (vault_id) void session_service.delete_session(vault_id, id);
+      if (!deleted) {
+        toast.info(`Deleted "${title}"`, {
+          description: "The chat could not be read, so there is no Undo.",
+        });
+        return;
+      }
+      toast.info(`Deleted "${title}"`, {
+        duration: DELETE_UNDO_DURATION_MS,
+        action: {
+          label: "Undo",
+          onClick: () => {
+            undo_delete(deleted, vault_id);
+          },
+        },
+      });
     },
   });
 

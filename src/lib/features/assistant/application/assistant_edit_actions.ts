@@ -2,6 +2,8 @@ import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { toast } from "$lib/shared/ui/toast";
 import { build_proposal } from "$lib/features/ai";
 import { build_document_attachment } from "$lib/features/assistant/domain/document_attachment";
+import { provider_for_chat } from "$lib/features/assistant/domain/chat_model";
+import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import type {
   AssistantDocumentPort,
@@ -21,8 +23,7 @@ import type { Proposal } from "$lib/features/assistant/types/proposal";
 // slot as ask.
 import {
   claim_chat_turn,
-  resolve_or_release,
-  take_sendable_prompt,
+  resolve_or_refuse,
 } from "$lib/features/assistant/application/chat_actions";
 
 function changed_hunk_count(proposal: Proposal): number {
@@ -137,36 +138,38 @@ export function register_assistant_edit_actions(
     },
   });
 
-  // Returns the chat its turn ended in, or null when no turn ran to its end
-  // there. A rerun names its target and never came from the composer, so its
-  // text has nothing to go back to.
+  async function resolve_edit_provider(): Promise<AiProviderConfig | null> {
+    const requested_id =
+      chat_store.provider_id ||
+      stores.ui.editor_settings.ai_default_provider_id;
+    const provider = await assistant_kernel.resolve_provider(requested_id);
+    if (provider) return provider_for_chat(provider, chat_store.model_choice);
+    const check = await assistant_kernel.check_provider(requested_id);
+    if (check.status === "missing") toast.error(check.reason);
+    return null;
+  }
+
+  // Returns the chat of an edit that completed, or null: a failed or a stopped
+  // edit is not consent to send what waited. A rerun names its target and never
+  // came from the composer, so its text has nothing to go back to.
   async function run_edit(
     instructions: string,
     rerun_target: AssistantTurnTarget | null,
   ): Promise<string | null> {
+    const typed = rerun_target ? null : instructions;
     const claim = claim_chat_turn(chat_store, stores);
     if (!claim) {
-      if (!rerun_target) chat_store.restore_to_composer(instructions);
+      if (typed !== null) chat_store.restore_to_composer(typed);
       return null;
     }
 
-    const provider = await resolve_or_release(
+    const provider = await resolve_or_refuse(
       claim,
-      assistant_kernel.resolve_provider(
-        chat_store.provider_id ||
-          stores.ui.editor_settings.ai_default_provider_id,
-      ),
+      typed,
+      resolve_edit_provider(),
     );
-    if (!provider) {
-      toast.error("No AI provider configured");
-      claim.release();
-      return null;
-    }
-    if (!claim.is_current()) {
-      if (!rerun_target) {
-        chat_store.restore_to_composer(instructions, claim.asked_in);
-      }
-      claim.release();
+    if (!provider || !claim.is_current()) {
+      claim.refuse(typed);
       return null;
     }
 
@@ -179,13 +182,13 @@ export function register_assistant_edit_actions(
           ? `Open ${rerun_target.title} to run this edit again`
           : "Open a note or an editable document to edit it",
       );
-      claim.release();
+      claim.refuse(typed);
       return null;
     }
 
     if (rerun_target) chat_store.drop_last_reply();
     const { kind, path, title } = target;
-    const turn = claim.begin(rerun_target ? null : instructions, {
+    const turn = claim.begin(typed, {
       kind: "edit",
       target: { kind, path, title },
     });
@@ -196,16 +199,19 @@ export function register_assistant_edit_actions(
       turn.is_live() && stores.vault.active_vault_id === claim.vault_id;
     chat_store.set_loading_stage("generating", session_id);
 
+    let completed = false;
     const complete = (reply: string) => {
-      chat_store.add_assistant_message(reply, [], session_id);
+      completed = true;
+      chat_store.add_assistant_message(reply, [], session_id, {
+        ...chat_store.turn_duration(session_id),
+        ...(run_id === null ? {} : { run_id }),
+      });
       chat_store.finish_streaming(session_id);
       stores.op.succeed(op_key);
     };
-    // Neither a failed nor a stopped edit is consent to send what waited.
-    const fail = (message: string) => {
-      chat_store.fail_streaming(message, undefined, session_id);
+    const fail = (message: string, detail?: string) => {
+      chat_store.fail_streaming(message, detail, session_id);
       stores.op.fail(op_key, message);
-      chat_store.restore_queued_prompt(session_id);
     };
 
     let run_id: string | null = null;
@@ -226,12 +232,11 @@ export function register_assistant_edit_actions(
 
       switch (result.status) {
         case "error":
-          fail(result.message);
+          fail(result.message, result.detail);
           break;
         case "stopped":
           chat_store.finish_streaming(session_id);
           stores.op.succeed(op_key);
-          chat_store.restore_queued_prompt(session_id);
           break;
         case "no_edits":
           complete(`No changes to ${title} were proposed.\n\n${result.reply}`);
@@ -252,9 +257,10 @@ export function register_assistant_edit_actions(
       }
       fail(err instanceof Error ? err.message : String(err));
     }
+    const continues = completed && !chat_store.is_stop_requested(session_id);
     chat_store.end_turn(session_id);
     persist_session(session_id, claim.vault_id);
-    return session_id;
+    return continues ? session_id : null;
   }
 
   // NEVER auto-accepts (I5 two-acts): the diff lands in the review queue; the
@@ -277,7 +283,7 @@ export function register_assistant_edit_actions(
     const changes = changed_hunk_count(proposal);
     if (changes === 0) return `No changes to ${target.title} were proposed.`;
     assistant_proposals.add(proposal);
-    return `Proposed ${String(changes)} change${changes === 1 ? "" : "s"} to ${target.title}. Open the review centre to apply them.`;
+    return `Proposed ${String(changes)} change${changes === 1 ? "" : "s"} to ${target.title}.`;
   }
 
   registry.register({
@@ -286,15 +292,17 @@ export function register_assistant_edit_actions(
     execute: async (...args: unknown[]) => {
       const instructions = typeof args[0] === "string" ? args[0].trim() : "";
       if (!instructions) return;
+      const rerun_target = (args[1] ?? null) as AssistantTurnTarget | null;
       if (!stores.ui.editor_settings.ai_enabled) {
         toast.info("AI Assistant is disabled in settings");
+        if (!rerun_target) chat_store.restore_to_composer(instructions);
         return;
       }
-      const rerun_target = (args[1] ?? null) as AssistantTurnTarget | null;
-      const ended_in = await run_edit(instructions, rerun_target);
-      if (ended_in === null) return;
-      const queued = take_sendable_prompt(chat_store, ended_in);
-      if (queued !== null) await registry.execute(ACTION_IDS.rag_ask, queued);
+      const completed_in = await run_edit(instructions, rerun_target);
+      if (completed_in === null || completed_in !== chat_store.active_id)
+        return;
+      if (chat_store.queued_prompts.length === 0) return;
+      await registry.execute(ACTION_IDS.rag_send_queued_prompts);
     },
   });
 }

@@ -1,6 +1,8 @@
 use crate::features::canvas::watched_board::WatchedBoard;
-use axum::extract::State;
+use axum::body::{to_bytes, Body};
+use axum::extract::{Request, State};
 use axum::http::StatusCode;
+use axum::middleware::{self, Next};
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::{Json, Router};
@@ -15,7 +17,7 @@ use crate::features::mcp::auth;
 use crate::features::mcp::http::{HttpAppState, DEFAULT_PORT};
 use crate::features::mcp::resources::{self, ResourceError};
 use crate::features::mcp::router::McpRouter;
-use crate::features::mcp::types::ResourcesReadParams;
+use crate::features::mcp::types::{ResourcesReadParams, PROTOCOL_VERSIONS};
 use crate::features::mcp::shared_ops::{
     self, CreateNoteArgs as SharedCreateArgs, CreateResult, OpError,
 };
@@ -31,6 +33,7 @@ use crate::shared::{io_utils, storage};
 struct ReadResponse {
     path: String,
     content: String,
+    mtime: i64,
 }
 
 #[derive(Serialize)]
@@ -66,6 +69,50 @@ fn op_err_to_response(e: OpError) -> axum::response::Response {
 
 fn mutation_ok(path: String) -> axum::response::Response {
     (StatusCode::OK, Json(MutationResponse { ok: true, path })).into_response()
+}
+
+fn moved_ok(path: String, repair: shared_ops::LinkRepair) -> axum::response::Response {
+    let reply = serde_json::json!({
+        "ok": true,
+        "path": path,
+        "updated_links": repair.updated,
+        "link_problems": repair.problems,
+    });
+    (StatusCode::OK, Json(reply)).into_response()
+}
+
+pub(crate) type VaultRefusal = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+/// Each route that uses a vault names it in the `vault_id` field of its body, so
+/// one check here covers all of them.
+pub(crate) fn refuse_vault_links(routes: Router, refusal_for: VaultRefusal) -> Router {
+    routes.layer(middleware::from_fn_with_state(refusal_for, vault_links_middleware))
+}
+
+async fn vault_links_middleware(
+    State(refusal_for): State<VaultRefusal>,
+    request: Request,
+    next: Next,
+) -> axum::response::Response {
+    let (parts, body) = request.into_parts();
+    let bytes = match to_bytes(body, MAX_BODY_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            return json_err(StatusCode::PAYLOAD_TOO_LARGE, format!("cannot read the request: {e}"))
+        }
+    };
+    let refusal = named_vault(&bytes).and_then(|vault_id| refusal_for(&vault_id));
+    if let Some(refusal) = refusal {
+        return json_err(StatusCode::FORBIDDEN, refusal);
+    }
+    next.run(Request::from_parts(parts, Body::from(bytes))).await
+}
+
+fn named_vault(body: &[u8]) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_slice(body).ok()?;
+    Some(body.get("vault_id")?.as_str()?.to_string())
 }
 
 pub fn cli_router() -> Router<Arc<HttpAppState>> {
@@ -119,8 +166,13 @@ async fn cli_read(
     Json(params): Json<shared_ops::VaultPathArgs>,
 ) -> axum::response::Response {
     match shared_ops::read_note(state.app(), &params.vault_id, &params.path) {
-        Ok((path, content)) => {
-            (StatusCode::OK, Json(ReadResponse { path, content })).into_response()
+        Ok(note) => {
+            let response = ReadResponse {
+                path: params.path,
+                content: note.content,
+                mtime: note.mtime_ms,
+            };
+            (StatusCode::OK, Json(response)).into_response()
         }
         Err(e) => op_err_to_response(e),
     }
@@ -232,7 +284,7 @@ async fn cli_create(
 ) -> axum::response::Response {
     match shared_ops::create_note(state.app(), &params) {
         Ok(CreateResult::Created(meta)) => (StatusCode::CREATED, Json(meta)).into_response(),
-        Ok(CreateResult::Overwritten(path)) => mutation_ok(path),
+        Ok(CreateResult::Overwritten { path, .. }) => mutation_ok(path),
         Err(e) => op_err_to_response(e),
     }
 }
@@ -241,8 +293,8 @@ async fn cli_write(
     State(state): State<Arc<HttpAppState>>,
     Json(params): Json<shared_ops::WriteNoteArgs>,
 ) -> axum::response::Response {
-    match shared_ops::write_note(state.app(), &params.vault_id, &params.path, &params.content) {
-        Ok(path) => mutation_ok(path),
+    match shared_ops::write_note(state.app(), &params) {
+        Ok(_) => mutation_ok(params.path),
         Err(e) => op_err_to_response(e),
     }
 }
@@ -251,8 +303,14 @@ async fn cli_append(
     State(state): State<Arc<HttpAppState>>,
     Json(params): Json<shared_ops::WriteNoteArgs>,
 ) -> axum::response::Response {
-    match shared_ops::append_to_note(state.app(), &params.vault_id, &params.path, &params.content) {
-        Ok(path) => mutation_ok(path),
+    match shared_ops::append_to_note(
+        state.app(),
+        &params.vault_id,
+        &params.path,
+        &params.content,
+        params.expected_mtime,
+    ) {
+        Ok(_) => mutation_ok(params.path),
         Err(e) => op_err_to_response(e),
     }
 }
@@ -261,9 +319,14 @@ async fn cli_prepend(
     State(state): State<Arc<HttpAppState>>,
     Json(params): Json<shared_ops::WriteNoteArgs>,
 ) -> axum::response::Response {
-    match shared_ops::prepend_to_note(state.app(), &params.vault_id, &params.path, &params.content)
-    {
-        Ok(path) => mutation_ok(path),
+    match shared_ops::prepend_to_note(
+        state.app(),
+        &params.vault_id,
+        &params.path,
+        &params.content,
+        params.expected_mtime,
+    ) {
+        Ok(_) => mutation_ok(params.path),
         Err(e) => op_err_to_response(e),
     }
 }
@@ -278,15 +341,7 @@ async fn cli_rename(
         &params.path,
         &params.new_path,
     ) {
-        Ok((_, updated_count)) => (
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "ok": true,
-                "path": params.new_path,
-                "updated_links": updated_count,
-            })),
-        )
-            .into_response(),
+        Ok((_, repair)) => moved_ok(params.new_path, repair),
         Err(e) => op_err_to_response(e),
     }
 }
@@ -296,15 +351,7 @@ async fn cli_move(
     Json(params): Json<shared_ops::MoveArgs>,
 ) -> axum::response::Response {
     match shared_ops::move_note(state.app(), &params.vault_id, &params.path, &params.to) {
-        Ok((path, updated_count)) => (
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "ok": true,
-                "path": path,
-                "updated_links": updated_count,
-            })),
-        )
-            .into_response(),
+        Ok((path, repair)) => moved_ok(path, repair),
         Err(e) => op_err_to_response(e),
     }
 }
@@ -331,7 +378,7 @@ async fn cli_ensure_frontmatter(
     Json(params): Json<shared_ops::VaultPathArgs>,
 ) -> axum::response::Response {
     match shared_ops::ensure_frontmatter(state.app(), &params.vault_id, &params.path) {
-        Ok(path) => mutation_ok(path),
+        Ok(()) => mutation_ok(params.path),
         Err(e) => op_err_to_response(e),
     }
 }
@@ -789,11 +836,12 @@ pub(crate) fn set_task_status(
     path: &str,
     line_number: usize,
     status: TaskStatus,
+    index: impl FnOnce(&str),
 ) -> Result<std::path::PathBuf, OpError> {
     let abs_path = shared_ops::resolve_note_abs(root, path)?;
-    let _lock = shared_ops::lock_note(&abs_path);
     tasks_service::update_task_state_in_file(&abs_path, line_number, status)
         .map_err(OpError::Internal)?;
+    index(path);
     Ok(abs_path)
 }
 
@@ -811,6 +859,7 @@ async fn cli_tasks_update(
         &params.path,
         params.line_number,
         params.status,
+        |path| shared_ops::index_note(state.app(), &params.vault_id, path),
     ) {
         Ok(a) => a,
         Err(e) => return op_err_to_response(e),
@@ -897,7 +946,7 @@ async fn cli_mcp_inspect() -> axum::response::Response {
         "server": {
             "name": "carbide",
             "version": env!("CARGO_PKG_VERSION"),
-            "protocol_version": "2024-11-05"
+            "protocol_version": PROTOCOL_VERSIONS[0]
         },
         "transport": {
             "http_url": format!("http://127.0.0.1:{}/mcp", DEFAULT_PORT),
@@ -925,10 +974,12 @@ mod tests {
         let resp = ReadResponse {
             path: "test.md".into(),
             content: "# Hello".into(),
+            mtime: 1_700_000_000_123,
         };
         let json = serde_json::to_value(resp).unwrap();
         assert_eq!(json["path"], "test.md");
         assert_eq!(json["content"], "# Hello");
+        assert_eq!(json["mtime"], 1_700_000_000_123_i64);
     }
 
     #[test]

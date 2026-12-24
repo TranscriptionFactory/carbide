@@ -123,7 +123,7 @@ function make_seam(...events: RunEvent[]) {
   const { chat } = create_chat_seam({
     search,
     notes,
-    tag: { get_notes_for_tag: vi.fn().mockResolvedValue([]) },
+    tag: { get_notes_for_tag_prefix: vi.fn().mockResolvedValue([]) },
     bases: { load_view: vi.fn(), query: vi.fn() },
     run_starter: run_starter as never,
   });
@@ -344,6 +344,57 @@ describe("collect_chat_query_response", () => {
       answer: "hello world",
       citations: [{ index: 1, note_path: "a.md", title: "A" }],
       error: null,
+    });
+  });
+
+  it.each([
+    [
+      "only keywords ran",
+      { keyword_only: "model_loading" as const },
+      "Costs rose [1].\n\nAnswered from keyword matches. The search model is still loading.",
+    ],
+    [
+      "a mention matched no note",
+      { dropped_mentions: ["ghost", "old plan"] },
+      "Costs rose [1].\n\nMentioned but not sent: ghost, old plan.",
+    ],
+    ["there is nothing to report", {}, "Costs rose [1]."],
+  ])("ends the answer with a note when %s", async (_name, stats, answer) => {
+    const stream: AssistantChatStreamEvent[] = [
+      {
+        type: "sources",
+        stats: { retrieved: 1, used: 1, truncated: 0, ...stats },
+        sources: [],
+      },
+      { type: "text", text: "Costs rose [1]." },
+      { type: "done" },
+    ];
+    async function* events(): AsyncGenerator<AssistantChatStreamEvent> {
+      for (const event of stream) yield await Promise.resolve(event);
+    }
+
+    expect((await collect_chat_query_response(events())).answer).toBe(answer);
+  });
+
+  it("adds no note to a run that failed before its answer", async () => {
+    async function* events(): AsyncGenerator<AssistantChatStreamEvent> {
+      yield await Promise.resolve({
+        type: "sources" as const,
+        stats: {
+          retrieved: 1,
+          used: 1,
+          truncated: 0,
+          keyword_only: "model_failed" as const,
+        },
+        sources: [],
+      });
+      yield { type: "error", error: "boom" };
+    }
+
+    expect(await collect_chat_query_response(events())).toEqual({
+      answer: "",
+      citations: [],
+      error: "boom",
     });
   });
 

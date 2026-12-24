@@ -5,6 +5,7 @@ import { VaultStore } from "$lib/features/vault/state/vault_store.svelte";
 import { as_note_path } from "$lib/shared/types/ids";
 import { create_test_vault } from "../helpers/test_fixtures";
 import type { NoteMeta } from "$lib/shared/types/note";
+import type { NoteLinksSnapshot } from "$lib/features/search";
 import type { OrphanLink, SemanticSearchHit } from "$lib/shared/types/search";
 import type { MarkdownLspPort } from "$lib/features/markdown_lsp";
 import type { MarkdownLspStore } from "$lib/features/markdown_lsp";
@@ -312,6 +313,69 @@ describe("LinksService", () => {
     expect(links_store.orphan_links).toEqual([orphan("missing.md")]);
   });
 
+  it("shows the planned links with no read of the links of the note", async () => {
+    const vault_store = new VaultStore();
+    vault_store.set_vault(create_test_vault());
+    const links_store = new LinksStore();
+    const service = new LinksService(
+      make_search_port({
+        get_note_links_snapshot: vi.fn().mockResolvedValue({
+          backlinks: [note("ref.md")],
+          outlinks: [],
+          orphan_links: [orphan("missing.md")],
+          attachments: [],
+        }),
+        get_file_cache: vi.fn().mockRejectedValue(new Error("no row")),
+      }),
+      vault_store,
+      links_store,
+      make_markdown_lsp_port(),
+      make_markdown_lsp_store("stopped"),
+    );
+
+    await service.load_note_links("target.md");
+
+    expect(links_store.global_status).toBe("ready");
+    expect(links_store.backlinks.map((link) => link.path)).toEqual(["ref.md"]);
+    expect(links_store.orphan_links).toEqual([orphan("missing.md")]);
+  });
+
+  it("does not show the planned links of a note that is no longer active", async () => {
+    const vault_store = new VaultStore();
+    vault_store.set_vault(create_test_vault());
+    const links_store = new LinksStore();
+    const slow_snapshot = create_deferred<NoteLinksSnapshot>();
+    const snapshot = (orphan_links: OrphanLink[]): NoteLinksSnapshot => ({
+      backlinks: [],
+      outlinks: [],
+      orphan_links,
+      attachments: [],
+    });
+    const service = new LinksService(
+      make_search_port({
+        get_note_links_snapshot: vi
+          .fn()
+          .mockImplementation((_vault_id: string, path: string) =>
+            path === "first.md"
+              ? slow_snapshot.promise
+              : Promise.resolve(snapshot([])),
+          ),
+      }),
+      vault_store,
+      links_store,
+      make_markdown_lsp_port(),
+      make_markdown_lsp_store("stopped"),
+    );
+
+    const first = service.load_note_links("first.md");
+    await service.load_note_links("second.md");
+    slow_snapshot.resolve(snapshot([orphan("missing.md")]));
+    await first;
+
+    expect(links_store.active_note_path).toBe("second.md");
+    expect(links_store.orphan_links).toEqual([]);
+  });
+
   it("merges LSP and search DB backlinks, LSP takes priority", async () => {
     const vault = create_test_vault();
     const markdown_lsp_port = make_markdown_lsp_port({
@@ -415,7 +479,10 @@ describe("LinksService", () => {
 
     service.update_local_note_links("docs/a.md", markdown);
 
-    expect(links_store.local_outlink_paths).toContain("target");
+    expect(links_store.local_outlinks).toContainEqual({
+      target: "target",
+      source: "wiki",
+    });
     expect(links_store.external_links).toEqual([
       { url: "https://example.com", text: "site" },
     ]);
@@ -436,11 +503,11 @@ describe("LinksService", () => {
     const markdown = "[[target]] [site](https://example.com)";
 
     service.update_local_note_links("docs/a.md", markdown);
-    const first_outlinks = [...links_store.local_outlink_paths];
+    const first_outlinks = [...links_store.local_outlinks];
 
     service.update_local_note_links("docs/a.md", markdown);
 
-    expect(links_store.local_outlink_paths).toEqual(first_outlinks);
+    expect(links_store.local_outlinks).toEqual(first_outlinks);
   });
 
   it("updates local links when markdown changes", () => {
@@ -457,11 +524,20 @@ describe("LinksService", () => {
     );
 
     service.update_local_note_links("docs/a.md", "[[first]]");
-    expect(links_store.local_outlink_paths).toContain("first");
+    expect(links_store.local_outlinks).toContainEqual({
+      target: "first",
+      source: "wiki",
+    });
 
     service.update_local_note_links("docs/a.md", "[[second]]");
-    expect(links_store.local_outlink_paths).toContain("second");
-    expect(links_store.local_outlink_paths).not.toContain("first");
+    expect(links_store.local_outlinks).toContainEqual({
+      target: "second",
+      source: "wiki",
+    });
+    expect(links_store.local_outlinks).not.toContainEqual({
+      target: "first",
+      source: "wiki",
+    });
   });
 });
 
@@ -479,6 +555,7 @@ function make_search_port(
       attachments: [],
     }),
     extract_local_note_links: vi.fn().mockResolvedValue(local_snapshot()),
+    find_link_sources: vi.fn().mockResolvedValue([]),
     rewrite_note_links: vi
       .fn()
       .mockImplementation((markdown: string) =>
@@ -506,7 +583,7 @@ function make_search_port(
     rebuild_embeddings: vi.fn().mockResolvedValue(undefined),
     get_note_stats: vi.fn().mockResolvedValue({}),
     get_indexed_body: vi.fn().mockResolvedValue(null),
-    get_file_cache: vi.fn().mockResolvedValue({}),
+    get_file_cache: vi.fn().mockResolvedValue({ links: [] }),
     search_headings: vi.fn().mockResolvedValue([]),
     query_sections: vi.fn().mockResolvedValue([]),
     load_smart_link_rules: vi.fn().mockResolvedValue([]),

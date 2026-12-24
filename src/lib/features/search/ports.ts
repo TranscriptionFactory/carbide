@@ -129,7 +129,12 @@ export interface SearchPort {
     note_path: string,
     markdown: string,
   ): Promise<LocalNoteLinksSnapshot>;
+  find_link_sources(
+    vault_id: VaultId,
+    target_map: Record<string, string>,
+  ): Promise<string[]>;
   rewrite_note_links(
+    vault_id: VaultId,
     markdown: string,
     old_source_path: string,
     new_source_path: string,
@@ -176,6 +181,7 @@ export interface SearchPort {
     limit?: number,
     date_range?: DateRange | null,
     scope?: ScopeFilter | null,
+    include_linked?: boolean,
   ): Promise<BlockSectionHit[]>;
   semantic_search_batch(
     vault_id: VaultId,

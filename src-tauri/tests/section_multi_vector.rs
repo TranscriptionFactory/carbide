@@ -156,6 +156,10 @@ fn legacy_pooled_cache_migrates_without_claiming_window_zero() {
     vector_db::init_vector_schema(&conn).unwrap();
 }
 
+fn whole(text: &str) -> Vec<std::ops::Range<usize>> {
+    vec![0..text.len()]
+}
+
 fn seed_section(
     conn: &Connection,
     idx: &mut VectorIndex,
@@ -184,16 +188,16 @@ fn late_windows_deduplicate_before_limit_and_preserve_section_ranges_and_filters
     seed_section(&conn, &mut idx, "a.md", heading, &windows);
     seed_section(&conn, &mut idx, "b.md", heading, &[vec![0.8, 0.6]]);
     seed_section(&conn, &mut idx, "c.md", heading, &[vec![0.6, 0.8]]);
-    let hits = search_blocks_indexed(&conn, &idx, &[1., 0.], 3, None, None).unwrap();
+    let hits = search_blocks_indexed(&conn, &idx, &[1., 0.], 3, None, None, true).unwrap().into_hits(whole);
     assert_eq!(hits.iter().map(|h| h.note.path.as_str()).collect::<Vec<_>>(), ["a.md", "b.md", "c.md"]);
     assert_eq!(hits[0].heading_id, *heading);
     assert_eq!((hits[0].start_line, hits[0].end_line), (section.2 as u32, section.3 as u32));
     assert_eq!(hits[0].distance, 0.);
     let scope = ScopeFilter { paths: vec!["b.md".into()], prefixes: vec![] };
-    let scoped = search_blocks_indexed(&conn, &idx, &[1., 0.], 3, Some((100, 101)), Some(&scope)).unwrap();
+    let scoped = search_blocks_indexed(&conn, &idx, &[1., 0.], 3, Some((100, 101)), Some(&scope), true).unwrap().into_hits(whole);
     assert_eq!(scoped.len(), 1);
     assert_eq!(scoped[0].note.path, "b.md");
-    assert!(search_blocks_indexed(&conn, &idx, &[1., 0.], 3, Some((101, 200)), None).unwrap().is_empty());
+    assert!(search_blocks_indexed(&conn, &idx, &[1., 0.], 3, Some((101, 200)), None, true).unwrap().into_hits(whole).is_empty());
 }
 
 #[test]

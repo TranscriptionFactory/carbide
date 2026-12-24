@@ -1,6 +1,12 @@
 <script lang="ts">
-  import { resolve_graph_canvas_view } from "$lib/features/graph/domain/graph_canvas_view";
-  import type { GraphNeighborhoodSnapshot } from "$lib/features/graph/ports";
+  import {
+    resolve_graph_canvas_view,
+    type GraphVisualNode,
+  } from "$lib/features/graph/domain/graph_canvas_view";
+  import type {
+    GraphNeighborhoodSnapshot,
+    GraphOrphanLink,
+  } from "$lib/features/graph/ports";
 
   type Props = {
     snapshot: GraphNeighborhoodSnapshot;
@@ -11,7 +17,7 @@
     on_select_node: (node_id: string) => void;
     on_hover_node: (node_id: string | null) => void;
     on_open_existing_node: (path: string) => void;
-    on_open_orphan_node: (path: string) => void;
+    on_open_orphan_node: (link: GraphOrphanLink) => void;
   };
 
   let {
@@ -36,13 +42,13 @@
     }),
   );
 
-  function open_node(path: string, existing: boolean) {
-    if (existing) {
-      on_open_existing_node(path);
+  function open_node(node: GraphVisualNode) {
+    if (node.orphan_link) {
+      on_open_orphan_node(node.orphan_link);
       return;
     }
 
-    on_open_orphan_node(path);
+    on_open_existing_node(node.path);
   }
 </script>
 
@@ -75,7 +81,7 @@
       class:GraphCanvas__node--orphan={node.kind === "orphan"}
       style={`left:${String(node.x)}px; top:${String(node.y)}px; width:${String(node.width)}px; height:${String(node.height)}px;`}
       onclick={() => on_select_node(node.id)}
-      ondblclick={() => open_node(node.path, node.existing)}
+      ondblclick={() => open_node(node)}
       onmouseenter={() => on_hover_node(node.id)}
       onmouseleave={() => on_hover_node(null)}
     >

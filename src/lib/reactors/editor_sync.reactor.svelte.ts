@@ -43,17 +43,34 @@ export function resolve_editor_sync_restore_policy(input: {
   return "fresh";
 }
 
+function restore_position(
+  editor_service: EditorService,
+  pending: PendingCursorRestore | null,
+) {
+  const cursor_offset = resolve_editor_sync_cursor_offset(pending);
+  if (cursor_offset !== undefined) {
+    editor_service.set_cursor_from_markdown_offset(cursor_offset);
+  }
+  const scroll_fraction = resolve_editor_sync_scroll_fraction(pending);
+  if (scroll_fraction !== undefined) {
+    editor_service.set_scroll_fraction(scroll_fraction);
+  }
+}
+
 export function create_editor_sync_reactor(
   editor_store: EditorStore,
   editor_service: EditorService,
 ): () => void {
   let last_note_id: string | null = null;
   let last_buffer_id: string | null = null;
+  let last_session_rev: number | null = null;
 
   return $effect.root(() => {
     $effect(() => {
       const open_note = editor_store.open_note;
-      const _session_rev = editor_store.session_revision;
+      const session_rev = editor_store.session_revision;
+      const is_new_session = session_rev !== last_session_rev;
+      last_session_rev = session_rev;
 
       if (!open_note) {
         last_note_id = null;
@@ -78,10 +95,21 @@ export function create_editor_sync_reactor(
       last_note_id = open_note.meta.id;
       last_buffer_id = open_note.buffer_id;
 
-      if (!should_open) return;
+      const is_source_only =
+        editor_store.editor_mode === "source" && !editor_store.split_view;
 
-      const mode = editor_store.editor_mode;
-      if (mode === "source" && !editor_store.split_view) {
+      if (!should_open) {
+        // A new session already shows the note, at its top.
+        if (is_new_session && !is_source_only) {
+          restore_position(
+            editor_service,
+            editor_store.consume_pending_cursor_restore(),
+          );
+        }
+        return;
+      }
+
+      if (is_source_only) {
         editor_service.set_active_note(open_note);
         editor_store.consume_pending_cursor_restore();
         return;
@@ -101,15 +129,7 @@ export function create_editor_sync_reactor(
         restore_cursor_offset,
       );
 
-      if (restore_cursor_offset !== undefined) {
-        editor_service.set_cursor_from_markdown_offset(restore_cursor_offset);
-      }
-
-      const restore_scroll_fraction =
-        resolve_editor_sync_scroll_fraction(pending);
-      if (restore_scroll_fraction !== undefined) {
-        editor_service.set_scroll_fraction(restore_scroll_fraction);
-      }
+      restore_position(editor_service, pending);
     });
   });
 }

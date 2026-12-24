@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushSync } from "svelte";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
-import { chat_op_key } from "$lib/features/assistant/application/chat_actions";
+import { chat_op_key } from "$lib/features/assistant/domain/chat_op_key";
 import { format_edit_block } from "$lib/features/assistant/domain/edit_blocks";
 import type { RunEvent } from "$lib/features/assistant";
 import { create_assistant_sessions_load_reactor } from "$lib/reactors/assistant_sessions_load.reactor.svelte";
@@ -181,12 +181,12 @@ describe("a new chat during a run", () => {
     expect(h.chat.composer_restore).toBe("for the first chat");
   });
 
-  it("returns a queued prompt to the composer of its own chat", async () => {
+  it("keeps a queued prompt in its own chat", async () => {
     const h = create_assistant_run_harness();
     const { ended, session_id } = await h.start_turn("first");
     await h.registry.execute(ACTION_IDS.rag_ask, "queued");
     await h.registry.execute(ACTION_IDS.rag_new_chat);
-    expect(h.chat.queued_prompt).toBeNull();
+    expect(h.chat.queued_prompts).toEqual([]);
 
     await h.channel(0).emit(text("ok"), done);
     await ended;
@@ -194,7 +194,7 @@ describe("a new chat during a run", () => {
     expect(h.channels).toHaveLength(1);
     expect(h.chat.composer_restore).toBeNull();
     await h.registry.execute(ACTION_IDS.rag_switch_session, session_id);
-    expect(h.chat.composer_restore).toBe("queued");
+    expect(h.chat.queued_prompts.map((p) => p.text)).toEqual(["queued"]);
   });
 });
 
@@ -264,7 +264,7 @@ describe("two runs in two chats", () => {
     const h = create_assistant_run_harness();
     const first = await h.start_turn("job one", "agent");
     await h.registry.execute(ACTION_IDS.rag_new_chat);
-    const second = await h.start_turn("job two", "agent");
+    const second = await h.start_turn("job two", "ask");
 
     await h.channel(0).emit(text("one "));
     await h.channel(1).emit(text("two "));

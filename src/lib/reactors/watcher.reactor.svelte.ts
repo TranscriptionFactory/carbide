@@ -1,8 +1,10 @@
+import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { VaultStore } from "$lib/features/vault";
 import type { EditorStore } from "$lib/features/editor";
 import type { TabStore } from "$lib/features/tab";
 import type { TabService } from "$lib/features/tab";
 import type { NoteService } from "$lib/features/note";
+import type { FolderService } from "$lib/features/folder";
 import type { WatcherService } from "$lib/features/watcher";
 import type { GraphService } from "$lib/features/graph";
 import type { CanvasService } from "$lib/features/canvas";
@@ -24,6 +26,11 @@ const TREE_REFRESH_DEBOUNCE_MS = 300;
 function is_ignore_config_path(path: string): boolean {
   return path === ".gitignore" || path === ".vaultignore";
 }
+
+type AgentMoveEvent = Extract<
+  VaultFsEvent,
+  { type: "move_started" | "move_ended" }
+>;
 
 export type BackgroundTabInfo = { is_dirty: boolean } | null;
 
@@ -163,6 +170,9 @@ export function resolve_watcher_event_decision(
       return { action: "refresh_tree", affects_index: false };
     case "folder_removed":
       return { action: "refresh_tree", affects_index: false };
+    case "move_started":
+    case "move_ended":
+      return { action: "ignore" };
   }
 }
 
@@ -201,6 +211,7 @@ export function create_watcher_reactor(
     DocumentService,
     "find_open_document" | "reload_document"
   >,
+  folder_service: Pick<FolderService, "follow_move">,
   canvas_service?: Pick<CanvasService, "reload_board">,
 ): () => void {
   return $effect.root(() => {
@@ -294,7 +305,24 @@ export function create_watcher_reactor(
       return watcher_service.is_suppressed(path);
     }
 
+    function handle_move(event: AgentMoveEvent) {
+      if (event.vault_id !== vault_store.vault?.id) return;
+      if (event.type === "move_started") {
+        watcher_service.begin_move(event.path);
+        return;
+      }
+      const { path, new_path, is_folder } = event;
+      if (new_path !== null) {
+        folder_service.follow_move({ path, is_folder }, new_path);
+      }
+      watcher_service.end_move(path);
+    }
+
     function handle_event(event: VaultFsEvent) {
+      if (event.type === "move_started" || event.type === "move_ended") {
+        handle_move(event);
+        return;
+      }
       if (
         event.type === "asset_changed" &&
         event.asset_path.endsWith(".canvas")
@@ -334,12 +362,17 @@ export function create_watcher_reactor(
         editor_store.open_note,
         note_service.secondary_open_note(),
       );
+      // The tabs of a note that Carbide or an agent tool moves get its new path when the move
+      // ends. Until then no open note counts as removed.
+      const is_own_move =
+        event.type === "note_removed" &&
+        watcher_service.is_moved_away(event.note_path);
       const decision = resolve_watcher_event_decision(
         event,
         current_vault_id,
-        shown.note?.meta.path ?? null,
+        is_own_move ? null : (shown.note?.meta.path ?? null),
         shown.note?.is_dirty ?? false,
-        find_background_tab,
+        is_own_move ? () => null : find_background_tab,
         (path) => document_service.find_open_document(path),
       );
 
@@ -367,6 +400,7 @@ export function create_watcher_reactor(
         case "clear_and_refresh":
           note_service.clear_open_note();
           tab_service.remove_tab(decision.note_path);
+          void action_registry.execute(ACTION_IDS.tab_show_active);
           break;
         case "remove_background_tab_and_refresh":
           tab_service.remove_tab(decision.note_path);

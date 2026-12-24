@@ -1,15 +1,21 @@
+use crate::features::pipeline::cli_process::{read_lossy, stdin_write_error, CliProcess};
 use crate::features::pipeline::service as pipeline;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::collections::HashMap;
+use std::future::Future;
+use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::Command;
-use tokio::sync::Mutex;
+use tokio::sync::oneshot;
+use tokio::task::spawn_blocking;
+use tokio::time::Instant;
 
 use super::cli_model::with_model_flag;
+use super::key_store::{resolve_api_key, RunKey};
+use super::run_registry::RunRegistry;
 use super::service::{substitute_args, AiProviderConfig, AiTransport};
 use super::text_run_lockdown::{restrict_text_run_args, restrict_text_run_env};
 use crate::features::mcp::types::ToolDefinition;
@@ -114,19 +120,22 @@ pub enum AiStreamEvent {
     Done,
 }
 
-struct StreamHandle {
-    abort_tx: tokio::sync::oneshot::Sender<()>,
-}
-
+#[derive(Default)]
 pub struct AiStreamState {
-    handles: Mutex<HashMap<String, StreamHandle>>,
+    runs: RunRegistry,
 }
 
-impl Default for AiStreamState {
-    fn default() -> Self {
-        Self {
-            handles: Mutex::new(HashMap::new()),
-        }
+impl AiStreamState {
+    pub async fn abort(&self, request_id: &str) {
+        self.runs.abort(request_id);
+    }
+
+    pub async fn active_count(&self) -> usize {
+        self.runs.active_count()
+    }
+
+    pub async fn shutdown(&self) {
+        self.runs.shutdown().await;
     }
 }
 
@@ -258,6 +267,18 @@ enum SseEvent {
     Done,
 }
 
+impl SseEvent {
+    fn is_part_of_answer(&self) -> bool {
+        let SseEvent::Delta(delta) = self else {
+            return true;
+        };
+        let has_text = |text: &Option<String>| text.as_ref().is_some_and(|text| !text.is_empty());
+        has_text(&delta.content)
+            || has_text(&delta.reasoning_content)
+            || delta.tool_calls.as_ref().is_some_and(|calls| !calls.is_empty())
+    }
+}
+
 #[derive(Default)]
 struct PartialToolCall {
     id: String,
@@ -380,6 +401,62 @@ pub async fn ai_stream_start(
     timeout_seconds: Option<u64>,
 ) -> Result<(), String> {
     let event_name = format!("ai:chunk:{}", request_id);
+    let emit = move |event| {
+        let _ = app.emit(&event_name, event);
+    };
+    let request = StreamRequest {
+        provider_config,
+        system_prompt,
+        messages,
+        model,
+        vault_path,
+        timeout: timeout_seconds.filter(|s| *s > 0).map(Duration::from_secs),
+    };
+    start_stream(&state, &request_id, request, emit);
+    Ok(())
+}
+
+pub(crate) struct StreamRequest {
+    pub(crate) provider_config: AiProviderConfig,
+    pub(crate) system_prompt: String,
+    pub(crate) messages: Vec<AiMessage>,
+    pub(crate) model: Option<String>,
+    pub(crate) vault_path: Option<String>,
+    pub(crate) timeout: Option<Duration>,
+}
+
+pub(crate) fn start_stream<F>(
+    state: &AiStreamState,
+    request_id: &str,
+    request: StreamRequest,
+    mut emit: F,
+) where
+    F: FnMut(AiStreamEvent) + Send + 'static,
+{
+    let (run, abort_rx) = state.runs.register(Some(request_id));
+    tokio::spawn(async move {
+        let result = run_stream(request, &mut emit, abort_rx).await;
+        drop(run);
+        if let Err(error) = result {
+            emit(AiStreamEvent::Error { error });
+        }
+    });
+}
+
+async fn run_stream<F: FnMut(AiStreamEvent)>(
+    request: StreamRequest,
+    emit: &mut F,
+    mut abort_rx: oneshot::Receiver<()>,
+) -> Result<(), String> {
+    let StreamRequest {
+        provider_config,
+        system_prompt,
+        messages,
+        model,
+        vault_path,
+        timeout,
+    } = request;
+    let model = model.or(provider_config.model.clone()).unwrap_or_default();
 
     match &provider_config.transport {
         AiTransport::Cli {
@@ -389,130 +466,69 @@ pub async fn ai_stream_start(
             ..
         } => {
             let args = stream_args.as_deref().unwrap_or(args.as_slice());
-            let resolved_model = model.or(provider_config.model.clone()).unwrap_or_default();
-            let prompt_text = build_prompt_text(&system_prompt, &messages);
+            let prompt = build_prompt_text(&system_prompt, &messages);
             let prompt_via_stdin = !args.iter().any(|a| a.contains("{prompt}"));
+            let args = streamed_text_args(&provider_config.id, command, args, &model, &prompt);
 
-            let final_args = streamed_text_args(
-                &provider_config.id,
-                command,
-                args,
-                &resolved_model,
-                &prompt_text,
-            );
+            let cli = locate_cli(&provider_config.name, command);
+            let (command, path) =
+                pipeline::until_stopped(cli, &mut abort_rx, timeout).await??;
 
-            let path = pipeline::get_expanded_path();
-
-            let probe = tauri::async_runtime::spawn_blocking({
-                let command = command.clone();
-                let path = path.clone();
-                move || pipeline::resolve_cli_with_path(&command, &path)
-            })
-            .await
-            .map_err(|e| e.to_string())?;
-
-            if probe.status != pipeline::CliProbeStatus::Present {
-                let error = match (&probe.status, &probe.error) {
-                    (_, Some(detail)) if detail.contains("not executable") => {
-                        format!("{}: {}", provider_config.name, detail)
-                    }
-                    (pipeline::CliProbeStatus::Unknown, _) => format!(
-                        "Could not verify the {} CLI — set an absolute command path in AI settings",
-                        provider_config.name
-                    ),
-                    _ => format!("{} CLI not found", provider_config.name),
-                };
-                let _ = app.emit(&event_name, AiStreamEvent::Error { error });
-                return Ok(());
-            }
-
-            let (abort_tx, abort_rx) = tokio::sync::oneshot::channel::<()>();
-
-            state
-                .handles
-                .lock()
-                .await
-                .insert(request_id.clone(), StreamHandle { abort_tx });
-
-            let path = probe
-                .resolved_path
-                .as_deref()
-                .and_then(|p| std::path::Path::new(p).parent())
-                .map(|parent| pipeline::path_with_dir_prepended(parent, &path))
-                .unwrap_or(path);
-            let command = probe.resolved_path.unwrap_or_else(|| command.clone());
-
-            let stream_json = uses_stream_json(&final_args);
-            let timeout = timeout_seconds.filter(|s| *s > 0).map(Duration::from_secs);
-
-            tokio::spawn(async move {
-                let result = run_streaming_cli(
-                    &app,
-                    &event_name,
-                    CliStream {
-                        command: &command,
-                        args: &final_args,
-                        prompt: &prompt_text,
-                        prompt_via_stdin,
-                        path: &path,
-                        cwd: vault_path.as_deref(),
-                        stream_json,
-                        timeout,
-                    },
-                    abort_rx,
-                )
-                .await;
-
-                if let Err(e) = result {
-                    let _ = app.emit(&event_name, AiStreamEvent::Error { error: e });
-                }
-            });
-
-            Ok(())
+            let run = CliStream {
+                command: &command,
+                args: &args,
+                prompt: &prompt,
+                prompt_via_stdin,
+                path: &path,
+                cwd: vault_path.as_deref(),
+                stream_json: uses_stream_json(&args),
+                timeout,
+            };
+            run_streaming_cli(emit, run, abort_rx).await
         }
         AiTransport::Api {
             base_url,
             api_key_env,
         } => {
-            let resolved_model = model.or(provider_config.model.clone()).unwrap_or_default();
             let url = chat_completions_url(base_url);
-            let body =
-                build_chat_request_body(&system_prompt, &messages, &resolved_model, true, None);
-            let auth_token =
-                super::secrets::resolve_api_key(&provider_config.id, api_key_env.as_deref());
-
-            let (abort_tx, abort_rx) = tokio::sync::oneshot::channel::<()>();
-            state
-                .handles
-                .lock()
-                .await
-                .insert(request_id.clone(), StreamHandle { abort_tx });
-
-            let timeout = timeout_seconds.filter(|s| *s > 0).map(Duration::from_secs);
-
-            tokio::spawn(async move {
-                let emit = |event| {
-                    let _ = app.emit(&event_name, event);
-                };
-                let result =
-                    run_streaming_api(emit, &url, body, auth_token, abort_rx, timeout).await;
-
-                if let Err(e) = result {
-                    let _ = app.emit(&event_name, AiStreamEvent::Error { error: e });
-                }
-            });
-
-            Ok(())
+            let body = build_chat_request_body(&system_prompt, &messages, &model, true, None);
+            let key = resolve_api_key(&provider_config.id, api_key_env.as_deref());
+            let key = pipeline::until_stopped(key, &mut abort_rx, timeout).await?;
+            run_streaming_api(emit, &url, body, &key, abort_rx, timeout).await
         }
     }
+}
+
+/// Gives the program and the PATH to start it with.
+async fn locate_cli(provider_name: &str, command: &str) -> Result<(String, String), String> {
+    let name = command.to_string();
+    let (probe, path) = spawn_blocking(move || {
+        let path = pipeline::get_expanded_path();
+        (pipeline::resolve_cli_with_path(&name, &path), path)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    if probe.status != pipeline::CliProbeStatus::Present {
+        return Err(match (&probe.status, &probe.error) {
+            (_, Some(detail)) if detail.contains("not executable") => {
+                format!("{provider_name}: {detail}")
+            }
+            (pipeline::CliProbeStatus::Unknown, _) => format!(
+                "Could not verify the {provider_name} CLI — set an absolute command path in AI settings"
+            ),
+            _ => format!("{provider_name} CLI not found"),
+        });
+    }
+    Ok(pipeline::program_and_path(probe, command, path))
 }
 
 async fn run_streaming_api<F: FnMut(AiStreamEvent)>(
     mut emit: F,
     url: &str,
     body: serde_json::Value,
-    auth_token: Option<String>,
-    abort_rx: tokio::sync::oneshot::Receiver<()>,
+    key: &RunKey,
+    mut abort_rx: oneshot::Receiver<()>,
     timeout: Option<Duration>,
 ) -> Result<(), String> {
     let client = reqwest::Client::builder()
@@ -520,46 +536,90 @@ async fn run_streaming_api<F: FnMut(AiStreamEvent)>(
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
 
-    let mut request = client.post(url).json(&body);
-    if let Some(token) = auth_token {
-        request = request.bearer_auth(token);
+    let request = client.post(url).json(&body);
+    let reply = stream_chat_completions(request, key, &mut emit);
+    match pipeline::until_stopped(reply, &mut abort_rx, timeout).await {
+        Ok(result) => result,
+        Err(stopped) => {
+            emit(AiStreamEvent::Error {
+                error: stopped.to_string(),
+            });
+            Ok(())
+        }
     }
-
-    let ended = tokio::select! {
-        result = stream_chat_completions(request, &mut emit) => return result,
-        _ = elapse(timeout) => pipeline::TIMED_OUT_ERROR,
-        _ = abort_rx => pipeline::ABORTED_ERROR,
-    };
-    emit(AiStreamEvent::Error {
-        error: ended.to_string(),
-    });
-    Ok(())
 }
 
 async fn stream_chat_completions<F: FnMut(AiStreamEvent)>(
     request: reqwest::RequestBuilder,
+    key: &RunKey,
     emit: &mut F,
 ) -> Result<(), String> {
-    let response = request
-        .send()
-        .await
-        .map_err(|e| format!("Could not reach AI server: {e}"))?;
-
+    let response = send_chat_request(request, key, None).await?;
     consume_sse_response(response, emit).await
+}
+
+pub(crate) async fn send_chat_request(
+    request: reqwest::RequestBuilder,
+    key: &RunKey,
+    idle_limit: Option<Duration>,
+) -> Result<reqwest::Response, String> {
+    let response = finish_by(deadline_after(idle_limit), key.authorize(request).send())
+        .await?
+        .map_err(|e| key.explain(format!("Could not reach AI server: {e}")))?;
+    if response.status().is_success() {
+        return Ok(response);
+    }
+    Err(key.explain(refusal_of(response, deadline_after(idle_limit)).await?))
+}
+
+async fn refusal_of(
+    response: reqwest::Response,
+    deadline: Option<Instant>,
+) -> Result<String, String> {
+    let status = response.status();
+    let body = finish_by(deadline, response.text()).await?;
+    let detail = clamp_stderr(&body.unwrap_or_default());
+    Ok(if detail.is_empty() {
+        format!("AI server returned {status}")
+    } else {
+        format!("AI server returned {status}: {detail}")
+    })
 }
 
 pub(crate) async fn consume_sse_response<F: FnMut(AiStreamEvent)>(
     response: reqwest::Response,
     emit: &mut F,
 ) -> Result<(), String> {
+    consume_sse_within(response, None, emit).await
+}
+
+pub(crate) fn deadline_after(limit: Option<Duration>) -> Option<Instant> {
+    limit.map(|limit| Instant::now() + limit)
+}
+
+pub(crate) async fn finish_by<T>(
+    deadline: Option<Instant>,
+    work: impl Future<Output = T>,
+) -> Result<T, String> {
+    match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline, work)
+            .await
+            .map_err(|_| pipeline::TIMED_OUT_ERROR.to_string()),
+        None => Ok(work.await),
+    }
+}
+
+/// Ends with the timeout error when the server gives no part of an answer for
+/// `idle_limit`. A server can send keep-alive comments and empty deltas with no
+/// end, so they do not count as a part.
+pub(crate) async fn consume_sse_within<F: FnMut(AiStreamEvent)>(
+    response: reqwest::Response,
+    idle_limit: Option<Duration>,
+    emit: &mut F,
+) -> Result<(), String> {
+    let mut deadline = deadline_after(idle_limit);
     if !response.status().is_success() {
-        let status = response.status();
-        let detail = clamp_stderr(&response.text().await.unwrap_or_default());
-        let error = if detail.is_empty() {
-            format!("AI server returned {status}")
-        } else {
-            format!("AI server returned {status}: {detail}")
-        };
+        let error = refusal_of(response, deadline).await?;
         emit(AiStreamEvent::Error { error });
         return Ok(());
     }
@@ -568,9 +628,12 @@ pub(crate) async fn consume_sse_response<F: FnMut(AiStreamEvent)>(
     let mut decoder = SseDecoder::new();
     let mut reply = ChatReply::default();
 
-    while let Some(chunk) = stream.next().await {
+    while let Some(chunk) = finish_by(deadline, stream.next()).await? {
         let bytes = chunk.map_err(|e| format!("Stream error: {e}"))?;
         for event in decoder.push(&bytes) {
+            if event.is_part_of_answer() {
+                deadline = deadline_after(idle_limit);
+            }
             if reply.handle(event, emit) {
                 return Ok(());
             }
@@ -782,7 +845,7 @@ fn line_events(scanner: &mut ThinkScanner, line: &str, stream_json: bool) -> Vec
         return parse_stream_json_line(line).into_iter().collect();
     }
     let cleaned = pipeline::clean_cli_line(line);
-    // scan_line re-appends the newline next_line() strips so multi-line CLI
+    // scan_line re-appends the newline next_line_lossy() strips so multi-line CLI
     // replies keep their paragraph structure
     scanner
         .scan_line(&cleaned)
@@ -797,24 +860,15 @@ fn line_events(scanner: &mut ThinkScanner, line: &str, stream_json: bool) -> Vec
         .collect()
 }
 
-// Every channel reports an elapsed run as pipeline::TIMED_OUT_ERROR; the
-// kernel turns that sentinel into a message naming the configured limit.
-async fn elapse(timeout: Option<Duration>) {
-    match timeout {
-        Some(duration) => tokio::time::sleep(duration).await,
-        None => std::future::pending().await,
-    }
-}
-
-struct CliStream<'a> {
-    command: &'a str,
-    args: &'a [String],
-    prompt: &'a str,
-    prompt_via_stdin: bool,
-    path: &'a str,
-    cwd: Option<&'a str>,
-    stream_json: bool,
-    timeout: Option<Duration>,
+pub(crate) struct CliStream<'a> {
+    pub(crate) command: &'a str,
+    pub(crate) args: &'a [String],
+    pub(crate) prompt: &'a str,
+    pub(crate) prompt_via_stdin: bool,
+    pub(crate) path: &'a str,
+    pub(crate) cwd: Option<&'a str>,
+    pub(crate) stream_json: bool,
+    pub(crate) timeout: Option<Duration>,
 }
 
 pub(crate) fn streamed_text_args(
@@ -837,8 +891,8 @@ pub(crate) fn streamed_text_command(
     let mut cmd = Command::new(command);
     cmd.args(restrict_text_run_args(command, args))
         .env("PATH", path)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
     if let Some(dir) = cwd.filter(|d| !d.is_empty()) {
         cmd.current_dir(dir);
@@ -847,127 +901,130 @@ pub(crate) fn streamed_text_command(
     cmd
 }
 
-async fn run_streaming_cli(
-    app: &AppHandle,
-    event_name: &str,
+pub(crate) async fn run_streaming_cli<F: FnMut(AiStreamEvent)>(
+    mut emit: F,
     run: CliStream<'_>,
-    abort_rx: tokio::sync::oneshot::Receiver<()>,
+    mut abort_rx: oneshot::Receiver<()>,
 ) -> Result<(), String> {
-    let command = run.command;
-    let mut cmd = streamed_text_command(command, run.args, run.path, run.cwd);
+    let mut process = None;
+    let reply = stream_cli_reply(&run, &mut process, &mut emit);
+    let result = pipeline::until_stopped(reply, &mut abort_rx, run.timeout)
+        .await
+        .unwrap_or_else(|stopped| Err(stopped.to_string()));
 
-    let stdin_input = run.prompt_via_stdin.then_some(run.prompt);
-    if stdin_input.is_some() {
-        cmd.stdin(std::process::Stdio::piped());
-    }
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to spawn {command}: {e}"))?;
-
-    if let Some(input) = stdin_input {
-        if let Some(mut stdin) = child.stdin.take() {
-            use tokio::io::AsyncWriteExt;
-            stdin
-                .write_all(input.as_bytes())
-                .await
-                .map_err(|e| format!("Failed to write stdin: {e}"))?;
-            drop(stdin);
+    match result {
+        Ok(ended) => {
+            ended?;
+            emit(AiStreamEvent::Done);
+            Ok(())
         }
-    }
-
-    let stdout = child.stdout.take().ok_or("Failed to capture stdout")?;
-
-    let stderr_handle = child.stderr.take().map(|stderr| {
-        tokio::spawn(async move {
-            use tokio::io::AsyncReadExt;
-            let mut buf = String::new();
-            let _ = BufReader::new(stderr).read_to_string(&mut buf).await;
-            buf
-        })
-    });
-
-    let mut reader = BufReader::new(stdout).lines();
-
-    tokio::select! {
-        _ = async {
-            let mut scanner = ThinkScanner::new();
-            let mut reported_error = None;
-            while let Ok(Some(line)) = reader.next_line().await {
-                for event in line_events(&mut scanner, &line, run.stream_json) {
-                    match event {
-                        AiStreamEvent::Error { error } => reported_error = Some(error),
-                        event => {
-                            let _ = app.emit(event_name, event);
-                        }
-                    }
-                }
+        Err(error) => {
+            if let Some(mut process) = process {
+                process.kill().await;
             }
-
-            let status = child.wait().await;
-            match status {
-                Ok(s) if s.success() && reported_error.is_none() => {
-                    let _ = app.emit(event_name, AiStreamEvent::Done);
-                }
-                Ok(s) => {
-                    let error = match reported_error {
-                        Some(error) => error,
-                        None => {
-                            let code = s.code().unwrap_or(-1);
-                            let detail = collect_stderr_detail(stderr_handle, run.prompt).await;
-                            if detail.is_empty() {
-                                format!(
-                                    "`{command}` exited with code {code} with no output — check it is installed, authenticated, and the model is available"
-                                )
-                            } else {
-                                format!("`{command}` exited with code {code}: {detail}")
-                            }
-                        }
-                    };
-                    let _ = app.emit(event_name, AiStreamEvent::Error { error });
-                }
-                Err(e) => {
-                    let _ = app.emit(event_name, AiStreamEvent::Error {
-                        error: format!("Process error: {e}"),
-                    });
-                }
-            }
-        } => {}
-        _ = elapse(run.timeout) => {
-            let _ = child.kill().await;
-            let _ = app.emit(event_name, AiStreamEvent::Error {
-                error: pipeline::TIMED_OUT_ERROR.to_string(),
-            });
-        }
-        _ = abort_rx => {
-            let _ = child.kill().await;
-            let _ = app.emit(event_name, AiStreamEvent::Error {
-                error: pipeline::ABORTED_ERROR.to_string(),
-            });
+            Err(error)
         }
     }
-
-    Ok(())
 }
 
-async fn collect_stderr_detail(
-    handle: Option<tokio::task::JoinHandle<String>>,
-    prompt: &str,
-) -> String {
-    let Some(handle) = handle else {
-        return String::new();
+// The outer error means that the CLI did not finish: `process` then holds what
+// to kill. The inner one is the failure that a finished CLI reports.
+async fn stream_cli_reply<F: FnMut(AiStreamEvent)>(
+    run: &CliStream<'_>,
+    process: &mut Option<CliProcess>,
+    emit: &mut F,
+) -> Result<Result<(), String>, String> {
+    let command = run.command;
+    let mut cmd = streamed_text_command(command, run.args, run.path, run.cwd);
+    cmd.stdin(if run.prompt_via_stdin {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
+    let spawned =
+        CliProcess::spawn(cmd).map_err(|e| format!("Failed to spawn {command}: {e}"))?;
+    let process = process.insert(spawned);
+    let write_error = stdin_write_error(process.take_stdin(), run.prompt);
+    let stdout = process.take_stdout().ok_or("Failed to capture stdout")?;
+    let stderr = process.take_stderr();
+    let output = async {
+        tokio::try_join!(stream_reply(stdout, run.stream_json, emit), async {
+            Ok(read_lossy(stderr).await)
+        })
     };
-    stderr_detail(&handle.await.unwrap_or_default(), prompt)
+
+    let (status, output) = tokio::select! {
+        finished = process.finish(output) => {
+            finished.map_err(|e| format!("Process error: {e}"))?
+        }
+        error = write_error => return Err(format!("Failed to write stdin: {error}")),
+    };
+    let (reported_error, stderr) =
+        output.map_err(|e| format!("Failed to read the output of `{command}`: {e}"))?;
+
+    Ok(match reported_error {
+        Some(error) => Err(error),
+        None if status.success() => Ok(()),
+        None => Err(exit_error(command, status, &stderr, run.prompt)),
+    })
+}
+
+async fn stream_reply<F: FnMut(AiStreamEvent)>(
+    stdout: impl AsyncRead + Unpin,
+    stream_json: bool,
+    emit: &mut F,
+) -> std::io::Result<Option<String>> {
+    let mut reader = BufReader::new(stdout);
+    let mut scanner = ThinkScanner::new();
+    let mut reported_error = None;
+    while let Some(line) = next_line_lossy(&mut reader).await? {
+        for event in line_events(&mut scanner, &line, stream_json) {
+            match event {
+                AiStreamEvent::Error { error } => reported_error = Some(error),
+                event => emit(event),
+            }
+        }
+    }
+    Ok(reported_error)
+}
+
+async fn next_line_lossy(
+    reader: &mut (impl AsyncBufRead + Unpin),
+) -> std::io::Result<Option<String>> {
+    let mut bytes = Vec::new();
+    if reader.read_until(b'\n', &mut bytes).await? == 0 {
+        return Ok(None);
+    }
+    let line = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    Ok(Some(String::from_utf8_lossy(line).into_owned()))
+}
+
+fn exit_error(command: &str, status: ExitStatus, stderr: &str, prompt: &str) -> String {
+    let code = status.code().unwrap_or(-1);
+    let detail = stderr_detail(stderr, prompt);
+    if detail.is_empty() {
+        format!(
+            "`{command}` exited with code {code} with no output — check it is installed, authenticated, and the model is available"
+        )
+    } else {
+        format!("`{command}` exited with code {code}: {detail}")
+    }
 }
 
 // `codex exec` echoes its whole prompt, note included, to stderr. Kept, that
 // echo would be shown as the error and scanned by the error classifier. Both
 // sides go through clean_cli_output so they compare in the same form, and only
-// whole lines are removed, so a short prompt cannot cut a word out.
+// whole lines are removed, so a short prompt cannot cut a word out. A CLI can
+// trim the prompt before it echoes it, so the first line also matches without
+// its indentation.
 pub(crate) fn stderr_detail(stderr: &str, prompt: &str) -> String {
     let echo = pipeline::clean_cli_output(prompt);
     let lines = format!("\n{}\n", pipeline::clean_cli_output(stderr));
-    clamp_stderr(&lines.replace(&format!("\n{echo}\n"), "\n\n"))
+    let without_echo = lines
+        .replace(&format!("\n{echo}\n"), "\n\n")
+        .replace(&format!("\n{}\n", echo.trim_start()), "\n\n");
+    clamp_stderr(&without_echo)
 }
 
 pub(crate) fn clamp_stderr(raw: &str) -> String {
@@ -992,9 +1049,7 @@ pub async fn ai_stream_abort(
     state: tauri::State<'_, AiStreamState>,
     request_id: String,
 ) -> Result<(), String> {
-    if let Some(handle) = state.handles.lock().await.remove(&request_id) {
-        let _ = handle.abort_tx.send(());
-    }
+    state.abort(&request_id).await;
     Ok(())
 }
 
@@ -1029,36 +1084,51 @@ pub async fn ai_test_provider(provider_config: AiProviderConfig) -> Result<Strin
                 tool_calls: None,
                 tool_call_id: None,
             }];
-            let mut body = build_chat_request_body("", &messages, &model, false, None);
-            body["max_tokens"] = serde_json::json!(8);
-            let auth_token =
-                super::secrets::resolve_api_key(&provider_config.id, api_key_env.as_deref());
-
-            let client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(15))
-                .build()
-                .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
-            let mut request = client.post(&url).json(&body);
-            if let Some(token) = auth_token {
-                request = request.bearer_auth(token);
-            }
-
-            let response = request
-                .send()
+            let body = build_chat_request_body("", &messages, &model, false, None);
+            let key = resolve_api_key(&provider_config.id, api_key_env.as_deref()).await;
+            test_chat_model(&url, body, key.token.clone())
                 .await
-                .map_err(|e| format!("Could not reach AI server: {e}"))?;
-            let status = response.status();
-            if !status.is_success() {
-                let detail = clamp_stderr(&response.text().await.unwrap_or_default());
-                return Err(if detail.is_empty() {
-                    format!("AI server returned {status}")
-                } else {
-                    format!("AI server returned {status}: {detail}")
-                });
-            }
-            Ok("OK".to_string())
+                .map_err(|error| key.explain(error))
         }
     }
+}
+
+pub(crate) async fn test_chat_model(
+    url: &str,
+    body: serde_json::Value,
+    auth_token: Option<String>,
+) -> Result<String, String> {
+    let mut short_body = body.clone();
+    short_body["max_tokens"] = serde_json::json!(8);
+    let mut response = post_test_request(url, &short_body, auth_token.as_deref()).await?;
+    // OpenAI reasoning models refuse `max_tokens`. A real run sends no limit.
+    if response.status() == reqwest::StatusCode::BAD_REQUEST {
+        response = post_test_request(url, &body, auth_token.as_deref()).await?;
+    }
+
+    if response.status().is_success() {
+        return Ok("OK".to_string());
+    }
+    Err(refusal_of(response, None).await?)
+}
+
+async fn post_test_request(
+    url: &str,
+    body: &serde_json::Value,
+    auth_token: Option<&str>,
+) -> Result<reqwest::Response, String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
+    let mut request = client.post(url).json(body);
+    if let Some(token) = auth_token {
+        request = request.bearer_auth(token);
+    }
+    request
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach AI server: {e}"))
 }
 
 #[cfg(test)]
@@ -1846,7 +1916,7 @@ mod tests {
             |e| events.push(e),
             &format!("http://{addr}/v1/chat/completions"),
             serde_json::json!({}),
-            None,
+            &super::RunKey::default(),
             abort_rx,
             Some(Duration::from_millis(200)),
         )

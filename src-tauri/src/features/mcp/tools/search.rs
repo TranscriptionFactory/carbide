@@ -7,6 +7,7 @@ use tauri::AppHandle;
 use crate::features::mcp::shared_ops::{self, VAULT_ID_OPTIONAL_DESC};
 use crate::features::mcp::tools::{op_err_to_tool_result, parse_args, prop};
 use crate::features::mcp::types::{InputSchema, PropertySchema, ToolDefinition, ToolResult};
+use crate::features::search::model::HybridSearchHit;
 
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct SearchNotesArgs {
@@ -34,7 +35,7 @@ pub fn dispatch(app: &AppHandle, name: &str, arguments: Option<&Value>) -> Optio
 fn search_notes_def() -> ToolDefinition {
     let mut properties = HashMap::new();
     properties.insert("vault_id".into(), prop("string", VAULT_ID_OPTIONAL_DESC));
-    properties.insert("query".into(), prop("string", "Search query text. In text mode, query terms are AND-ed together with prefix matching; phrase quotes and boolean operators (AND/OR/NOT) are not supported and are treated as literal words."));
+    properties.insert("query".into(), prop("string", "Search query text: words or a question. Phrase quotes and boolean operators (AND/OR/NOT) are not supported and are read as plain words."));
     properties.insert(
         "limit".into(),
         PropertySchema {
@@ -59,7 +60,7 @@ fn search_notes_def() -> ToolDefinition {
     ToolDefinition {
         name: "search_notes".into(),
         mutating: false,
-        description: "Search across note titles and content. Text mode (default) is full-text search: query terms are AND-ed with prefix matching, and quotes/boolean operators are not supported (treated as literal words). Semantic mode adds hybrid vector + FTS retrieval for conceptual queries. Returns tab-separated lines of path, title, and relevance score (positive, higher is better; scale differs between modes), with matching text snippets on the next line.".into(),
+        description: "Search across note titles and content. Text mode (default) is full-text search. Notes that hold every query word come first (prefix matching), then notes that hold some of its content words; quotes and boolean operators are read as plain words. Semantic mode adds hybrid vector + FTS retrieval for conceptual queries. Returns tab-separated lines of path, title, and relevance score (positive, higher is better; scale differs between modes), with matching text snippets on the next line.".into(),
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
@@ -70,7 +71,7 @@ fn search_notes_def() -> ToolDefinition {
 
 fn reindex_def() -> ToolDefinition {
     let mut properties = HashMap::new();
-    properties.insert("vault_id".into(), prop("string", "Vault identifier (use list_vaults to discover IDs)"));
+    properties.insert("vault_id".into(), prop("string", VAULT_ID_OPTIONAL_DESC));
 
     ToolDefinition {
         name: "reindex".into(),
@@ -79,7 +80,7 @@ fn reindex_def() -> ToolDefinition {
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
-            required: vec!["vault_id".into()],
+            required: vec![],
         },
     }
 }
@@ -113,14 +114,7 @@ fn handle_search_notes(app: &AppHandle, arguments: Option<&Value>) -> ToolResult
     if is_semantic {
         match shared_ops::search_notes_hybrid(app, &vault_id, &args.query, max) {
             Ok((hits, fallback)) => {
-                let body = format_hits(hits.iter().map(|hit| {
-                    (
-                        hit.note.path.as_str(),
-                        hit.note.title.as_str(),
-                        hit.score,
-                        hit.snippet.as_deref(),
-                    )
-                }));
+                let body = format_hits(hits.iter().map(hit_fields));
                 let text = match fallback {
                     Some(reason) => format!(
                         "note: semantic search unavailable ({}); returning keyword-only results\n{}",
@@ -133,18 +127,15 @@ fn handle_search_notes(app: &AppHandle, arguments: Option<&Value>) -> ToolResult
             Err(e) => op_err_to_tool_result(e),
         }
     } else {
-        match shared_ops::search_notes_index(app, &vault_id, &args.query, max) {
-            Ok(hits) => ToolResult::text(format_hits(hits.iter().map(|hit| {
-                (
-                    hit.note.path.as_str(),
-                    hit.note.title.as_str(),
-                    hit.score,
-                    hit.snippet.as_deref(),
-                )
-            }))),
+        match shared_ops::search_notes_by_keywords(app, &vault_id, &args.query, max) {
+            Ok(hits) => ToolResult::text(format_hits(hits.iter().map(hit_fields))),
             Err(e) => op_err_to_tool_result(e),
         }
     }
+}
+
+fn hit_fields(hit: &HybridSearchHit) -> (&str, &str, f32, Option<&str>) {
+    (&hit.note.path, &hit.note.title, hit.score, hit.snippet.as_deref())
 }
 
 fn format_hits<'a>(

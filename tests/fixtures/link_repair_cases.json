@@ -52,14 +52,14 @@
       "expected_changed": true
     },
     {
-      "name": "markdown_link_unchanged_documented_gap",
-      "description": "Standard markdown link [x](B.md) is currently NOT rewritten by the Rust rewriter. This case pins that behavior — a future fix that adds markdown-link rewriting should update expected_markdown and expected_changed to match the new behavior in BOTH suites.",
+      "name": "markdown_link_from_the_vault_root",
+      "description": "A Markdown link that is a path from the vault root keeps this form",
       "old_source_path": "notes/a.md",
       "new_source_path": "notes/a.md",
       "target_map": { "notes/b.md": "archive/b.md" },
       "input_markdown": "See [the B doc](notes/b.md) for context.",
-      "expected_markdown": "See [the B doc](notes/b.md) for context.",
-      "expected_changed": false
+      "expected_markdown": "See [the B doc](archive/b.md) for context.",
+      "expected_changed": true
     },
     {
       "name": "forward_links_from_moved_note_survive",
@@ -123,6 +123,149 @@
       "target_map": { "notes/b.md": "archive/b.md" },
       "input_markdown": "# Tïtle\r\n\r\n日本語\r\nVoilà [[notes/b]] été.\r\n",
       "expected_markdown": "# Tïtle\r\n\r\n日本語\r\nVoilà [[archive/b]] été.\r\n",
+      "expected_changed": true
+    },
+    {
+      "name": "bare_name_in_a_subfolder",
+      "description": "A bare name stays bare when the new name is unique",
+      "old_source_path": "index.md",
+      "new_source_path": "index.md",
+      "target_map": {
+        "notes/b.md": "notes/c.md"
+      },
+      "note_paths": [],
+      "input_markdown": "[[b]] [[b.md#x|y]] ![[ b | z ]]",
+      "expected_markdown": "[[c]] [[c.md#x|y]] ![[ c | z ]]",
+      "expected_changed": true
+    },
+    {
+      "name": "bare_name_with_a_second_note_of_the_new_name",
+      "description": "A new name that a different note has gives the full path",
+      "old_source_path": "index.md",
+      "new_source_path": "index.md",
+      "target_map": {
+        "notes/b.md": "notes/c.md"
+      },
+      "note_paths": ["archive/c.md"],
+      "input_markdown": "See [[b|B]].",
+      "expected_markdown": "See [[notes/c|B]].",
+      "expected_changed": true
+    },
+    {
+      "name": "relative_markdown_link",
+      "description": "A Markdown link relative to its note",
+      "old_source_path": "notes/a.md",
+      "new_source_path": "notes/a.md",
+      "target_map": {
+        "notes/b.md": "archive/b.md"
+      },
+      "note_paths": [],
+      "input_markdown": "[B](b.md#x) [B](./b.md)",
+      "expected_markdown": "[B](../archive/b.md#x) [B](../archive/b.md)",
+      "expected_changed": true
+    },
+    {
+      "name": "markdown_link_with_encoded_space",
+      "description": "An encoded space, and angle brackets",
+      "old_source_path": "notes/a.md",
+      "new_source_path": "notes/a.md",
+      "target_map": {
+        "notes/b c.md": "notes/d e.md"
+      },
+      "note_paths": [],
+      "input_markdown": "[B](b%20c.md) [B](<b c.md>)",
+      "expected_markdown": "[B](d%20e.md) [B](<d e.md>)",
+      "expected_changed": true
+    },
+    {
+      "name": "relative_links_of_the_moved_note",
+      "description": "The links of a moved note to notes that stay",
+      "old_source_path": "notes/b.md",
+      "new_source_path": "archive/2026/b.md",
+      "target_map": {
+        "notes/b.md": "archive/2026/b.md"
+      },
+      "note_paths": ["notes/c.md"],
+      "input_markdown": "[C](c.md) [[./c]] [self](b.md)",
+      "expected_markdown": "[C](../../notes/c.md) [[../../notes/c]] [self](b.md)",
+      "expected_changed": true
+    },
+    {
+      "name": "skip_inline_code",
+      "description": "A link in inline code stays",
+      "old_source_path": "notes/a.md",
+      "new_source_path": "notes/a.md",
+      "target_map": {
+        "notes/b.md": "archive/d.md"
+      },
+      "note_paths": [],
+      "input_markdown": "`[[notes/b]]` [[notes/b]]",
+      "expected_markdown": "`[[notes/b]]` [[archive/d]]",
+      "expected_changed": true
+    },
+    {
+      "name": "wikilink_in_a_table",
+      "description": "The escape of the alias mark in a table cell stays",
+      "old_source_path": "notes/a.md",
+      "new_source_path": "notes/a.md",
+      "target_map": {
+        "notes/b.md": "archive/d e.md"
+      },
+      "note_paths": [],
+      "input_markdown": "| [[b\\|B]] | [[notes/b#x\\|B]] | ![[ b \\| 200 ]] |",
+      "expected_markdown": "| [[d e\\|B]] | [[archive/d e#x\\|B]] | ![[ d e \\| 200 ]] |",
+      "expected_changed": true
+    },
+    {
+      "name": "markdown_link_with_a_title",
+      "description": "The title of a Markdown link stays byte for byte",
+      "old_source_path": "notes/a.md",
+      "new_source_path": "notes/a.md",
+      "target_map": {
+        "notes/b.md": "archive/d e.md"
+      },
+      "note_paths": [],
+      "input_markdown": "[B](b.md \"t\") [B](b.md#x  'a > b') [B](<b.md> \"a) b\") [B](b.md (t))",
+      "expected_markdown": "[B](../archive/d%20e.md \"t\") [B](../archive/d%20e.md#x  'a > b') [B](<../archive/d e.md> \"a) b\") [B](../archive/d%20e.md (t))",
+      "expected_changed": true
+    },
+    {
+      "name": "reference_definition",
+      "description": "A reference definition gets the new target, its uses and a footnote stay",
+      "old_source_path": "notes/a.md",
+      "new_source_path": "notes/a.md",
+      "target_map": {
+        "notes/b.md": "archive/d e.md"
+      },
+      "note_paths": [],
+      "input_markdown": "[t][ref] [ref]\r\n\r\n[ref]: b.md\r\n> [r2]: <b.md#x> \"t\"\r\n[^1]: b.md\r\n[r3]: b.md is text\r\n",
+      "expected_markdown": "[t][ref] [ref]\r\n\r\n[ref]: ../archive/d%20e.md\r\n> [r2]: <../archive/d e.md#x> \"t\"\r\n[^1]: b.md\r\n[r3]: b.md is text\r\n",
+      "expected_changed": true
+    },
+    {
+      "name": "link_around_an_image",
+      "description": "The target of a link whose text is an image changes, the image stays",
+      "old_source_path": "notes/a.md",
+      "new_source_path": "notes/a.md",
+      "target_map": {
+        "notes/b.md": "archive/d e.md"
+      },
+      "note_paths": [],
+      "input_markdown": "[![alt](a.png)](b.md) [![alt](a.png \"t\") x](<b.md#h> \"t\") [![](c.png)](other.md)",
+      "expected_markdown": "[![alt](a.png)](../archive/d%20e.md) [![alt](a.png \"t\") x](<../archive/d e.md#h> \"t\") [![](c.png)](other.md)",
+      "expected_changed": true
+    },
+    {
+      "name": "markdown_link_to_a_name_with_a_hash",
+      "description": "An encoded hash is part of the name",
+      "old_source_path": "notes/a.md",
+      "new_source_path": "notes/a.md",
+      "target_map": {
+        "notes/C# notes.md": "archive/F# notes.md"
+      },
+      "note_paths": [],
+      "input_markdown": "[x](C%23%20notes.md) [x](C%23%20notes#h)",
+      "expected_markdown": "[x](../archive/F%23%20notes.md) [x](../archive/F%23%20notes#h)",
       "expected_changed": true
     }
   ]

@@ -104,7 +104,8 @@ export type AssistantTurnTarget = {
 // How a user message was run, so a retry repeats that and not the mode the
 // composer shows at the time.
 export type AssistantTurnRun =
-  | { kind: AssistantChatMode }
+  // `open_note` is the path that an agent turn named, so a retry names it too.
+  | { kind: AssistantChatMode; open_note?: string }
   | { kind: "edit"; target: AssistantTurnTarget };
 
 export type AssistantMessage = {
@@ -125,6 +126,12 @@ export type AssistantMessage = {
   // other status field, and reusing it here would re-merge the two states the
   // run stream exists to keep apart (C1 amendment D1-4).
   stopped?: boolean;
+  // How long the turn took, from the question to its end. Absent in sessions
+  // saved before it existed.
+  duration_ms?: number;
+  // On the reply of an agent run: the run, and the files that it wrote.
+  run_id?: string;
+  changed_files?: string[];
   // The app wrote this about the turn. It is not the agent's reply.
   notice?: boolean;
 };
@@ -139,6 +146,13 @@ export function has_turn_evidence(message: AssistantMessage): boolean {
     (message.reasoning ?? "") !== ""
   );
 }
+
+// The model that the user picked for one chat. It belongs to a provider: another
+// provider runs with its own model.
+export type AssistantModelChoice = {
+  provider_id: string;
+  model: string;
+};
 
 export type AssistantSessionSummary = {
   id: string;
@@ -164,6 +178,9 @@ export type AssistantSession = AssistantSessionSummary & {
   auto_approve: boolean;
   changed_files: string[];
   agent_session_id?: string;
+  model_choice?: AssistantModelChoice;
+  // Set when the user removed the open note from the agent turns of this chat.
+  omit_open_note?: boolean;
 };
 
 export function to_assistant_session_summary(

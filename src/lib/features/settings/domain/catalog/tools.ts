@@ -12,7 +12,10 @@ import {
   type SettingEntry,
   type SettingOption,
 } from "$lib/features/settings/domain/settings_schema";
-import { is_output_file_provider } from "$lib/features/markdown_lsp";
+import {
+  is_output_file_provider,
+  iwe_transforms_off_notice,
+} from "$lib/features/markdown_lsp";
 
 const LINT_FORMATTER_OPTIONS: SettingOption<LintFormatter>[] = [
   { value: "prettier", label: "Prettier" },
@@ -226,6 +229,7 @@ export const TOOLS_SETTINGS: SettingEntry[] = [
       "lsp",
     ],
     options: iwe_provider_options,
+    notice: iwe_transforms_off_notice,
     resettable: true,
     width: "w-48",
     enabled_when: (settings) =>

@@ -1,10 +1,11 @@
 <script lang="ts">
   import ConfirmDialog from "$lib/components/ui/confirm_dialog.svelte";
+  import { describe_unsaved_files } from "$lib/features/vault/domain/unsaved_files";
 
   interface Props {
     open: boolean;
     is_switching: boolean;
-    unsaved_note_label?: string | null;
+    unsaved_titles: string[];
     error?: string | null;
     on_save_and_switch: () => void;
     on_discard_and_switch: () => void;
@@ -14,16 +15,12 @@
   let {
     open,
     is_switching,
-    unsaved_note_label = null,
+    unsaved_titles,
     error = null,
     on_save_and_switch,
     on_discard_and_switch,
     on_cancel,
   }: Props = $props();
-
-  const note_display = $derived(
-    unsaved_note_label ? `"${unsaved_note_label}"` : "the current note",
-  );
 </script>
 
 <ConfirmDialog
@@ -45,7 +42,8 @@
   {on_cancel}
 >
   {#snippet description()}
-    {note_display} has unsaved changes. Do you want to save before switching vaults?
+    {describe_unsaved_files(unsaved_titles)} Do you want to save before switching
+    vaults?
   {/snippet}
   {#if error}
     <p class="text-sm text-destructive">{error}</p>

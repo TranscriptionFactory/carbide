@@ -193,6 +193,52 @@ describe("chat_input.svelte", () => {
     view.cleanup();
   });
 
+  it("drops the old suggestions when the search fails, and says so", async () => {
+    const suggest_notes = vi
+      .fn()
+      .mockResolvedValueOnce([{ path: "notes/meetings.md", title: "Meetings" }])
+      .mockRejectedValueOnce(new Error("index closed"));
+    const view = render_chat_input({
+      mode: "ask",
+      folder_paths: ["meet/2026"],
+      suggest_notes,
+    });
+    type("@mee");
+    await vi.waitFor(() => {
+      expect(suggestion("Meetings")).toBeTruthy();
+    });
+
+    type("@meet");
+
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+        "Could not search the notes",
+      );
+    });
+    expect(document.body.textContent).not.toContain("Meetings");
+    expect(suggestion("meet/2026")).toBeTruthy();
+    view.cleanup();
+  });
+
+  it("says nothing about a search that fails after its mention is gone", async () => {
+    let fail = (_error: Error) => {};
+    const view = render_chat_input({
+      suggest_notes: () =>
+        new Promise((_resolve, reject) => {
+          fail = reject;
+        }),
+    });
+    type("@mee");
+    type("");
+    fail(new Error("index closed"));
+    await Promise.resolve();
+    await Promise.resolve();
+    flushSync();
+
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    view.cleanup();
+  });
+
   it("converts an existing hand-typed folder mention into scope before submitting", () => {
     const on_scope_change = vi.fn();
     const on_submit = vi.fn();

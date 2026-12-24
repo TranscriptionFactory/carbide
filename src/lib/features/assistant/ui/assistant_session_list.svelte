@@ -1,8 +1,19 @@
 <script lang="ts">
-  import { ChevronDown, ChevronRight } from "@lucide/svelte";
+  import { untrack } from "svelte";
+  import { ChevronDown, ChevronRight, Loader2 } from "@lucide/svelte";
+  import { Input } from "$lib/components/ui/input";
   import AssistantSessionKindFilter from "./assistant_session_kind_filter.svelte";
   import AssistantSessionRow from "./assistant_session_row.svelte";
   import { KIND_GLYPHS } from "$lib/features/assistant/domain/kind_glyphs";
+  import {
+    has_words,
+    search_words,
+  } from "$lib/features/assistant/domain/session_search";
+  import type { SessionRunState } from "$lib/features/assistant/domain/session_run_state";
+  import {
+    SessionTextSearch,
+    type SessionTextReader,
+  } from "$lib/features/assistant/ui/session_text_search.svelte";
   import type {
     AssistantSessionKind,
     AssistantSessionSummary,
@@ -16,6 +27,9 @@
     on_open: (id: string) => void;
     on_rename: (id: string, title: string) => void;
     on_delete: (id: string) => void;
+    // The text of one chat, or null when it cannot be read.
+    read_text: SessionTextReader;
+    run_states?: Map<string, SessionRunState>;
     now?: () => number;
   }
 
@@ -25,6 +39,8 @@
     on_open,
     on_rename,
     on_delete,
+    read_text,
+    run_states = new Map(),
     now = () => Date.now(),
   }: Props = $props();
 
@@ -45,11 +61,49 @@
 
   const now_ms = $derived(now());
 
-  const matching = $derived(
+  const of_kind = $derived(
     sessions
       .filter((session) => filter === "all" || session.kind === filter)
       .sort((a, b) => b.updated_at - a.updated_at),
   );
+
+  const search = new SessionTextSearch((id) => read_text(id));
+  let query = $state("");
+  const words = $derived(search_words(query));
+  const matching = $derived(
+    words.length === 0
+      ? of_kind
+      : of_kind.filter(
+          ({ id, title }) => has_words(title, words) || search.excerpts.has(id),
+        ),
+  );
+
+  // A turn that streams changes its summary all the time, so only another query
+  // or another set of chats starts the search again.
+  const searched_ids = $derived(
+    of_kind
+      .map(({ id }) => id)
+      .sort()
+      .join("|"),
+  );
+  $effect(() => {
+    void searched_ids;
+    const text = query;
+    untrack(() => void search.run(text, of_kind));
+    return () => {
+      search.stop();
+    };
+  });
+
+  const unread_text = $derived(
+    search.unread_count === 1
+      ? "The text of 1 chat could not be read."
+      : `The text of ${String(search.unread_count)} chats could not be read.`,
+  );
+  const empty_text = $derived.by(() => {
+    if (words.length === 0) return EMPTY_TEXT[filter];
+    return search.is_running ? null : `No chat contains "${query.trim()}"`;
+  });
 
   // Inline sessions are grouped only when they would otherwise be noise among
   // the other kinds (R3); under their own filter they are the whole list.
@@ -96,6 +150,8 @@
     renaming={renaming_id === session.id}
     draft={rename_draft}
     {now_ms}
+    excerpt={words.length === 0 ? "" : (search.excerpts.get(session.id) ?? "")}
+    run_state={run_states.get(session.id) ?? null}
     {on_open}
     {on_delete}
     on_begin_rename={begin_rename}
@@ -106,15 +162,43 @@
 {/snippet}
 
 <div class="flex flex-col" data-testid="assistant-session-list">
+  <div class="px-3 pt-2">
+    <Input
+      type="search"
+      bind:value={query}
+      class="h-7 text-xs"
+      placeholder="Search titles and text"
+      aria-label="Search chat history"
+      data-testid="assistant-session-search"
+    />
+  </div>
   <AssistantSessionKindFilter selected={filter} on_select={select_filter} />
 
+  <div role="status" class="px-3 text-xs text-muted-foreground">
+    {#if search.is_running}
+      <span
+        class="flex items-center gap-1.5 pb-2"
+        data-testid="assistant-session-searching"
+      >
+        <Loader2 class="size-3.5 animate-spin" aria-hidden="true" />
+        Searching the text of your chats…
+      </span>
+    {:else if words.length > 0 && search.unread_count > 0}
+      <span class="block pb-2" data-testid="assistant-session-unread"
+        >{unread_text}</span
+      >
+    {/if}
+  </div>
+
   {#if rows.length === 0 && inline_rows.length === 0}
-    <p
-      class="px-3 py-2 text-xs text-muted-foreground"
-      data-testid="assistant-session-empty"
-    >
-      {EMPTY_TEXT[filter]}
-    </p>
+    {#if empty_text !== null}
+      <p
+        class="px-3 py-2 text-xs text-muted-foreground"
+        data-testid="assistant-session-empty"
+      >
+        {empty_text}
+      </p>
+    {/if}
   {:else}
     <div class="flex flex-col gap-0.5 px-2 pb-2">
       {#each rows as session (session.id)}

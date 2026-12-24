@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { TrashedEntry } from "$lib/features/note";
 import type { SavedQueryPort } from "$lib/features/query/ports";
 import type { SavedQueryMeta } from "$lib/features/query/types";
 
@@ -44,8 +45,11 @@ export function create_saved_query_tauri_adapter(): SavedQueryPort {
       });
     },
 
-    async remove(vault_id: string, relative_path: string): Promise<void> {
-      return invoke("delete_vault_file", {
+    async move_to_trash(
+      vault_id: string,
+      relative_path: string,
+    ): Promise<TrashedEntry> {
+      return invoke("trash_vault_file", {
         vaultId: vault_id,
         relativePath: relative_path,
       });

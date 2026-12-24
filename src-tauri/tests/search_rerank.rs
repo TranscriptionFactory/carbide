@@ -1,6 +1,6 @@
 use crate::features::search::cross_encoder::CrossEncoder;
 use crate::features::search::db::{embeddable_sections, open_search_db_at_path, upsert_note};
-use crate::features::search::model::{HitSource, HybridSearchHit, IndexNoteMeta};
+use crate::features::search::model::{HitSource, HybridSearchHit, IndexNoteMeta, LineRange};
 use crate::features::search::rerank::{
     candidate_pool, passage_sources, passage_texts, rerank, PassageScorer, RERANK_CANDIDATES,
 };
@@ -38,6 +38,7 @@ fn titled_hit(path: &str, title: &str, rrf: f32) -> HybridSearchHit {
         score: rrf,
         snippet: None,
         snippet_page: None,
+        line: None,
         source: HitSource::Both,
         matched_section: None,
     }
@@ -423,7 +424,32 @@ fn select_passages(
     hits: &[HybridSearchHit],
     split: impl Fn(&str) -> Vec<String>,
 ) -> Vec<String> {
-    passage_texts(&passage_sources(conn, query_vec, hits).unwrap(), split)
+    passage_texts("", &passage_sources(conn, query_vec, hits).unwrap(), split)
+}
+
+fn select_passage_for(
+    conn: &Connection,
+    query: &str,
+    query_vec: Option<&[f32]>,
+    hit: HybridSearchHit,
+    split: impl Fn(&str) -> Vec<String>,
+) -> String {
+    passage_texts(query, &passage_sources(conn, query_vec, &[hit]).unwrap(), split).remove(0)
+}
+
+fn hub_hit_matched_at(needle: &str) -> HybridSearchHit {
+    let line = HUB_MARKDOWN.lines().position(|l| l == needle).expect("heading") as u32;
+    HybridSearchHit {
+        matched_section: Some(LineRange { start_line: line, end_line: line + 2 }),
+        ..titled_hit("hub.md", "Digest", 0.03)
+    }
+}
+
+fn hub_with_near_meetings(tmp: &TempDir) -> Connection {
+    let conn = indexed_conn(tmp);
+    let meetings = heading_id(HUB_MARKDOWN, "Digest", "Weekly sync");
+    upsert_block_embeddings(&conn, "hub.md", &meetings, &[vec![1.0, 0.0]], "hash").unwrap();
+    conn
 }
 
 fn section_text(markdown: &str, title: &str, needle: &str) -> String {
@@ -476,6 +502,88 @@ fn passage_uses_the_matched_window_of_a_split_section() {
     );
 
     assert_eq!(passages, vec!["second window".to_string()]);
+}
+
+#[test]
+fn passage_is_the_matched_section_when_it_holds_more_of_the_query() {
+    let tmp = TempDir::new().expect("tmp");
+    let conn = hub_with_near_meetings(&tmp);
+
+    let passage = select_passage_for(
+        &conn,
+        "calibrate the spectrometer",
+        Some(&[1.0, 0.0]),
+        hub_hit_matched_at("## Spectrometer"),
+        whole,
+    );
+
+    assert_eq!(passage, section_text(HUB_MARKDOWN, "Digest", "reference lamp"));
+}
+
+#[test]
+fn a_note_with_the_answer_in_its_matched_section_reranks_first() {
+    let tmp = TempDir::new().expect("tmp");
+    let conn = hub_with_near_meetings(&tmp);
+    let query = "calibrate the spectrometer";
+    let hits = vec![titled_hit("short.md", "Tiny", 0.03), hub_hit_matched_at("## Spectrometer")];
+    let passages: Vec<String> = hits
+        .iter()
+        .map(|hit| select_passage_for(&conn, query, Some(&[1.0, 0.0]), hit.clone(), whole))
+        .collect();
+
+    let ranked = rerank(query, hits, &passages, Some(&TermOverlapScorer), 2);
+
+    assert!(passages[1].contains("reference lamp"), "{}", passages[1]);
+    assert_eq!(paths(&ranked), vec!["hub.md", "short.md"]);
+}
+
+#[test]
+fn passage_stays_the_nearest_window_when_the_matched_section_holds_few_query_words() {
+    let tmp = TempDir::new().expect("tmp");
+    let conn = hub_with_near_meetings(&tmp);
+
+    let passage = select_passage_for(
+        &conn,
+        "who measured lunch yesterday",
+        Some(&[1.0, 0.0]),
+        hub_hit_matched_at("## Spectrometer"),
+        whole,
+    );
+
+    assert_eq!(passage, section_text(HUB_MARKDOWN, "Digest", "Weekly sync"));
+}
+
+#[test]
+fn a_long_matched_section_is_cut_to_the_window_with_the_query_words() {
+    let tmp = TempDir::new().expect("tmp");
+    let conn = hub_with_near_meetings(&tmp);
+
+    let passage = select_passage_for(
+        &conn,
+        "record the dark frame",
+        Some(&[1.0, 0.0]),
+        hub_hit_matched_at("## Spectrometer"),
+        |text: &str| text.split_inclusive(',').map(str::to_string).collect(),
+    );
+
+    assert!(passage.contains("dark frame"), "{passage}");
+    assert!(!passage.contains("reference lamp"), "{passage}");
+}
+
+#[test]
+fn a_short_matched_section_with_no_vectors_is_the_passage() {
+    let tmp = TempDir::new().expect("tmp");
+    let conn = indexed_conn(&tmp);
+    let body = "# Ops\n\nintro\n\n## Key rotation\n\nEvery 90 days via the portal\n";
+    upsert_note(&conn, &meta("ops.md", "Ops"), body).expect("index ops");
+    let hit = HybridSearchHit {
+        matched_section: Some(LineRange { start_line: 4, end_line: 6 }),
+        ..titled_hit("ops.md", "Ops", 0.03)
+    };
+
+    let passage = select_passage_for(&conn, "key rotation", None, hit, whole);
+
+    assert_eq!(passage, "Ops\n\n## Key rotation\n\nEvery 90 days via the portal");
 }
 
 #[test]

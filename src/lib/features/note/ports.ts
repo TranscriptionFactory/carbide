@@ -16,6 +16,7 @@ import type {
 } from "$lib/shared/types/filetree";
 
 export type { FolderStats } from "$lib/shared/types/filetree";
+import type { TrashListEntry } from "$lib/features/note/types/trash";
 import type { PastedImagePayload } from "$lib/shared/types/editor";
 
 export type TrashedEntry = {
@@ -106,6 +107,8 @@ export interface NotesPort {
     vault_id: VaultId,
     trash_id: string,
   ): Promise<RestoredEntry>;
+  list_trash(vault_id: VaultId): Promise<TrashListEntry[]>;
+  delete_trashed_entries(vault_id: VaultId, trash_ids: string[]): Promise<void>;
   purge_expired_trash(vault_id: VaultId): Promise<number>;
   list_folder_contents(
     vault_id: VaultId,

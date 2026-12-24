@@ -1,12 +1,21 @@
 import type { EditorView } from "prosemirror-view";
-import { toggleMark, setBlockType, wrapIn } from "prosemirror-commands";
-import { wrapInList } from "prosemirror-schema-list";
+import { toggleMark, setBlockType } from "prosemirror-commands";
 import { undo, redo } from "prosemirror-history";
 import type { EditorState } from "prosemirror-state";
 import type { Transaction } from "prosemirror-state";
-import type { Mark, MarkType, NodeType } from "prosemirror-model";
+import type { Mark, MarkType, Node } from "prosemirror-model";
 import type { PastedImagePayload } from "$lib/shared/types/editor";
-import { normalize_source_in_place } from "./source_in_place_plugin";
+import {
+  build_source_transition,
+  normalize_source_in_place,
+} from "./source_in_place_plugin";
+import {
+  insert_after_closed_container,
+  selected_list_kind,
+  toggle_blockquote,
+  toggle_code_block,
+  toggle_list,
+} from "./block_transforms";
 import { schema } from "./markdown_pipeline";
 
 export type FormattingCommand =
@@ -24,14 +33,16 @@ export type FormattingCommand =
   | "blockquote"
   | "bullet_list"
   | "ordered_list"
+  | "task_list"
   | "code_block"
   | "table"
   | "horizontal_rule"
   | "image";
 
 export function get_active_marks(view: EditorView): Set<string> {
-  const { $from } = view.state.selection;
-  const marks = $from.marks();
+  // Revealed source has no formatting marks: read them where a command does.
+  const formatted = build_source_transition(view.state, true) ?? view.state;
+  const marks = formatted.selection.$from.marks();
   const active = new Set<string>();
   for (const mark of marks) {
     active.add(mark.type.name);
@@ -43,10 +54,6 @@ function get_mark_type(name: string): MarkType | undefined {
   return schema.marks[name];
 }
 
-function get_node_type(name: string): NodeType | undefined {
-  return schema.nodes[name];
-}
-
 type PmCommand = (
   state: EditorState,
   dispatch?: (tr: Transaction) => void,
@@ -55,6 +62,42 @@ type PmCommand = (
 function toggle_mark_command(name: string): PmCommand | null {
   const mark = get_mark_type(name);
   return mark ? toggleMark(mark) : null;
+}
+
+function toggle_heading(level: number): PmCommand {
+  return (state, dispatch) => {
+    const { parent } = state.selection.$from;
+    const is_active =
+      parent.type === schema.nodes.heading && parent.attrs["level"] === level;
+    const command = is_active
+      ? setBlockType(schema.nodes.paragraph)
+      : setBlockType(schema.nodes.heading, { level });
+    return command(state, dispatch);
+  };
+}
+
+function create_starter_table(): Node {
+  const { table, table_row, table_header, table_cell, paragraph } =
+    schema.nodes;
+  const header_cells = ["Col 1", "Col 2", "Col 3"].map((label) =>
+    table_header.create(null, paragraph.create(null, schema.text(label))),
+  );
+  const body_cells = header_cells.map(() =>
+    table_cell.create(null, paragraph.create()),
+  );
+  return table.create(null, [
+    table_row.create(null, header_cells),
+    table_row.create(null, body_cells),
+  ]);
+}
+
+function insert_block(view: EditorView, block: Node): boolean {
+  const { tr, selection } = view.state;
+  if (insert_after_closed_container(tr, selection.to, block) === null) {
+    tr.replaceSelectionWith(block);
+  }
+  view.dispatch(tr);
+  return true;
 }
 
 function build_command(command: FormattingCommand): PmCommand | null {
@@ -69,34 +112,20 @@ function build_command(command: FormattingCommand): PmCommand | null {
       return toggle_mark_command("code_inline");
     case "highlight":
       return toggle_mark_command("highlight");
-    case "heading1": {
-      const node = get_node_type("heading");
-      return node ? setBlockType(node, { level: 1 }) : null;
-    }
-    case "heading2": {
-      const node = get_node_type("heading");
-      return node ? setBlockType(node, { level: 2 }) : null;
-    }
-    case "heading3": {
-      const node = get_node_type("heading");
-      return node ? setBlockType(node, { level: 3 }) : null;
-    }
-    case "blockquote": {
-      const node = get_node_type("blockquote");
-      return node ? wrapIn(node) : null;
-    }
-    case "bullet_list": {
-      const list_node = get_node_type("bullet_list");
-      return list_node ? wrapInList(list_node) : null;
-    }
-    case "ordered_list": {
-      const list_node = get_node_type("ordered_list");
-      return list_node ? wrapInList(list_node) : null;
-    }
-    case "code_block": {
-      const node = get_node_type("code_block");
-      return node ? setBlockType(node) : null;
-    }
+    case "heading1":
+      return toggle_heading(1);
+    case "heading2":
+      return toggle_heading(2);
+    case "heading3":
+      return toggle_heading(3);
+    case "blockquote":
+      return toggle_blockquote;
+    case "bullet_list":
+    case "ordered_list":
+    case "task_list":
+      return toggle_list(command);
+    case "code_block":
+      return toggle_code_block;
     default:
       return null;
   }
@@ -126,6 +155,7 @@ function execute_command(
     case "blockquote":
     case "bullet_list":
     case "ordered_list":
+    case "task_list":
     case "code_block": {
       const cmd = build_command(command);
       return cmd ? cmd(state, dispatch) : false;
@@ -136,38 +166,10 @@ function execute_command(
     case "image":
       return false;
 
-    case "table": {
-      const table = get_node_type("table");
-      const row = get_node_type("table_row");
-      const cell = get_node_type("table_cell");
-      const paragraph = get_node_type("paragraph");
-      if (!table || !row || !cell || !paragraph) return false;
-      const header_cell = get_node_type("table_header") ?? cell;
-      const header_row = row.create(
-        null,
-        Array.from({ length: 3 }, (_, i) =>
-          header_cell.create(
-            null,
-            paragraph.create(null, state.schema.text(`Col ${String(i + 1)}`)),
-          ),
-        ),
-      );
-      const body_row = row.create(
-        null,
-        Array.from({ length: 3 }, () => cell.create()),
-      );
-      const table_node = table.create(null, [header_row, body_row]);
-      const tr = state.tr.replaceSelectionWith(table_node);
-      dispatch(tr);
-      return true;
-    }
-    case "horizontal_rule": {
-      const node = get_node_type("horizontal_rule");
-      if (!node) return false;
-      const tr = state.tr.replaceSelectionWith(node.create());
-      dispatch(tr);
-      return true;
-    }
+    case "table":
+      return insert_block(view, create_starter_table());
+    case "horizontal_rule":
+      return insert_block(view, schema.nodes.hr.create());
 
     default:
       return false;
@@ -219,14 +221,10 @@ function probe_command(
   }
 }
 
-const block_active_commands = new Set<FormattingCommand>([
-  "heading1",
-  "heading2",
-  "heading3",
-  "blockquote",
+const list_commands = new Set<FormattingCommand>([
   "bullet_list",
   "ordered_list",
-  "code_block",
+  "task_list",
 ]);
 
 function node_matches_command(
@@ -243,10 +241,6 @@ function node_matches_command(
       return node_name === "heading" && attrs["level"] === 3;
     case "blockquote":
       return node_name === "blockquote";
-    case "bullet_list":
-      return node_name === "bullet_list";
-    case "ordered_list":
-      return node_name === "ordered_list";
     case "code_block":
       return node_name === "code_block";
     default:
@@ -258,8 +252,11 @@ export function is_block_command_active(
   command: FormattingCommand,
   view: EditorView,
 ): boolean {
-  if (!block_active_commands.has(command)) return false;
-  const { $from } = view.state.selection;
+  const { selection } = view.state;
+  if (list_commands.has(command)) {
+    return selected_list_kind(selection) === command;
+  }
+  const { $from } = selection;
   for (let depth = $from.depth; depth >= 0; depth--) {
     const node = $from.node(depth);
     if (node_matches_command(command, node.type.name, node.attrs)) return true;

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "svelte-sonner";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
-import { chat_op_key } from "$lib/features/assistant/application/chat_actions";
+import { chat_op_key } from "$lib/features/assistant/domain/chat_op_key";
 import type { RunEvent } from "$lib/features/assistant";
 import {
   create_assistant_run_harness,
@@ -102,7 +102,7 @@ describe("an agent turn while a pull is not finished", () => {
     },
   );
 
-  it("gives back a prompt that waited for the turn and does not send it", async () => {
+  it("keeps a prompt that waited for the turn and does not send it", async () => {
     const h = create_assistant_run_harness();
     let fail!: () => void;
     const gate = new Promise<void>((resolve) => (fail = resolve));
@@ -119,7 +119,8 @@ describe("an agent turn while a pull is not finished", () => {
 
     expect(h.channels).toHaveLength(0);
     await ended;
-    expect(h.chat.composer_restore).toBe("q1\nq2");
+    expect(h.chat.composer_restore).toBe("q1");
+    expect(h.chat.queued_prompts.map((p) => p.text)).toEqual(["q2"]);
   });
 
   it("starts once the pull is finished", async () => {

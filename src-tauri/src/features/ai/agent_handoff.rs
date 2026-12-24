@@ -121,7 +121,7 @@ fn launch_terminal(vault_path: &str, agent_cmd: &[String], path_env: &str) -> Re
 #[cfg(target_os = "macos")]
 fn launch_terminal(vault_path: &str, agent_cmd: &[String], path_env: &str) -> Result<(), String> {
     use crate::features::mcp::auth;
-    use std::os::unix::fs::PermissionsExt;
+    use crate::shared::executable_file::write_executable;
 
     let script_path = auth::token_path()
         .parent()
@@ -132,10 +132,7 @@ fn launch_terminal(vault_path: &str, agent_cmd: &[String], path_env: &str) -> Re
         vault_path.replace('\'', "'\\''"),
         shell_join(agent_cmd)
     );
-    std::fs::write(&script_path, script)
-        .map_err(|e| format!("Failed to write launcher script: {e}"))?;
-    std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755))
-        .map_err(|e| format!("Failed to mark launcher executable: {e}"))?;
+    write_executable(&script_path, script.as_bytes())?;
     let args = vec![
         "-a".to_string(),
         "Terminal".to_string(),

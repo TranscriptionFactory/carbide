@@ -9,6 +9,7 @@ import {
 } from "../../../helpers/svelte_client_runtime";
 import { create_replaceable_props } from "../../../helpers/reactive_props.svelte";
 import ToolCallCard from "$lib/features/assistant/ui/tool_call_card.svelte";
+import { apply_permission_request } from "$lib/features/assistant/types/tool_event_fold";
 import type { AssistantToolEvent } from "$lib/features/assistant/types/session";
 
 const OPEN_VAULT_ID = "23ad22bb";
@@ -107,6 +108,35 @@ describe("ToolCallCard", () => {
     expect(target.textContent).not.toContain('{"command"');
   });
 
+  it("says in a waiting prompt that the agent did not state the input", () => {
+    const [event] = apply_permission_request(
+      [{ id: "call-1", name: "update_note", input_summary: "{}" }],
+      {
+        request_id: "perm-1",
+        tool_call_id: "call-1",
+        name: "update_note",
+        kind: "edit",
+        input_summary: "The agent did not state the input of this call.",
+        paths: [],
+        options: [{ option_id: "a", label: "Allow", kind: "allow_once" }],
+      },
+    );
+    if (!event) throw new Error("the request must attach to its call");
+
+    const { target } = render_card({
+      event,
+      live: true,
+      on_permission_respond: () => {},
+    });
+
+    expect(target.querySelector("[data-testid=permission-prompt]")).not.toBe(
+      null,
+    );
+    expect(target.textContent).toContain(
+      "The agent did not state the input of this call.",
+    );
+  });
+
   it("lists the arguments by name and hides the open vault's id", () => {
     const { target } = render_card({
       event: {
@@ -191,6 +221,7 @@ describe("ToolCallCard", () => {
         input_summary: "notes/a.md",
         result_summary: null,
       },
+      live: true,
     });
     expect(target.querySelector('[aria-label="Running"]')).not.toBeNull();
 
@@ -318,6 +349,35 @@ describe("ToolCallCard", () => {
     expect(chip).toBeDefined();
     chip?.click();
     expect(on_open_path).toHaveBeenCalledWith("notes/a.md");
+  });
+
+  it("shows a plan prompt with each option of the agent", () => {
+    const { target } = render_card({
+      event: {
+        id: "plan-1",
+        name: "Ready to code?",
+        kind: "switch_mode",
+        input_summary: "",
+        permission: {
+          request_id: "perm-1",
+          options: [
+            { option_id: "auto", label: "Auto", kind: "allow_always" },
+            { option_id: "accept", label: "Accept", kind: "allow_always" },
+            { option_id: "default", label: "Ask me", kind: "allow_once" },
+            { option_id: "plan", label: "Keep planning", kind: "reject_once" },
+          ],
+        },
+      },
+      live: true,
+      on_permission_respond: vi.fn(),
+    });
+
+    const prompt = target.querySelector('[data-testid="permission-prompt"]');
+    expect(
+      [...(prompt?.querySelectorAll("button") ?? [])].map((button) =>
+        button.textContent?.trim(),
+      ),
+    ).toEqual(["Keep planning", "Auto", "Accept", "Ask me"]);
   });
 
   it("auto-expands a live pending permission prompt and fires the response", () => {

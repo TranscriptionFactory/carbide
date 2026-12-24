@@ -38,6 +38,7 @@ export type BufferConfig = {
   note_path: string;
   vault_id: VaultId | null;
   initial_markdown: string;
+  is_dirty?: boolean;
   restore_policy: BufferRestorePolicy;
   restore_cursor_offset?: number;
 };
@@ -55,7 +56,7 @@ export type BlockSuggestion = {
 
 export type EditorSession = {
   destroy: () => void;
-  set_markdown: (markdown: string) => void;
+  set_markdown: (markdown: string, options?: { undoable?: boolean }) => void;
   apply_markdown_diff?: (new_markdown: string) => boolean;
   replace_doc_undoable?: (markdown: string) => void;
   get_markdown: () => string;
@@ -160,6 +161,10 @@ export type EditorSession = {
   selection_at_coords?: (x: number, y: number) => boolean;
   copy_selection_payload?: () => RichClipboardPayload | null;
   delete_selection?: () => void;
+  paste_payload?: (
+    payload: RichClipboardPayload,
+    at?: { x: number; y: number },
+  ) => void;
   batch_duplicate?: (positions: Set<number>) => void;
   batch_delete?: (positions: Set<number>) => void;
   get_block_selection?: () => Set<number>;
@@ -215,6 +220,7 @@ export type EditorEventHandlers = {
   on_at_palette_tag_query?: (query: string) => void;
   on_at_palette_cite_query?: (query: string) => void;
   on_at_palette_command_execute?: (command_id: string) => void;
+  get_available_command_ids?: () => ReadonlySet<string>;
   on_outline_change?: (headings: OutlineHeading[]) => void;
   on_active_heading_change?: (id: string | null) => void;
   on_markdown_lsp_hover?: (

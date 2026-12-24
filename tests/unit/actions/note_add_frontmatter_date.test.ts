@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { register_note_actions } from "$lib/features/note/application/note_actions";
@@ -22,6 +23,7 @@ import {
   create_test_note,
   create_test_vault,
 } from "../helpers/test_fixtures";
+import { as_markdown_text } from "$lib/shared/types/ids";
 import { TEST_TIME_ZONES, use_time_zone } from "../helpers/time_zone";
 
 vi.mock("svelte-sonner", () => ({
@@ -52,12 +54,21 @@ function create_harness() {
     outline: new OutlineStore(),
     parsed_note_cache: new ParsedNoteCache(),
     reference: new ReferenceStore(),
+    assistant_proposals: new AssistantProposalStore(),
   };
 
   stores.ui.set_editor_settings({ ...DEFAULT_EDITOR_SETTINGS });
   stores.vault.set_vault(create_test_vault());
 
-  const editor = { sync_visual_from_markdown_undoable: vi.fn() };
+  const editor = {
+    get_live_markdown: () => stores.editor.open_note?.markdown ?? null,
+    replace_markdown_undoable: (markdown: string) => {
+      const note = stores.editor.open_note;
+      if (note) {
+        stores.editor.set_markdown(note.meta.id, as_markdown_text(markdown));
+      }
+    },
+  };
 
   const services = {
     reference: {},

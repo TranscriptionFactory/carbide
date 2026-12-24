@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { register_note_actions } from "$lib/features/note/application/note_actions";
@@ -61,6 +62,7 @@ function setup() {
     outline: new OutlineStore(),
     parsed_note_cache: new ParsedNoteCache(),
     reference: new ReferenceStore(),
+    assistant_proposals: new AssistantProposalStore(),
   };
   stores.ui.set_editor_settings({ ...DEFAULT_EDITOR_SETTINGS });
   stores.vault.set_vault(create_test_vault());
@@ -71,8 +73,13 @@ function setup() {
     flush: vi.fn().mockReturnValue(null),
     mark_clean: vi.fn(),
     rename_buffer: vi.fn(),
-    get_scroll_fraction: vi.fn().mockReturnValue(0),
-    get_cursor_markdown_offset: vi.fn().mockReturnValue(0),
+    is_mounted: vi.fn().mockReturnValue(true),
+    get_position: vi.fn().mockReturnValue({
+      scroll_fraction: 0,
+      cursor: null,
+      cursor_offset: 0,
+      markdown_cursor_offset: 0,
+    }),
   } as unknown as EditorService;
   const on_file_written =
     vi.fn<(path: string, detail?: { mtime_ms?: number }) => void>();
@@ -91,7 +98,9 @@ function setup() {
     on_file_written,
   );
 
+  const on_paths_moved = vi.fn();
   register_note_actions({
+    on_paths_moved,
     registry,
     stores,
     services: { note: note_service, editor: editor_service } as never,
@@ -123,6 +132,7 @@ function setup() {
     index_port,
     note_service,
     on_file_written,
+    on_paths_moved,
   };
 }
 
@@ -150,6 +160,30 @@ describe("saving an untitled note from the save dialog", () => {
     expect(on_file_written).toHaveBeenCalledWith(TARGET_PATH, {
       mtime_ms: 700,
     });
+  });
+
+  it.each([
+    ACTION_IDS.note_confirm_save,
+    ACTION_IDS.note_confirm_save_overwrite,
+    ACTION_IDS.note_retry_save,
+  ])("reports the new path of the note (%s)", async (action_id) => {
+    const { registry, notes_port, on_paths_moved } = setup();
+    notes_port.create_note = vi.fn().mockResolvedValue(note_meta());
+
+    await registry.execute(action_id);
+
+    expect(on_paths_moved.mock.calls).toEqual([
+      [[{ from: DRAFT_PATH, to: TARGET_PATH }]],
+    ]);
+  });
+
+  it("reports no new path when the save fails", async () => {
+    const { registry, notes_port, on_paths_moved } = setup();
+    notes_port.create_note = vi.fn().mockRejectedValue(new Error("disk full"));
+
+    await registry.execute(ACTION_IDS.note_confirm_save);
+
+    expect(on_paths_moved).not.toHaveBeenCalled();
   });
 
   it("returns saved from the service without waiting for the upsert", async () => {

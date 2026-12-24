@@ -1,10 +1,10 @@
 import { is_session_link } from "$lib/features/assistant";
 import { parse_to_mdast } from "$lib/features/editor";
 import { visit } from "unist-util-visit";
-import type { ExternalLink } from "../types/link";
+import type { ExternalLink, LocalOutlink } from "../types/link";
 
 export type LocalLinksResult = {
-  outlink_paths: string[];
+  outlinks: LocalOutlink[];
   attachment_paths: string[];
   external_links: ExternalLink[];
 };
@@ -32,9 +32,17 @@ function collect_text(children: unknown[]): string {
   return result;
 }
 
+function to_outlinks(
+  targets: Set<string>,
+  source: LocalOutlink["source"],
+): LocalOutlink[] {
+  return [...targets].map((target) => ({ target, source }));
+}
+
 export function extract_local_links(markdown: string): LocalLinksResult {
   const tree = parse_to_mdast(markdown);
-  const outlink_set = new Set<string>();
+  const markdown_targets = new Set<string>();
+  const wiki_targets = new Set<string>();
   const attachment_set = new Set<string>();
   const external_links: ExternalLink[] = [];
   const seen_urls = new Set<string>();
@@ -54,7 +62,7 @@ export function extract_local_links(markdown: string): LocalLinksResult {
         if (ATTACHMENT_EXT_RE.test(path)) {
           attachment_set.add(path);
         } else {
-          outlink_set.add(path);
+          markdown_targets.add(path);
         }
       }
     }
@@ -68,14 +76,17 @@ export function extract_local_links(markdown: string): LocalLinksResult {
         if (ATTACHMENT_EXT_RE.test(path)) {
           attachment_set.add(path);
         } else {
-          outlink_set.add(path);
+          wiki_targets.add(path);
         }
       }
     }
   }
 
   return {
-    outlink_paths: [...outlink_set],
+    outlinks: [
+      ...to_outlinks(markdown_targets, "markdown"),
+      ...to_outlinks(wiki_targets, "wiki"),
+    ],
     attachment_paths: [...attachment_set],
     external_links,
   };

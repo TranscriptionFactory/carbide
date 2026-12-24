@@ -7,6 +7,11 @@ import {
   type ReadyTurnRevertPlan,
   type TurnRevertPlan,
 } from "$lib/features/assistant/domain/proposal_turns";
+import {
+  follow_moves_in_review,
+  type OnPathsMoved,
+} from "$lib/features/assistant/application/follow_moved_proposals";
+import type { PathMove } from "$lib/features/assistant/domain/follow_moves";
 import type { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import type {
   ProposalCheckpointPort,
@@ -39,6 +44,7 @@ export type ProposalRevertDeps = {
   git: ProposalRevertGit;
   checkpoint: ProposalCheckpointPort;
   mutations?: ProposalMutationPort;
+  on_paths_moved?: OnPathsMoved;
 };
 
 export type ProposalRevertOptions = {
@@ -152,9 +158,12 @@ export class ProposalRevertService {
           reason: "Structured restore support is unavailable.",
         };
       try {
-        restore_mutations = await this.deps.mutations.anchor_mutations(
-          plan.note_paths,
-          plan.anchor,
+        restore_mutations = keep_renames(
+          await this.deps.mutations.anchor_mutations(
+            plan.note_paths,
+            plan.anchor,
+          ),
+          plan,
         );
       } catch (error) {
         return { status: "refused", reason: error_message(error) };
@@ -194,6 +203,14 @@ export class ProposalRevertService {
         await this.deps.mutations.apply_mutations(restore_mutations);
         for (const proposal of plan.proposals)
           this.deps.proposals.set_status(proposal.id, "reverted");
+        if (vault === this.deps.mutations.current_vault()) {
+          for (const move of undone_renames(plan))
+            follow_moves_in_review(
+              this.deps.proposals,
+              [move],
+              this.deps.on_paths_moved,
+            );
+        }
         return {
           status: "reverted",
           plan,
@@ -216,7 +233,7 @@ export class ProposalRevertService {
     const failed: { note_path: string; error: string }[] = [];
     for (const note_path of plan.note_paths) {
       try {
-        await this.restore(note_path, plan.anchor);
+        await this.restore(note_path, plan);
         restored_note_paths.push(note_path);
       } catch (err) {
         failed.push({ note_path, error: error_message(err) });
@@ -252,9 +269,7 @@ export class ProposalRevertService {
       plan.note_paths.map(async (path) => ({
         path,
         disk: await this.deps.notes.read_note(path),
-        anchor: await this.deps.git
-          .get_file_at_commit(path, plan.anchor)
-          .catch(() => null),
+        anchor: await this.text_to_restore(path, plan).catch(() => null),
       })),
     );
   }
@@ -262,13 +277,39 @@ export class ProposalRevertService {
   // The note port's write is guarded by the mtime of its last read, so the
   // read is not optional: without it the guard compares against the read
   // taken before the apply and refuses the restore as a conflict.
-  private async restore(note_path: string, anchor: string): Promise<void> {
-    const content = await this.deps.git.get_file_at_commit(note_path, anchor);
+  private async restore(
+    note_path: string,
+    plan: ReadyTurnRevertPlan,
+  ): Promise<void> {
+    const content = await this.text_to_restore(note_path, plan);
     const current = await this.deps.notes.read_note(note_path);
     if (current === null) throw new Error("the note no longer exists");
     if (current === content) return;
     await this.deps.notes.write_note(note_path, content);
   }
+
+  private async text_to_restore(
+    note_path: string,
+    plan: ReadyTurnRevertPlan,
+  ): Promise<string> {
+    return (
+      text_after_rollback(note_path, plan) ??
+      (await this.deps.git.get_file_at_commit(note_path, plan.anchor))
+    );
+  }
+}
+
+// The last rename goes first, so a chain of renames ends at the first name.
+function undone_renames(plan: ReadyTurnRevertPlan): PathMove[] {
+  return plan.proposals
+    .flatMap(({ target, operations, mutations }) =>
+      (mutations ? (operations ?? []) : []).flatMap((operation) =>
+        operation.kind === "rename_with_repair"
+          ? [{ from: operation.to_path, to: proposal_path(target) }]
+          : [],
+      ),
+    )
+    .reverse();
 }
 
 function covers_plan(
@@ -278,4 +319,51 @@ function covers_plan(
   if (!confirmed_proposal_ids) return true;
   const named = new Set(confirmed_proposal_ids);
   return plan.proposals.every((proposal) => named.has(proposal.id));
+}
+
+// The checkpoint has the names from before the turn. The renames of the turn
+// stand, so a note takes back the text that its first proposal started from. A
+// note whose first recorded write created it goes.
+function keep_renames(
+  mutations: readonly ProposalMutation[],
+  plan: ReadyTurnRevertPlan,
+): ProposalMutation[] {
+  return mutations
+    .map((mutation) => ({
+      ...mutation,
+      after:
+        text_after_rollback(mutation.path, plan) ??
+        mutation.after ??
+        text_before_plan(mutation.path, plan),
+    }))
+    .filter(({ before, after }) => before !== after);
+}
+
+// The end of an agent turn rolls a note back to its checkpoint text, with the
+// links to the notes that the turn renamed, and proposes against that text.
+function text_after_rollback(
+  path: string,
+  plan: ReadyTurnRevertPlan,
+): string | null {
+  const first = plan.proposals.find((proposal) =>
+    proposal_mutation_paths(proposal).includes(path),
+  );
+  return first?.conversion === "best_effort" &&
+    proposal_path(first.target) === path
+    ? (first.base_content ?? null)
+    : null;
+}
+
+function text_before_plan(
+  path: string,
+  plan: ReadyTurnRevertPlan,
+): string | null {
+  const first = plan.proposals.find((proposal) =>
+    proposal.mutations?.some((mutation) => mutation.path === path),
+  );
+  const write = first?.mutations?.find((mutation) => mutation.path === path);
+  if (!first || !write || write.before === null) return null;
+  return proposal_path(first.target) === path
+    ? (first.base_content ?? write.before)
+    : write.before;
 }

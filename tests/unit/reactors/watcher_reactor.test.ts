@@ -122,6 +122,7 @@ function mount_reactor(options: { is_dirty: boolean; note_path?: string }) {
     graph_service as never,
     workspace_reconcile,
     NO_DOC_SERVICE,
+    { follow_move: vi.fn() },
   );
 
   return {
@@ -577,6 +578,7 @@ describe("watcher_reactor", () => {
       graph_service as never,
       workspace_reconcile,
       NO_DOC_SERVICE,
+      { follow_move: vi.fn() },
     );
 
     await flush_effects();
@@ -774,6 +776,7 @@ describe("watcher_reactor", () => {
       graph_service as never,
       workspace_reconcile,
       NO_DOC_SERVICE,
+      { follow_move: vi.fn() },
     );
 
     await flush_effects();
@@ -799,7 +802,7 @@ describe("watcher_reactor", () => {
     unmount();
   });
 
-  it("ignores .tmp sibling asset events from atomic self-writes", async () => {
+  it("reports a user file that has the name of a saved note and .tmp", async () => {
     const vault_store = new VaultStore();
     const editor_store = new EditorStore();
     const tab_store = new TabStore();
@@ -838,6 +841,7 @@ describe("watcher_reactor", () => {
       graph_service as never,
       workspace_reconcile,
       NO_DOC_SERVICE,
+      { follow_move: vi.fn() },
     );
 
     await flush_effects();
@@ -848,11 +852,10 @@ describe("watcher_reactor", () => {
 
     await flush_effects();
 
-    expect(note_service.invalidate_asset_cache).toHaveBeenCalledTimes(1);
-    expect(note_service.invalidate_asset_cache).toHaveBeenCalledWith(
-      vault_store.vault?.id,
-      "assets/image.png",
-    );
+    expect(note_service.invalidate_asset_cache.mock.calls).toEqual([
+      [vault_store.vault?.id, "notes/a.md.tmp"],
+      [vault_store.vault?.id, "assets/image.png"],
+    ]);
 
     unmount();
   });

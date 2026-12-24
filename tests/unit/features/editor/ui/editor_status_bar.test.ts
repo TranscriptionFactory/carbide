@@ -40,6 +40,7 @@ function render_editor_status_bar(props?: {
   status_bar_items?: StatusBarItem[];
   index_status?: "idle" | "failed";
   on_hidden_items_change?: (ids: string[]) => void;
+  on_embedding_retry?: () => void;
   embedding_progress?: {
     status: "idle" | "embedding" | "completed" | "failed";
     phase: "blocks" | "notes" | null;
@@ -105,6 +106,7 @@ function render_editor_status_bar(props?: {
       on_git_sync: vi.fn(),
       on_git_add_remote: vi.fn(),
       on_sync_click: vi.fn(),
+      on_embedding_retry: props?.on_embedding_retry ?? vi.fn(),
       on_mode_toggle: vi.fn(),
       split_view: false,
       on_split_toggle: vi.fn(),
@@ -407,6 +409,25 @@ describe("editor_status_bar.svelte", () => {
     expect(
       document.querySelector('[title="Embedding model unavailable: offline"]'),
     ).not.toBeNull();
+
+    view.cleanup();
+  });
+
+  it("retries a failed embedding from the status bar", () => {
+    const on_embedding_retry = vi.fn();
+    const view = render_editor_status_bar({
+      on_embedding_retry,
+      embedding_progress: {
+        status: "failed",
+        phase: null,
+        embedded: 0,
+        total: 0,
+        error: "offline",
+      },
+    });
+
+    get_button_by_title("offline")?.click();
+    expect(on_embedding_retry).toHaveBeenCalledTimes(1);
 
     view.cleanup();
   });

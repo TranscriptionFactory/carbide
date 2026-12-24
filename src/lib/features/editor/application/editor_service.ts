@@ -269,6 +269,11 @@ type EditorFlushResult = {
 
 type EditorSessionEvents = Parameters<EditorPort["start_session"]>[0]["events"];
 
+type SidePane = {
+  get_editor: () => EditorService | null;
+  is_focused: () => boolean;
+};
+
 export class EditorService {
   private session: EditorSession | null = null;
   private source_find: SourceFind | null = null;
@@ -282,6 +287,8 @@ export class EditorService {
   private native_link_hover_enabled = true;
   private native_wiki_suggest_enabled = true;
   private native_link_click_enabled = true;
+  private toolbar_visibility: ToolbarVisibility | null = null;
+  private side_pane: SidePane | null = null;
 
   constructor(
     private readonly editor_port: EditorPort,
@@ -298,6 +305,25 @@ export class EditorService {
     private readonly notes_store?: NotesStore,
     private readonly bases_store?: BasesStore,
   ) {}
+
+  set_side_pane(side_pane: SidePane) {
+    this.side_pane = side_pane;
+  }
+
+  focused_editor(): EditorService {
+    const side_editor = this.side_pane?.get_editor();
+    return side_editor && this.side_pane?.is_focused() ? side_editor : this;
+  }
+
+  private editor_showing(note_id: NoteId): EditorService | null | undefined {
+    return [this.focused_editor(), this, this.side_pane?.get_editor()].find(
+      (editor) => editor?.get_open_note()?.meta.id === note_id,
+    );
+  }
+
+  get_open_note(): OpenNoteState | null {
+    return this.editor_store.open_note;
+  }
 
   get_live_markdown(): MarkdownText | null {
     const open_note = this.editor_store.open_note;
@@ -367,6 +393,7 @@ export class EditorService {
       note_path: note.meta.path,
       vault_id: this.vault_store.vault?.id ?? null,
       initial_markdown: note.markdown,
+      ...(note.is_dirty ? { is_dirty: true } : {}),
       restore_policy,
       ...(restore_cursor_offset !== undefined ? { restore_cursor_offset } : {}),
     });
@@ -400,7 +427,15 @@ export class EditorService {
     this.editor_store.update_open_note_path(new_note_path);
   }
 
-  insert_text(text: string) {
+  // Without a note the text goes to the pane that has the focus.
+  insert_text(text: string, note_id?: NoteId) {
+    const editor = note_id
+      ? this.editor_showing(note_id)
+      : this.focused_editor();
+    editor?.insert_text_here(text);
+  }
+
+  private insert_text_here(text: string) {
     const open_note = this.editor_store.open_note;
     if (!open_note) return;
     const source_view = this.source_view_for_insert();
@@ -497,7 +532,7 @@ export class EditorService {
     }
 
     if (this.session && this.editor_store.editor_mode === "visual") {
-      this.session.set_markdown(output);
+      this.sync_visual_from_markdown_undoable(output);
     }
     this.editor_store.set_markdown(open_note.meta.id, as_markdown_text(output));
     this.editor_store.set_dirty(open_note.meta.id, true);
@@ -533,14 +568,34 @@ export class EditorService {
     this.session.set_markdown(markdown);
   }
 
-  replace_markdown(markdown: string) {
+  // All edits of one stay in source mode are one undo step of the visual
+  // document, in time order with the steps before and after it.
+  take_source_edit(markdown: string) {
+    if (!this.session || this.session.get_markdown() === markdown) return;
+    this.session.set_markdown(markdown, { undoable: true });
+  }
+
+  sync_visual_from_markdown_undoable(markdown: string) {
+    // In source mode the visual doc is behind the note, so an undoable step
+    // from it would hold the source edits and Ctrl+Z would take them back.
+    if (this.is_visual_behind_source() || !this.session?.replace_doc_undoable) {
+      this.sync_visual_from_markdown(markdown);
+      return;
+    }
+    const current = this.session.get_markdown();
+    if (current === markdown) return;
+    this.session.replace_doc_undoable(markdown);
+  }
+
+  replace_markdown_undoable(markdown: string) {
+    this.sync_visual_from_markdown_undoable(markdown);
     const open_note = this.editor_store.open_note;
     if (!open_note) return;
-    this.sync_visual_from_markdown(markdown);
     this.editor_store.set_markdown(
       open_note.meta.id,
       as_markdown_text(markdown),
     );
+    this.sync_source_from_markdown(markdown);
     this.editor_store.set_dirty(open_note.meta.id, true);
   }
 
@@ -556,14 +611,11 @@ export class EditorService {
     if (changes) source_view.dispatch({ changes });
   }
 
-  sync_visual_from_markdown_undoable(markdown: string) {
-    if (!this.session?.replace_doc_undoable) {
-      this.sync_visual_from_markdown(markdown);
-      return;
-    }
-    const current = this.session.get_markdown();
-    if (current === markdown) return;
-    this.session.replace_doc_undoable(markdown);
+  private is_visual_behind_source(): boolean {
+    return (
+      this.editor_store.editor_mode === "source" &&
+      !this.editor_store.split_view
+    );
   }
 
   sync_visual_from_markdown_diff(markdown: string): boolean {
@@ -650,6 +702,18 @@ export class EditorService {
     if (!container) return 0;
     const max_scroll = container.scrollHeight - container.clientHeight;
     return max_scroll > 0 ? container.scrollTop / max_scroll : 0;
+  }
+
+  get_position() {
+    const { cursor, cursor_offset } = this.editor_store;
+    return {
+      scroll_fraction: this.get_scroll_fraction(),
+      cursor,
+      cursor_offset,
+      markdown_cursor_offset: this.is_source_only()
+        ? cursor_offset
+        : this.get_cursor_markdown_offset(),
+    };
   }
 
   set_scroll_fraction(fraction: number) {
@@ -919,16 +983,34 @@ export class EditorService {
 
   /** `line` is a 0-based markdown line, the index's own section coordinate. */
   scroll_to_line(line: number) {
+    this.editor_store.set_pending_line_scroll(line);
+    this.show_pending_place();
+  }
+
+  // A new session reports its outline while it starts, before it can scroll. So
+  // the place waits for the session and for the outline of its note.
+  private show_pending_place() {
     const outline = this.outline_store;
     if (
-      outline &&
-      this.session &&
-      outline.note_path === this.get_active_note_path()
+      !outline ||
+      !this.session ||
+      outline.note_path !== this.get_active_note_path()
     ) {
-      this.scroll_markdown_line_into_view(line);
       return;
     }
-    this.editor_store.set_pending_line_scroll(line);
+
+    const fragment = this.editor_store.pending_heading_fragment;
+    if (fragment) {
+      this.editor_store.set_pending_heading_fragment(null);
+      const pos = this.resolve_fragment_position(fragment);
+      if (pos !== null) this.scroll_to_position(pos);
+    }
+
+    const line = this.editor_store.pending_line_scroll;
+    if (line !== null) {
+      this.editor_store.set_pending_line_scroll(null);
+      this.scroll_markdown_line_into_view(line);
+    }
   }
 
   private scroll_markdown_line_into_view(line: number) {
@@ -941,19 +1023,8 @@ export class EditorService {
   }
 
   scroll_to_heading_fragment(fragment: string) {
-    const outline = this.outline_store;
-    if (
-      outline &&
-      this.session &&
-      outline.note_path === this.get_active_note_path()
-    ) {
-      const pos = this.resolve_fragment_position(fragment);
-      if (pos !== null) {
-        this.scroll_to_position(pos);
-      }
-      return;
-    }
     this.editor_store.set_pending_heading_fragment(fragment);
+    this.show_pending_place();
   }
 
   private resolve_fragment_position(fragment: string): number | null {
@@ -1102,6 +1173,10 @@ export class EditorService {
     this.session?.delete_selection?.();
   }
 
+  paste_payload(payload: RichClipboardPayload, at?: { x: number; y: number }) {
+    this.session?.paste_payload?.(payload, at);
+  }
+
   batch_duplicate(positions: Set<number>) {
     this.session?.batch_duplicate?.(positions);
   }
@@ -1126,6 +1201,7 @@ export class EditorService {
   }
 
   set_toolbar_visibility(mode: ToolbarVisibility) {
+    this.toolbar_visibility = mode;
     this.session?.set_toolbar_visibility?.(mode);
   }
 
@@ -1486,9 +1562,7 @@ export class EditorService {
     if (!markdown) return;
 
     const updated = sync_reference_to_markdown(markdown, item);
-    if (updated !== markdown) {
-      this.sync_visual_from_markdown(updated);
-    }
+    if (updated !== markdown) this.replace_markdown_undoable(updated);
   }
 
   private handle_at_palette_note_query(
@@ -1773,6 +1847,18 @@ export class EditorService {
       };
     }
 
+    if (this.search_service) {
+      const { search_service } = this;
+      events.get_available_command_ids = () =>
+        new Set(
+          search_service
+            .search_commands("")
+            .flatMap((item) =>
+              item.kind === "command" ? item.command.id : [],
+            ),
+        );
+    }
+
     if (this.notes_store) {
       events.on_at_palette_recents_query = (query: string) => {
         this.handle_at_palette_recents_query(query);
@@ -1786,20 +1872,7 @@ export class EditorService {
         const note_path = this.get_active_note_path();
         outline_store.set_headings(headings, note_path ?? undefined);
 
-        const fragment = this.editor_store.pending_heading_fragment;
-        if (fragment) {
-          this.editor_store.set_pending_heading_fragment(null);
-          const pos = this.resolve_fragment_position(fragment);
-          if (pos !== null) {
-            this.scroll_to_position(pos);
-          }
-        }
-
-        const pending_line = this.editor_store.pending_line_scroll;
-        if (pending_line !== null) {
-          this.editor_store.set_pending_line_scroll(null);
-          this.scroll_markdown_line_into_view(pending_line);
-        }
+        this.show_pending_place();
       };
       events.on_active_heading_change = (id) => {
         if (!this.is_generation_current(generation)) return;
@@ -2025,6 +2098,10 @@ export class EditorService {
     }
 
     this.session = next_session;
+    if (this.toolbar_visibility) {
+      next_session.set_toolbar_visibility?.(this.toolbar_visibility);
+    }
+    this.show_pending_place();
   }
 
   private teardown_session() {

@@ -21,7 +21,10 @@
   }
 
   function openNote() {
-    actionRegistry.execute(ACTION_IDS.note_open, { note_path: task.path });
+    actionRegistry.execute(ACTION_IDS.note_open, {
+      note_path: task.path,
+      line: task.line_number - 1,
+    });
   }
 
   function getStatusIcon(status: TaskStatus) {
@@ -48,13 +51,16 @@
   </div>
 
   <div class="flex-1 min-w-0">
-    <p
-      class="text-sm leading-tight {task.status === 'done'
+    <button
+      type="button"
+      class="block w-full text-left text-sm leading-tight hover:underline {task.status ===
+      'done'
         ? 'text-muted-foreground line-through'
         : ''}"
+      onclick={openNote}
     >
       {task.text}
-    </p>
+    </button>
 
     <div
       class="flex flex-wrap gap-x-3 gap-y-1 mt-1 text-[10px] text-muted-foreground"

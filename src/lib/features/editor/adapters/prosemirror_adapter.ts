@@ -5,6 +5,8 @@ import {
   TextSelection,
   type Transaction,
 } from "prosemirror-state";
+import { closeHistory, redoDepth, undoDepth } from "prosemirror-history";
+import { ReplaceStep } from "prosemirror-transform";
 import { EditorView } from "prosemirror-view";
 import { Slice, Fragment } from "prosemirror-model";
 import type { Node as ProseNode } from "prosemirror-model";
@@ -18,6 +20,8 @@ import type {
   BufferConfig,
   EditorPort,
 } from "$lib/features/editor/ports";
+import type { RichClipboardPayload } from "$lib/features/clipboard";
+import { create_paste_event } from "./paste_event";
 import type { VaultId } from "$lib/shared/types/ids";
 import type { InlineHtmlTrustConfig } from "$lib/features/editor/domain/inline_html_mode";
 import {
@@ -25,6 +29,10 @@ import {
   ensure_block_id_at as ensure_block_id_at_cmd,
 } from "$lib/features/editor/domain/block_id";
 import { compute_doc_diff_replacement } from "$lib/features/editor/domain/doc_diff";
+import {
+  scroll_block_into_view,
+  scroll_caret_into_view,
+} from "$lib/features/editor/adapters/caret_scroll";
 import {
   prose_cursor_to_md_offset,
   md_offset_to_prose_pos,
@@ -456,6 +464,38 @@ export function serialize_clipboard_text(slice: Slice): string {
   );
 }
 
+function is_empty_paragraph(node: ProseNode | null): boolean {
+  return node?.type === schema.nodes.paragraph && node.content.size === 0;
+}
+
+// The live doc ends with an empty paragraph that Markdown does not hold.
+function with_trailing_paragraph_of(
+  live: ProseNode,
+  parsed: ProseNode,
+): ProseNode {
+  if (!is_empty_paragraph(live.lastChild)) return parsed;
+  if (is_empty_paragraph(parsed.lastChild)) return parsed;
+  return parsed.copy(parsed.content.addToEnd(schema.nodes.paragraph.create()));
+}
+
+// Transform.replace fits the slice to its place and can split a node, so the
+// exact step is used, and only when it gives the target.
+function replace_changed_range(
+  tr: Transaction,
+  target: ProseNode,
+): Transaction {
+  const change = compute_doc_diff_replacement(tr.doc, target);
+  if (!change) return tr;
+  const step = new ReplaceStep(change.from, change.to, change.slice);
+  return step.apply(tr.doc).doc?.eq(target)
+    ? tr.step(step)
+    : tr.replaceWith(0, tr.doc.content.size, target.content);
+}
+
+// No document serializes to a NUL, so text with this baseline stays unsaved
+// until the next save.
+const UNKNOWN_SAVED_MARKDOWN = "\0";
+
 export function create_prosemirror_editor_port(args?: {
   resolve_asset_url_for_vault?: ResolveAssetUrlForVault;
   resolve_vault_file_path?: ResolveVaultFilePath;
@@ -752,25 +792,29 @@ export function create_prosemirror_editor_port(args?: {
 
       function resync_from_live_doc(doc: ProseNode) {
         if (!view) return;
-        const replacement = compute_doc_diff_replacement(view.state.doc, doc);
-        if (!replacement) return;
-        const tr = view.state.tr.replace(
-          replacement.from,
-          replacement.to,
-          replacement.slice,
-        );
+        const tr = replace_changed_range(view.state.tr, doc);
+        if (!tr.docChanged) return;
         view.updateState(view.state.apply(mark_remote_replay(tr)));
       }
 
-      function adopt_shared_baseline(saved: string) {
+      function take_markdown_of_same_doc(markdown: string, doc: ProseNode) {
+        // A source edit that is still pending makes this document different.
+        config.source_surface?.flush_pending();
+        if (!view?.state.doc.eq(doc)) return;
+        if (pending_doc === null && current_markdown === markdown) return;
+        cancel_pending_serialize();
+        current_markdown = markdown;
+        is_large_note = is_large_markdown(markdown);
+        on_markdown_change(markdown);
+      }
+
+      function adopt_shared_baseline(saved: string, saved_doc?: ProseNode) {
         if (!view) return;
         saved_markdown = saved;
-        const now_dirty = get_current_markdown() !== saved_markdown;
-        if (!now_dirty) dispatch_mark_clean(view);
-        if (now_dirty !== current_is_dirty) {
-          current_is_dirty = now_dirty;
-          on_dirty_state_change(now_dirty);
-        }
+        if (saved_doc) take_markdown_of_same_doc(saved, saved_doc);
+        get_current_markdown();
+        reconcile_dirty();
+        if (!current_is_dirty) dispatch_mark_clean(view);
       }
 
       function share_doc_changes(transactions: readonly Transaction[]) {
@@ -926,6 +970,54 @@ export function create_prosemirror_editor_port(args?: {
         );
       }
 
+      // An undo step of the old document, mapped onto a replaced one, can put
+      // old text back. Reconfiguring twice starts only the history again: a
+      // plugin that stays keeps its state.
+      function clear_undo_history(v: EditorView) {
+        const { state } = v;
+        const { plugins } = state;
+        const kept = plugins.filter((plugin) => {
+          const alone = state.reconfigure({ plugins: [plugin] });
+          return !(undoDepth(alone) > 0 || redoDepth(alone) > 0);
+        });
+        if (kept.length === plugins.length) return;
+        v.updateState(
+          state.reconfigure({ plugins: kept }).reconfigure({ plugins }),
+        );
+      }
+
+      function without_change_echo(run: () => void) {
+        suppress_change_echo = true;
+        try {
+          run();
+        } finally {
+          suppress_change_echo = false;
+        }
+      }
+
+      function dispatch_without_echo(v: EditorView, tr: Transaction) {
+        without_change_echo(() => {
+          v.dispatch(tr);
+        });
+      }
+
+      function replace_as_undo_step(v: EditorView, target: ProseNode) {
+        const tr = replace_changed_range(v.state.tr, target);
+        tr.setMeta(SKIP_FRONTMATTER_GUARD, true);
+        without_change_echo(() => {
+          v.dispatch(closeHistory(tr));
+          v.dispatch(closeHistory(v.state.tr));
+        });
+      }
+
+      function replace_without_undo(v: EditorView, new_doc: ProseNode) {
+        const { tr, doc } = v.state;
+        tr.replaceWith(0, doc.content.size, new_doc.content);
+        tr.setMeta("addToHistory", false);
+        dispatch_without_echo(v, tr);
+        clear_undo_history(v);
+      }
+
       function dispatch_editor_context_update(v: EditorView) {
         const context_tr = v.state.tr.setMeta(editor_context_plugin_key, {
           action: "update",
@@ -959,12 +1051,9 @@ export function create_prosemirror_editor_port(args?: {
 
       if (!is_large_note) {
         run_view_action((v) => {
-          suppress_change_echo = true;
-          try {
+          without_change_echo(() => {
             dispatch_full_scan(v);
-          } finally {
-            suppress_change_echo = false;
-          }
+          });
           cancel_pending_serialize();
         });
       }
@@ -999,10 +1088,12 @@ export function create_prosemirror_editor_port(args?: {
           current_is_dirty = false;
           on_dirty_state_change(false);
         }
+        const holds_saved_text = get_current_markdown() === saved_markdown;
         document_hub.broadcast_baseline(
           current_note_path,
           document_member,
           saved_markdown,
+          holds_saved_text ? view?.state.doc : undefined,
         );
       }
 
@@ -1026,7 +1117,7 @@ export function create_prosemirror_editor_port(args?: {
             dying_view.dom.remove();
           }
         },
-        set_markdown(markdown: string) {
+        set_markdown(markdown: string, options?: { undoable?: boolean }) {
           if (!view) return;
           if (pending_doc === null && markdown === current_markdown) return;
           is_large_note = is_large_markdown(markdown);
@@ -1039,25 +1130,14 @@ export function create_prosemirror_editor_port(args?: {
             return;
           }
 
-          suppress_change_echo = true;
-          try {
-            const tr = view.state.tr.replaceWith(
-              0,
-              view.state.doc.content.size,
-              new_doc.content,
-            );
-            tr.setMeta("addToHistory", false);
-            view.dispatch(tr);
-          } finally {
-            suppress_change_echo = false;
+          const { doc } = view.state;
+          const target = with_trailing_paragraph_of(doc, new_doc);
+          if (!target.eq(doc)) {
+            if (options?.undoable) replace_as_undo_step(view, target);
+            else replace_without_undo(view, new_doc);
           }
           cancel_pending_serialize();
-
-          const now_dirty = current_markdown !== saved_markdown;
-          if (now_dirty !== current_is_dirty) {
-            current_is_dirty = now_dirty;
-            on_dirty_state_change(now_dirty);
-          }
+          reconcile_dirty();
 
           // Converge a non-canonical input the way the inline serialize used
           // to: doc and cache must agree before the next edit diffs them.
@@ -1087,24 +1167,12 @@ export function create_prosemirror_editor_port(args?: {
             return false;
           }
 
-          const replacement = compute_doc_diff_replacement(
-            view.state.doc,
-            new_doc,
-          );
-          if (!replacement) return false;
-
-          const tr = view.state.tr.replace(
-            replacement.from,
-            replacement.to,
-            replacement.slice,
+          const tr = replace_changed_range(
+            view.state.tr,
+            with_trailing_paragraph_of(view.state.doc, new_doc),
           );
           tr.setMeta("addToHistory", false);
-          suppress_change_echo = true;
-          try {
-            view.dispatch(tr);
-          } finally {
-            suppress_change_echo = false;
-          }
+          dispatch_without_echo(view, tr);
 
           // The suppressed dispatch left any pending serialize pointing at
           // the pre-diff doc; it must not overwrite the replacement later.
@@ -1130,17 +1198,15 @@ export function create_prosemirror_editor_port(args?: {
             return;
           }
 
-          const tr = view.state.tr.replaceWith(
-            0,
-            view.state.doc.content.size,
-            new_doc.content,
+          const tr = replace_changed_range(
+            view.state.tr,
+            with_trailing_paragraph_of(view.state.doc, new_doc),
           );
-          tr.setMeta(SKIP_FRONTMATTER_GUARD, true);
-          suppress_change_echo = true;
-          try {
-            view.dispatch(tr);
-          } finally {
-            suppress_change_echo = false;
+          if (tr.docChanged) {
+            tr.setMeta(SKIP_FRONTMATTER_GUARD, true);
+            // Typing just before a save stays a step of its own.
+            closeHistory(tr);
+            dispatch_without_echo(view, tr);
           }
 
           cancel_pending_serialize();
@@ -1152,6 +1218,7 @@ export function create_prosemirror_editor_port(args?: {
               dispatch_full_scan(v);
             });
           }
+          source_match = { doc: view.state.doc, markdown };
           save_current_buffer();
         },
         get_markdown() {
@@ -1214,6 +1281,9 @@ export function create_prosemirror_editor_port(args?: {
           if (!is_same_path || should_reuse_cache) {
             save_current_buffer();
           }
+          const baseline = is_same_path
+            ? saved_markdown
+            : buffer_map.get(next_config.note_path)?.saved_markdown;
           if (!is_same_path) evict_stale_cache_entry();
           document_hub.detach(current_note_path, document_member);
           const live = is_same_path
@@ -1327,6 +1397,11 @@ export function create_prosemirror_editor_port(args?: {
               saved_markdown = current_markdown;
               current_is_dirty = false;
             }
+
+            if (next_config.is_dirty && !live) {
+              saved_markdown = baseline ?? UNKNOWN_SAVED_MARKDOWN;
+              current_is_dirty = true;
+            }
           } finally {
             suppress_change_echo = false;
           }
@@ -1388,8 +1463,7 @@ export function create_prosemirror_editor_port(args?: {
         },
 
         scroll_cursor_into_view() {
-          if (!view) return;
-          view.dispatch(view.state.tr.scrollIntoView());
+          run_view_action(scroll_caret_into_view);
         },
         refresh_session_links() {
           if (!view) return;
@@ -1580,15 +1654,7 @@ export function create_prosemirror_editor_port(args?: {
         },
         scroll_to_position(pos: number) {
           run_view_action((v) => {
-            const node = v.nodeDOM(pos);
-            if (node instanceof HTMLElement) {
-              node.scrollIntoView({ behavior: "smooth", block: "start" });
-            } else if (node instanceof Node) {
-              (node as ChildNode).parentElement?.scrollIntoView({
-                behavior: "smooth",
-                block: "start",
-              });
-            }
+            scroll_block_into_view(v, pos);
           });
         },
         heading_position(heading_id: string) {
@@ -1791,6 +1857,20 @@ export function create_prosemirror_editor_port(args?: {
           if (!v?.editable) return;
           v.dispatch(v.state.tr.deleteSelection().scrollIntoView());
         },
+        paste_payload(
+          payload: RichClipboardPayload,
+          at?: { x: number; y: number },
+        ) {
+          const v = view;
+          if (!v?.editable) return;
+          const pos = at && v.posAtCoords({ left: at.x, top: at.y })?.pos;
+          if (pos !== undefined) {
+            const { tr, doc } = v.state;
+            v.dispatch(tr.setSelection(TextSelection.near(doc.resolve(pos))));
+          }
+          v.focus();
+          v.dom.dispatchEvent(create_paste_event(payload));
+        },
         batch_duplicate(positions: Set<number>) {
           const v = view;
           if (!v) return;
@@ -1845,7 +1925,9 @@ export function create_prosemirror_editor_port(args?: {
           return found;
         },
         set_toolbar_visibility(mode: ToolbarVisibility) {
+          if (toolbar_config.toolbar_visibility === mode) return;
           toolbar_config.toolbar_visibility = mode;
+          view?.updateState(view.state);
         },
         trigger_hover_at_cursor() {
           if (!view) return;

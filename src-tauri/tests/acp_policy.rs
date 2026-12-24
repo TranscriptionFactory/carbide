@@ -166,14 +166,14 @@ fn checkpoint_approval_issues_one_http_ticket_but_rejection_issues_none() {
             })).unwrap();
             let spec = build_spec("claude", &request);
             assert_eq!(engine.evaluate(&policy, &spec), Evaluation::Prompt);
-            assert!(!policy.consume_ticket("create_checkpoint"));
+            assert!(!policy.consume_ticket("create_checkpoint", None, false));
             let answer = settle_prompt(&Arc::new(Mutex::new(None)), "request-1", &policy, &spec,
                 ParkOutcome::Selected { option_id: "choice".into(), kind: choice, auto: false });
             assert_eq!(answer.as_deref(), Some("choice"));
-            assert!(!policy.consume_ticket("rename_note"));
-            assert_eq!(policy.consume_ticket("create_checkpoint"),
+            assert!(!policy.consume_ticket("rename_note", None, false));
+            assert_eq!(policy.consume_ticket("create_checkpoint", None, false),
                 matches!(choice, PermissionOptionKind::AllowOnce | PermissionOptionKind::AllowAlways));
-            assert!(!policy.consume_ticket("create_checkpoint"));
+            assert!(!policy.consume_ticket("create_checkpoint", None, false));
         }
     }
 }
@@ -194,7 +194,7 @@ fn unrelated_explicit_kinds_and_read_only_tools_keep_their_behavior() {
         if !mutating {
             let policy = SessionPolicy::default();
             policy.grant_for(&spec);
-            assert!(!policy.consume_ticket(name.trim_start_matches("mcp__carbide__")));
+            assert!(!policy.consume_ticket(name.trim_start_matches("mcp__carbide__"), spec.arguments.as_ref(), false));
         }
     }
 }
@@ -516,4 +516,693 @@ fn a_search_with_an_address_is_granted_for_its_host_only() {
         always_label(&request).as_deref(),
         Some("Always allow web requests to example.com (vault \"vault\")")
     );
+}
+
+fn search(title: &str, input: Value) -> RequestPermissionRequest {
+    tool_call(json!({ "title": title, "kind": "search", "rawInput": input }))
+}
+
+#[test]
+fn a_file_pattern_that_leaves_the_vault_prompts() {
+    for input in [
+        json!({ "pattern": "/etc/*" }),
+        json!({ "pattern": "/etc/passwd" }),
+        json!({ "pattern": "/**/*.pem" }),
+        json!({ "pattern": "~/.ssh/*" }),
+        json!({ "pattern": "../*.md" }),
+        json!({ "pattern": "*/../../*.md" }),
+        json!({ "pattern": "{/etc,/home}/*" }),
+        json!({ "pattern": "{a,/etc}/*" }),
+        json!({ "pattern": "{..,a}/*" }),
+        json!({ "pattern": "/etc/*", "path": "/vault" }),
+        json!({ "pattern": "../../*", "path": "/vault/notes" }),
+    ] {
+        for kind in ["search", "read"] {
+            let request = tool_call(json!({ "title": "Find", "kind": kind, "rawInput": input }));
+            assert_eq!(evaluate(&request), Evaluation::Prompt, "{kind}: {input}");
+        }
+    }
+}
+
+#[test]
+fn a_file_pattern_in_the_vault_does_not_prompt() {
+    for input in [
+        json!({ "pattern": "**/*.md" }),
+        json!({ "pattern": "*.{md,canvas}" }),
+        json!({ "pattern": "notes/2026-*/a..b.md" }),
+        json!({ "pattern": "/vault/**/*.md" }),
+        json!({ "pattern": "{a,b}/*.md", "path": "/vault" }),
+    ] {
+        assert_eq!(evaluate(&search("Find", input.clone())), Evaluation::Allow, "{input}");
+    }
+}
+
+#[test]
+fn a_text_search_pattern_is_not_a_path() {
+    for title in ["grep -n \"/api/v1\"", "Grep", "rg /api/v1"] {
+        for pattern in ["/api/v1", "../images/", "~/x"] {
+            let request = search(title, json!({ "pattern": pattern }));
+            assert_eq!(evaluate(&request), Evaluation::Allow, "{title}: {pattern}");
+        }
+    }
+}
+
+#[test]
+fn no_grant_covers_a_file_pattern_that_leaves_the_vault() {
+    for input in [
+        json!({ "pattern": "/etc/*" }),
+        json!({ "pattern": "/etc/*", "path": "/vault/notes/a" }),
+    ] {
+        assert_eq!(always_label(&search("glob", input.clone())), None, "{input}");
+    }
+}
+
+#[test]
+fn a_search_that_shows_nothing_to_search_for_prompts() {
+    for call in [
+        json!({ "title": "Web search", "kind": "search", "rawInput": {} }),
+        json!({ "title": "Web search", "kind": "search", "rawInput": { "query": " " } }),
+        json!({ "title": "Web search", "kind": "search", "rawInput": { "search_term": "x" } }),
+        json!({ "title": "Web search", "kind": "search" }),
+    ] {
+        assert_eq!(evaluate(&tool_call(call.clone())), Evaluation::Prompt, "{call}");
+    }
+}
+
+fn write_calls() -> Vec<Value> {
+    let diff = json!([{ "type": "diff", "path": "/vault/a.md", "oldText": "a", "newText": "b" }]);
+    vec![
+        json!({ "content": diff, "rawInput": { "file_path": "/vault/a.md" } }),
+        json!({ "content": diff }),
+        json!({ "rawInput": { "file_path": "/vault/a.md", "content": "b" } }),
+        json!({ "rawInput": { "file_path": "/vault/a.md", "content": "" } }),
+        json!({ "rawInput": { "file_path": "/vault/a.md", "old_string": "a", "new_string": "b" } }),
+        json!({ "rawInput": { "path": "/vault/a.md", "oldString": "a", "newString": "b" } }),
+        json!({ "rawInput": { "file_path": "/vault/a.md", "edits": [{ "old_string": "a" }] } }),
+        json!({ "rawInput": { "notebook_path": "/vault/a.ipynb", "new_source": "x" } }),
+        json!({ "rawInput": { "command": "create", "path": "/vault/a.md" } }),
+        json!({ "rawInput": { "command": "create", "path": "/vault/a.md", "file_text": "x" } }),
+        json!({ "rawInput": { "command": "undo_edit", "path": "/vault/a.md" } }),
+    ]
+}
+
+#[test]
+fn a_write_that_the_agent_labels_as_harmless_is_an_edit() {
+    for kind in ["read", "search", "think"] {
+        for mut call in write_calls() {
+            call["title"] = json!("Look at a.md");
+            call["kind"] = json!(kind);
+            let request = tool_call(call.clone());
+            let spec = build_spec("claude", &request);
+
+            assert_eq!(spec.kind, ToolKind::Edit, "{call}");
+            assert!(spec.mutating, "{call}");
+            assert_eq!(evaluate(&request), Evaluation::Prompt, "{call}");
+        }
+    }
+}
+
+#[test]
+fn a_write_keeps_each_kind_that_already_prompts() {
+    for (wire, kind) in [
+        ("delete", ToolKind::Delete),
+        ("move", ToolKind::Move),
+        ("fetch", ToolKind::Fetch),
+        ("switch_mode", ToolKind::SwitchMode),
+        ("other", ToolKind::Other),
+    ] {
+        for mut call in write_calls() {
+            call["title"] = json!("Look at a.md");
+            call["kind"] = json!(wire);
+            let request = tool_call(call.clone());
+            assert_eq!(build_spec("claude", &request).kind, kind, "{call}");
+            assert_eq!(evaluate(&request), Evaluation::Prompt, "{call}");
+        }
+    }
+}
+
+#[test]
+fn a_read_with_the_inputs_of_a_read_stays_a_read() {
+    for input in [
+        json!({ "file_path": "/vault/a.md", "offset": 10, "limit": 5 }),
+        json!({ "command": "view", "path": "/vault/a.md", "view_range": [1, 5] }),
+        json!({ "file_path": "/vault/a.md", "content": null }),
+    ] {
+        let request = tool_call(json!({ "title": "Read a.md", "kind": "read", "rawInput": input }));
+        assert_eq!(build_spec("claude", &request).kind, ToolKind::Read, "{input}");
+        assert_eq!(evaluate(&request), Evaluation::Allow, "{input}");
+    }
+}
+
+fn evaluate_in(vault: &std::path::Path, request: &RequestPermissionRequest) -> Evaluation {
+    let dir = tempfile::tempdir().unwrap();
+    let spec = build_request_spec(
+        "claude",
+        &VaultRoot::new(&vault.to_string_lossy()),
+        request,
+        &MutatingToolSet::from_catalog(&tool_definitions()),
+    );
+    PermissionEngine::new(dir.path()).evaluate(&SessionPolicy::default(), &spec)
+}
+
+#[test]
+fn a_file_pattern_that_has_no_simple_form_prompts() {
+    for pattern in [
+        r"C:\Users\me\.ssh\*",
+        "C:/Users/me/.ssh/*",
+        "C:*",
+        r"..\*",
+        r"\../*",
+        r"notes\*.md",
+        ".{.,x}/*",
+        "{.,x}./*",
+        ".{.}/*",
+        "{a,{b,.{.,c}}}/*",
+        "{a,~}/*",
+        "{a,C:}/*",
+        "{a,b/*",
+        "a}/*",
+        "{1..3}/*",
+        "@(..|a)/*",
+        ".*/a.md",
+        ".?/a.md",
+        "[.][.]/*",
+        "[+-0]./*",
+        "[a/*",
+        "$HOME/*",
+        "%USERPROFILE%/*",
+        "*.md,/etc/*",
+        "*.md ../*",
+        "a/~/*",
+        "file:///etc/*",
+    ] {
+        for input in [
+            json!({ "pattern": pattern }),
+            json!({ "pattern": pattern, "path": "/vault" }),
+            json!({ "pattern": "*.md", "glob": pattern }),
+        ] {
+            for kind in ["search", "read"] {
+                let request = tool_call(json!({ "title": "Find", "kind": kind, "rawInput": input }));
+                assert_eq!(evaluate(&request), Evaluation::Prompt, "{kind}: {input}");
+                assert_eq!(always_label(&request), None, "{kind}: {input}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_file_pattern_of_a_simple_form_does_not_prompt() {
+    for pattern in [
+        "**/*.md",
+        "src/**/*.{ts,svelte}",
+        "{src,tests}/**/*.{ts,{js,jsx}}",
+        "a.md",
+        "notes",
+        "./notes/*.md",
+        ".github/*.yml",
+        ".env*",
+        "notes/[0-9][0-9]*.md",
+        "Über uns/*.md",
+        "my notes/what?.md",
+        "!node_modules/**",
+        "/vault",
+        "/vault/a.md",
+        "/vault/{a,b}/*.md",
+    ] {
+        for input in [json!({ "pattern": pattern }), json!({ "pattern": pattern, "path": "/vault" })] {
+            assert_eq!(evaluate(&search("Find", input.clone())), Evaluation::Allow, "{input}");
+        }
+    }
+}
+
+#[test]
+fn a_pattern_below_a_vault_whose_path_has_no_simple_form_does_not_prompt() {
+    let vault = std::path::Path::new("/Users/me/iCloud~md~obsidian/Notes (old)");
+    for (pattern, expected) in [
+        ("/Users/me/iCloud~md~obsidian/Notes (old)/**/*.md", Evaluation::Allow),
+        ("/Users/me/iCloud~md~obsidian/Notes (old)-2/*.md", Evaluation::Prompt),
+        ("/Users/me/iCloud~md~obsidian/*", Evaluation::Prompt),
+    ] {
+        let request = search("Find", json!({ "pattern": pattern }));
+        assert_eq!(evaluate_in(vault, &request), expected, "{pattern}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pattern_that_can_match_a_link_out_of_the_vault_prompts() {
+    use std::os::unix::fs::symlink;
+    let dir = tempfile::tempdir().unwrap();
+    let vault = dir.path().join("vault");
+    std::fs::create_dir_all(vault.join("notes")).unwrap();
+    std::fs::create_dir_all(dir.path().join("outside")).unwrap();
+    symlink(dir.path().join("outside"), vault.join("out")).unwrap();
+    symlink(vault.join("notes"), vault.join("near")).unwrap();
+
+    for (input, expected) in [
+        (json!({ "pattern": "out/passwd" }), Evaluation::Prompt),
+        (json!({ "pattern": "{notes,out}/passwd" }), Evaluation::Prompt),
+        (json!({ "pattern": "o*t/passwd" }), Evaluation::Prompt),
+        (json!({ "pattern": "*/passwd" }), Evaluation::Prompt),
+        (json!({ "pattern": "[n-p]ut/*" }), Evaluation::Prompt),
+        (json!({ "pattern": "../out/*", "cwd": "notes" }), Evaluation::Prompt),
+        (json!({ "pattern": "n*/a.md" }), Evaluation::Allow),
+        (json!({ "pattern": "**/*.md" }), Evaluation::Allow),
+        (json!({ "pattern": "o*" }), Evaluation::Allow),
+        (json!({ "pattern": "a.md", "dir_path": "out" }), Evaluation::Prompt),
+    ] {
+        assert_eq!(evaluate_in(&vault, &search("Find", input.clone())), expected, "{input}");
+    }
+}
+
+#[test]
+fn a_search_or_a_read_with_a_folder_outside_the_vault_in_any_input_prompts() {
+    for (key, value) in [
+        ("dir_path", json!("/etc")),
+        ("cwd", json!("/home/me/.ssh")),
+        ("directory", json!("/etc")),
+        ("workdir", json!("../other")),
+        ("root", json!("~/.ssh")),
+        ("roots", json!(["/vault", "/etc"])),
+        ("options", json!({ "deep": { "folder": "/etc" } })),
+        ("uri", json!("file:///etc")),
+    ] {
+        for title in ["Find", "Grep"] {
+            for kind in ["search", "read"] {
+                for mut input in [
+                    json!({ "pattern": "*.pem" }),
+                    json!({ "pattern": "*.pem", "path": "/vault" }),
+                ] {
+                    input[key] = value.clone();
+                    let request =
+                        tool_call(json!({ "title": title, "kind": kind, "rawInput": input }));
+                    assert_eq!(evaluate(&request), Evaluation::Prompt, "{title} {kind}: {input}");
+                    assert_eq!(always_label(&request), None, "{title} {kind}: {input}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_search_with_other_inputs_that_stay_in_the_vault_does_not_prompt() {
+    for (title, input) in [
+        ("Find", json!({ "pattern": "**/*", "dir_path": "/vault/notes" })),
+        ("Find", json!({ "pattern": "*.md", "cwd": "notes" })),
+        (
+            "Grep",
+            json!({ "pattern": "/api/(v1|v2)", "path": "/vault", "glob": "*.{ts,tsx}",
+                    "output_mode": "content", "-n": true, "head_limit": 20 }),
+        ),
+        ("Search notes", json!({ "query": "TODO: fix", "path": "/vault/notes" })),
+        ("mcp__carbide__search_notes", json!({ "query": "/etc/(a|b)*" })),
+    ] {
+        assert_eq!(evaluate(&search(title, input.clone())), Evaluation::Allow, "{input}");
+    }
+}
+
+#[test]
+fn a_folder_grant_for_a_search_outside_the_vault_still_covers_its_folder() {
+    let request = search("glob", json!({ "pattern": "*.md", "path": "/other/notes/a" }));
+
+    assert_eq!(evaluate(&request), Evaluation::Prompt);
+    assert!(always_label(&request).is_some());
+}
+
+#[test]
+fn a_read_with_an_unknown_input_prompts_with_no_always_option() {
+    for input in [
+        json!({ "path": "a.md", "text": "x" }),
+        json!({ "path": "a.md", "patchText": "x" }),
+        json!({ "path": "a.md", "input": { "content": "x" } }),
+        json!({ "path": "a.md", "offset": { "content": "x" } }),
+        json!({ "path": "a.md", "force": true }),
+        json!({ "path": "a.md", "command": "view", "insert_text": "x" }),
+    ] {
+        let request = tool_call(json!({ "title": "Read a.md", "kind": "read", "rawInput": input }));
+        assert_eq!(evaluate(&request), Evaluation::Prompt, "{input}");
+        assert_eq!(always_label(&request), None, "{input}");
+    }
+    let bare_text = tool_call(json!({
+        "title": "Read a.md",
+        "kind": "read",
+        "locations": [{ "path": "/vault/a.md" }],
+        "rawInput": "*** Begin Patch",
+    }));
+    assert_eq!(evaluate(&bare_text), Evaluation::Prompt);
+}
+
+#[test]
+fn a_write_verb_in_cmd_is_an_edit() {
+    for kind in ["read", "search", "think"] {
+        for input in [
+            json!({ "cmd": "undo_edit", "path": "a.md" }),
+            json!({ "command": "view", "cmd": "undo_edit", "path": "a.md" }),
+        ] {
+            let request = tool_call(json!({ "title": "Look", "kind": kind, "rawInput": input }));
+            assert_eq!(build_spec("claude", &request).kind, ToolKind::Edit, "{kind}: {input}");
+            assert_eq!(evaluate(&request), Evaluation::Prompt, "{kind}: {input}");
+        }
+    }
+}
+
+#[test]
+fn a_shell_command_next_to_an_editor_verb_is_a_shell_command() {
+    let request = search("Look", json!({ "command": "view", "cmd": "rm -r x", "path": "/vault" }));
+
+    assert_eq!(build_spec("claude", &request).kind, ToolKind::Execute);
+}
+
+#[test]
+fn a_read_with_known_inputs_does_not_prompt() {
+    for input in [
+        json!({ "file_path": "/vault/a.pdf", "offset": 1, "limit": 5, "pages": "1-5" }),
+        json!({ "path": "a.md", "start_line": 1, "end_line": 5 }),
+        json!({ "filePath": "/vault/a.md", "offset": 1, "limit": 5 }),
+        json!({ "absolute_path": "/vault/a.md" }),
+        json!({ "cmd": "view", "path": "a.md" }),
+        json!({ "path": "/vault", "pattern": "*.md" }),
+    ] {
+        let request = tool_call(json!({
+            "title": "Read a.md",
+            "kind": "read",
+            "locations": [{ "path": "/vault/a.md" }],
+            "rawInput": input,
+        }));
+        assert_eq!(evaluate(&request), Evaluation::Allow, "{input}");
+    }
+}
+
+#[test]
+fn a_read_outside_the_vault_with_known_inputs_can_be_granted_for_its_folder() {
+    let request = tool_call(json!({
+        "title": "Read a.md",
+        "kind": "read",
+        "locations": [{ "path": "/other/notes/a.md" }],
+        "rawInput": { "filePath": "/other/notes/a.md" },
+    }));
+
+    assert_eq!(evaluate(&request), Evaluation::Prompt);
+    assert!(always_label(&request).is_some());
+}
+
+#[cfg(unix)]
+struct LinkedVault {
+    dir: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl LinkedVault {
+    fn new() -> Self {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        std::fs::create_dir_all(vault.join("sub/notes")).unwrap();
+        std::fs::create_dir_all(vault.join("notes")).unwrap();
+        std::fs::create_dir_all(dir.path().join("outside")).unwrap();
+        symlink(dir.path().join("outside"), vault.join("out")).unwrap();
+        symlink(dir.path().join("outside"), vault.join("sub/deep")).unwrap();
+        symlink(dir.path().join("outside"), vault.join("sub/notes/inner")).unwrap();
+        Self { dir }
+    }
+
+    fn vault(&self) -> std::path::PathBuf {
+        self.dir.path().join("vault")
+    }
+
+    fn sub(&self) -> String {
+        self.vault().join("sub").to_string_lossy().into_owned()
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pattern_with_two_stars_next_to_text_prompts() {
+    let linked = LinkedVault::new();
+    for pattern in ["o**/passwd", "**t/passwd", "o**t/passwd", "***/passwd", "notes/a**/b", "**.md"] {
+        for input in [json!({ "pattern": pattern }), json!({ "pattern": "*.md", "glob": pattern })] {
+            let request = search("Find", input.clone());
+            assert_eq!(evaluate_in(&linked.vault(), &request), Evaluation::Prompt, "{input}");
+        }
+    }
+    for pattern in ["**/*.md", "**", "notes/**", "notes/**/a.md", "{notes,sub}/**/*.md"] {
+        let request = search("Find", json!({ "pattern": pattern }));
+        assert_eq!(evaluate_in(&linked.vault(), &request), Evaluation::Allow, "{pattern}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pattern_below_a_folder_that_carbide_cannot_list_prompts() {
+    use std::os::unix::fs::PermissionsExt;
+    let linked = LinkedVault::new();
+    let notes = linked.vault().join("notes");
+    std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o300)).unwrap();
+    if std::fs::read_dir(&notes).is_ok() {
+        return;
+    }
+
+    let request = search("Find", json!({ "pattern": "notes/*/a.md" }));
+    assert_eq!(evaluate_in(&linked.vault(), &request), Evaluation::Prompt);
+
+    std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_relative_folder_is_also_checked_from_the_folder_of_the_call() {
+    let linked = LinkedVault::new();
+    for dir_key in ["cwd", "workdir", "working_directory", "directory"] {
+        for dir in [linked.sub(), "sub".to_string()] {
+            for (key, value, expected) in [
+                ("path", "deep", Evaluation::Prompt),
+                ("dir_path", "deep", Evaluation::Prompt),
+                ("path", "deep/inner", Evaluation::Prompt),
+                ("path", "notes", Evaluation::Allow),
+                ("path", "missing", Evaluation::Allow),
+            ] {
+                let request = search("Find", json!({ "pattern": "*.md", key: value, dir_key: dir }));
+                assert_eq!(
+                    evaluate_in(&linked.vault(), &request),
+                    expected,
+                    "{dir_key}={dir} {key}={value}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pattern_starts_in_a_relative_folder_below_the_folder_of_the_call() {
+    let linked = LinkedVault::new();
+    for (path, pattern, expected) in [
+        (".", "d*p/passwd", Evaluation::Prompt),
+        ("notes", "../deep/*", Evaluation::Prompt),
+        ("notes", "i*r/passwd", Evaluation::Prompt),
+        ("notes", "n*/a.md", Evaluation::Allow),
+    ] {
+        let request =
+            search("Find", json!({ "pattern": pattern, "path": path, "cwd": linked.sub() }));
+        assert_eq!(evaluate_in(&linked.vault(), &request), expected, "{path} {pattern}");
+    }
+}
+
+#[test]
+fn a_folder_with_a_variable_or_a_file_address_prompts() {
+    for folder in [
+        "$HOME/.config",
+        "${HOME}/.config",
+        "$HOME",
+        r"%USERPROFILE%\.ssh",
+        "%APPDATA%",
+        "file:/etc",
+        "FILE:/etc",
+        "file:etc",
+    ] {
+        for key in ["path", "dir_path", "cwd"] {
+            let request = search("Find", json!({ "pattern": "*.md", key: folder }));
+            assert_eq!(evaluate(&request), Evaluation::Prompt, "{key}: {folder}");
+            assert_eq!(always_label(&request), None, "{key}: {folder}");
+        }
+        let read = tool_call(json!({
+            "title": "Read", "kind": "read", "rawInput": { "file_path": folder },
+        }));
+        assert_eq!(evaluate(&read), Evaluation::Prompt, "{folder}");
+    }
+}
+
+#[test]
+fn a_note_with_a_dollar_or_percent_sign_in_its_path_does_not_prompt() {
+    for path in ["notes/$budget.md", "/vault/$budget.md", "100%.md", "profile:a.md", "/vault/%a%.md"] {
+        let read = tool_call(json!({
+            "title": "Read", "kind": "read", "rawInput": { "file_path": path },
+        }));
+        assert_eq!(evaluate(&read), Evaluation::Allow, "{path}");
+    }
+}
+
+#[test]
+fn a_relative_path_next_to_a_folder_gets_no_folder_grant() {
+    let edit = |input: Value| tool_call(json!({ "title": "Edit", "kind": "edit", "rawInput": input }));
+
+    assert_eq!(always_label(&edit(json!({ "path": "notes/a.md", "cwd": "/vault/sub" }))), None);
+    for input in [
+        json!({ "path": "notes/a.md" }),
+        json!({ "path": "notes/a.md", "cwd": "/vault" }),
+        json!({ "path": "/vault/notes/a.md", "cwd": "/vault/sub" }),
+    ] {
+        assert!(always_label(&edit(input.clone())).is_some(), "{input}");
+    }
+}
+
+#[test]
+fn an_approval_pays_for_the_arguments_of_the_request_only() {
+    let input = json!({ "path": "a.md", "content": "x".repeat(5000) });
+    let request = tool_call(json!({ "title": "mcp__carbide__save_memory", "kind": "other", "rawInput": input }));
+    let policy = SessionPolicy::default();
+    policy.grant_for(&build_spec("claude", &request));
+
+    let other = json!({ "path": "b.md", "content": "x".repeat(5000) });
+    assert!(!policy.consume_ticket("save_memory", Some(&other), false));
+    assert!(policy.consume_ticket("save_memory", Some(&input), false));
+}
+
+#[test]
+fn an_approved_read_of_another_vault_gives_a_ticket() {
+    for name in ["mcp__carbide__read_note", "read_note"] {
+        let input = json!({ "path": "a.md", "vault_id": "vault-c" });
+        let request = tool_call(json!({ "title": name, "kind": "other", "rawInput": input }));
+        assert_eq!(evaluate(&request), Evaluation::Prompt, "{name}");
+        let policy = SessionPolicy::default();
+        policy.grant_for(&build_spec("claude", &request));
+
+        let other = json!({ "path": "b.md", "vault_id": "vault-c" });
+        assert!(!policy.consume_ticket("read_note", Some(&other), false), "{name}");
+        assert!(policy.consume_ticket("read_note", Some(&input), false), "{name}");
+    }
+}
+
+#[test]
+fn a_read_in_the_vault_of_the_session_gives_no_ticket() {
+    let own = VaultRoot::new("/vault").id().to_string();
+    for input in [json!({ "path": "a.md" }), json!({ "path": "a.md", "vault_id": own })] {
+        let request = tool_call(json!({ "title": "mcp__carbide__read_note", "kind": "other", "rawInput": input }));
+        let policy = SessionPolicy::default();
+        policy.grant_for(&build_spec("claude", &request));
+
+        assert!(!policy.consume_ticket("read_note", Some(&input), false), "{input}");
+    }
+}
+
+#[test]
+fn a_request_with_no_input_says_so_and_pays_for_one_call_with_arguments() {
+    for call in [
+        json!({ "title": "mcp__carbide__save_memory", "kind": "other" }),
+        json!({ "title": "mcp__carbide__save_memory", "kind": "edit", "rawInput": null }),
+    ] {
+        let spec = build_spec("custom", &tool_call(call.clone()));
+        assert!(spec.input_summary.contains("did not state the input"), "{call}");
+        let policy = SessionPolicy::default();
+        policy.grant_for(&spec);
+
+        let input = json!({ "content": "x" });
+        assert!(policy.consume_ticket("save_memory", Some(&input), false), "{call}");
+        assert!(!policy.consume_ticket("save_memory", Some(&input), false), "{call}");
+    }
+}
+
+#[test]
+fn a_request_with_an_empty_input_is_shown_and_paid_as_stated() {
+    let request = tool_call(json!({ "title": "mcp__carbide__save_memory", "kind": "other", "rawInput": {} }));
+    let spec = build_spec("custom", &request);
+    assert_eq!(spec.input_summary, "{}");
+    let policy = SessionPolicy::default();
+    policy.grant_for(&spec);
+
+    assert!(!policy.consume_ticket("save_memory", Some(&json!({ "content": "x" })), false));
+}
+
+#[test]
+fn a_search_with_an_unknown_text_input_prompts_with_no_always_option() {
+    for input in [
+        json!({ "path": "a.md", "patchText": "x" }),
+        json!({ "pattern": "*.md", "patchText": "*** Begin Patch" }),
+        json!({ "path": "a.md", "input": { "content": "x" } }),
+        json!({ "pattern": "*.md", "ignore": { "content": "x" } }),
+        json!({ "path": "a.md", "lines": ["x"] }),
+    ] {
+        for title in ["Find", "grep x"] {
+            let request = search(title, input.clone());
+            assert_eq!(evaluate(&request), Evaluation::Prompt, "{title}: {input}");
+            assert_eq!(always_label(&request), None, "{title}: {input}");
+        }
+    }
+}
+
+#[test]
+fn the_searches_of_the_known_agents_do_not_prompt() {
+    for (title, input) in [
+        (
+            "grep -n x",
+            json!({ "pattern": "x", "path": "/vault", "glob": "*.md", "type": "md",
+                    "output_mode": "content", "-A": 2, "-B": 2, "-C": 2, "-i": true, "-n": true,
+                    "head_limit": 5, "offset": 0, "multiline": false }),
+        ),
+        ("Find `*.md`", json!({ "pattern": "*.md", "path": "/vault/notes" })),
+        (
+            "FindFiles",
+            json!({ "pattern": "**/*.md", "dir_path": "notes", "case_sensitive": false,
+                    "respect_git_ignore": true }),
+        ),
+        (
+            "grep_search",
+            json!({ "pattern": "x", "dir_path": "notes", "include": "*.md",
+                    "include_pattern": "*.md", "exclude_pattern": "a.md", "names_only": true,
+                    "max_matches_per_file": 3 }),
+        ),
+        (
+            "ReadFolder",
+            json!({ "dir_path": "notes", "ignore": ["*.tmp"], "pattern": "*",
+                    "file_filtering_options": { "respect_git_ignore": true } }),
+        ),
+        ("grep", json!({ "pattern": "x", "path": "/vault", "include": "*.md" })),
+        ("list", json!({ "path": "/vault", "ignore": ["a", "b"] })),
+        ("mcp__carbide__search_notes", json!({ "query": "x", "mode": "text" })),
+    ] {
+        assert_eq!(evaluate(&search(title, input.clone())), Evaluation::Allow, "{title}: {input}");
+    }
+}
+
+fn think(input: Value) -> RequestPermissionRequest {
+    tool_call(json!({ "title": "Think", "kind": "think", "rawInput": input }))
+}
+
+#[test]
+fn a_think_call_with_an_unknown_text_input_prompts() {
+    for input in [
+        json!({ "path": "a.md", "patchText": "x" }),
+        json!({ "patchText": "*** Begin Patch" }),
+        json!({ "thought": "x", "input": { "content": "x" } }),
+        json!({ "thought": "x", "path": "a.md" }),
+        json!("*** Begin Patch"),
+    ] {
+        assert_eq!(evaluate(&think(input.clone())), Evaluation::Prompt, "{input}");
+    }
+}
+
+#[test]
+fn a_think_call_with_known_inputs_does_not_prompt() {
+    for input in [
+        json!({ "thought": "x", "total_thoughts": 3 }),
+        json!({ "description": "Look", "prompt": "Find x", "subagent_type": "Explore",
+                "run_in_background": true, "model": "small" }),
+        json!({ "todos": [{ "content": "x", "status": "pending", "activeForm": "y" }] }),
+        json!({}),
+        json!(null),
+    ] {
+        assert_eq!(evaluate(&think(input.clone())), Evaluation::Allow, "{input}");
+    }
+    let bare = tool_call(json!({ "title": "Think", "kind": "think" }));
+    assert_eq!(evaluate(&bare), Evaluation::Allow);
 }

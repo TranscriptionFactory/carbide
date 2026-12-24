@@ -55,3 +55,17 @@ export function detect_file_type(filename: string): DocumentFileType | null {
 
   return "text";
 }
+
+export function is_note_file(filename: string): boolean {
+  return NOTE_EXTENSIONS.has(
+    filename.slice(filename.lastIndexOf(".")).toLowerCase(),
+  );
+}
+
+// A name with no extension does not tell the type. The read of the file refuses
+// a file that is not text.
+export function detect_openable_type(
+  filename: string,
+): DocumentFileType | null {
+  return filename.includes(".") ? detect_file_type(filename) : "text";
+}

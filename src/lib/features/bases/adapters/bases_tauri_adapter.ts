@@ -7,6 +7,7 @@ import type {
   BaseViewDefinition,
   SavedViewInfo,
 } from "../ports";
+import type { TrashedEntry } from "$lib/features/note";
 import type { VaultId } from "$lib/shared/types/ids";
 
 export function create_bases_tauri_adapter(): BasesPort {
@@ -42,7 +43,7 @@ export function create_bases_tauri_adapter(): BasesPort {
     async list_views(vault_id: VaultId): Promise<SavedViewInfo[]> {
       return invoke("bases_list_views", { vaultId: vault_id });
     },
-    async delete_view(vault_id: VaultId, path: string): Promise<void> {
+    async delete_view(vault_id: VaultId, path: string): Promise<TrashedEntry> {
       return invoke("bases_delete_view", { vaultId: vault_id, path });
     },
     async update_property(

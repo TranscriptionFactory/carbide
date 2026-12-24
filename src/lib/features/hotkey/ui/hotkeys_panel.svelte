@@ -81,12 +81,11 @@
     const key_counts = new Map<string, number>();
     for (const b of config.bindings) {
       if (b.key === null) continue;
-      const compound = `${b.key}:${b.phase}`;
-      key_counts.set(compound, (key_counts.get(compound) ?? 0) + 1);
+      key_counts.set(b.key, (key_counts.get(b.key) ?? 0) + 1);
     }
     const conflicts = new Set<string>();
-    for (const [compound, count] of key_counts) {
-      if (count > 1) conflicts.add(compound);
+    for (const [key, count] of key_counts) {
+      if (count > 1) conflicts.add(key);
     }
     return conflicts;
   });
@@ -99,7 +98,7 @@
 
   function has_conflict(binding: HotkeyBinding): boolean {
     if (binding.key === null) return false;
-    return conflicting_keys.has(`${binding.key}:${binding.phase}`);
+    return conflicting_keys.has(binding.key);
   }
 
   const has_any_modifications = $derived(

@@ -2,15 +2,30 @@ import { build_native_proposal } from "$lib/features/assistant/domain/native_pro
 import type { NativeProposal } from "$lib/generated/bindings";
 import { create_logger } from "$lib/shared/utils/logger";
 import { error_message } from "$lib/shared/utils/error_message";
+import type { PathMove } from "$lib/shared/utils/path";
 import type { GitDiff } from "$lib/features/git";
+import type { OnPathsMoved } from "$lib/features/assistant/application/follow_moved_proposals";
+import {
+  follow_moves,
+  lose_note,
+  settle_after_moves,
+} from "$lib/features/assistant/domain/follow_moves";
 import { proposal_path } from "$lib/features/assistant";
-import type { Proposal, ProposalOrigin } from "$lib/features/assistant";
+import type {
+  Proposal,
+  ProposalId,
+  ProposalOrigin,
+} from "$lib/features/assistant";
 import {
   build_turn_proposals,
+  content_after_turn,
+  is_new_file,
   triage_turn_diff,
+  unattributed_changes,
   type AgentNoteMoves,
+  type AgentTurnDiffTriage,
   type AgentTurnProposalInput,
-  type NoteRename,
+  type RenamedNoteEdit,
 } from "$lib/features/assistant/domain/agent_turn_proposals";
 
 const log = create_logger("agent_proposal_service");
@@ -27,6 +42,11 @@ type RestoreOutcome =
   | { status: "stale" }
   | { status: "failed" }
   | { status: "vault_changed" };
+
+type RenamedRestoreOutcome =
+  | Exclude<RestoreOutcome, { status: "restored" }>
+  | { status: "restored"; content: string; edited_content: string }
+  | { status: "unchanged" };
 
 // Narrow structural dependencies rather than the concrete services, following
 // AgentCheckpointGit's precedent in agent_runner.ts.
@@ -48,8 +68,20 @@ export type AgentProposalNotes = {
   ): Promise<void>;
 };
 
+export type AgentProposalLinks = {
+  // The text with each link in the form that a rename gives it on disk.
+  rewrite_links_in_text(
+    vault_id: string,
+    markdown: string,
+    old_source_path: string,
+    new_source_path: string,
+    target_map: Readonly<Record<string, string>>,
+  ): Promise<string>;
+};
+
 export type AgentProposalQueue = {
   add_many(proposals: Proposal[]): void;
+  update_reviewable(transform: (proposal: Proposal) => Proposal | null): void;
 };
 
 export type AgentTurnProposalRequest = {
@@ -60,9 +92,14 @@ export type AgentTurnProposalRequest = {
   native_proposals?: NativeProposal[];
   origin: ProposalOrigin;
   touched_paths: readonly string[];
+  // A shell command states no path, so only the diff can tell what it changed.
+  ran_shell_command?: boolean;
   // The renames and approved deletes of the turn, which stand. Absent means
   // none, so every deletion in the diff is restored.
   note_moves?: AgentNoteMoves;
+  // The moves that ended after a proposal of another chat came into the queue.
+  // Null when no move ended before that, so that the net moves apply to it.
+  note_moves_after?: (proposal_id: ProposalId) => AgentNoteMoves | null;
   // Whether that vault is still the active one, re-asked after every await
   // below. The git reads and restores are slow enough for the user to switch
   // vaults underneath them, and neither a write nor a queue publication may
@@ -80,11 +117,18 @@ export type AgentTurnProposalReport = {
   status: "produced" | "no_anchor" | "vault_changed";
   proposed: string[];
   reverted_deletions: string[];
-  renamed: NoteRename[];
+  renamed: PathMove[];
   approved_deletions: string[];
   kept_creations: string[];
   skipped_non_note: string[];
   skipped_binary: string[];
+  // Changed on disk during a turn that ran a shell command, by no edit tool.
+  unattributed: string[];
+  // Present when git could not tell what the turn changed. Its writes stay on
+  // disk, and only its typed proposals are in the queue.
+  unread_changes?: { ran_shell_command: boolean; written: string[] };
+  // The notes that hold their checkpoint text again, with that text.
+  restored: { note_path: string; content: string }[];
   failed: { note_path: string; error: string }[];
 };
 
@@ -113,6 +157,8 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     private readonly notes: AgentProposalNotes,
     private readonly queue: AgentProposalQueue,
     private readonly now_ms: () => number,
+    private readonly links: AgentProposalLinks,
+    private readonly on_paths_moved?: OnPathsMoved,
   ) {}
 
   async produce(
@@ -127,6 +173,8 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       kept_creations: [],
       skipped_non_note: [],
       skipped_binary: [],
+      unattributed: [],
+      restored: [],
       failed: [],
     };
 
@@ -151,9 +199,11 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       }
     }
     report.proposed = native.map((proposal) => proposal_path(proposal.target));
+    const names_no_path = request.touched_paths.length === 0;
     if (
-      request.touched_paths.length === 0 &&
-      request.native_proposals?.length
+      names_no_path &&
+      request.native_proposals?.length &&
+      !request.ran_shell_command
     ) {
       if (this.vault_changed(request)) return this.abandon(report);
       if (native.length > 0) this.queue.add_many(native);
@@ -168,12 +218,24 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     // the checkpoint was skipped because no commit exists yet.
     if (!request.anchor) {
       if (this.vault_changed(request)) return this.abandon(report);
-      if (native.length > 0) this.queue.add_many(native);
-      return { ...report, status: "no_anchor" };
+      this.queue_unread_turn(request, native);
+      return names_no_path && request.ran_shell_command
+        ? report
+        : { ...report, status: "no_anchor" };
     }
 
-    const diff = await this.git.get_working_diff(null, request.anchor);
+    const diff = await this.read_turn_diff(request.anchor);
     if (this.vault_changed(request)) return this.abandon(report);
+    if (diff === null) {
+      this.queue_unread_turn(request, native);
+      return {
+        ...report,
+        unread_changes: {
+          ran_shell_command: request.ran_shell_command === true,
+          written: [...request.touched_paths],
+        },
+      };
+    }
     const triage = triage_turn_diff(
       diff.hunks,
       request.touched_paths,
@@ -183,6 +245,12 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     report.approved_deletions = triage.approved_deletions;
     report.skipped_non_note = triage.skipped_non_note;
     report.skipped_binary = triage.skipped_binary;
+    if (request.ran_shell_command) {
+      report.unattributed = unattributed_changes(
+        diff.hunks,
+        request.touched_paths,
+      );
+    }
 
     // R-4: the contract carries note content at a revision and cannot express
     // a file ceasing to exist, so a deletion is restored from the checkpoint
@@ -194,16 +262,17 @@ export class AgentProposalService implements AgentTurnProposalProducer {
         request,
         note_path,
         request.anchor,
-        request.expected_mtimes[note_path],
+        triage.renames,
+        report,
       );
       if (restored.status === "vault_changed") return this.abandon(report);
       if (restored.status !== "restored") {
         report.failed.push({
           note_path,
-          error:
-            restored.status === "stale"
-              ? STALE_ERROR
-              : "could not restore deleted note from the checkpoint",
+          error: restore_error(
+            restored.status,
+            "could not restore deleted note from the checkpoint",
+          ),
         });
         continue;
       }
@@ -217,12 +286,26 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     report.kept_creations = triage.created_paths;
 
     const inputs: AgentTurnProposalInput[] = [];
-    for (const file of triage.modified) {
+    // The hunks of git fit only the checkpoint text. After a rename a note goes
+    // back with its links to the new name, so its edits are computed again.
+    const has_renames = triage.renames.length > 0;
+    const edits_after_renames = has_renames
+      ? [
+          ...triage.modified.map(({ note_path, hunks }) => ({
+            from: note_path,
+            to: note_path,
+            hunks,
+          })),
+          ...triage.renamed_edits,
+        ]
+      : [];
+    for (const file of has_renames ? [] : triage.modified) {
       const restored = await this.restore_to_anchor(
         request,
         file.note_path,
         request.anchor,
-        request.expected_mtimes[file.note_path],
+        triage.renames,
+        report,
       );
       if (restored.status === "vault_changed") return this.abandon(report);
       // Fail closed per note: proposing a note we could not roll back would
@@ -230,26 +313,130 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       if (restored.status !== "restored") {
         report.failed.push({
           note_path: file.note_path,
-          error:
-            restored.status === "stale"
-              ? STALE_ERROR
-              : "could not roll the note back to the checkpoint",
+          error: restore_error(
+            restored.status,
+            "could not roll the note back to the checkpoint",
+          ),
         });
         continue;
       }
       inputs.push({ file, base_content: restored.content });
     }
 
+    for (const edit of edits_after_renames) {
+      const rolled_back = await this.roll_back_after_renames(
+        request,
+        edit,
+        request.anchor,
+        triage,
+        report,
+      );
+      if (rolled_back.status === "vault_changed") return this.abandon(report);
+      if (rolled_back.status === "unchanged") continue;
+      if (rolled_back.status !== "restored") {
+        report.failed.push({
+          note_path: edit.to,
+          error: restore_error(
+            rolled_back.status,
+            "could not roll the note back to its checkpoint text",
+          ),
+        });
+        continue;
+      }
+      inputs.push({
+        renamed_to: edit.to,
+        base_content: rolled_back.content,
+        content: rolled_back.edited_content,
+      });
+    }
+
     const proposals = build_turn_proposals(inputs, request.origin, created_at);
     if (this.vault_changed(request)) return this.abandon(report);
     // One add_many for the whole turn — the store's contract is that a
     // half-arrived turn must never render.
-    this.queue.add_many([...native, ...proposals]);
-    report.proposed.push(
-      ...proposals.map((proposal) => proposal_path(proposal.target)),
+    this.follow_note_moves(
+      request,
+      triage.renames,
+      triage.approved_deletions,
+      triage.vacated,
     );
+    // A proposal of this turn can name a new note at the old path of a rename,
+    // unless that path holds no note after the turn.
+    const queued = [
+      ...native.flatMap(
+        (proposal) => follow_moves(proposal, triage.vacated) ?? [],
+      ),
+      ...proposals,
+    ];
+    this.queue.add_many(queued);
+    report.proposed = queued.map((proposal) => proposal_path(proposal.target));
 
     return report;
+  }
+
+  private async read_turn_diff(anchor: string): Promise<GitDiff | null> {
+    try {
+      return await this.git.get_working_diff(null, anchor);
+    } catch (err) {
+      log.warn("Could not read the changes of the turn", {
+        error: error_message(err),
+      });
+      return null;
+    }
+  }
+
+  // With no diff, only the tool calls tell which notes moved or are gone.
+  private queue_unread_turn(
+    request: AgentTurnProposalRequest,
+    native: Proposal[],
+  ): void {
+    const {
+      renames = [],
+      approved_deletions = [],
+      edited = [],
+    }: Partial<AgentNoteMoves> = request.note_moves ?? {};
+    const renamed_to = new Set(renames.map(({ to }) => to));
+    this.follow_note_moves(
+      request,
+      renames,
+      approved_deletions.filter((path) => !edited.includes(path)),
+      renames.filter(({ from }) => !renamed_to.has(from)),
+    );
+    if (native.length > 0) this.queue.add_many(native);
+  }
+
+  private follow_note_moves(
+    request: AgentTurnProposalRequest,
+    renames: readonly PathMove[],
+    deleted: readonly string[],
+    vacated: readonly PathMove[],
+  ): void {
+    const standing = new Set(renames.map(({ to }) => to));
+    const undone = new Set(
+      (request.note_moves?.renames ?? [])
+        .map(({ to }) => to)
+        .filter((to) => !standing.has(to)),
+    );
+    this.queue.update_reviewable((proposal) => {
+      const path = proposal_path(proposal.target);
+      const later = request.note_moves_after?.(proposal.id);
+      if (!later) {
+        return deleted.includes(path)
+          ? lose_note(proposal)
+          : settle_after_moves(proposal, renames);
+      }
+      if (
+        later.approved_deletions.includes(path) &&
+        !later.edited.includes(path)
+      )
+        return lose_note(proposal);
+      const later_renames = later.renames.filter(({ to }) => !undone.has(to));
+      const settled = settle_after_moves(proposal, later_renames);
+      // An edit that started before a rename can name the old path. When no note
+      // is there now, that path can only mean the renamed note.
+      return settled === proposal ? follow_moves(proposal, vacated) : settled;
+    });
+    if (renames.length > 0) this.on_paths_moved?.(renames);
   }
 
   private vault_changed(request: AgentTurnProposalRequest): boolean {
@@ -267,6 +454,76 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     return { ...report, status: "vault_changed", proposed: [] };
   }
 
+  // The renames stand, so the checkpoint text goes back under the name that the
+  // note has now, with its links to the names that the other notes have now.
+  private async roll_back_after_renames(
+    request: AgentTurnProposalRequest,
+    { from, to, hunks }: RenamedNoteEdit,
+    anchor: string,
+    { renames, vacated }: AgentTurnDiffTriage,
+    report: AgentTurnProposalReport,
+  ): Promise<RenamedRestoreOutcome> {
+    const at_checkpoint = is_new_file(hunks)
+      ? ""
+      : await this.read_at_anchor(to, anchor);
+    const original =
+      from === to ? at_checkpoint : await this.read_at_anchor(from, anchor);
+    if (at_checkpoint === null || original === null)
+      return { status: "failed" };
+
+    const left_by_turn = content_after_turn(hunks, at_checkpoint);
+    const content = await this.follow_renames(
+      request,
+      original,
+      { from, to },
+      renames,
+    );
+    const edited_content = await this.follow_renames(
+      request,
+      left_by_turn,
+      { from: to, to },
+      vacated,
+    );
+    if (content === null || edited_content === null)
+      return { status: "failed" };
+    if (left_by_turn === content) return { status: "unchanged" };
+
+    const written = await this.write_restored(
+      request,
+      to,
+      { content, at_checkpoint },
+      report,
+    );
+    return written.status === "restored"
+      ? { ...written, edited_content }
+      : written;
+  }
+
+  private async follow_renames(
+    request: AgentTurnProposalRequest,
+    markdown: string,
+    source: PathMove,
+    renames: readonly PathMove[],
+  ): Promise<string | null> {
+    if (renames.length === 0) return markdown;
+    try {
+      if (!request.vault_id) throw new Error("The turn names no vault");
+      return await this.links.rewrite_links_in_text(
+        request.vault_id,
+        markdown,
+        source.from,
+        source.to,
+        Object.fromEntries(renames.map(({ from, to }) => [from, to])),
+      );
+    } catch (err) {
+      log.warn("Could not rewrite the links of the checkpoint text", {
+        note_path: source.to,
+        error: error_message(err),
+      });
+      return null;
+    }
+  }
+
   // Carries back the content written, which is also the content the caller
   // hashes into base_revision — one read, no second read to disagree with.
   // "stale" is separated from "failed" because it is not an error: the note
@@ -276,26 +533,59 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     request: AgentTurnProposalRequest,
     note_path: string,
     anchor: string,
-    expected_mtime: number | undefined,
+    renames: readonly PathMove[],
+    report: AgentTurnProposalReport,
   ): Promise<RestoreOutcome> {
     if (this.vault_changed(request)) return { status: "vault_changed" };
 
-    let content: string;
+    const at_checkpoint = await this.read_at_anchor(note_path, anchor);
+    if (at_checkpoint === null) return { status: "failed" };
+    const content = await this.follow_renames(
+      request,
+      at_checkpoint,
+      { from: note_path, to: note_path },
+      renames,
+    );
+    if (content === null) return { status: "failed" };
+    return this.write_restored(
+      request,
+      note_path,
+      { content, at_checkpoint },
+      report,
+    );
+  }
+
+  private async read_at_anchor(
+    note_path: string,
+    anchor: string,
+  ): Promise<string | null> {
     try {
-      content = await this.git.get_file_at_commit(note_path, anchor);
+      return await this.git.get_file_at_commit(note_path, anchor);
     } catch (err) {
       log.warn("Could not read the note at the turn checkpoint", {
         note_path,
         error: error_message(err),
       });
-      return { status: "failed" };
+      return null;
     }
+  }
+
+  private async write_restored(
+    request: AgentTurnProposalRequest,
+    note_path: string,
+    { content, at_checkpoint }: { content: string; at_checkpoint: string },
+    report: AgentTurnProposalReport,
+  ): Promise<RestoreOutcome> {
     // The checkpoint read is the last await before the write, and the write is
     // the point of no return: it lands on whichever vault is open now.
     if (this.vault_changed(request)) return { status: "vault_changed" };
 
     try {
-      await this.notes.write_note(note_path, content, expected_mtime);
+      await this.notes.write_note(
+        note_path,
+        content,
+        request.expected_mtimes[note_path],
+      );
     } catch (err) {
       const message = error_message(err);
       if (message.startsWith(CONFLICT_PREFIX)) {
@@ -310,6 +600,14 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       });
       return { status: "failed" };
     }
+    if (content === at_checkpoint) report.restored.push({ note_path, content });
     return { status: "restored", content };
   }
+}
+
+function restore_error(
+  status: "stale" | "failed",
+  failed_error: string,
+): string {
+  return status === "stale" ? STALE_ERROR : failed_error;
 }

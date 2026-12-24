@@ -69,11 +69,11 @@ describe("a backtick typed on a selection across blocks", () => {
       "## one\n\n```\ntwo\nthree\n```\n\nfour\n",
     ],
     [
-      "keeps the text of marks and links, and images as Markdown",
+      "keeps marks, links and images as Markdown",
       "a **b** ![i](i.png)\n\n[l](u.md) c\n",
       "b",
       "l",
-      "a\n\n```\nb ![i](i.png)\nl\n```\n\nc\n",
+      "a\n\n```\n**b** ![i](i.png)\n[l](u.md)\n```\n\nc\n",
     ],
     [
       "stays in the quote",

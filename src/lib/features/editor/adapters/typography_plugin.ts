@@ -1,4 +1,5 @@
 import { Plugin, PluginKey } from "prosemirror-state";
+import { has_code_mark, inline_text } from "./inline_text";
 
 interface TypographyRule {
   trigger: string;
@@ -45,25 +46,14 @@ export function create_typography_prose_plugin(): Plugin {
 
         const { state } = view;
         const $from = state.doc.resolve(from);
+        const marks = state.storedMarks ?? $from.marks();
         const parent = $from.parent;
 
         if (parent.type.name === "code_block") return false;
         if (parent.type.name === "math_block") return false;
-        if (
-          $from
-            .marks()
-            .some(
-              (m) => m.type.name === "code_inline" || m.type.name === "code",
-            )
-        )
-          return false;
+        if (has_code_mark(marks)) return false;
 
-        const text_before = parent.textBetween(
-          0,
-          $from.parentOffset,
-          undefined,
-          "\ufffc",
-        );
+        const text_before = inline_text(parent, $from.parentOffset);
 
         const match = find_typography_match(text_before, text);
         if (!match) return false;
@@ -74,7 +64,7 @@ export function create_typography_prose_plugin(): Plugin {
         const tr = state.tr.replaceWith(
           replace_from,
           replace_to,
-          state.schema.text(match.replacement),
+          state.schema.text(match.replacement, marks),
         );
         view.dispatch(tr);
         return true;

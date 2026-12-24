@@ -228,16 +228,32 @@ const NEW_QUESTION = [
   `(?:what|which|who|how (?:many|much))\\s+(?!(?:${SUBJECT_START})\\b)`,
 ].join("|");
 
+// "who uses it last week": a present verb cannot be about a past date, so the
+// date belongs to the writing. After "what" and "which" the word can be a plural
+// noun ("what features shipped"), so there the object must follow it.
+const PRESENT_QUESTION = [
+  "who\\s+(?!(?:is|was|has|does)\\b)\\w+s\\b",
+  "(?:what|which)\\s+(?!(?:is|was|has|does)\\b)\\w+s\\s+(?:it|them)\\b",
+].join("|");
+const PAST_DATE = /\b(?:last|past|previous|yesterday)\b/i;
+
 // A period after a title, a short form or one letter ("U.S.") does not end a
 // sentence. After one letter, a question word shows that it does.
-const CLAUSE_END = new RegExp(
-  [
-    "[?!;]+\\s+",
-    "(?<!\\b(?:dr|mr|mrs|ms|prof|st|vs|jr|sr|inc|ltd|corp|[a-z]))\\.\\s+",
-    `(?<=\\b[a-z])(?<!\\b(?:e\\.g|i\\.e))\\.\\s+(?=(?:${QUESTION_WORD})\\b)`,
-    `,?\\s+(?:and|but|so|then|also)\\s+(?=${NEW_QUESTION})`,
-  ].join("|"),
-  "i",
+function clause_end(new_question: string): RegExp {
+  return new RegExp(
+    [
+      "[?!;]+\\s+",
+      "(?<!\\b(?:dr|mr|mrs|ms|prof|st|vs|jr|sr|inc|ltd|corp|[a-z]))\\.\\s+",
+      `(?<=\\b[a-z])(?<!\\b(?:e\\.g|i\\.e))\\.\\s+(?=(?:${QUESTION_WORD})\\b)`,
+      `,?\\s+(?:and|but|so|then|also)\\s+(?=${new_question})`,
+    ].join("|"),
+    "i",
+  );
+}
+
+const CLAUSE_END = clause_end(NEW_QUESTION);
+const CLAUSE_END_BEFORE_PAST_DATE = clause_end(
+  `(?!${PRESENT_QUESTION})(?:${NEW_QUESTION})`,
 );
 const NO_CLAUSE_OF_ITS_OWN =
   /^\W*(?:(?:and|but|so|then|also|or|what|when|how|about|only|just)\b\W*)*$/i;
@@ -246,10 +262,14 @@ const NO_CLAUSE_OF_ITS_OWN =
 // "And this week?" takes its verb from the question before it.
 function clause_around_date(
   before: string,
+  date: string,
   after: string,
 ): { before: string; after: string } {
+  const end_before = PAST_DATE.test(date)
+    ? CLAUSE_END_BEFORE_PAST_DATE
+    : CLAUSE_END;
   const clause = {
-    before: before.split(CLAUSE_END).at(-1) ?? "",
+    before: before.split(end_before).at(-1) ?? "",
     after: after.split(CLAUSE_END)[0] ?? "",
   };
   return NO_CLAUSE_OF_ITS_OWN.test(`${clause.before} ${clause.after}`)
@@ -284,7 +304,7 @@ function extract_date_range(
     const start = match.index ?? 0;
     const before = question.slice(0, start);
     const after = question.slice(start + match[0].length);
-    const clause = clause_around_date(before, after);
+    const clause = clause_around_date(before, match[0], after);
     if (!is_time_of_writing(clause.before, clause.after)) break;
     return {
       date_range: rule.range(now, match),

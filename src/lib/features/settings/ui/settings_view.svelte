@@ -235,6 +235,14 @@
     search_settings_catalog(search_query).slice(0, MAX_SEARCH_RESULTS),
   );
 
+  const selected_hit = $derived(search_hits[selected_hit_index]);
+
+  const RESULTS_ID = "settings-search-results";
+
+  function hit_id(setting: CatalogSetting): string {
+    return `settings-hit-${setting.id}`;
+  }
+
   function set_search_query(value: string) {
     search_query = value;
     selected_hit_index = 0;
@@ -269,8 +277,7 @@
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      const hit = search_hits[selected_hit_index];
-      if (hit) void reveal_setting(hit.setting);
+      if (selected_hit) void reveal_setting(selected_hit.setting);
     }
   }
 
@@ -464,6 +471,13 @@
         onkeydown={handle_search_keydown}
         placeholder="Search settings"
         aria-label="Search settings"
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded={search_hits.length > 0}
+        aria-controls={search_hits.length > 0 ? RESULTS_ID : undefined}
+        aria-activedescendant={selected_hit
+          ? hit_id(selected_hit.setting)
+          : undefined}
         class="h-8 pl-7"
       />
     </div>
@@ -496,11 +510,18 @@
             No settings match "{search_query.trim()}".
           </p>
         {:else}
-          <div class="SettingsView__results" role="listbox">
+          <div
+            id={RESULTS_ID}
+            class="SettingsView__results"
+            role="listbox"
+            aria-label="Search results"
+          >
             {#each search_hits as hit, index (hit.setting.id)}
               <button
                 type="button"
+                id={hit_id(hit.setting)}
                 role="option"
+                tabindex="-1"
                 aria-selected={index === selected_hit_index}
                 class="SettingsView__result"
                 class:SettingsView__result--selected={index ===

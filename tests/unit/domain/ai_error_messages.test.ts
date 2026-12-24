@@ -100,13 +100,100 @@ describe("humanize_ai_error", () => {
     );
   });
 
-  it("falls back to a generic message and preserves the raw error", () => {
-    const raw = "AI server returned 500: internal error";
-    const result = humanize_ai_error(raw, api_provider);
+  it.each([
+    [
+      "Claude's rejected model",
+      "There's an issue with the selected model (opus-9). It may not exist or you may not have access to it.",
+      "Claude Code request failed: There's an issue with the selected model (opus-9). It may not exist or you may not have access to it.",
+    ],
+    [
+      "a reply on several lines",
+      "Error: boom\n\n  at step 2\n",
+      "Claude Code request failed: Error: boom at step 2",
+    ],
+    [
+      "a failed command",
+      "tauri invoke failed: ai_stream_start: no such provider",
+      "Claude Code request failed: no such provider",
+    ],
+    ["no text", "", "Claude Code request failed."],
+  ])("names the cause of an unknown failure: %s", (_name, raw, message) => {
+    expect(humanize_ai_error(raw, cli_provider)).toEqual({
+      message,
+      detail: raw,
+    });
+  });
+
+  it("shortens a long cause and keeps the full text as detail", () => {
+    const raw = "x".repeat(800);
+    const result = humanize_ai_error(raw, cli_provider);
+
     expect(result.message).toBe(
-      "LM Studio request failed — see logs for details.",
+      `Claude Code request failed: ${"x".repeat(300)}…`,
     );
     expect(result.detail).toBe(raw);
+  });
+});
+
+// The raw strings have the format of `consume_sse_response` in stream.rs.
+describe("an HTTP error of the AI server", () => {
+  const REFUSED =
+    "LM Studio refused the request (403) — check the model and the permissions of your API key.";
+  const NOT_FOUND =
+    "LM Studio did not find the model or the address (404) — check the model and the base URL in Settings.";
+  const LIMITED =
+    "LM Studio is limiting requests (429) — wait a minute, then try again. If this continues, check the usage limit of your account.";
+  const server_error = (status: number) =>
+    `LM Studio had a server error (${String(status)}) — wait a few minutes, then try again.`;
+
+  it.each([
+    ["AI server returned 403 Forbidden", REFUSED],
+    ["AI server returned 404 Not Found", NOT_FOUND],
+    ["AI server returned 429 Too Many Requests", LIMITED],
+    ["AI server returned 500 Internal Server Error", server_error(500)],
+    ["AI server returned 503 Service Unavailable", server_error(503)],
+    ["AI server returned 504 Gateway Timeout", server_error(504)],
+    ["AI server returned 529 <unknown status code>", server_error(529)],
+    [
+      'AI server returned 404 Not Found: {"error":{"message":"model \'qwen9\' not found","type":"not_found_error"}}',
+      `${NOT_FOUND} The server said: model 'qwen9' not found`,
+    ],
+    [
+      'AI server returned 500 Internal Server Error: {"error":"model requires more system memory"}',
+      `${server_error(500)} The server said: model requires more system memory`,
+    ],
+    [
+      'AI server returned 403 Forbidden: {"message":"Unauthorized region"}',
+      `${REFUSED} The server said: Unauthorized region`,
+    ],
+    [
+      "AI server returned 429 Too Many Requests: slow\ndown",
+      `${LIMITED} The server said: slow down`,
+    ],
+    [
+      "AI server returned 502 Bad Gateway: <html><body>nginx</body></html>",
+      server_error(502),
+    ],
+    [
+      "AI server returned 502 Bad Gateway: r: #999}</style><p>error</p></body></html>",
+      server_error(502),
+    ],
+  ])("explains %s", (raw, message) => {
+    expect(humanize_ai_error(raw, api_provider)).toEqual({
+      message,
+      detail: raw,
+    });
+  });
+
+  it("names the cause of a status with no explanation of its own", () => {
+    expect(
+      humanize_ai_error(
+        "AI server returned 402 Payment Required: no credit",
+        api_provider,
+      ).message,
+    ).toBe(
+      "LM Studio request failed: AI server returned 402 Payment Required: no credit",
+    );
   });
 });
 
@@ -119,12 +206,12 @@ describe("recognise_ai_error", () => {
     );
   });
 
-  it("returns null where humanize_ai_error falls back to see logs", () => {
+  it("returns null where humanize_ai_error only repeats the cause", () => {
     const raw = "Carbide MCP server unavailable: boom";
 
     expect(recognise_ai_error(raw, cli_provider)).toBeNull();
     expect(humanize_ai_error(raw, cli_provider).message).toBe(
-      "Claude Code request failed — see logs for details.",
+      "Claude Code request failed: Carbide MCP server unavailable: boom",
     );
   });
 });
@@ -169,7 +256,45 @@ describe("ai_error_remedy", () => {
     ["Connection error", cli_provider, "terminal"],
     ["Pipeline timed out", cli_provider, "settings"],
     ["segfault", cli_provider, null],
+    ["AI server returned 403 Forbidden", api_provider, "settings"],
+    ["AI server returned 404 Not Found: timeout", api_provider, "settings"],
+    ["AI server returned 429 Too Many Requests", api_provider, null],
+    ["AI server returned 504 Gateway Timeout", api_provider, null],
   ])("for %s", (raw, provider, remedy) => {
     expect(ai_error_remedy(raw, provider)).toBe(remedy);
+  });
+});
+
+describe("a run that could not read the key store", () => {
+  const NOTE =
+    "Keychain unavailable: Couldn't access platform storage: connection refused. The request used no API key.";
+
+  it.each([
+    [
+      'AI server returned 401 Unauthorized: {"error":{"message":"No key"}}',
+      "LM Studio rejected the request — check your API key in Settings.",
+      "settings",
+    ],
+    [
+      'AI server returned 403 Forbidden: {"error":{"message":"No key"}}',
+      "LM Studio refused the request (403) — check the model and the permissions of your API key. The server said: No key",
+      "settings",
+    ],
+    [
+      "Could not reach AI server: error sending request",
+      "Could not reach LM Studio at http://localhost:1234/v1 — make sure the server is running, or check the base URL in Settings.",
+      "settings",
+    ],
+    ["AI server returned 400 Bad Request", null, null],
+  ])("adds the cause to: %s", (error, message, remedy) => {
+    const raw = `${error}\n${NOTE}`;
+    expect(recognise_ai_error(raw, api_provider)).toBe(
+      message && `${message} ${NOTE}`,
+    );
+    expect(humanize_ai_error(raw, api_provider)).toEqual({
+      message: `${humanize_ai_error(error, api_provider).message} ${NOTE}`,
+      detail: raw,
+    });
+    expect(ai_error_remedy(raw, api_provider)).toBe(remedy);
   });
 });

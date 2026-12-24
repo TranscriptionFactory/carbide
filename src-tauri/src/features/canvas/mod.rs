@@ -1,6 +1,9 @@
+pub mod board_links;
 pub mod canvas_link_extractor;
 pub mod watched_board;
 
+use crate::features::search::link_rewrite::list_note_paths;
+use crate::features::search::service::with_read_conn;
 use crate::shared::storage;
 use tauri::{AppHandle, Manager};
 
@@ -132,108 +135,35 @@ pub fn rewrite_canvas_file_refs_inner(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn rewrite_canvas_refs_for_rename(
+pub async fn rewrite_canvas_refs_for_moves(
     app: AppHandle,
     vault_id: String,
-    old_path: String,
-    new_path: String,
+    moves: Vec<board_links::MovedPath>,
 ) -> Result<u32, String> {
-    crate::shared::blocking::blocking("rewrite_canvas_refs_for_rename", move || {
-        rewrite_canvas_refs_for_rename_inner(app, vault_id, old_path, new_path)
+    crate::shared::blocking::blocking("rewrite_canvas_refs_for_moves", move || {
+        rewrite_canvas_refs_for_moves_inner(app, vault_id, moves)
     })
     .await
 }
 
-pub fn rewrite_canvas_refs_for_rename_inner(
+pub fn rewrite_canvas_refs_for_moves_inner(
     app: AppHandle,
     vault_id: String,
-    old_path: String,
-    new_path: String,
+    moves: Vec<board_links::MovedPath>,
 ) -> Result<u32, String> {
     let root = storage::vault_path(&app, &vault_id)?;
-    let mut count = 0u32;
-
-    let old_name = old_path
-        .rsplit('/')
-        .next()
-        .unwrap_or(&old_path)
-        .trim_end_matches(".md");
-    let new_name = new_path
-        .rsplit('/')
-        .next()
-        .unwrap_or(&new_path)
-        .trim_end_matches(".md");
-    let old_link = format!("[[{old_name}]]");
-    let new_link = format!("[[{new_name}]]");
-
-    for entry in walkdir::WalkDir::new(&root)
-        .follow_links(true)
-        .max_depth(crate::shared::constants::MAX_VAULT_WALK_DEPTH)
-        .into_iter()
-        .filter_map(|e| e.ok())
-        .filter(|e| {
-            let ext = e.path().extension().and_then(|x| x.to_str());
-            ext == Some("canvas") || ext == Some("excalidraw")
-        })
-    {
-        let abs = entry.path();
-        let content = match std::fs::read_to_string(abs) {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
-
-        let mut json: serde_json::Value = match serde_json::from_str(&content) {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-
-        let mut changed = false;
-
-        if let Some(nodes) = json.get_mut("nodes").and_then(|n| n.as_array_mut()) {
-            for node in nodes {
-                if let Some(file_val) = node.get_mut("file") {
-                    if file_val.as_str() == Some(&old_path) {
-                        *file_val = serde_json::Value::String(new_path.clone());
-                        changed = true;
-                    }
-                }
-                if let Some(text_val) = node.get_mut("text") {
-                    if let Some(text) = text_val.as_str() {
-                        if text.contains(&old_link) {
-                            let rewritten = text.replace(&old_link, &new_link);
-                            *text_val = serde_json::Value::String(rewritten);
-                            changed = true;
-                        }
-                    }
-                }
-            }
-        }
-
-        if let Some(elements) = json.get_mut("elements").and_then(|e| e.as_array_mut()) {
-            for element in elements {
-                if let Some(text_val) = element.get_mut("text") {
-                    if let Some(text) = text_val.as_str() {
-                        if text.contains(&old_link) {
-                            let rewritten = text.replace(&old_link, &new_link);
-                            *text_val = serde_json::Value::String(rewritten);
-                            changed = true;
-                        }
-                    }
-                }
-            }
-        }
-
-        if changed {
-            if let Ok(output) = serde_json::to_string_pretty(&json) {
-                if app.state::<watched_board::WatchedBoard>()
-                    .local_write(abs, || crate::shared::io_utils::atomic_write(abs, output.as_bytes()))?
-                    .is_some()
-                {
-                    count += 1;
-                }
-            }
-        }
+    let note_paths = with_read_conn(&app, &vault_id, list_note_paths)?;
+    let boards = board_links::rewrite_boards_after_moves(
+        &root,
+        &app.state::<watched_board::WatchedBoard>(),
+        note_paths,
+        &moves,
+    );
+    for problem in &boards.skipped {
+        log::warn!("Board links are not updated: {problem}");
     }
-
-    Ok(count)
+    if !boards.failed.is_empty() {
+        return Err(boards.failed.join("\n"));
+    }
+    Ok(boards.updated as u32)
 }

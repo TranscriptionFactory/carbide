@@ -1,4 +1,12 @@
+import { make_proposal } from "../helpers/assistant_proposal_fixtures";
+import { proposal_path } from "$lib/features/assistant/types/proposal";
+import { follow_moved_paths } from "$lib/features/assistant";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
+import {
+  AssistantChatStore,
+  AssistantSessionStore,
+} from "$lib/features/assistant";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { register_note_actions } from "$lib/features/note/application/note_actions";
@@ -32,6 +40,7 @@ import type { NoteMeta } from "$lib/shared/types/note";
 import type { EditorService } from "$lib/features/editor/application/editor_service";
 import type { AssetsPort } from "$lib/features/note/ports";
 import type { SecondaryEditorManager } from "$lib/features/tab/application/secondary_editor_manager.svelte";
+import type { PathMove } from "$lib/features/assistant/domain/follow_moves";
 import { toast } from "$lib/shared/ui/toast";
 import {
   is_path_same_or_descendant,
@@ -93,6 +102,7 @@ function setup() {
     outline: new OutlineStore(),
     parsed_note_cache: new ParsedNoteCache(),
     reference: new ReferenceStore(),
+    assistant_proposals: new AssistantProposalStore(),
   };
   stores.ui.set_editor_settings({ ...DEFAULT_EDITOR_SETTINGS });
   const vault = create_test_vault();
@@ -157,10 +167,21 @@ function setup() {
     () => 1,
   );
 
+  const chat = new AssistantChatStore(new AssistantSessionStore());
+  chat.store.hydrate_summaries([], vault.id);
+
   const input = {
     registry,
     stores,
+    chats_scoped_to: (path: string) => chat.chats_scoped_to(path),
+    on_paths_moved: (
+      moves: readonly PathMove[],
+      chat_ids?: readonly string[],
+    ) => {
+      chat.move_scope_paths(moves, chat_ids);
+    },
     services: {
+      editor: { is_mounted: () => true },
       note: note_service,
       folder: folder_service,
       tab: { clear_conflict: vi.fn(), mark_conflict: vi.fn() },
@@ -181,6 +202,7 @@ function setup() {
   return {
     registry,
     stores,
+    chat,
     secondary_store,
     vault,
     notes_port,
@@ -503,6 +525,129 @@ describe("undoable delete", () => {
     });
   });
 
+  describe("several items of the file tree", () => {
+    const delete_items = (ctx: ReturnType<typeof setup>, paths: string[]) =>
+      ctx.registry.execute(
+        ACTION_IDS.filetree_delete_items,
+        paths.map((path) => ({ path, is_folder: !path.includes(".") })),
+      );
+
+    it("go to the trash with one message, and one Undo restores all", async () => {
+      const ctx = setup();
+      ctx.stores.tab.open_tab(ALPHA, "alpha");
+      ctx.stores.tab.open_tab(OTHER, "other");
+      ctx.stores.notes.set_starred_paths([BETA]);
+
+      await delete_items(ctx, [ALPHA, BETA, OTHER]);
+
+      expect(ctx.vault_notes()).toEqual([]);
+      expect(ctx.tab_ids()).toEqual([]);
+      expect(vi.mocked(toast).mock.calls.map(([message]) => message)).toEqual([
+        "Deleted 3 items",
+      ]);
+
+      const [, options] = vi.mocked(toast).mock.calls[0] as unknown as [
+        string,
+        { action: { onClick: () => void } },
+      ];
+      options.action.onClick();
+      await vi.waitFor(() => {
+        expect(toast.success).toHaveBeenCalledWith("Restored 3 items");
+      });
+      expect(ctx.vault_notes().sort()).toEqual([ALPHA, BETA, OTHER]);
+      expect(ctx.tab_ids()).toEqual([ALPHA, OTHER]);
+      expect(ctx.stores.tab.active_tab_id).toBe(OTHER);
+      expect(ctx.stores.notes.starred_paths).toEqual([BETA]);
+      expect(ctx.stores.notes.deleted_items).toEqual([]);
+    });
+
+    it("are one step for the Undo Delete command, also past the limit of the list", async () => {
+      const ctx = setup();
+      const many = Array.from({ length: 30 }, (_, i) =>
+        as_note_path(`import/n-${String(i)}.md`),
+      );
+      const metas = [OTHER, ...many].map(note_meta);
+      ctx.notes_port._mock_notes.set(ctx.vault.id, metas);
+      ctx.stores.notes.set_notes(metas);
+      await delete_items(ctx, [OTHER]);
+      await delete_items(ctx, many);
+
+      await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+      expect(ctx.vault_notes()).toHaveLength(30);
+      await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+      expect(ctx.vault_notes()).toHaveLength(31);
+    });
+
+    it("take a note one time when its folder is selected too", async () => {
+      const ctx = setup();
+
+      await delete_items(ctx, ["docs", ALPHA]);
+
+      expect(ctx.stores.notes.deleted_items.map((item) => item.path)).toEqual([
+        "docs",
+      ]);
+      expect(ctx.vault_notes()).toEqual([OTHER]);
+    });
+
+    it("include a file that is not a note", async () => {
+      const ctx = setup();
+
+      await delete_items(ctx, ["docs/a.pdf", OTHER]);
+
+      expect(ctx.stores.notes.deleted_items.map((item) => item.path)).toEqual([
+        "docs/a.pdf",
+        OTHER,
+      ]);
+      expect(ctx.vault_notes()).toEqual([ALPHA, BETA]);
+    });
+
+    it("stay one by one when a delete fails, and the others go", async () => {
+      const ctx = setup();
+      const delete_note = ctx.notes_port.delete_note.bind(ctx.notes_port);
+      ctx.notes_port.delete_note = (vault_id, path) =>
+        path === BETA
+          ? Promise.reject(new Error("permission denied"))
+          : delete_note(vault_id, path);
+
+      await delete_items(ctx, [ALPHA, BETA, OTHER]);
+
+      expect(ctx.vault_notes()).toEqual([BETA]);
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+        "Couldn't delete beta",
+        expect.anything(),
+      );
+      expect(vi.mocked(toast).mock.calls.map(([message]) => message)).toEqual([
+        "Deleted 2 items",
+      ]);
+    });
+  });
+
+  describe("a note that the caller knows only by its path", () => {
+    it.each([
+      ["loaded", [ALPHA, BETA, OTHER]],
+      ["in a folder that the tree did not load", [OTHER]],
+    ])("goes to the trash with Undo when it is %s", async (_case, loaded) => {
+      const ctx = setup();
+      ctx.stores.notes.set_notes(loaded.map(note_meta));
+
+      await ctx.registry.execute(ACTION_IDS.note_request_delete, ALPHA);
+
+      expect(ctx.vault_notes()).toEqual([BETA, OTHER]);
+      expect(ctx.stores.notes.deleted_items).toMatchObject([{ path: ALPHA }]);
+    });
+
+    it("shows a message when the note does not exist", async () => {
+      const ctx = setup();
+      ctx.notes_port.read_note = () =>
+        Promise.reject(new Error("note not found"));
+
+      await ctx.registry.execute(ACTION_IDS.note_request_delete, "gone.md");
+
+      expect(toast.error).toHaveBeenCalledWith("Note no longer exists");
+      expect(ctx.stores.notes.deleted_items).toEqual([]);
+    });
+  });
+
   describe("a folder with two notes", () => {
     it("closes the tabs of the notes inside and offers Undo", async () => {
       const ctx = setup();
@@ -654,7 +799,7 @@ describe("undoable delete", () => {
         "Couldn't delete alpha",
         expect.objectContaining({
           description:
-            "Its unsaved changes could not be saved. Nothing was deleted.",
+            "Its unsaved changes could not be saved. It was not deleted.",
         }),
       );
       expect(toast).not.toHaveBeenCalled();
@@ -755,7 +900,7 @@ describe("undoable delete", () => {
         "Couldn't delete docs",
         expect.objectContaining({
           description:
-            "Its unsaved changes could not be saved. Nothing was deleted.",
+            "Its unsaved changes could not be saved. It was not deleted.",
         }),
       );
       expect(toast).not.toHaveBeenCalled();
@@ -765,5 +910,218 @@ describe("undoable delete", () => {
       expect(ctx.secondary_store.open_note?.is_dirty).toBe(true);
       expect(ctx.stores.notes.deleted_items).toEqual([]);
     });
+  });
+});
+
+describe("pending proposals of a deleted note", () => {
+  const on_alpha = (id: string) =>
+    make_proposal({ id, target: { kind: "note", note_path: ALPHA } });
+
+  async function delete_and_undo(before_undo: (ctx: Context) => void) {
+    const ctx = setup();
+    const disk = attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
+    ctx.stores.assistant_proposals.add(on_alpha("deleted"));
+    await ctx.registry.execute(
+      ACTION_IDS.note_request_delete,
+      note_meta(ALPHA),
+    );
+    before_undo({ ctx, disk });
+    await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+    return ctx.stores.assistant_proposals.proposals.map(
+      ({ id, target, status }) => [id, proposal_path(target), status],
+    );
+  }
+  type Context = {
+    ctx: ReturnType<typeof setup>;
+    disk: Map<string, string>;
+  };
+
+  it("follow the note when Undo gives it a new name, and a newer note keeps its own", async () => {
+    expect(
+      await delete_and_undo(({ ctx, disk }) => {
+        occupy_note(ctx, disk, ALPHA);
+        ctx.stores.assistant_proposals.add(on_alpha("newer"));
+        ctx.stores.assistant_proposals.set_stale("deleted", "missing");
+      }),
+    ).toEqual([
+      ["deleted", ALPHA_2, "pending"],
+      ["newer", ALPHA, "pending"],
+    ]);
+  });
+
+  it("do not follow a newer note at the old path, and Undo brings them back", async () => {
+    const at_rename: unknown[] = [];
+    expect(
+      await delete_and_undo(({ ctx, disk }) => {
+        const { proposals } = ctx.stores.assistant_proposals;
+        at_rename.push(proposals.map((p) => [p.status, p.stale_reason]));
+        occupy_note(ctx, disk, ALPHA);
+        ctx.stores.assistant_proposals.add(on_alpha("newer"));
+        follow_moved_paths(ctx, ctx.stores.vault.vault?.id, [
+          { from: ALPHA, to: "docs/renamed.md" },
+        ]);
+      }),
+    ).toEqual([
+      ["deleted", ALPHA_2, "pending"],
+      ["newer", "docs/renamed.md", "pending"],
+    ]);
+    expect(at_rename).toEqual([[["stale", "missing"]]]);
+  });
+
+  it("come back only with their own note, not with a newer note that was deleted too", async () => {
+    const ctx = setup();
+    const disk = attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
+    const store = ctx.stores.assistant_proposals;
+    const rows = () => store.proposals.map((p) => [p.id, p.status]);
+    const delete_alpha = () =>
+      ctx.registry.execute(ACTION_IDS.note_request_delete, note_meta(ALPHA));
+
+    store.add(on_alpha("first"));
+    await delete_alpha();
+    occupy_note(ctx, disk, ALPHA);
+    store.add(on_alpha("second"));
+    await delete_alpha();
+
+    await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+    expect(rows()).toEqual([
+      ["first", "stale"],
+      ["second", "pending"],
+    ]);
+
+    await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+    expect(rows()).toEqual([
+      ["first", "pending"],
+      ["second", "pending"],
+    ]);
+    expect(store.proposals.map((p) => proposal_path(p.target))).toEqual([
+      ALPHA_2,
+      ALPHA,
+    ]);
+  });
+
+  it("stay pending when the delete fails", async () => {
+    const ctx = setup();
+    ctx.stores.assistant_proposals.add(on_alpha("p"));
+    ctx.notes_port.delete_note = vi.fn().mockRejectedValue(new Error("busy"));
+    await ctx.registry.execute(
+      ACTION_IDS.note_request_delete,
+      note_meta(ALPHA),
+    );
+    expect(ctx.stores.assistant_proposals.pending).toHaveLength(1);
+  });
+
+  it("stay when Undo gives the note its old name", async () => {
+    expect(await delete_and_undo(() => undefined)).toEqual([
+      ["deleted", ALPHA, "pending"],
+    ]);
+  });
+});
+
+describe("the chat scopes of a deleted note", () => {
+  function ask_about(chat: AssistantChatStore, path: NotePath): string {
+    chat.start_new_session();
+    chat.set_scope({ notes: [path] });
+    chat.add_user_message("question");
+    return chat.active_id ?? "";
+  }
+
+  it("follow the note to its new name, and a chat about the newer note stays", async () => {
+    const ctx = setup();
+    const disk = attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
+    const about_deleted = ask_about(ctx.chat, ALPHA);
+    await ctx.registry.execute(
+      ACTION_IDS.note_request_delete,
+      note_meta(ALPHA),
+    );
+    occupy_note(ctx, disk, ALPHA);
+    const about_newer = ask_about(ctx.chat, ALPHA);
+
+    await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+
+    expect(ctx.chat.store.get(about_deleted)?.scope.notes).toEqual([ALPHA_2]);
+    expect(ctx.chat.store.get(about_newer)?.scope.notes).toEqual([ALPHA]);
+    expect(ctx.chat.scope.notes).toEqual([ALPHA]);
+  });
+
+  it("follow in a chat that has no message yet", async () => {
+    const ctx = setup();
+    const disk = attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
+    ctx.chat.set_scope({ notes: [ALPHA] });
+    await ctx.registry.execute(
+      ACTION_IDS.note_request_delete,
+      note_meta(ALPHA),
+    );
+    occupy_note(ctx, disk, ALPHA);
+
+    await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+
+    expect(ctx.chat.scope.notes).toEqual([ALPHA_2]);
+  });
+});
+
+describe("the scope of a chat that had no message at the delete", () => {
+  async function scoped_delete() {
+    const ctx = setup();
+    const disk = attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
+    ctx.chat.set_scope({ notes: [ALPHA] });
+    await ctx.registry.execute(
+      ACTION_IDS.note_request_delete,
+      note_meta(ALPHA),
+    );
+    occupy_note(ctx, disk, ALPHA);
+    return ctx;
+  }
+
+  it("follows after the first prompt, and a new unsaved chat stays", async () => {
+    const ctx = await scoped_delete();
+    ctx.chat.add_user_message("question");
+    const first = ctx.chat.active_id ?? "";
+    ctx.chat.start_new_session();
+    ctx.chat.set_scope({ notes: [ALPHA] });
+
+    await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+
+    expect(ctx.chat.store.get(first)?.scope.notes).toEqual([ALPHA_2]);
+    expect(ctx.chat.scope.notes).toEqual([ALPHA]);
+  });
+
+  it("follows in the open chat after its first prompt", async () => {
+    const ctx = await scoped_delete();
+    ctx.chat.add_user_message("question");
+
+    await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+
+    expect(ctx.chat.scope.notes).toEqual([ALPHA_2]);
+    expect(ctx.chat.active?.scope.notes).toEqual([ALPHA_2]);
+  });
+
+  it("does not move a different chat after the unsaved one was left", async () => {
+    const ctx = await scoped_delete();
+    ctx.chat.start_new_session();
+    ctx.chat.set_scope({ notes: [ALPHA] });
+
+    await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+
+    expect(ctx.chat.scope.notes).toEqual([ALPHA]);
+  });
+});
+
+describe("a tab whose path has other upper and lower case than the deleted folder", () => {
+  it("follows the folder to its new name", async () => {
+    const ctx = setup();
+    attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
+    ctx.stores.tab.open_tab(OTHER, "other");
+    ctx.stores.tab.open_tab(as_note_path("Docs/Alpha.md"), "Alpha");
+    await ctx.registry.execute(ACTION_IDS.folder_request_delete, "docs");
+    expect(ctx.tab_ids()).toEqual([OTHER]);
+    vi.spyOn(ctx.notes_port, "restore_trashed_entry").mockResolvedValue({
+      path: "docs-2",
+      is_dir: true,
+      note_paths: ["docs-2/alpha.md", "docs-2/beta.md"],
+    });
+
+    await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+
+    expect(ctx.tab_ids()).toEqual([OTHER, "docs-2/Alpha.md"]);
   });
 });

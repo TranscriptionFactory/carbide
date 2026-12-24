@@ -25,13 +25,11 @@ import { build_ai_prompt } from "$lib/features/ai/domain/ai_prompt_builder";
 import { build_editor_sources } from "$lib/features/ai/domain/ai_context_sources";
 import { resolve_policy } from "$lib/shared/domain/prompt_recipes";
 import { assemble_context } from "$lib/features/assistant";
-import { as_note_path } from "$lib/shared/types/ids";
 import type {
   AiStreamChunk,
   AiImagePart,
 } from "$lib/features/ai/domain/ai_stream_types";
 import { MarkdownJoiner } from "$lib/features/ai/domain/markdown_joiner";
-import { humanize_ai_error } from "$lib/features/ai/domain/ai_error_messages";
 
 const log = create_logger("ai_service");
 
@@ -198,40 +196,6 @@ export class AiService {
     };
   }
 
-  async execute(input: AiExecuteInput): Promise<AiExecutionResult> {
-    const vault_path = this.vault_store.vault?.path;
-    if (!vault_path) {
-      throw new Error("No active vault");
-    }
-
-    const { context } = input;
-    const { prompt, working_path } = await this.build_execution_prompt(input);
-
-    const result = await this.ai_port.execute({
-      provider_config: input.provider_config,
-      vault_path,
-      note_path: as_note_path(working_path),
-      prompt,
-      timeout_seconds: input.timeout_seconds ?? null,
-    });
-
-    if (!result.success) {
-      log.warn("AI execution failed", {
-        provider: input.provider_config.id,
-        error: result.error,
-      });
-    }
-
-    return {
-      ...result,
-      error: result.error
-        ? humanize_ai_error(result.error, input.provider_config).message
-        : result.success
-          ? null
-          : `${input.provider_config.name} failed to ${input.mode === "ask" ? "answer the question" : `edit the ${context.kind}`}`,
-    };
-  }
-
   // Covers streaming and blocking providers alike: the kernel's transport picks
   // the wire channel, and both are cancellable through the returned handle.
   async execute_streaming(
@@ -283,15 +247,18 @@ export class AiService {
         continue;
       }
       push(joiner.flush());
-      if (event.type === "error") {
-        // Already humanized by the kernel, the single choke point.
-        error = event.message;
-        log.warn("AI streaming execution failed", {
-          provider: input.provider_config.id,
-          error: event.message,
-        });
-      } else if (event.type === "end") {
+      if (event.type === "end") {
         aborted = event.outcome.status === "aborted";
+        if (event.outcome.status === "error") {
+          // Already humanized by the kernel, the single choke point.
+          const { message, detail } = event.outcome.error;
+          error = message;
+          log.warn("AI streaming execution failed", {
+            provider: input.provider_config.id,
+            error: message,
+            detail,
+          });
+        }
       }
     }
     push(joiner.flush());
@@ -351,14 +318,17 @@ export class AiService {
       } else {
         const remaining = joiner.flush();
         if (remaining) yield { type: "text", text: remaining };
-        if (event.type === "error") {
-          log.warn("AI inline stream failed", { error: event.message });
-          yield { type: "error", error: event.message };
-        } else if (event.type === "done") {
+        if (event.type === "done") {
           yield { type: "done" };
         } else if (event.type === "end") {
           // The stream's terminal item. A stopped run keeps the text it
-          // produced and simply never reports done.
+          // produced and simply never reports done. A failed run is reported
+          // from here because only the outcome holds the detail.
+          if (event.outcome.status === "error") {
+            const { message, detail } = event.outcome.error;
+            log.warn("AI inline stream failed", { error: message, detail });
+            yield { type: "error", error: message };
+          }
           return;
         }
       }

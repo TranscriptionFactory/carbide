@@ -9,6 +9,8 @@ import { VaultStore } from "$lib/features/vault/state/vault_store.svelte";
 import { TabStore } from "$lib/features/tab/state/tab_store.svelte";
 import { SETTINGS_TAB_ID } from "$lib/features/tab/domain/settings_tab";
 import { register_settings_actions } from "$lib/features/settings";
+import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
+import { toast } from "$lib/shared/ui/toast";
 import { as_vault_id, as_vault_path } from "$lib/shared/types/ids";
 import {
   DEFAULT_EDITOR_SETTINGS,
@@ -44,6 +46,9 @@ function create_harness(
     hotkey: {
       save_hotkey_overrides: vi.fn().mockResolvedValue(undefined),
       merge_config: vi.fn(() => ({ bindings: [] })),
+    },
+    ai: {
+      delete_api_key: vi.fn().mockResolvedValue(undefined),
     },
     git: {
       set_remote_url: vi.fn().mockResolvedValue({ success: true }),
@@ -506,5 +511,166 @@ describe("register_settings_actions", () => {
     await registry.execute(ACTION_IDS.settings_save);
 
     expect(update_embeddings).not.toHaveBeenCalled();
+  });
+});
+
+describe("API keys of removed providers", () => {
+  function with_providers(...ids: string[]): EditorSettings {
+    const ai_providers: AiProviderConfig[] = ids.map((id) => ({
+      id,
+      name: id,
+      transport: { kind: "api", base_url: "http://localhost:1/v1" },
+    }));
+    return { ...DEFAULT_EDITOR_SETTINGS, ai_providers };
+  }
+
+  function open_with(...ids: string[]) {
+    const harness = create_harness();
+    const settings = with_providers(...ids);
+    harness.stores.ui.settings_dialog = {
+      ...harness.stores.ui.settings_dialog,
+      draft_loaded: true,
+      current_settings: settings,
+      persisted_settings: settings,
+    };
+    const { registry, services } = harness;
+    return {
+      ...harness,
+      edit: (...next: string[]) =>
+        registry.execute(ACTION_IDS.settings_update, with_providers(...next)),
+      save: () => registry.execute(ACTION_IDS.settings_save),
+      discard: () => registry.execute(ACTION_IDS.settings_close),
+      deleted: () => services.ai.delete_api_key.mock.calls.flat() as string[],
+    };
+  }
+
+  it("deletes the key when the removal is saved, and not before", async () => {
+    const { edit, save, deleted } = open_with("a", "b");
+    await edit("b");
+    expect(deleted()).toEqual([]);
+    await save();
+    expect(deleted()).toEqual(["a"]);
+    await save();
+    expect(deleted()).toEqual(["a"]);
+  });
+
+  it("keeps the key of a provider that is removed and added again before the save", async () => {
+    const { edit, save, deleted } = open_with("a");
+    await edit();
+    await edit("a");
+    await save();
+    expect(deleted()).toEqual([]);
+  });
+
+  it("keeps the key until the last provider with its ID is removed", async () => {
+    const { edit, save, deleted } = open_with("a", "a");
+    await edit("a");
+    await save();
+    expect(deleted()).toEqual([]);
+    await edit();
+    await save();
+    expect(deleted()).toEqual(["a"]);
+  });
+
+  it("deletes the key of a provider that is added and removed in one draft", async () => {
+    const { edit, save, deleted } = open_with("a");
+    await edit("a", "new");
+    await edit("a");
+    await save();
+    expect(deleted()).toEqual(["new"]);
+  });
+
+  it("keeps each key when the save fails, and deletes it at the next save", async () => {
+    const { edit, save, deleted, services } = open_with("a");
+    services.settings.save_settings.mockResolvedValueOnce({
+      status: "failed",
+      error: "disk full",
+    });
+    await edit();
+    await save();
+    expect(deleted()).toEqual([]);
+    await save();
+    expect(deleted()).toEqual(["a"]);
+  });
+
+  it("keeps the key of a provider that is added again while the save runs", async () => {
+    const { edit, save, deleted, services } = open_with("a");
+    let finish = (_result: { status: string }) => {};
+    services.settings.save_settings.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    await edit();
+    const saving = save();
+    await edit("a");
+    finish({ status: "success" });
+    await saving;
+    expect(deleted()).toEqual([]);
+  });
+
+  it("deletes only the keys of never saved providers when the draft is discarded", async () => {
+    const { edit, discard, deleted } = open_with("a", "b");
+    await edit("b", "new");
+    await discard();
+    expect(deleted()).toEqual(["new"]);
+  });
+
+  describe("with a provider that runs a CLI", () => {
+    const cli = (id: string): AiProviderConfig => ({
+      id,
+      name: id,
+      transport: { kind: "cli", command: id, args: [] },
+    });
+    const update = (
+      { registry }: ReturnType<typeof open_with>,
+      ...ai_providers: AiProviderConfig[]
+    ) =>
+      registry.execute(ACTION_IDS.settings_update, {
+        ...DEFAULT_EDITOR_SETTINGS,
+        ai_providers,
+      });
+
+    it("deletes no key when that provider is removed", async () => {
+      const harness = open_with();
+      await update(harness, cli("codex"));
+      await harness.save();
+      await update(harness);
+      await harness.save();
+      expect(harness.deleted()).toEqual([]);
+    });
+
+    it("deletes no key when that provider is discarded", async () => {
+      const harness = open_with();
+      await update(harness, cli("codex"));
+      await harness.discard();
+      expect(harness.deleted()).toEqual([]);
+    });
+
+    it("deletes the key of a provider that called an API before", async () => {
+      const harness = open_with("a");
+      await update(harness, cli("a"));
+      await harness.save();
+      expect(harness.deleted()).toEqual([]);
+      await update(harness);
+      await harness.save();
+      expect(harness.deleted()).toEqual(["a"]);
+    });
+  });
+
+  it("tells the user when a key can still be stored", async () => {
+    const error = vi.spyOn(toast, "error");
+    const { edit, save, services } = open_with("a");
+    services.ai.delete_api_key.mockRejectedValue(
+      new Error("Keychain unavailable: locked"),
+    );
+    await edit();
+    await save();
+    await vi.waitFor(() => {
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining("still be in the keychain"),
+        expect.anything(),
+      );
+    });
   });
 });

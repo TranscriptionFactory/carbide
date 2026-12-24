@@ -40,7 +40,7 @@ struct WatcherRuntime {
 
 #[derive(Debug, Serialize, Clone, Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
-enum VaultFsEvent {
+pub(crate) enum VaultFsEvent {
     // mtime_ms lets the frontend recognise the echo of Carbide's own write by
     // content identity instead of by counting events: one write can surface as
     // several Modify deliveries, but they all report the mtime Carbide wrote.
@@ -71,6 +71,19 @@ enum VaultFsEvent {
         vault_id: String,
         folder_path: String,
     },
+    // A tool of an agent moves a note or a folder. The two events are on this
+    // channel because they must arrive before and after the removals of the old
+    // path. new_path is None when the move failed.
+    MoveStarted {
+        vault_id: String,
+        path: String,
+    },
+    MoveEnded {
+        vault_id: String,
+        path: String,
+        new_path: Option<String>,
+        is_folder: bool,
+    },
 }
 
 fn rel_path(root: &Path, abs: &Path) -> Option<String> {
@@ -90,7 +103,7 @@ fn rel_path(root: &Path, abs: &Path) -> Option<String> {
     Some(rel)
 }
 
-fn emit(app: &AppHandle, event: VaultFsEvent) {
+pub(crate) fn emit(app: &AppHandle, event: VaultFsEvent) {
     let _ = app.emit("vault_fs_event", event);
 }
 
@@ -784,6 +797,9 @@ mod tests {
                 }
                 match classify_path(&event.kind, index, path, &rel) {
                     Some(VaultFsEvent::NoteAdded { .. }) => changed.push(format!("added {rel}")),
+                    Some(VaultFsEvent::NoteRemoved { .. }) => {
+                        changed.push(format!("removed {rel}"));
+                    }
                     Some(_) => changed.push(format!("changed {rel}")),
                     None => {}
                 }
@@ -805,6 +821,33 @@ mod tests {
         });
 
         assert_eq!(changed, ["added note.md"; 4]);
+    }
+
+    // tests/unit/helpers/note_watcher_events.ts repeats this list.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_rename_reports_the_old_path_two_times_and_the_new_path_two_times() {
+        for (from, to) in [("a.md", "b.md"), ("a.md", "sub/a.md"), ("a.md", "A.md")] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            std::fs::create_dir(root.join("sub")).unwrap();
+            std::fs::write(root.join(from), "text").unwrap();
+
+            let changed = changed_paths(&root, || {
+                crate::features::notes::service::rename_with_temp_path(
+                    &root.join(from),
+                    &root.join(to),
+                )
+                .unwrap();
+            });
+
+            let note_events: Vec<_> = changed
+                .into_iter()
+                .filter(|change| change.ends_with(".md"))
+                .collect();
+            let (removed, added) = (format!("removed {from}"), format!("added {to}"));
+            assert_eq!(note_events, [&removed, &removed, &added, &added].map(String::clone));
+        }
     }
 
     #[cfg(target_os = "linux")]

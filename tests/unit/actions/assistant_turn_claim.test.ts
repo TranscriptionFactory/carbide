@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushSync } from "svelte";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
-import { chat_op_key } from "$lib/features/assistant/application/chat_actions";
+import { chat_op_key } from "$lib/features/assistant/domain/chat_op_key";
 import type { RunEvent } from "$lib/features/assistant";
 import { create_assistant_sessions_load_reactor } from "$lib/reactors/assistant_sessions_load.reactor.svelte";
 import type { VaultId } from "$lib/shared/types/ids";
@@ -68,13 +68,16 @@ describe("submits that arrive before the provider resolves", () => {
       expect(h.channels).toHaveLength(1);
       await h.channel(0).emit(text("end"), done);
       await h.channel(1).emit(text("a2"), done);
+      await h.channel(2).emit(text("a3"), done);
       await Promise.all([first, second, third]);
 
       expect(h.transcript(h.chat.active_id ?? "")).toEqual([
         "user:q1",
         "assistant:a1 end",
-        "user:q2\nq3",
+        "user:q2",
         "assistant:a2",
+        "user:q3",
+        "assistant:a3",
       ]);
       expect(is_busy(h)).toBe(false);
     },
@@ -125,7 +128,7 @@ describe("submits that arrive before the provider resolves", () => {
     await Promise.all(clicks);
 
     expect(h.channels).toHaveLength(2);
-    expect(h.chat.queued_prompt).toBeNull();
+    expect(h.chat.queued_prompts).toEqual([]);
   });
 
   it("returns an edit that follows a question to the composer", async () => {
@@ -144,7 +147,7 @@ describe("submits that arrive before the provider resolves", () => {
 });
 
 describe("a turn that is refused before it starts", () => {
-  it("frees the chat and returns every question to the composer", async () => {
+  it("frees the chat, returns its question and keeps the next one queued", async () => {
     const { h, open_gate } = create_gated_harness();
     h.ui.editor_settings.ai_providers = [];
     const asked = [ask(h, "q1"), ask(h, "q2")];
@@ -152,8 +155,8 @@ describe("a turn that is refused before it starts", () => {
     await Promise.all(asked);
 
     expect(is_busy(h)).toBe(false);
-    expect(h.chat.queued_prompt).toBeNull();
-    expect(h.chat.composer_restore).toBe("q1\nq2");
+    expect(h.chat.queued_prompts.map((p) => p.text)).toEqual(["q2"]);
+    expect(h.chat.composer_restore).toBe("q1");
   });
 
   it("frees the chat when the provider lookup throws", async () => {

@@ -16,6 +16,7 @@ import {
   type RevealSpan,
 } from "./mark_syntax_reveal_plugin";
 import { is_selection_delimiter } from "./paired_delimiter_plugin";
+import { clipboard_link_url } from "./markdown_paste_utils";
 import {
   inline_units,
   match_subsequence,
@@ -394,6 +395,7 @@ function insert_source_text(
 }
 
 function is_source_command_key(event: KeyboardEvent): boolean {
+  if (event.key === "Enter" && event.shiftKey) return true;
   if (!(event.metaKey || event.ctrlKey)) return false;
   const key = event.key.toLowerCase();
   if (event.altKey) return key === "h";
@@ -491,9 +493,13 @@ export function create_source_in_place_plugin(): Plugin<SourceInPlaceState> {
       handlePaste(view, event) {
         const region = source_in_place_plugin_key.getState(view.state)?.region;
         const { from, to } = view.state.selection;
-        if (!region || from < region.from || to > region.to) return false;
-        const text = event.clipboardData?.getData("text/plain");
-        if (text && !/[\r\n]/.test(text)) {
+        if (!region) return false;
+        const text = event.clipboardData?.getData("text/plain") ?? "";
+        const is_in_region = from >= region.from && to <= region.to;
+        const is_link_on_selection =
+          from !== to && clipboard_link_url(text) !== null;
+        const is_one_line = text !== "" && !/[\r\n]/.test(text);
+        if (is_in_region && is_one_line && !is_link_on_selection) {
           view.dispatch(insert_source_text(view.state, text, from, to));
           return true;
         }

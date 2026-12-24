@@ -5,6 +5,7 @@
     DrawingTabView,
     TrustedHtmlDialog,
   } from "$lib/features/document";
+  import { VaultLinksDialog } from "$lib/features/vault";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import { ACTION_IDS } from "$lib/app";
   import { make_close_window_handler } from "$lib/hooks/use_close_window.svelte";
@@ -56,6 +57,12 @@
 </div>
 
 <TrustedHtmlDialog />
+
+<VaultLinksDialog
+  question={stores.vault.link_question}
+  on_open={() => void action_registry.execute(ACTION_IDS.vault_approve_links)}
+  on_cancel={() => void action_registry.execute(ACTION_IDS.vault_refuse_links)}
+/>
 
 <style>
   .ViewerShell {

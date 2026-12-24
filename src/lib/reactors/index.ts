@@ -58,6 +58,7 @@ import { create_session_links_reactor } from "$lib/reactors/session_links.reacto
 import { create_assistant_sessions_load_reactor } from "$lib/reactors/assistant_sessions_load.reactor.svelte";
 import { create_assistant_session_tab_bodies_reactor } from "$lib/reactors/assistant_session_tab_bodies.reactor.svelte";
 import { create_assistant_readiness_reactor } from "$lib/reactors/assistant_readiness.reactor.svelte";
+import { create_assistant_follow_edits_reactor } from "$lib/reactors/assistant_follow_edits.reactor.svelte";
 import { create_assistant_proposals_sync_reactor } from "$lib/reactors/assistant_proposals_sync.reactor.svelte";
 import { create_assistant_chat_mcp_bridge_reactor } from "$lib/reactors/assistant_chat_mcp_bridge.reactor.svelte";
 import { create_visual_editor_diagnostics_reactor } from "$lib/reactors/visual_editor_diagnostics.reactor.svelte";
@@ -87,6 +88,7 @@ import type {
 } from "$lib/features/search";
 import type { LinksStore } from "$lib/features/links";
 import type { WatcherService } from "$lib/features/watcher";
+import type { FolderService } from "$lib/features/folder";
 import type { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { SecondaryEditorManager } from "$lib/features/tab";
@@ -165,6 +167,7 @@ export type ReactorContext = {
   bases_service: BasesService;
   types_service: TypesService;
   watcher_service: WatcherService;
+  folder_service: FolderService;
   action_registry: ActionRegistry;
   workspace_reconcile?: WorkspaceReconcile | undefined;
   secondary_editor_manager: SecondaryEditorManager;
@@ -256,7 +259,11 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
       context.plugin_service,
     ),
     create_editor_sync_reactor(context.editor_store, context.editor_service),
-    create_editor_appearance_reactor(context.ui_store, context.editor_service),
+    create_editor_appearance_reactor(
+      context.ui_store,
+      context.editor_service,
+      context.secondary_editor_manager,
+    ),
     create_editor_width_reactor(context.ui_store),
     create_autosave_reactor(
       () => context.editor_store,
@@ -357,6 +364,7 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
       context.search_store,
       context.tab_store,
       context.document_service,
+      context.secondary_editor_manager,
     ),
     create_local_links_sync_reactor(
       context.editor_store,
@@ -394,6 +402,7 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
       context.graph_service,
       context.workspace_reconcile,
       context.document_service,
+      context.folder_service,
       context.canvas_service,
     ),
     create_document_cache_reactor(
@@ -450,6 +459,7 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
     ),
     create_menu_action_reactor(
       (action_id) => void context.action_registry.execute(action_id),
+      context.ui_store,
     ),
     create_menu_accelerators_reactor(context.ui_store, context.hotkey_service),
     create_window_close_reactor(
@@ -465,6 +475,9 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
       context.ui_store,
       context.metadata_store,
       context.links_service,
+      context.vault_store,
+      context.search_store,
+      context.notes_store,
     ),
     create_lint_reactor(
       context.vault_store,
@@ -568,6 +581,12 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
       context.vault_store,
       context.bases_store,
       context.search_store,
+      context.action_registry,
+    ),
+    create_assistant_follow_edits_reactor(
+      context.assistant_chat_store,
+      context.tab_store,
+      context.vault_store,
       context.action_registry,
     ),
     create_assistant_proposals_sync_reactor(

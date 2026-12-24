@@ -112,6 +112,8 @@ const INITIAL_CREATE_CANVAS_DIALOG = {
   canvas_name: "",
 } as const;
 
+const INITIAL_TRASH_DIALOG = { open: false, pending_delete: null } as const;
+
 const INITIAL_BOARD_CONNECT_DIALOG = {
   open: false,
   credential: "",
@@ -121,6 +123,12 @@ const INITIAL_RENAME_FOLDER_DIALOG = {
   open: false,
   folder_path: null,
   new_name: "",
+} as const;
+
+const INITIAL_MOVE_ITEMS_DIALOG = {
+  open: false,
+  items: [] as MoveItem[],
+  target_folder: "",
 } as const;
 
 const INITIAL_FILETREE_MOVE_CONFLICT_DIALOG = {
@@ -135,6 +143,7 @@ const INITIAL_OMNIBAR: {
   query: string;
   selected_index: number;
   is_searching: boolean;
+  search_failed: boolean;
   scope: OmnibarScope;
   file_type_filters: OmnibarFileTypeFilter[];
   kind_filters: OmnibarKindFilter[];
@@ -145,6 +154,7 @@ const INITIAL_OMNIBAR: {
   query: "",
   selected_index: 0,
   is_searching: false,
+  search_failed: false,
   scope: "current_vault",
   file_type_filters: [],
   kind_filters: [],
@@ -154,6 +164,7 @@ const INITIAL_OMNIBAR: {
 
 const INITIAL_FIND_IN_FILE = {
   open: false,
+  pane: "primary",
   query: "",
   selected_match_index: 0,
   replace_text: "",
@@ -406,16 +417,29 @@ export class UIStore {
     canvas_name: string;
   }>({ ...INITIAL_CREATE_CANVAS_DIALOG });
 
+  trash_dialog = $state<{
+    open: boolean;
+    pending_delete: { trash_ids: string[]; label: string } | null;
+  }>({ ...INITIAL_TRASH_DIALOG });
+
   board_connect_dialog = $state<{
     open: boolean;
     credential: string;
   }>({ ...INITIAL_BOARD_CONNECT_DIALOG });
+
+  mcp_connect_dialog = $state<{ open: boolean }>({ open: false });
 
   rename_folder_dialog = $state<{
     open: boolean;
     folder_path: string | null;
     new_name: string;
   }>({ ...INITIAL_RENAME_FOLDER_DIALOG });
+
+  move_items_dialog = $state<{
+    open: boolean;
+    items: MoveItem[];
+    target_folder: string;
+  }>({ ...INITIAL_MOVE_ITEMS_DIALOG });
 
   filetree_move_conflict_dialog = $state<{
     open: boolean;
@@ -461,6 +485,7 @@ export class UIStore {
 
   find_in_file = $state<{
     open: boolean;
+    pane: "primary" | "secondary";
     query: string;
     selected_match_index: number;
     replace_text: string;
@@ -493,6 +518,7 @@ export class UIStore {
     target_vault_id: VaultId | null;
     target_vault_name: string;
     note_path: NotePath | null;
+    line?: number | undefined;
   }>({ ...INITIAL_CROSS_VAULT_OPEN_CONFIRM });
 
   help_dialog = $state<{ open: boolean; guide: string | null }>({
@@ -635,7 +661,11 @@ export class UIStore {
     this.selection_anchor = path;
   }
 
-  select_item_range(ordered_paths: string[], to_path: string) {
+  select_item_range(
+    ordered_paths: string[],
+    to_path: string,
+    excluded_paths: string[] = [],
+  ) {
     if (!to_path || ordered_paths.length === 0) {
       return;
     }
@@ -648,10 +678,11 @@ export class UIStore {
     }
     const start = Math.min(from_index, to_index);
     const end = Math.max(from_index, to_index);
+    const excluded = new Set(excluded_paths);
     const selected = new SvelteSet<string>();
     for (let i = start; i <= end; i += 1) {
       const path = ordered_paths[i];
-      if (path) {
+      if (path && !excluded.has(path)) {
         selected.add(path);
       }
     }
@@ -660,10 +691,6 @@ export class UIStore {
 
   set_filetree_revealed_note_path(path: string) {
     this.filetree_revealed_note_path = path;
-  }
-
-  toggle_vault_switcher() {
-    this.vault_switcher_open = !this.vault_switcher_open;
   }
 
   view_location(id: WorkbenchViewId): WorkbenchLocation {
@@ -769,7 +796,9 @@ export class UIStore {
     };
     this.create_folder_dialog = { ...INITIAL_CREATE_FOLDER_DIALOG };
     this.create_canvas_dialog = { ...INITIAL_CREATE_CANVAS_DIALOG };
+    this.trash_dialog = { ...INITIAL_TRASH_DIALOG };
     this.board_connect_dialog = { ...INITIAL_BOARD_CONNECT_DIALOG };
+    this.mcp_connect_dialog = { open: false };
     this.rename_folder_dialog = { ...INITIAL_RENAME_FOLDER_DIALOG };
     this.inline_rename = null;
     this.settings_dialog = initial_settings_dialog(this.editor_settings);
@@ -779,12 +808,12 @@ export class UIStore {
     this.selected_items = new SvelteSet<string>();
     this.selection_anchor = null;
     this.image_paste_dialog = { ...INITIAL_IMAGE_PASTE_DIALOG };
+    this.move_items_dialog = { ...INITIAL_MOVE_ITEMS_DIALOG };
     this.filetree_move_conflict_dialog = {
       ...INITIAL_FILETREE_MOVE_CONFLICT_DIALOG,
     };
     this.cross_vault_open_confirm = { ...INITIAL_CROSS_VAULT_OPEN_CONFIRM };
     this.help_dialog = { ...INITIAL_HELP_DIALOG };
-    this.welcome_dialog = { ...INITIAL_WELCOME_DIALOG };
     this.vault_dashboard = { ...INITIAL_VAULT_DASHBOARD };
     this.sidebar_switcher = { ...INITIAL_SIDEBAR_SWITCHER };
     this.tab_close_confirm = { ...INITIAL_TAB_CLOSE_CONFIRM };

@@ -232,9 +232,9 @@ fn skip_path_save_drops_the_stale_note_key() {
 #[test]
 fn skip_path_clears_a_note_with_no_embeddable_sections() {
     let conn = conn_with_vector_schema();
-    // Too short to qualify as an embeddable section, so `current_hashes` is
-    // empty and matches the (also empty) stored set.
-    let markdown = "just a sentence\n";
+    // A heading with nothing below it is no embeddable section, so
+    // `current_hashes` is empty and matches the (also empty) stored set.
+    let markdown = "# Just a heading\n";
     assert!(
         search_db::embeddable_section_hashes(markdown, TITLE).is_empty(),
         "fixture must have no embeddable sections"
@@ -537,6 +537,7 @@ fn facts(file_type: Option<&str>, source: &str, word_count: i64) -> NoteEmbedFac
         file_type: file_type.map(str::to_string),
         source: Some(source.to_string()),
         word_count,
+        ..Default::default()
     }
 }
 
@@ -1061,6 +1062,7 @@ fn markdown_facts(path: &str) -> BTreeMap<String, NoteEmbedFacts> {
             file_type: Some("markdown".to_string()),
             source: None,
             word_count: 200,
+            ..Default::default()
         },
     )])
 }
@@ -1076,17 +1078,16 @@ fn a_fully_embedded_vault_has_no_embed_work_before_the_model_load() {
         search_db::open_search_db_at_path(&tmp.path().join("search.db")).expect("db open");
     vector_db::init_vector_schema(&conn).expect("vector schema");
     vector_db::upsert_embedding(&conn, NOTE, &[0.1_f32; 4]).expect("seed note embedding");
-    let cache = BTreeMap::from([(NOTE.to_string(), cached_note(NOTE))]);
     let facts = markdown_facts(NOTE);
 
-    let pending = notes_pending_embedding(&conn, &cache, &facts, true, EmbeddingScope::Markdown);
+    let pending = notes_pending_embedding(&conn, &facts, true, EmbeddingScope::Markdown);
 
     assert!(
         pending.is_empty(),
         "an embedded note with no sections leaves the pass nothing to do"
     );
     assert!(
-        !block_embed_work_pending(&conn),
+        !block_embed_work_pending(&conn, &facts, EmbeddingScope::Markdown),
         "an empty section table must not keep the pass alive"
     );
 }
@@ -1096,15 +1097,14 @@ fn a_fully_embedded_vault_has_no_embed_work_before_the_model_load() {
 #[test]
 fn a_note_without_a_vector_is_still_planned() {
     let conn = conn_with_vector_schema();
-    let cache = BTreeMap::from([(NOTE.to_string(), cached_note(NOTE))]);
     let facts = markdown_facts(NOTE);
 
     assert_eq!(
-        notes_pending_embedding(&conn, &cache, &facts, true, EmbeddingScope::Markdown),
+        notes_pending_embedding(&conn, &facts, true, EmbeddingScope::Markdown),
         vec![NOTE.to_string()]
     );
     assert!(
-        notes_pending_embedding(&conn, &cache, &facts, false, EmbeddingScope::Markdown).is_empty(),
+        notes_pending_embedding(&conn, &facts, false, EmbeddingScope::Markdown).is_empty(),
         "a disabled note pass plans nothing"
     );
 }
@@ -1140,18 +1140,13 @@ fn index_linked_pdf(conn: &Connection, file: &str, body: &str) -> IndexNoteMeta 
 #[test]
 fn a_document_with_no_extracted_text_is_never_planned() {
     let (_tmp, conn) = search_db_with_vectors();
-    let scanned = index_linked_pdf(&conn, "scanned.pdf", "\u{c}\n \u{c}\n");
+    index_linked_pdf(&conn, "scanned.pdf", "\u{c}\n \u{c}\n");
     let readable = index_linked_pdf(&conn, "readable.pdf", "\u{c}extracted text\n");
-    let readable_path = readable.path.clone();
-    let cache = BTreeMap::from([
-        (scanned.path.clone(), scanned),
-        (readable_path.clone(), readable),
-    ]);
     let facts = search_db::note_embed_facts(&conn).expect("note facts");
 
     assert_eq!(
-        notes_pending_embedding(&conn, &cache, &facts, true, EmbeddingScope::Documents),
-        vec![readable_path],
+        notes_pending_embedding(&conn, &facts, true, EmbeddingScope::Documents),
+        vec![readable.path],
         "only the document with text is work for the pass"
     );
     let coverage = embed_coverage(&conn, &facts, EmbeddingScope::Documents, true);
@@ -1193,7 +1188,7 @@ fn an_unreadable_section_table_counts_as_block_work() {
     let conn = conn_with_vector_schema();
 
     assert!(
-        block_embed_work_pending(&conn),
+        block_embed_work_pending(&conn, &BTreeMap::new(), EmbeddingScope::Markdown),
         "a failed section query must not read as an empty plan"
     );
 }

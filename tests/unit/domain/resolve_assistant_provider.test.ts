@@ -106,11 +106,8 @@ describe("resolve_assistant_provider", () => {
     expect(probe._checked).toEqual([]);
   });
 
-  it("routes an unknown requested id through the auto walk, not providers[0]", async () => {
-    const probe = create_mock_probe_port({
-      claude: "missing",
-      codex: "present",
-    });
+  it("names a requested provider that is gone, and picks no other", async () => {
+    const probe = create_mock_probe_port({ codex: "present" });
 
     const result = await resolve_with(
       probe,
@@ -118,9 +115,16 @@ describe("resolve_assistant_provider", () => {
       "deleted-provider",
     );
 
-    const resolved = expect_resolved(result);
-    expect(resolved.provider.id).toBe("codex");
-    expect(resolved.was_auto).toBe(true);
+    expect(expect_unavailable(result).reason).toContain("deleted-provider");
+    expect(probe._checked).toEqual([]);
+  });
+
+  it("treats an empty requested id as auto", async () => {
+    const probe = create_mock_probe_port({ claude: "present" });
+
+    const result = await resolve_with(probe, [claude, codex], "");
+
+    expect(expect_resolved(result).was_auto).toBe(true);
   });
 
   it("treats a rejecting probe as unknown instead of propagating", async () => {

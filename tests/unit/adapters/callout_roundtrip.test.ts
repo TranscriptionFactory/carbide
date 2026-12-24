@@ -17,6 +17,7 @@ describe("callout directive parsing", () => {
     expect(result).toEqual({
       callout_type: "note",
       title: "Note",
+      metadata: null,
       color: null,
       foldable: false,
       default_folded: false,
@@ -28,6 +29,7 @@ describe("callout directive parsing", () => {
     expect(result).toEqual({
       callout_type: "warning",
       title: "Be careful!",
+      metadata: null,
       color: null,
       foldable: false,
       default_folded: false,
@@ -39,6 +41,7 @@ describe("callout directive parsing", () => {
     expect(result).toEqual({
       callout_type: "tip",
       title: "Tip",
+      metadata: null,
       color: null,
       foldable: true,
       default_folded: false,
@@ -50,6 +53,7 @@ describe("callout directive parsing", () => {
     expect(result).toEqual({
       callout_type: "danger",
       title: "Watch out",
+      metadata: null,
       color: null,
       foldable: true,
       default_folded: true,
@@ -79,7 +83,7 @@ describe("callout directive formatting", () => {
       format_callout_directive({
         callout_type: "note",
         title: "Note",
-        color: null,
+        metadata: null,
         foldable: false,
         default_folded: false,
       }),
@@ -91,7 +95,7 @@ describe("callout directive formatting", () => {
       format_callout_directive({
         callout_type: "warning",
         title: "Be careful!",
-        color: null,
+        metadata: null,
         foldable: false,
         default_folded: false,
       }),
@@ -103,7 +107,7 @@ describe("callout directive formatting", () => {
       format_callout_directive({
         callout_type: "tip",
         title: "Tip",
-        color: null,
+        metadata: null,
         foldable: true,
         default_folded: true,
       }),

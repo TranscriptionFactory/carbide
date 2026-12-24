@@ -114,6 +114,7 @@ function stale_link_notice() {
   return make_ambient_notice({
     note_path: NOTE,
     kind: "stale_link",
+    target_path: "fusion-weights.md",
     anchor: { kind: "text", match: "fusion-weights", occurrence: 0 },
     offer: {
       action_id: ACTION_IDS.assistant_accept_notice,
@@ -274,6 +275,36 @@ describe("assistant notice actions — I6 offer-only", () => {
 
     expect(toast.success).not.toHaveBeenCalled();
   });
+
+  it.each([
+    [
+      "a stale link",
+      stale_link_notice,
+      "See [x](fusion-weights.md).\n",
+      "No wiki link to fusion-weights was found in the text of this note, so no edit was proposed.",
+    ],
+    [
+      "a missing link",
+      missing_link_notice,
+      "See [[notes/b]].\n",
+      "This note already links to notes/b, so no edit was proposed.",
+    ],
+  ])(
+    "tells why no edit was proposed for %s",
+    async (_case, make_notice, markdown, reason) => {
+      vi.mocked(toast.info).mockClear();
+      const h = create_harness(markdown);
+      const notice = seed(h, make_notice());
+
+      await h.registry.execute(ACTION_IDS.assistant_accept_notice, notice.id);
+
+      expect(vi.mocked(toast.info).mock.calls.map(([text]) => text)).toEqual([
+        reason,
+      ]);
+      expect(h.assistant_notices.get(notice.id)).toBeNull();
+      expect(h.assistant_proposals.proposals).toEqual([]);
+    },
+  );
 
   it("accepting a missing-link notice proposes appending [[B]] and writes nothing", async () => {
     const h = create_harness();

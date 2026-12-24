@@ -47,6 +47,9 @@ export type VaultOpenResult =
       status: "stale";
     }
   | {
+      status: "cancelled";
+    }
+  | {
       status: "failed";
       error: string;
     };

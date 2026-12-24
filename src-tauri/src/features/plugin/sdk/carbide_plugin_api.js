@@ -4,24 +4,38 @@
   let _onload_cb = null;
   let _onunload_cb = null;
 
-  const _LONG_TIMEOUT_PREFIXES = ["export.", "vault.", "sidecar.", "render."];
-  const _EXTRA_LONG_TIMEOUT_PREFIXES = ["sidecar.call_tool"];
+  const _LONG_METHODS = [
+    "vault.read",
+    "vault.create",
+    "vault.modify",
+    "vault.delete",
+    "vault.list",
+    "export.save_binary",
+    "network.fetch",
+    "sidecar.start",
+    "sidecar.stop",
+    "sidecar.status",
+  ];
+
+  function _rpc_timeout(method) {
+    if (method.startsWith("ai.")) return null;
+    if (method.startsWith("mcp.")) return 60000;
+    if (method === "sidecar.call_tool") return 120000;
+    return _LONG_METHODS.includes(method) ? 30000 : 5000;
+  }
 
   function _rpc(method, ...params) {
     const id = crypto.randomUUID();
     window.parent.postMessage({ id, method, params }, "*");
-    const timeout = _EXTRA_LONG_TIMEOUT_PREFIXES.some((p) =>
-      method.startsWith(p),
-    )
-      ? 120000
-      : _LONG_TIMEOUT_PREFIXES.some((p) => method.startsWith(p))
-        ? 30000
-        : 5000;
+    const timeout = _rpc_timeout(method);
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        _pending.delete(id);
-        reject(new Error(`RPC timeout: ${method}`));
-      }, timeout);
+      const timer =
+        timeout === null
+          ? undefined
+          : setTimeout(() => {
+              _pending.delete(id);
+              reject(new Error(`RPC timeout: ${method}`));
+            }, timeout);
       _pending.set(id, {
         resolve: (v) => {
           clearTimeout(timer);
@@ -170,7 +184,6 @@
     mcp: {
       listTools: () => _rpc("mcp.list_tools"),
       callTool: (name, args) => _rpc("mcp.call_tool", name, args),
-      registerTool: (definition) => _rpc("mcp.register_tool", definition),
     },
 
     export: {

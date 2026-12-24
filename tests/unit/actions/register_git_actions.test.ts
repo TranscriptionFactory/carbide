@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { register_git_actions } from "$lib/features/git/application/git_actions";
@@ -64,6 +65,7 @@ function create_harness() {
     outline: new OutlineStore(),
     parsed_note_cache: new ParsedNoteCache(),
     reference: new ReferenceStore(),
+    assistant_proposals: new AssistantProposalStore(),
   };
 
   const services = {
@@ -76,6 +78,7 @@ function create_harness() {
     },
     editor: {
       close_buffer: vi.fn(),
+      set_editable: vi.fn(),
     },
     tab: {
       remove_tab: vi.fn(),
@@ -683,6 +686,13 @@ describe("register_git_actions", () => {
     services.note.open_note.mockResolvedValue({ status: "not_found" });
     stores.ui.discard_changes_dialog = { open: true, paths: ["notes/new.md"] };
     stores.tab.open_tab(as_note_path("notes/new.md"), "new");
+    stores.editor.set_open_note(
+      create_open_note_state(create_test_note("notes/new", "new")),
+    );
+    services.tab.remove_tab.mockImplementation(
+      (path: ReturnType<typeof as_note_path>) =>
+        stores.tab.remove_tab_by_path(path),
+    );
 
     await registry.execute(ACTION_IDS.git_confirm_discard);
 
@@ -937,6 +947,47 @@ describe("register_git_actions", () => {
 
     expect(modes_at_open).toEqual(["source"]);
     expect(toggle).not.toHaveBeenCalled();
+  });
+
+  it("git_open_conflict leaves read-only mode for source mode", async () => {
+    const { registry, stores, services } = create_harness();
+    const note = create_test_note("a", "A");
+    stores.editor.set_open_note(create_open_note_state(note));
+    stores.editor.set_editor_mode("read_only");
+    const modes_at_open: string[] = [];
+    registry.register({
+      id: ACTION_IDS.note_open,
+      label: "stub",
+      execute: () => {
+        modes_at_open.push(stores.editor.editor_mode);
+      },
+    });
+
+    await registry.execute(ACTION_IDS.git_open_conflict, {
+      file_path: note.path,
+    });
+
+    expect(modes_at_open).toEqual(["source"]);
+    expect(services.editor.set_editable).toHaveBeenCalledWith(true);
+  });
+
+  it("git_open_conflict opens the note in the first pane, which has a source mode", async () => {
+    const { registry, stores } = create_harness();
+    stores.tab.open_tab(as_note_path("first.md"), "first");
+    stores.tab.open_tab(as_note_path("a.md"), "a", "secondary");
+    expect(stores.tab.active_pane).toBe("secondary");
+    const panes_at_open: string[] = [];
+    registry.register({
+      id: ACTION_IDS.note_open,
+      label: "stub",
+      execute: () => {
+        panes_at_open.push(stores.tab.active_pane);
+      },
+    });
+
+    await registry.execute(ACTION_IDS.git_open_conflict, { file_path: "a.md" });
+
+    expect(panes_at_open).toEqual(["primary"]);
   });
 
   it("git_open_conflict flushes another open note before it changes the mode", async () => {

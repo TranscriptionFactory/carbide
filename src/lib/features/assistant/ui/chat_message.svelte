@@ -9,37 +9,50 @@
     Plus,
     RefreshCw,
   } from "@lucide/svelte";
+  import { tick } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import { ACTION_IDS } from "$lib/app";
   import CollapsibleSection from "$lib/components/ui/collapsible_section.svelte";
   import ToolCallCard from "$lib/features/assistant/ui/tool_call_card.svelte";
   import AssistantMarkdown from "$lib/features/assistant/ui/assistant_markdown.svelte";
+  import { hold_text_below } from "$lib/features/assistant/ui/hold_text_below";
   import ChatErrorDetail from "$lib/features/assistant/ui/chat_error_detail.svelte";
   import type {
     AssistantCitation,
     AssistantMessage,
     AssistantToolEvent,
   } from "$lib/features/assistant/types/session";
-  import type { KeywordOnlyReason } from "$lib/shared/types/search";
+  import ChatMessageProposals from "$lib/features/assistant/ui/chat_message_proposals.svelte";
+  import type { Proposal } from "$lib/features/assistant/types/proposal";
+  import { turn_end_line } from "$lib/features/assistant/domain/turn_end_line";
   import type { PermissionResponse } from "$lib/features/assistant/domain/permission_outcome";
   import { citations_from_tools } from "$lib/features/assistant/domain/agent_citations";
   import {
     has_open_permission,
     is_open_permission,
   } from "$lib/features/assistant/domain/open_permission";
+  import { dropped_mentions_notice } from "$lib/features/assistant/domain/dropped_mentions_notice";
+  import { keyword_only_notice } from "$lib/features/assistant/domain/keyword_only_causes";
   import { to_vault_relative_path } from "$lib/features/assistant/domain/agent_file_ops";
 
   type Props = {
     message: AssistantMessage;
     is_streaming?: boolean;
     changed_files?: string[] | undefined;
+    proposals?: Proposal[];
+    // The requests whose "Always allow" still stands.
+    standing_grants?: Pick<ReadonlyMap<string, unknown>, "has">;
+    transcript?: HTMLElement | undefined;
     on_edit?: ((message_id: string) => void) | undefined;
   };
   let {
     message,
     is_streaming = false,
     changed_files,
+    proposals = [],
+    standing_grants = new Map(),
+    transcript = undefined,
     on_edit = undefined,
   }: Props = $props();
 
@@ -71,13 +84,8 @@
     return stats.used < stats.retrieved || stats.truncated > 0;
   });
 
-  const KEYWORD_ONLY_CAUSES: Record<KeywordOnlyReason, string> = {
-    model_loading: "The search model is still loading.",
-    embeddings_disabled: "Embeddings are off.",
-    model_failed: "The search model did not load.",
-  };
-  const keyword_only_cause = $derived(
-    stats?.keyword_only ? KEYWORD_ONLY_CAUSES[stats.keyword_only] : null,
+  const keyword_only_line = $derived(
+    stats?.keyword_only ? keyword_only_notice(stats.keyword_only) : null,
   );
   const dropped_mentions = $derived(stats?.dropped_mentions ?? []);
 
@@ -111,10 +119,15 @@
 
   let copied = $state(false);
 
-  async function copy_message() {
-    await action_registry.execute(ACTION_IDS.rag_copy_message, message.id);
-    copied = true;
-    setTimeout(() => (copied = false), 2000);
+  function copy_message() {
+    void action_registry.execute(
+      ACTION_IDS.rag_copy_message,
+      message.id,
+      () => {
+        copied = true;
+        setTimeout(() => (copied = false), 2000);
+      },
+    );
   }
 
   function regenerate() {
@@ -138,6 +151,14 @@
     if (is_streaming && has_open_permission(tool_events)) return true;
     return tools_user_open ?? is_streaming;
   });
+  let tools_element = $state<HTMLElement>();
+
+  $effect.pre(() => {
+    void tools_open;
+    if (!tools_element || !transcript) return;
+    void tick().then(hold_text_below(tools_element, transcript));
+  });
+
   // A prompt accepts one answer. An answer that never reached the agent mounts
   // the prompt again, so the user can give another.
   const failed_answers = new SvelteMap<string, number>();
@@ -145,6 +166,27 @@
   function reopen_prompt(request_id: string) {
     failed_answers.set(request_id, (failed_answers.get(request_id) ?? 0) + 1);
   }
+
+  function manage_permissions() {
+    void action_registry.execute(
+      ACTION_IDS.settings_open,
+      "ai_permission_grants",
+    );
+  }
+
+  function undo_always_allow(event: AssistantToolEvent) {
+    const request_id = event.permission?.request_id ?? "";
+    if (!standing_grants.has(request_id)) {
+      return undefined;
+    }
+    return () =>
+      void action_registry.execute(
+        ACTION_IDS.assistant_undo_always_allow,
+        request_id,
+      );
+  }
+
+  const end_line = $derived(is_streaming ? null : turn_end_line(message));
 
   function open_note(note_path: string) {
     void action_registry.execute(ACTION_IDS.rag_open_citation, note_path);
@@ -239,7 +281,11 @@
       </div>
     {/if}
     {#if tool_events.length > 0}
-      <div class="rounded-md border bg-muted/20">
+      <div
+        class="rounded-md border bg-muted/20"
+        data-testid="chat-message-tools"
+        bind:this={tools_element}
+      >
         <CollapsibleSection
           title="Tool calls"
           count={tool_events.length}
@@ -256,6 +302,8 @@
                   live={is_streaming}
                   on_permission_respond={respond_permission}
                   on_allow_everything={() => allow_everything(event)}
+                  on_manage_permissions={manage_permissions}
+                  on_undo_always_allow={undo_always_allow(event)}
                 />
               {/key}
             {/each}
@@ -274,13 +322,6 @@
         open_note(to_vault_relative_path(vault_path, path))}
     />
 
-    {#if message.stopped}
-      <span
-        class="text-xs text-muted-foreground"
-        data-testid="chat-message-stopped">Stopped before the end</span
-      >
-    {/if}
-
     {#if message.error}
       <div class="flex select-text items-start gap-2 text-xs text-destructive">
         <AlertCircle class="mt-px size-3.5 shrink-0" aria-hidden="true" />
@@ -291,9 +332,16 @@
       {/if}
     {/if}
 
+    {#if end_line}
+      <span
+        class="text-xs text-muted-foreground"
+        data-testid="chat-message-turn-end">{end_line}</span
+      >
+    {/if}
+
     {#if !is_streaming}
       <div
-        class="flex items-center gap-1 opacity-0 transition-opacity group-hover/message:opacity-100"
+        class="flex items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover/message:opacity-100"
       >
         {@render copy_button("Copy message")}
         {#if is_last_reply}
@@ -319,7 +367,7 @@
       </div>
     {/if}
 
-    {#if display_citations.length > 0 || show_stats || retrieval_budget || dropped_mentions.length > 0 || keyword_only_cause}
+    {#if display_citations.length > 0 || show_stats || retrieval_budget || dropped_mentions.length > 0 || keyword_only_line}
       <div class="flex flex-col gap-1 border-t pt-2">
         <span class="text-xs font-medium text-muted-foreground">Sources</span>
         {#if show_stats && stats}
@@ -332,7 +380,7 @@
         {/if}
         {#if dropped_mentions.length > 0}
           <span class="text-xs text-muted-foreground"
-            >Mentioned but not sent: {dropped_mentions.join(", ")}</span
+            >{dropped_mentions_notice(dropped_mentions)}</span
           >
         {/if}
         {#if retrieval_budget}
@@ -375,7 +423,7 @@
             </button>
             <button
               type="button"
-              class="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-accent hover:text-accent-foreground group-hover:opacity-100 disabled:cursor-default disabled:opacity-0"
+              class="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-accent hover:text-accent-foreground focus-visible:opacity-100 group-hover:opacity-100 disabled:cursor-default disabled:opacity-0"
               onclick={() => insert_link(citation.title)}
               disabled={!current_title}
               title="Insert link"
@@ -385,16 +433,17 @@
             </button>
           </div>
         {/each}
-        {#if keyword_only_cause}
-          <span class="text-xs text-muted-foreground"
-            >Answered from keyword matches. {keyword_only_cause}</span
-          >
+        {#if keyword_only_line}
+          <span class="text-xs text-muted-foreground">{keyword_only_line}</span>
         {/if}
       </div>
     {/if}
 
     {#if changed_files && changed_files.length > 0}
-      <div class="flex flex-col gap-1 border-t pt-2">
+      <div
+        class="flex flex-col gap-1 border-t pt-2"
+        data-testid="chat-message-changed-files"
+      >
         <span class="text-xs font-medium text-muted-foreground"
           >Changed files</span
         >
@@ -402,22 +451,18 @@
           <button
             type="button"
             class="flex items-center gap-2 rounded px-1 py-1 text-left text-xs hover:bg-accent hover:text-accent-foreground"
+            data-testid="changed-file"
             onclick={() => open_note(path)}
           >
             <FileText class="size-3.5 shrink-0 text-muted-foreground" />
             <span class="truncate">{path}</span>
           </button>
         {/each}
-        <button
-          type="button"
-          class="self-start rounded px-1 py-1 text-xs text-primary hover:bg-accent"
-          data-testid="chat-message-review-proposals"
-          onclick={() =>
-            void action_registry.execute(ACTION_IDS.assistant_open_proposals)}
-        >
-          Review proposals →
-        </button>
       </div>
+    {/if}
+
+    {#if proposals.length > 0}
+      <ChatMessageProposals {proposals} on_open_path={open_note} />
     {/if}
   </div>
 {/if}

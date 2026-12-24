@@ -111,8 +111,9 @@ fn sample_search_residency() {
     for cycle in 1..=cycles {
         let query_vec = model.embed_query(&query).unwrap();
         let graph = graphs.acquire(GraphKind::Blocks).unwrap();
-        let hits = search_blocks_indexed(&read, &graph.read().unwrap(), &query_vec, 15, None, None)
-            .unwrap();
+        let hits = search_blocks_indexed(&read, &graph.read().unwrap(), &query_vec, 15, None, None, true)
+            .unwrap()
+            .into_hits(|text| model.window_spans(text));
         println!(
             "passage_ms={:.2} hits={}",
             start.elapsed().as_secs_f64() * 1000.,

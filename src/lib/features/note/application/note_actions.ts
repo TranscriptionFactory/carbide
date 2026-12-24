@@ -1,3 +1,4 @@
+import { register_trash_actions } from "$lib/features/note/application/trash_actions";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import {
@@ -7,6 +8,7 @@ import {
   open_existing_note_tab,
   open_note_in_secondary,
   try_open_tab,
+  type NotePlace,
 } from "$lib/features/tab";
 import type { NoteOpenResult } from "$lib/features/note/types/note_service_result";
 import {
@@ -16,7 +18,11 @@ import {
   remap_focused_path,
   undo_deleted_item,
 } from "$lib/features/folder";
-import { detect_file_type } from "$lib/features/document";
+import {
+  detect_file_type,
+  detect_openable_type,
+  is_note_file,
+} from "$lib/features/document";
 import {
   build_default_attachment_name,
   build_full_path,
@@ -25,6 +31,7 @@ import {
   close_rename_dialog,
   close_save_dialog,
   filename_from_path,
+  is_shown_note,
   parse_note_open_input,
   save_and_insert_file,
   save_and_insert_image,
@@ -42,7 +49,6 @@ import type {
 } from "$lib/features/note/types/note_service_result";
 import { is_linked_note_path, type NoteMeta } from "$lib/shared/types/note";
 import {
-  as_markdown_text,
   as_note_path,
   type NoteId,
   type NotePath,
@@ -61,7 +67,7 @@ import {
 import { find_frontmatter_span } from "$lib/shared/domain/frontmatter_parser";
 import { inject_initial_frontmatter } from "$lib/features/metadata";
 import { local_date_key } from "$lib/shared/utils/local_date";
-import { is_session_link } from "$lib/features/assistant";
+import { follow_moved_paths, is_session_link } from "$lib/features/assistant";
 import { toast } from "$lib/shared/ui/toast";
 import { SAVE_TOAST_ID, toast_error } from "$lib/shared/ui/error_toast";
 
@@ -83,6 +89,23 @@ type SaveRequestPayload = {
 
 function to_block_pos(payload: unknown): number | null {
   return typeof payload === "number" ? payload : null;
+}
+
+function parse_note_create_input(input: unknown): {
+  folder?: string;
+  title?: string;
+} {
+  if (typeof input === "string") return { folder: input };
+  if (!input || typeof input !== "object") return {};
+  const { folder, title } = input as Record<string, unknown>;
+  return {
+    ...(typeof folder === "string" && { folder }),
+    ...(typeof title === "string" && { title }),
+  };
+}
+
+function is_place_set({ fragment, line }: NotePlace): boolean {
+  return Boolean(fragment) || line !== undefined;
 }
 
 function parse_wiki_link_payload(payload: unknown): WikiLinkPayload | null {
@@ -158,6 +181,17 @@ function parse_internal_link_suffix(raw_target: string): InternalLinkSuffix {
   };
 }
 
+// A file name can hold "#", so a heading starts only after the note extension.
+function split_heading_link(target: string): {
+  note_path: string;
+  heading: string | null;
+} {
+  const [, note_path, heading] = target.match(/^(.+?\.md)#(.*)$/i) ?? [];
+  return note_path === undefined || is_note_file(filename_from_path(target))
+    ? { note_path: target, heading: null }
+    : { note_path, heading: heading || null };
+}
+
 function parse_pdf_page_suffix(suffix: InternalLinkSuffix): number | undefined {
   const fragment_match = suffix.fragment?.match(/^page=(\d+)$/i);
   if (fragment_match?.[1]) {
@@ -201,10 +235,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
     stores.tab.set_cached_note(tab_id, open_note);
   }
 
-  function scroll_to_place(
-    fragment: string | null | undefined,
-    line: number | undefined,
-  ) {
+  function scroll_to_place({ fragment, line }: NotePlace) {
     if (fragment) services.editor.scroll_to_heading_fragment(fragment);
     if (line !== undefined) services.editor.scroll_to_line(line);
   }
@@ -235,6 +266,20 @@ export function register_note_actions(input: ActionRegistrationInput) {
     if (result.status !== "failed" && result.status !== "not_found") return;
     if (stores.tab.active_tab?.kind !== "note") return;
     await open_active_tab_note(input);
+  }
+
+  async function open_linked_note(note_path: string) {
+    const file_path =
+      await services.reference.resolve_linked_note_file_path(note_path);
+    if (!file_path) return;
+    if (detect_file_type(filename_from_path(file_path))) {
+      await registry.execute(ACTION_IDS.document_open, { file_path });
+    } else {
+      await registry.execute(
+        ACTION_IDS.shell_reveal_in_file_manager,
+        file_path,
+      );
+    }
   }
 
   async function handle_resolved_internal_target(
@@ -350,8 +395,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
     );
   }
 
-  function apply_note_rename(old_path: NotePath, new_path: NotePath) {
-    stores.tab.update_tab_path(old_path, new_path);
+  function refresh_tree_after_rename(old_path: NotePath, new_path: NotePath) {
     remap_focused_path(input, old_path, new_path);
     clear_parent_folder_filetree(old_path);
     const old_parent = parent_folder_path(old_path);
@@ -376,7 +420,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
     }
     const folder_path = suggested_save_folder(open_note);
     const filename = is_draft_note_path(open_note.meta.path)
-      ? `${open_note.meta.title || "Untitled"}.md`
+      ? `${open_note.meta.name || "Untitled"}.md`
       : filename_from_path(open_note.meta.path) || "Untitled";
     stores.ui.save_note_dialog = {
       open: true,
@@ -397,8 +441,15 @@ export function register_note_actions(input: ActionRegistrationInput) {
     }
   }
 
-  function apply_saved_note(saved_path: NotePath, close_dialog: boolean) {
+  function apply_saved_note(
+    previous_path: NotePath | null,
+    saved_path: NotePath,
+    close_dialog: boolean,
+  ) {
     update_active_tab_path(saved_path);
+    if (previous_path && previous_path !== saved_path) {
+      input.on_paths_moved?.([{ from: previous_path, to: saved_path }]);
+    }
     clear_parent_folder_filetree(saved_path);
     if (close_dialog) {
       close_save_dialog(input);
@@ -427,7 +478,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
     saved_path: NotePath;
     source: "manual" | "tab_close";
   }) {
-    apply_saved_note(args.saved_path, true);
+    apply_saved_note(args.previous_path, args.saved_path, true);
     if (!args.previous_path || args.source !== "tab_close") {
       return;
     }
@@ -475,15 +526,12 @@ export function register_note_actions(input: ActionRegistrationInput) {
       });
       return { status: "failed", error: flush_failure };
     }
+    const vault_id = stores.vault.vault?.id;
     const result = await services.note.rename_note(note, new_path, overwrite);
     if (result.status === "renamed") {
-      apply_note_rename(note.path, new_path);
+      follow_moved_paths(input, vault_id, [{ from: note.path, to: new_path }]);
+      refresh_tree_after_rename(note.path, new_path);
       close_rename_dialog(input);
-      await registry.execute(
-        ACTION_IDS.canvas_repair_refs,
-        note.path,
-        new_path,
-      );
     }
     return result;
   }
@@ -491,6 +539,10 @@ export function register_note_actions(input: ActionRegistrationInput) {
   async function run_note_rename(overwrite: boolean) {
     const target = get_rename_target();
     if (!target) {
+      return;
+    }
+    if (target.new_path === target.note.path) {
+      close_rename_dialog(input);
       return;
     }
 
@@ -523,7 +575,9 @@ export function register_note_actions(input: ActionRegistrationInput) {
       pending.error = error;
       return;
     }
-    const note = stores.notes.notes.find((n) => n.path === pending.path);
+    const note =
+      stores.notes.notes.find((n) => n.path === pending.path) ??
+      (await services.note.find_note(as_note_path(pending.path)));
     if (!note) {
       stores.ui.inline_rename = null;
       return;
@@ -532,6 +586,10 @@ export function register_note_actions(input: ActionRegistrationInput) {
       parent_folder_path(note.path),
       pending.draft.trim(),
     );
+    if (new_path === note.path) {
+      stores.ui.inline_rename = null;
+      return;
+    }
     const result = await rename_note_to(note, new_path, false);
     if (result.status === "conflict") {
       pending.error = "A note with that name already exists";
@@ -544,17 +602,21 @@ export function register_note_actions(input: ActionRegistrationInput) {
 
   async function try_open_in_secondary_pane(
     note_path: string,
+    place: NotePlace,
   ): Promise<boolean> {
     const opens_there =
       stores.tab.active_pane === "secondary" &&
       note_path.endsWith(".md") &&
       stores.notes.notes.some((note) => note.path === note_path);
     if (!opens_there) return false;
-    await open_note_in_secondary(
+    const tab = await open_note_in_secondary(
       input,
       note_path as NotePath,
       note_name_from_path(note_path),
     );
+    if (tab && is_place_set(place)) {
+      services.note.scroll_secondary_to_place(note_path as NotePath, place);
+    }
     return true;
   }
 
@@ -564,7 +626,8 @@ export function register_note_actions(input: ActionRegistrationInput) {
       label: "Create Note",
       shortcut: "CmdOrCtrl+N",
       when: when_vault_open,
-      execute: async (folder: unknown) => {
+      execute: async (payload: unknown) => {
+        const { folder, title } = parse_note_create_input(payload);
         if (!can_open_more_tabs()) {
           return;
         }
@@ -576,7 +639,8 @@ export function register_note_actions(input: ActionRegistrationInput) {
         services.note.create_new_note(
           open_titles,
           template || undefined,
-          typeof folder === "string" ? folder : undefined,
+          folder,
+          title,
         );
 
         const open_note = stores.editor.open_note;
@@ -602,33 +666,20 @@ export function register_note_actions(input: ActionRegistrationInput) {
         const suffix = parse_internal_link_suffix(
           absolute_target?.suffix ?? "",
         );
+        const link = split_heading_link(parsed.note_path);
         const note_path = absolute_target
           ? await resolve_absolute_link(absolute_target, {
               source: "markdown",
               base_note_path: "",
               allow_new_note: false,
             })
-          : parsed.note_path;
+          : link.note_path;
         if (note_path === null) return;
-        const initial_fragment = parsed.initial_fragment ?? suffix.fragment;
+        const initial_fragment =
+          parsed.initial_fragment ?? suffix.fragment ?? link.heading;
 
         if (is_linked_note_path(note_path)) {
-          const resolved =
-            await services.reference.resolve_linked_note_file_path(note_path);
-          if (resolved) {
-            const fname = filename_from_path(resolved);
-            const file_type = detect_file_type(fname);
-            if (file_type) {
-              await registry.execute(ACTION_IDS.document_open, {
-                file_path: resolved,
-              });
-            } else {
-              await registry.execute(
-                ACTION_IDS.shell_reveal_in_file_manager,
-                resolved,
-              );
-            }
-          }
+          await open_linked_note(note_path);
           return;
         }
 
@@ -641,11 +692,12 @@ export function register_note_actions(input: ActionRegistrationInput) {
         }
 
         const filename = filename_from_path(note_path);
-        const document_type = detect_file_type(filename);
-        if (document_type) {
+        const document_type = detect_openable_type(filename);
+        if (!is_note_file(filename) && !is_draft_note_path(note_path)) {
           await registry.execute(ACTION_IDS.document_open, {
             file_path: note_path,
           });
+          if (!document_type) return;
           const meta = stores.notes.notes.find(
             (note) => note.path === note_path,
           );
@@ -665,20 +717,20 @@ export function register_note_actions(input: ActionRegistrationInput) {
           return;
         }
 
-        if (await try_open_in_secondary_pane(note_path)) return;
+        const place = { fragment: initial_fragment, line: parsed.line };
+        if (await try_open_in_secondary_pane(note_path, place)) return;
 
         const existing = await open_existing_note_tab(
           input,
           note_path as NotePath,
           {
             cleanup_if_missing: parsed.cleanup_if_missing,
-            opens_at_place:
-              Boolean(initial_fragment) || parsed.line !== undefined,
+            opens_at_place: is_place_set(place),
           },
         );
         if (existing) {
           if (existing.status === "opened") {
-            scroll_to_place(initial_fragment, parsed.line);
+            scroll_to_place(place);
           }
           if (existing.status === "not_found") {
             toast.error("Note no longer exists");
@@ -700,7 +752,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
           const title = note_name_from_path(note_path);
           const tab = stores.tab.open_tab(note_path as NotePath, title);
           cache_open_note_for_tab(tab.id);
-          scroll_to_place(initial_fragment, parsed.line);
+          scroll_to_place(place);
         }
         if (result.status === "not_found") {
           toast.error("Note no longer exists");
@@ -739,22 +791,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
         if (!resolved) return;
 
         if (is_linked_note_path(resolved)) {
-          const abs_path =
-            await services.reference.resolve_linked_note_file_path(resolved);
-          if (abs_path) {
-            const fname = filename_from_path(abs_path);
-            const file_type = detect_file_type(fname);
-            if (file_type) {
-              await registry.execute(ACTION_IDS.document_open, {
-                file_path: abs_path,
-              });
-            } else {
-              await registry.execute(
-                ACTION_IDS.shell_reveal_in_file_manager,
-                abs_path,
-              );
-            }
-          }
+          await open_linked_note(resolved);
           return;
         }
 
@@ -766,19 +803,17 @@ export function register_note_actions(input: ActionRegistrationInput) {
           return;
         }
 
-        if (await try_open_in_secondary_pane(resolved)) return;
+        const place = { fragment: suffix.fragment, line: parsed.line };
+        if (await try_open_in_secondary_pane(resolved, place)) return;
 
         const existing = await open_existing_note_tab(
           input,
           resolved as NotePath,
-          {
-            opens_at_place:
-              Boolean(suffix.fragment) || parsed.line !== undefined,
-          },
+          { opens_at_place: is_place_set(place) },
         );
         if (existing) {
           if (existing.status === "opened") {
-            scroll_to_place(suffix.fragment, parsed.line);
+            scroll_to_place(place);
           }
           return;
         }
@@ -800,7 +835,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
           stores.ui.set_selected_folder_path(result.selected_folder_path);
           clear_folder_filetree_state(input, result.selected_folder_path);
           cache_open_note_for_tab(tab.id);
-          scroll_to_place(suffix.fragment, parsed.line);
+          scroll_to_place(place);
         }
         if (result.status === "failed") {
           toast_error("Couldn't open the linked note", result.error);
@@ -883,8 +918,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
         if (!payload) {
           return;
         }
-        const open_note = stores.editor.open_note;
-        if (!open_note || open_note.meta.id !== payload.note_id) {
+        if (!is_shown_note(input, payload.note_id)) {
           return;
         }
 
@@ -904,8 +938,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
       execute: async (request: unknown) => {
         const payload = parse_image_paste_request(request);
         if (!payload) return;
-        const open_note = stores.editor.open_note;
-        if (!open_note || open_note.meta.id !== payload.note_id) return;
+        if (!is_shown_note(input, payload.note_id)) return;
 
         const attachment_folder =
           stores.ui.editor_settings.attachment_folder || ".assets";
@@ -930,8 +963,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
           return;
         }
 
-        const open_note = stores.editor.open_note;
-        if (!open_note || open_note.meta.id !== payload.note_id) {
+        if (!is_shown_note(input, payload.note_id)) {
           return;
         }
 
@@ -974,8 +1006,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
           return;
         }
 
-        const open_note = stores.editor.open_note;
-        if (!open_note || open_note.meta.id !== dialog.note_id) {
+        if (!is_shown_note(input, dialog.note_id)) {
           return;
         }
 
@@ -1070,7 +1101,14 @@ export function register_note_actions(input: ActionRegistrationInput) {
       id: ACTION_IDS.note_request_delete,
       label: "Request Delete Note",
       execute: async (note_input: unknown) => {
-        const note = note_input as NoteMeta;
+        const note =
+          typeof note_input === "string"
+            ? await services.note.find_note(note_input as NotePath)
+            : (note_input as NoteMeta);
+        if (!note) {
+          toast.error("Note no longer exists");
+          return;
+        }
         await delete_with_undo(
           input,
           { path: note.path, label: note.title || note.name },
@@ -1172,12 +1210,18 @@ export function register_note_actions(input: ActionRegistrationInput) {
     if (result.status === "conflict" && path) {
       const has_card = stores.tab.has_conflict(path);
       services.tab.mark_conflict(path);
-      const shows_card = !has_card && stores.tab.active_pane === "primary";
+      const active_tab = stores.tab.active_tab;
+      const shows_card =
+        !has_card &&
+        stores.tab.active_pane === "primary" &&
+        active_tab?.kind === "note" &&
+        active_tab.note_path === path;
       if (shows_card) return;
     }
     const reasons = {
-      conflict: "The file changed on disk",
-      skipped: "The note has no file to write to",
+      conflict: "The file changed on disk or no longer exists",
+      skipped:
+        stores.op.get("note.save").error ?? "The note has no file to write to",
       failed: result.status === "failed" ? result.error : "",
     };
     toast_error(
@@ -1189,10 +1233,11 @@ export function register_note_actions(input: ActionRegistrationInput) {
 
   async function save_shown_note() {
     const note = shown_note();
-    report_unwritten_save(
-      note,
-      await services.note.save_note(null, true, "active"),
-    );
+    const result = await services.note.save_note(null, true, "active");
+    const present = shown_note();
+    // The note can get a new path during the save.
+    const is_same_note = present?.buffer_id === note?.buffer_id;
+    report_unwritten_save(is_same_note ? present : note, result);
   }
 
   function register_save_actions() {
@@ -1202,6 +1247,16 @@ export function register_note_actions(input: ActionRegistrationInput) {
       shortcut: "CmdOrCtrl+S",
       when: when_vault_open,
       execute: async (payload?: unknown) => {
+        const source = parse_save_request_payload(payload)?.source ?? "manual";
+        if (
+          source === "manual" &&
+          stores.tab.active_pane === "secondary" &&
+          services.note.secondary_open_note()
+        ) {
+          await save_shown_note();
+          return;
+        }
+
         const active_tab = stores.tab.active_tab;
         if (active_tab?.kind === "document") {
           await registry.execute(ACTION_IDS.document_save);
@@ -1217,7 +1272,6 @@ export function register_note_actions(input: ActionRegistrationInput) {
           return;
         }
 
-        const source = parse_save_request_payload(payload)?.source ?? "manual";
         if (!is_draft_note_path(open_note.meta.path)) {
           await save_shown_note();
           return;
@@ -1361,6 +1415,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
   register_open_actions();
   register_image_actions();
   register_delete_actions();
+  register_trash_actions(input);
   register_rename_actions();
   register_save_actions();
   register_star_actions();
@@ -1372,7 +1427,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
       const open_note = stores.editor.open_note;
       if (!open_note) return;
 
-      const markdown = open_note.markdown ?? "";
+      const markdown = services.editor.get_live_markdown() ?? "";
       if (find_frontmatter_span(markdown)) {
         toast.info("Note already has frontmatter");
         return;
@@ -1388,12 +1443,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
         date_created_iso,
       );
 
-      services.editor.sync_visual_from_markdown_undoable(new_markdown);
-      stores.editor.set_markdown(
-        open_note.meta.id as NoteId,
-        as_markdown_text(new_markdown),
-      );
-      stores.editor.set_dirty(open_note.meta.id as NoteId, true);
+      services.editor.replace_markdown_undoable(new_markdown);
     },
   });
 }

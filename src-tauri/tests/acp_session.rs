@@ -10,9 +10,10 @@ use crate::features::ai::acp::{
     agent_def::AcpLaunch, AcpSessionConfig, AcpSessionManager, EarlierContext, EventSink, SessionHandle,
     SessionLimits,
 };
-use crate::features::ai::agent_stream::AgentEvent;
+use crate::features::ai::agent_stream::{AgentEvent, PermissionOptionKind};
 use crate::features::ai::harness::MutatingToolSet;
-use crate::features::ai::permissions::PermissionEngine;
+use crate::features::ai::permissions::{PermissionEngine, SessionPolicy};
+use crate::features::mcp::router::McpRouter;
 
 const WAIT: Duration = Duration::from_secs(5);
 const QUIET: Duration = Duration::from_millis(300);
@@ -103,7 +104,7 @@ fn start_turn(handle: &SessionHandle, turn_id: &str) -> Turn {
         let _ = tx.lock().unwrap().send(event);
     });
     handle
-        .prompt(turn_id.to_string(), "hi".to_string(), sink)
+        .prompt(turn_id.to_string(), "hi".to_string(), Vec::new(), sink)
         .unwrap();
     Turn {
         events,
@@ -417,6 +418,7 @@ fn a_command_that_cannot_run_ends_the_waiting_turn_with_an_error() {
     let sent = handle.prompt(
         "turn-1".to_string(),
         "hi".to_string(),
+        Vec::new(),
         Arc::new(move |event| {
             let _ = tx.lock().unwrap().send(event);
         }),
@@ -505,7 +507,7 @@ fn a_prompt_that_the_session_refuses_sends_no_event() {
     });
 
     assert!(handle
-        .prompt("turn-1".to_string(), "hi".to_string(), sink)
+        .prompt("turn-1".to_string(), "hi".to_string(), Vec::new(), sink)
         .is_err());
 
     assert_eq!(events.recv_timeout(QUIET), Err(RecvTimeoutError::Disconnected));
@@ -525,7 +527,7 @@ fn a_panic_of_the_session_thread_in_a_turn_ends_the_turn_with_an_error() {
         }
     });
     handle
-        .prompt("turn-1".to_string(), "hi".to_string(), sink)
+        .prompt("turn-1".to_string(), "hi".to_string(), Vec::new(), sink)
         .unwrap();
     let mut turn = Turn {
         events,
@@ -536,4 +538,138 @@ fn a_panic_of_the_session_thread_in_a_turn_ends_the_turn_with_an_error() {
     assert_eq!(turn.end_error(), "the ACP agent session has stopped");
     assert_eq!(waiting.end_error(), "the ACP agent session has stopped");
     eventually("the session closes", || !handle.is_alive());
+}
+
+// --- a plan ---------------------------------------------------------------
+
+#[test]
+fn a_plan_waits_for_the_user_while_auto_approve_is_on() {
+    let agent = FakeAgent::new("plan");
+    let config = agent.config(PATIENT);
+    config.policy.set_auto_approve(true);
+    let engine = config.permissions.clone();
+    let handle = spawn_acp_session(config).unwrap();
+    let mut turn = start_turn(&handle, "t1");
+
+    let asked = turn.wait_for("the plan prompt", |event| {
+        is_end(event) || matches!(event, AgentEvent::PermissionRequest { .. })
+    });
+    let AgentEvent::PermissionRequest { request_id, options, .. } = asked else {
+        panic!("the plan was answered with no prompt: {:?}", turn.seen);
+    };
+    let offered: Vec<_> = options.iter().map(|option| option.option_id.as_str()).collect();
+    assert_eq!(offered, ["auto", "acceptEdits", "default", "plan"]);
+    turn.assert_still_running();
+
+    assert!(engine.resolve(&request_id, "acceptEdits", PermissionOptionKind::AllowAlways));
+    assert!(matches!(turn.end(), AgentEvent::Done { .. }));
+    assert_eq!(agent.received_count(r#""optionId":"acceptEdits""#), 1);
+}
+
+#[test]
+fn a_stop_ends_a_turn_that_waits_on_a_plan() {
+    let agent = FakeAgent::new("plan");
+    let config = agent.config(PATIENT);
+    config.policy.set_auto_approve(true);
+    let handle = spawn_acp_session(config).unwrap();
+    let mut turn = start_turn(&handle, "t1");
+    turn.wait_for_permission_requests(1);
+
+    handle.cancel("t1".to_string()).unwrap();
+
+    assert_eq!(turn.end_error(), "aborted");
+}
+
+// --- why a turn ended -----------------------------------------------------
+
+#[test]
+fn the_end_of_a_turn_says_why_the_agent_stopped() {
+    for (mode, reason) in [
+        ("stops_with_max_tokens", Some("max_tokens")),
+        ("stops_with_max_turn_requests", Some("max_turn_requests")),
+        ("stops_with_refusal", Some("refusal")),
+        ("stops_with_end_turn", None),
+    ] {
+        let agent = FakeAgent::new(mode);
+        let handle = agent.spawn(PATIENT);
+        let end = serde_json::to_value(start_turn(&handle, "t1").end()).unwrap();
+
+        assert_eq!(end["type"], "done", "{mode}");
+        assert_eq!(end["stats"]["stop_reason"].as_str(), reason, "{mode}");
+    }
+}
+
+#[test]
+fn an_agent_that_speaks_another_protocol_version_is_closed_with_the_cause() {
+    for (mode, version) in [("speaks_version_2", "2"), ("speaks_version_0", "0")] {
+        let agent = FakeAgent::new(mode);
+        let handle = agent.spawn(PATIENT);
+        let message = start_turn(&handle, "t1").end_error();
+
+        assert!(
+            message.contains(&format!("version {version}")) && message.contains("version 1"),
+            "{message}"
+        );
+        assert_eq!(agent.received_count(r#""method":"session/new""#), 0, "{mode}");
+        eventually("the agent process ends", || !agent.is_running());
+    }
+}
+
+// --- the input that an approval pays for ----------------------------------
+
+struct ApprovedCall {
+    shown_input: String,
+    shown_paths: Vec<String>,
+    policy: Arc<SessionPolicy>,
+}
+
+fn approve_note_call(mode: &'static str) -> ApprovedCall {
+    let agent = FakeAgent::new(mode);
+    let mut config = agent.config(PATIENT);
+    config.mutating = MutatingToolSet::from_catalog(&McpRouter::new().tool_definitions_public());
+    let policy = config.policy.clone();
+    let permissions = config.permissions.clone();
+    let handle = spawn_acp_session(config).unwrap();
+    let mut turn = start_turn(&handle, "turn-1");
+    let request = turn.wait_for("permission request", |event| {
+        matches!(event, AgentEvent::PermissionRequest { .. })
+    });
+    let AgentEvent::PermissionRequest { request_id, input_summary, paths, .. } = request else {
+        unreachable!()
+    };
+    assert!(permissions.resolve(&request_id, "yes", PermissionOptionKind::AllowOnce));
+    turn.end();
+    ApprovedCall { shown_input: input_summary, shown_paths: paths, policy }
+}
+
+fn pays_for(policy: &SessionPolicy, path: &str) -> bool {
+    let arguments = serde_json::json!({ "path": path, "content": "x" });
+    policy.consume_ticket("update_note", Some(&arguments), false)
+}
+
+#[test]
+fn an_approval_pays_for_the_input_that_the_prompt_shows() {
+    for mode in [
+        "note_ask_states_nothing",
+        "note_ask_states_null",
+        "note_ask_states_empty",
+        "note_update_states_input",
+        "note_ask_states_other",
+    ] {
+        let call = approve_note_call(mode);
+
+        assert!(call.shown_input.contains("a.md"), "{mode}: {}", call.shown_input);
+        assert_eq!(call.shown_paths, ["a.md"], "{mode}");
+        assert!(!pays_for(&call.policy, "b.md"), "{mode}");
+        assert!(pays_for(&call.policy, "a.md"), "{mode}");
+    }
+}
+
+#[test]
+fn an_approval_of_a_call_whose_input_was_never_stated_pays_for_one_call() {
+    let call = approve_note_call("note_input_is_never_stated");
+
+    assert!(call.shown_input.contains("did not state the input"), "{}", call.shown_input);
+    assert!(pays_for(&call.policy, "b.md"));
+    assert!(!pays_for(&call.policy, "b.md"));
 }

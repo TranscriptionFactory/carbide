@@ -59,6 +59,9 @@
       | ((request_id: string, response: PermissionResponse) => void)
       | undefined;
     on_allow_everything?: (() => void) | undefined;
+    on_manage_permissions?: (() => void) | undefined;
+    // Set while the "Always allow" that answered this call still stands.
+    on_undo_always_allow?: (() => void) | undefined;
     // A prompt on a freshly loaded transcript is an orphan — nothing is
     // parked behind it — and renders as "no longer active" instead of live
     // buttons.
@@ -70,10 +73,14 @@
     on_open_path,
     on_permission_respond = undefined,
     on_allow_everything = undefined,
+    on_manage_permissions = undefined,
+    on_undo_always_allow = undefined,
     live = false,
   }: Props = $props();
 
   const status = $derived(tool_event_status(event));
+  // A call that never got its result ended with its turn.
+  const is_stopped = $derived(status === "running" && !live);
   const Icon = $derived(KIND_ICONS[event.kind ?? "other"]);
   const content = $derived(event.content ?? []);
 
@@ -141,8 +148,10 @@
   <span class="ml-auto flex shrink-0 items-center gap-1.5">
     {#if denied}
       <span class="text-[10px] font-medium text-destructive">denied</span>
+    {:else if is_stopped}
+      <span class="text-[10px] font-medium text-muted-foreground">stopped</span>
     {/if}
-    {#if status === "running"}
+    {#if status === "running" && live}
       <Loader2 class="size-3.5 animate-spin" aria-label="Running" />
     {:else if status === "failed"}
       <X class="size-3.5 text-destructive" aria-label="Failed" />
@@ -167,7 +176,7 @@
       type="button"
       class="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left hover:bg-accent/50"
       onclick={toggle_open}
-      aria-expanded={open}
+      aria-expanded={expanded}
     >
       {@render row()}
     </button>
@@ -176,6 +185,20 @@
          reports itself disabled. -->
     <div class="flex w-full items-center gap-1.5 px-2 py-1">
       {@render row()}
+    </div>
+  {/if}
+  {#if on_undo_always_allow}
+    <div
+      class="flex items-center gap-1 px-2 pb-1 text-muted-foreground"
+      data-testid="tool-call-always-allowed"
+    >
+      Always allowed ·
+      <button
+        type="button"
+        class="rounded text-primary hover:underline"
+        aria-label="Undo Always allow for {event.name}"
+        onclick={on_undo_always_allow}>Undo</button
+      >
     </div>
   {/if}
   {#if expanded}
@@ -203,8 +226,14 @@
               on_respond={(choice) =>
                 on_permission_respond?.(permission.request_id, choice)}
               {on_allow_everything}
+              on_manage={on_manage_permissions}
+              is_plan={event.kind === "switch_mode"}
             />
           </div>
+        {:else if live}
+          <span class="text-muted-foreground"
+            >Waiting for an answer in the Assistant panel</span
+          >
         {:else}
           <span class="text-muted-foreground italic"
             >Permission prompt no longer active</span

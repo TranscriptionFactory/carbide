@@ -1,11 +1,13 @@
 import type { ActionRegistry } from "$lib/app/action_registry/action_registry";
+import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { BasesService } from "./bases_service";
 import type { BasesStore } from "../state/bases_store.svelte";
 import type { UIStore } from "$lib/app/orchestration/ui_store.svelte";
 import type { VaultStore } from "$lib/features/vault";
 import type { TabStore } from "$lib/features/tab";
-import type { NoteService } from "$lib/features/note";
+import { delete_saved_file_with_undo } from "$lib/features/folder";
+import { note_name_from_path } from "$lib/shared/utils/path";
 import { BASES_TAB_ID, BASES_TAB_TITLE } from "../domain/bases_tab";
 
 function slugify(name: string): string {
@@ -23,7 +25,7 @@ export function register_bases_actions(
   vault_store: VaultStore,
   ui_store: UIStore,
   tab_store: TabStore,
-  note_service: Pick<NoteService, "keep_unsaved_open_note">,
+  undo_input: ActionRegistrationInput,
 ) {
   registry.register({
     id: ACTION_IDS.bases_toggle_panel,
@@ -106,7 +108,13 @@ export function register_bases_actions(
       const path = typeof args[0] === "string" ? args[0] : null;
       if (!path) return;
 
-      await bases_service.delete_view(vault_id, path);
+      const view = bases_store.saved_views.find((entry) => entry.path === path);
+      const is_deleted = await delete_saved_file_with_undo(
+        undo_input,
+        { path, label: view?.name ?? note_name_from_path(path) },
+        () => bases_service.delete_view(vault_id, path),
+      );
+      if (!is_deleted) await bases_service.list_views(vault_id);
     },
   });
 
@@ -115,7 +123,7 @@ export function register_bases_actions(
     label: "Open Bases in Tab",
     execute: () => {
       ui_store.hide_view("bases");
-      note_service.keep_unsaved_open_note();
+      undo_input.services.note.keep_unsaved_open_note();
       tab_store.open_bases_tab(BASES_TAB_ID, BASES_TAB_TITLE);
     },
   });

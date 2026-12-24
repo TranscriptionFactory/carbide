@@ -4,6 +4,7 @@ import {
   PluginKey,
   TextSelection,
 } from "prosemirror-state";
+import type { EditorState } from "prosemirror-state";
 import { toggleMark } from "prosemirror-commands";
 import { Fragment } from "prosemirror-model";
 import type {
@@ -13,7 +14,6 @@ import type {
   NodeType,
   ResolvedPos,
 } from "prosemirror-model";
-import type { EditorState } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import { code_block_from_blocks } from "./inline_source_text";
 import { inline_text } from "./inline_text";
@@ -61,6 +61,17 @@ export function is_selection_delimiter(
   }
   return (
     text === "[" && paired_delimiter_plugin_key.getState(state)?.to === from
+  );
+}
+
+function is_source(node: ProseNode | null): boolean {
+  return node !== null && Boolean(schema.marks.md_source.isInSet(node.marks));
+}
+
+function touches_source(doc: ProseNode, from: number, to: number): boolean {
+  return (
+    is_source(doc.resolve(from).nodeAfter) ||
+    is_source(doc.resolve(to).nodeBefore)
   );
 }
 
@@ -142,45 +153,64 @@ function toggle_mark_on_selection(
   return true;
 }
 
-// The marks that all the selected content has. A link takes a delimiter only when
-// it also continues past both ends of the selection.
-function delimiter_marks(doc: ProseNode, from: number, to: number): Mark[] {
-  const before = doc.resolve(from).nodeBefore?.marks ?? [];
-  const after = doc.resolve(to).nodeAfter?.marks ?? [];
-  let shared: Mark[] | null = null;
+function shared_marks(doc: ProseNode, from: number, to: number) {
+  let shared: readonly Mark[] | null = null;
   doc.nodesBetween(from, to, (node) => {
     if (!node.isInline) return true;
-    shared = (shared ?? [...node.marks]).filter((mark) =>
-      mark.isInSet(node.marks),
-    );
+    shared = (shared ?? node.marks).filter((mark) => mark.isInSet(node.marks));
     return false;
   });
-  return ((shared ?? []) as Mark[]).filter(
-    (mark) =>
-      mark.type.spec.inclusive !== false ||
-      (mark.isInSet(before) && mark.isInSet(after)),
-  );
+  return (shared ?? []) as readonly Mark[];
 }
 
-function insert_delimiters(
+// A delimiter takes the marks that all the selected content has. A link takes a
+// delimiter only when it also continues past both ends of the selection. Source
+// text takes the delimiter that touches it, so that its run stays whole.
+function delimiter_marks(doc: ProseNode, from: number, to: number) {
+  const $from = doc.resolve(from);
+  const $to = doc.resolve(to);
+  const { md_source } = schema.marks;
+  const continues_outside = (mark: Mark) =>
+    mark.isInSet($from.nodeBefore?.marks ?? []) &&
+    mark.isInSet($to.nodeAfter?.marks ?? []);
+  const marks = shared_marks(doc, from, to).filter(
+    (mark) =>
+      mark.type !== md_source &&
+      (mark.type.spec.inclusive !== false || continues_outside(mark)),
+  );
+  const beside = (node: ProseNode | null) =>
+    is_source(node) ? md_source.create().addToSet(marks) : marks;
+  return { open: beside($from.nodeAfter), close: beside($to.nodeBefore) };
+}
+
+function wrap_selection(
   view: EditorView,
   from: number,
   to: number,
   open: string,
   close: string,
 ): boolean {
-  const { tr, doc, schema } = view.state;
-  if (from === to) {
-    tr.insertText(`${open}${close}`, from);
-  } else {
-    const marks = delimiter_marks(doc, from, to);
-    tr.insert(to, schema.text(close, marks));
-    tr.insert(from, schema.text(open, marks));
-  }
+  const marks = delimiter_marks(view.state.doc, from, to);
+  const tr = view.state.tr
+    .insert(to, view.state.schema.text(close, marks.close))
+    .insert(from, view.state.schema.text(open, marks.open));
   const caret = to + open.length;
   tr.setSelection(TextSelection.create(tr.doc, caret));
-  if (open === "[" && from !== to)
+  if (open === "[") {
     tr.setMeta(paired_delimiter_plugin_key, { from, to: caret });
+  }
+  view.dispatch(tr.scrollIntoView());
+  return true;
+}
+
+function insert_delimiter_pair(
+  view: EditorView,
+  pos: number,
+  open: string,
+  close: string,
+): boolean {
+  const tr = view.state.tr.insertText(`${open}${close}`, pos);
+  tr.setSelection(TextSelection.create(tr.doc, pos + open.length));
   view.dispatch(tr.scrollIntoView());
   return true;
 }
@@ -202,8 +232,17 @@ function double_brackets(
   view: EditorView,
   { from, to }: BracketedSelection,
 ): boolean {
-  const tr = view.state.tr.insertText("]", to).insertText("[", from);
-  tr.setSelection(TextSelection.create(tr.doc, to + 1));
+  const { doc, schema, tr } = view.state;
+  const marks_at = (pos: number) => doc.resolve(pos).nodeAfter?.marks;
+  // Source text escapes a literal `[`. The pair is link syntax, so its first
+  // bracket takes the place of the backslash.
+  const escape_size = doc.textBetween(from, from + 1) === "\\" ? 1 : 0;
+  tr.insert(to, schema.text("]", marks_at(to))).replaceWith(
+    from,
+    from + escape_size,
+    schema.text("[", marks_at(from)),
+  );
+  tr.setSelection(TextSelection.create(tr.doc, to + 1 - escape_size));
   view.dispatch(tr.scrollIntoView());
   return true;
 }
@@ -334,7 +373,7 @@ export function create_paired_delimiter_prose_plugin(): Plugin {
         // on the text in them.
         const on_full_note =
           view.state.selection instanceof AllSelection &&
-          (WRAPPING_DELIMITERS.has(text) || MARK_TOGGLE_DELIMITERS.has(text));
+          is_selection_delimiter(view.state, input_from, input_to, text);
         const { from, to } = on_full_note
           ? TextSelection.between(
               view.state.doc.resolve(input_from),
@@ -358,11 +397,13 @@ export function create_paired_delimiter_prose_plugin(): Plugin {
 
         const mark_type = MARK_TOGGLE_DELIMITERS.get(text);
         if (mark_type && from !== to) {
-          return toggle_mark_on_selection(view, from, to, mark_type);
+          return touches_source(view.state.doc, from, to)
+            ? wrap_selection(view, from, to, text.repeat(2), text.repeat(2))
+            : toggle_mark_on_selection(view, from, to, mark_type);
         }
 
         if (SELF_PAIRING_DELIMITERS.has(text) && from !== to) {
-          return insert_delimiters(view, from, to, text, text);
+          return wrap_selection(view, from, to, text, text);
         }
 
         if (CLOSING_DELIMITERS.has(text) && from === to) {
@@ -386,7 +427,9 @@ export function create_paired_delimiter_prose_plugin(): Plugin {
           return insert_text(view, from, to, text);
         }
 
-        return insert_delimiters(view, from, to, text, close);
+        return from === to
+          ? insert_delimiter_pair(view, from, text, close)
+          : wrap_selection(view, from, to, text, close);
       },
     },
   });

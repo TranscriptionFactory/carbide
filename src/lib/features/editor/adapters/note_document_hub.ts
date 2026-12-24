@@ -25,7 +25,10 @@ export type NoteDocumentMember = {
   // it with further doc changes: either way its doc no longer matches.
   apply_remote: (tr: Transaction) => boolean;
   resync: (doc: ProseNode) => void;
-  adopt_baseline: (saved_markdown: string) => void;
+  // `saved_doc` is the document that `saved_markdown` stands for, if the source
+  // knows it. A member with the same document takes that text as its own, so
+  // another style of its serializer does not count as a change.
+  adopt_baseline: (saved_markdown: string, saved_doc?: ProseNode) => void;
   // Pushes an edit still pending outside the ProseMirror doc (the source
   // editor's debounce) into it, and serializes the doc's pending change.
   flush_pending: () => void;
@@ -58,6 +61,7 @@ export type NoteDocumentHub = {
     note_path: string,
     source: NoteDocumentMember,
     saved_markdown: string,
+    saved_doc?: ProseNode,
   ) => void;
   flush_pending: (note_path: string) => void;
 };
@@ -166,9 +170,9 @@ export function create_note_document_hub(): NoteDocumentHub {
         peer.resync(doc);
       });
     },
-    broadcast_baseline(note_path, source, saved_markdown) {
+    broadcast_baseline(note_path, source, saved_markdown, saved_doc) {
       for_each_peer(note_path, source, (peer) => {
-        peer.adopt_baseline(saved_markdown);
+        peer.adopt_baseline(saved_markdown, saved_doc);
       });
     },
     flush_pending: flush_all,

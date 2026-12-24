@@ -1,6 +1,6 @@
 #![cfg(unix)]
 
-use crate::features::notes::trash::{move_to_trash, restore_from_trash};
+use crate::features::notes::trash::{list_trash, move_to_trash, restore_from_trash};
 use std::fs::{self, Permissions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -39,15 +39,6 @@ impl Vault {
         let abs = self.root.join(path);
         fs::set_permissions(&abs, Permissions::from_mode(0o555)).unwrap();
         self.read_only.push(abs);
-    }
-
-    fn entries(&self) -> Vec<String> {
-        fs::read_dir(self.trash())
-            .unwrap()
-            .map(|entry| entry.unwrap())
-            .filter(|entry| entry.path().is_dir())
-            .map(|entry| entry.file_name().into_string().unwrap())
-            .collect()
     }
 
     fn unlock(&mut self) {
@@ -89,14 +80,14 @@ fn a_delete_that_stops_in_the_middle_keeps_the_full_copy() {
     assert!(!vault.holds("proj/sub/one.md"), "the delete did not start");
     assert!(vault.holds("proj/sub"));
     assert!(error.starts_with("cannot delete proj: "), "{error}");
-    let entries = vault.entries();
+    assert!(error.contains("The trash has a full copy"), "{error}");
+    let entries = list_trash(&vault.trash()).unwrap();
     assert_eq!(entries.len(), 1);
-    let entry_dir = vault.trash().join(&entries[0]);
-    assert!(error.contains(&format!("A full copy is in {}", entry_dir.display())), "{error}");
+    assert_eq!(entries[0].original_path, "proj");
 
     vault.unlock();
     let restored =
-        restore_from_trash(&vault.trash(), &vault.root, &entries[0]).unwrap();
+        restore_from_trash(&vault.trash(), &vault.root, &entries[0].trash_id).unwrap();
     assert_eq!(restored.note_paths.len(), 2);
     for note in ["sub/one.md", "sub/two.md"] {
         let path = vault.root.join(&restored.path).join(note);
@@ -113,7 +104,7 @@ fn a_delete_that_removes_only_an_empty_folder_keeps_the_copy() {
     vault.delete("proj");
 
     assert!(!vault.holds("proj/empty/inner"), "the delete did not start");
-    assert_eq!(vault.entries().len(), 1);
+    assert_eq!(list_trash(&vault.trash()).unwrap().len(), 1);
 }
 
 #[test]
@@ -129,7 +120,7 @@ fn a_delete_that_removes_nothing_leaves_no_entry() {
         assert!(error.starts_with(&format!("cannot delete {path}: ")), "{error}");
         assert!(!error.contains("full copy"), "{error}");
         assert!(vault.holds("proj/locked/two.md"));
-        assert!(vault.entries().is_empty(), "{path}");
+        assert!(list_trash(&vault.trash()).unwrap().is_empty(), "{path}");
     }
 }
 
@@ -143,5 +134,5 @@ fn a_copy_that_stops_leaves_the_source_and_no_entry() {
     vault.delete("proj");
 
     assert!(vault.holds("proj/one.md"));
-    assert!(vault.entries().is_empty());
+    assert!(list_trash(&vault.trash()).unwrap().is_empty());
 }

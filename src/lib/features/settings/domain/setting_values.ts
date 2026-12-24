@@ -25,6 +25,14 @@ export function setting_disabled_hint(
   return typeof hint === "function" ? hint(settings) : hint;
 }
 
+export function setting_notice(
+  setting: SettingEntry,
+  settings: EditorSettings,
+): string | null {
+  if (!is_setting_enabled(setting, settings)) return null;
+  return setting.notice?.(settings) ?? null;
+}
+
 export function setting_options(
   control: SelectControl,
   settings: EditorSettings,

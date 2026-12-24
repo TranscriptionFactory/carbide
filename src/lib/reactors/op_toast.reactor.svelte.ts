@@ -38,18 +38,15 @@ export function resolve_op_toast_commands(input: {
 
   if (key === "links.repair") {
     if (current_status === "success") {
-      return [
-        {
-          kind: "success",
-          message: message ?? "Link repair complete",
-        },
-      ];
+      return message ? [{ kind: "success", message }] : [];
     }
     if (current_status === "error") {
       return [
         {
           kind: "error",
-          message: "Some links could not be repaired",
+          message: error
+            ? `Some links could not be repaired. ${error}`
+            : "Some links could not be repaired",
           log_label: "Link repair failed",
           error: error ?? "unknown error",
         },

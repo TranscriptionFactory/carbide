@@ -41,6 +41,7 @@ function make_mock_search_port(
     extract_local_note_links: vi
       .fn()
       .mockResolvedValue({ outlink_paths: [], external_links: [] }),
+    find_link_sources: vi.fn().mockResolvedValue([]),
     rewrite_note_links: vi
       .fn()
       .mockImplementation((markdown: string) =>
@@ -135,7 +136,7 @@ function make_mock_bases_port(): BasesPort {
       .fn()
       .mockResolvedValue({ columns: [], sort: [], filters: [] }),
     list_views: vi.fn().mockResolvedValue([]),
-    delete_view: vi.fn().mockResolvedValue(undefined),
+    delete_view: vi.fn().mockResolvedValue({ trash_id: "t1" }),
     update_property: vi.fn().mockResolvedValue(undefined),
     seed_default_views: vi.fn().mockResolvedValue(0),
   };

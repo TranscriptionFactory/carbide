@@ -44,16 +44,31 @@
     on_close();
   }
 
-  function apply_resize(pct: number) {
+  function set_width(width: string) {
     const pos = image_pos();
     const node = pos < 0 ? null : view.state.doc.nodeAt(pos);
     if (!node) return;
-    const requested = pct > 0 ? `${String(pct)}%` : "";
-    const width = node.attrs["width"] === requested ? "" : requested;
     view.dispatch(
       view.state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, width }),
     );
     on_close();
+  }
+
+  function shown_width(): number {
+    const dom = view.nodeDOM(image_pos());
+    const image =
+      dom instanceof HTMLImageElement
+        ? dom
+        : dom instanceof Element
+          ? dom.querySelector("img")
+          : null;
+    return image?.offsetWidth ?? 0;
+  }
+
+  function resize_to_percent(percent: number) {
+    const width = Math.round((shown_width() * percent) / 100);
+    if (width > 0) set_width(`${String(width)}px`);
+    else on_close();
   }
 
   function delete_image() {
@@ -93,12 +108,12 @@
           </ContextMenu.SubTrigger>
           <ContextMenu.SubContent>
             {#each resize_presets as pct}
-              <ContextMenu.Item onSelect={() => apply_resize(pct)}>
+              <ContextMenu.Item onSelect={() => resize_to_percent(pct)}>
                 {pct}%
               </ContextMenu.Item>
             {/each}
             <ContextMenu.Separator />
-            <ContextMenu.Item onSelect={() => apply_resize(0)}>
+            <ContextMenu.Item onSelect={() => set_width("")}>
               Original Size
             </ContextMenu.Item>
           </ContextMenu.SubContent>

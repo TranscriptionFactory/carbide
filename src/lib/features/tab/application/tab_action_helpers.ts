@@ -112,19 +112,7 @@ export async function capture_active_tab_snapshot(
 
   services.editor.flush();
 
-  const cursor = stores.editor.cursor;
-  const mode = stores.editor.editor_mode;
-  const markdown_cursor_offset =
-    mode === "source" && !stores.editor.split_view
-      ? stores.editor.cursor_offset
-      : services.editor.get_cursor_markdown_offset();
-
-  stores.tab.set_snapshot(active_id, {
-    scroll_fraction: services.editor.get_scroll_fraction(),
-    cursor,
-    cursor_offset: stores.editor.cursor_offset,
-    markdown_cursor_offset,
-  });
+  stores.tab.set_snapshot(active_id, services.editor.get_position());
 
   const open_note = stores.editor.open_note;
   const active_tab = stores.tab.active_tab;
@@ -149,7 +137,7 @@ export async function capture_active_tab_snapshot(
 }
 
 function secondary_note_for(
-  input: ActionRegistrationInput,
+  input: NoteOpenInput,
   tab: Tab,
 ): OpenNoteState | null {
   if (tab.kind !== "note" || tab.pane !== "secondary") return null;
@@ -181,6 +169,7 @@ export async function capture_secondary_tab_note(
 }
 
 type NoteTab = Extract<Tab, { kind: "note" }>;
+type NoteOpenInput = Pick<ActionRegistrationInput, "stores" | "services">;
 
 type OpenNoteTabOptions = {
   cleanup_if_missing?: boolean;
@@ -190,22 +179,24 @@ type OpenNoteTabOptions = {
 
 /** Returns false when the file of the active tab could not be opened. */
 export async function open_active_tab_note(
-  input: ActionRegistrationInput,
+  input: NoteOpenInput,
 ): Promise<boolean> {
   const { stores, services } = input;
   const active_tab = stores.tab.active_tab;
-  if (active_tab?.kind !== "note" || !is_note_shown(stores, active_tab)) {
-    services.note.keep_unsaved_open_note();
+  if (active_tab?.kind === "note" && is_note_shown(stores, active_tab)) {
+    restore_hidden_position(input, active_tab);
+    return true;
   }
-  if (!active_tab || active_tab.kind !== "note") {
+
+  services.note.keep_unsaved_open_note();
+  if (active_tab?.kind !== "note") {
     stores.editor.clear_open_note();
     stores.outline.clear();
     return true;
   }
 
-  if (is_note_shown(stores, active_tab)) return true;
-
   stores.ui.clear_selected_items();
+  seed_from_side_pane(input, active_tab);
   if (show_unsaved_note(stores, active_tab)) {
     stores.ui.set_selected_folder_path(
       parent_folder_path(active_tab.note_path),
@@ -216,21 +207,62 @@ export async function open_active_tab_note(
   return result.status !== "failed";
 }
 
-/** Returns null when the note has no tab in the primary pane. */
+/** For a note whose file is gone. */
+export async function close_removed_note(
+  input: NoteOpenInput,
+  note_path: NotePath,
+): Promise<void> {
+  const { stores, services } = input;
+  const shown = stores.editor.open_note?.meta.path;
+  if (shown && paths_equal_ignore_case(shown, note_path)) {
+    services.note.clear_open_note();
+  }
+  services.tab.remove_tab(note_path);
+  if (stores.tab.active_tab) await open_active_tab_note(input);
+}
+
+/** Returns null when the note has no primary tab and no unsaved side text. */
 export async function open_existing_note_tab(
   input: ActionRegistrationInput,
   note_path: NotePath,
   options: OpenNoteTabOptions = {},
 ): Promise<NoteOpenResult | null> {
   const { stores } = input;
-  const tab = stores.tab.find_tab_in_pane("primary", note_path);
-  if (tab?.kind !== "note") return null;
-  if (stores.tab.active_tab_id !== tab.id) {
+  let tab = stores.tab.find_tab_in_pane("primary", note_path);
+  if (!tab && !has_unsaved_side_text(stores, note_path)) return null;
+  if (!tab || stores.tab.active_tab_id !== tab.id) {
     await capture_active_tab_snapshot(input);
   }
-  stores.tab.activate_tab(tab.id);
-  if (!is_note_shown(stores, tab)) show_unsaved_note(stores, tab, options);
+  tab = try_open_tab(input, note_path, note_name_from_path(note_path));
+  if (tab?.kind !== "note") return { status: "skipped" };
+  seed_from_side_pane(input, tab);
+  if (is_note_shown(stores, tab)) restore_hidden_position(input, tab, options);
+  else show_unsaved_note(stores, tab, options);
   return read_tab_note(input, tab, options);
+}
+
+function has_unsaved_side_text(
+  stores: ActionRegistrationInput["stores"],
+  note_path: NotePath,
+): boolean {
+  return stores.tab.find_tab_in_pane("secondary", note_path)?.is_dirty === true;
+}
+
+// A note can have its unsaved text only in the side pane. The primary tab then
+// opens on that text, because the file has the older text.
+function seed_from_side_pane(input: NoteOpenInput, tab: NoteTab): void {
+  const { stores, services } = input;
+  if (is_note_shown(stores, tab)) return;
+  if (stores.tab.get_cached_note(tab.id)?.is_dirty) return;
+  const side_tab = stores.tab.find_tab_in_pane("secondary", tab.note_path);
+  if (!side_tab?.is_dirty) return;
+  services.note.flush_secondary_note();
+  const side_note =
+    secondary_note_for(input, side_tab) ??
+    stores.tab.get_cached_note(side_tab.id);
+  if (!side_note?.is_dirty) return;
+  stores.tab.set_cached_note(tab.id, { ...side_note });
+  stores.tab.set_dirty(tab.id, true);
 }
 
 function is_note_shown(
@@ -255,6 +287,19 @@ function restore_tab_position(
   return snapshot.cursor_offset;
 }
 
+// Behind Settings the note stays open, but its editor is gone. The next editor
+// starts at the top. The source editor keeps its own position in the store.
+function restore_hidden_position(
+  { stores, services }: NoteOpenInput,
+  tab: NoteTab,
+  options: OpenNoteTabOptions = {},
+): void {
+  const is_source_only =
+    stores.editor.editor_mode === "source" && !stores.editor.split_view;
+  if (is_source_only || services.editor.is_mounted()) return;
+  restore_tab_position(stores, tab, options);
+}
+
 function show_unsaved_note(
   stores: ActionRegistrationInput["stores"],
   tab: NoteTab,
@@ -271,7 +316,7 @@ function show_unsaved_note(
 // The note service reads no file for a note that the editor already shows. It
 // then only stops a slower open of a different note, which would replace it.
 async function read_tab_note(
-  input: ActionRegistrationInput,
+  input: NoteOpenInput,
   tab: NoteTab,
   options: OpenNoteTabOptions = {},
 ): Promise<NoteOpenResult> {

@@ -130,7 +130,7 @@ describe("build_chat_query_input", () => {
     });
   });
 
-  it("applies the floor to small windows and the fallback to unknown windows", () => {
+  it("gives a small window at most half of its size and an unknown window the fallback", () => {
     const small = build_chat_query_input({
       question: "q",
       provider_config: { ...provider, context_window_tokens: 4000 },
@@ -139,15 +139,31 @@ describe("build_chat_query_input", () => {
     const unknown = build();
 
     expect(small.assembler_options).toEqual({
-      token_budget: 8000,
-      reserve_tokens: 2000,
-      max_block_chars: 6000,
+      token_budget: 2000,
+      reserve_tokens: 500,
+      max_block_chars: 1500,
     });
     expect(unknown.assembler_options).toEqual({
       token_budget: 8000,
       reserve_tokens: 2000,
       max_block_chars: 6000,
     });
+  });
+
+  it.each([
+    [500, 1000],
+    [8000, 4000],
+    [16_000, 8000],
+    [20_000, 8000],
+    [40_000, 12_000],
+  ])("sizes a declared window of %i tokens to %i", (window, token_budget) => {
+    const input = build_chat_query_input({
+      question: "q",
+      provider_config: { ...provider, context_window_tokens: window },
+      settings: settings(),
+    });
+
+    expect(input.assembler_options?.token_budget).toBe(token_budget);
   });
 
   it("lets an explicit budget override the provider window", () => {

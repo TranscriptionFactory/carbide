@@ -25,7 +25,7 @@ function orphan(target_path: string, ref_count = 1): OrphanLink {
 describe("LinksStore", () => {
   it("starts empty", () => {
     const store = new LinksStore();
-    expect(store.local_outlink_paths).toEqual([]);
+    expect(store.local_outlinks).toEqual([]);
     expect(store.external_links).toEqual([]);
     expect(store.backlinks).toEqual([]);
     expect(store.outlinks).toEqual([]);
@@ -38,11 +38,13 @@ describe("LinksStore", () => {
   it("sets local snapshot", () => {
     const store = new LinksStore();
     store.set_local_snapshot("target.md", {
-      outlink_paths: ["a.md"],
+      outlinks: [{ target: "a.md", source: "markdown" }],
       attachment_paths: [],
       external_links: [{ url: "https://example.com", text: "example" }],
     });
-    expect(store.local_outlink_paths).toEqual(["a.md"]);
+    expect(store.local_outlinks).toEqual([
+      { target: "a.md", source: "markdown" },
+    ]);
     expect(store.external_links).toEqual([
       { url: "https://example.com", text: "example" },
     ]);
@@ -84,7 +86,7 @@ describe("LinksStore", () => {
   it("clears state", () => {
     const store = new LinksStore();
     store.set_local_snapshot("target.md", {
-      outlink_paths: ["x.md"],
+      outlinks: [{ target: "x.md", source: "markdown" }],
       attachment_paths: [],
       external_links: [{ url: "https://example.com", text: "x" }],
     });
@@ -95,7 +97,7 @@ describe("LinksStore", () => {
       attachments: [],
     });
     store.clear();
-    expect(store.local_outlink_paths).toEqual([]);
+    expect(store.local_outlinks).toEqual([]);
     expect(store.external_links).toEqual([]);
     expect(store.backlinks).toEqual([]);
     expect(store.outlinks).toEqual([]);
@@ -108,7 +110,7 @@ describe("LinksStore", () => {
   it("resets state", () => {
     const store = new LinksStore();
     store.set_local_snapshot("target.md", {
-      outlink_paths: ["x.md"],
+      outlinks: [{ target: "x.md", source: "markdown" }],
       attachment_paths: [],
       external_links: [{ url: "https://example.com", text: "x" }],
     });
@@ -119,7 +121,7 @@ describe("LinksStore", () => {
       attachments: [],
     });
     store.reset();
-    expect(store.local_outlink_paths).toEqual([]);
+    expect(store.local_outlinks).toEqual([]);
     expect(store.external_links).toEqual([]);
     expect(store.backlinks).toEqual([]);
     expect(store.outlinks).toEqual([]);

@@ -44,27 +44,29 @@ describe("ProposalPersistenceService", () => {
     expect(await service.load_pending("fresh")).toEqual([]);
   });
 
-  it("swallows and logs a save failure — Browse mode rejects .carbide writes", async () => {
+  it("rejects when the save fails, so the caller keeps the queue unsaved", async () => {
     const port: ProposalPersistencePort = {
       load_proposals: () => Promise.resolve(null),
       save_proposals: vi.fn(() =>
         Promise.reject(new Error("browse mode: read-only vault")),
       ),
+      set_aside_proposals: () => Promise.reject(new Error("unused")),
     };
     const service = make_service(port);
 
-    await expect(
-      service.save_pending("v1", [make_proposal()]),
-    ).resolves.toBeUndefined();
+    await expect(service.save_pending("v1", [make_proposal()])).rejects.toThrow(
+      /browse mode/,
+    );
   });
 
-  it("degrades a read failure to an empty queue", async () => {
+  it("rejects when the read fails, so the caller does not save over the file", async () => {
     const port: ProposalPersistencePort = {
       load_proposals: () => Promise.reject(new Error("io error")),
-      save_proposals: () => Promise.resolve(),
+      save_proposals: () => Promise.resolve("saved" as const),
+      set_aside_proposals: () => Promise.reject(new Error("unused")),
     };
     const service = make_service(port);
 
-    expect(await service.load_pending("v1")).toEqual([]);
+    await expect(service.load_pending("v1")).rejects.toThrow("io error");
   });
 });

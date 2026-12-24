@@ -19,4 +19,6 @@ export type OmnibarAskView = {
   // nothing is streaming, which is what the footer has always advertised.
   on_stop: () => void;
   on_dismiss: () => void;
+  on_open_path: (path: string) => void;
+  on_open_url: (href: string) => void;
 };

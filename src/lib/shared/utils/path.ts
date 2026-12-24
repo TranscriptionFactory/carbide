@@ -35,6 +35,38 @@ export function paths_equal_ignore_case(a: string, b: string): boolean {
   return normalize_path_key(a) === normalize_path_key(b);
 }
 
+export type PathMove = { from: string; to: string };
+
+export type IsStoredPath = (path: string) => boolean;
+
+// An open file can have its path in a different letter case than the disk. A
+// path that is stored in that exact case names an entry of its own.
+export function is_moved_with(
+  path: string,
+  from: string,
+  is_stored: IsStoredPath,
+): boolean {
+  if (is_path_same_or_descendant(path, from)) return true;
+  return (
+    is_path_same_or_descendant(
+      normalize_path_key(path),
+      normalize_path_key(from),
+    ) && !is_stored(path.slice(0, from.length))
+  );
+}
+
+// The moves happened together, so a path takes one move only.
+export function path_after_moves(
+  path: string,
+  moves: readonly PathMove[],
+  is_stored: IsStoredPath,
+): string {
+  const move =
+    moves.find(({ from }) => is_path_same_or_descendant(path, from)) ??
+    moves.find(({ from }) => is_moved_with(path, from, is_stored));
+  return move ? `${move.to}${path.slice(move.from.length)}` : path;
+}
+
 export function rebase_path(path: string, from: string, to: string): string {
   return is_path_same_or_descendant(path, from)
     ? `${to}${path.slice(from.length)}`

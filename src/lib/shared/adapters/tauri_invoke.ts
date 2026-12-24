@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { is_tauri } from "$lib/shared/utils/detect_platform";
+import { InvokeError } from "$lib/shared/utils/error_message";
 import { create_logger } from "$lib/shared/utils/logger";
 
 const log = create_logger("tauri_invoke");
@@ -52,8 +53,12 @@ export async function tauri_invoke<T>(
     if (typeof e === "object" && e !== null && !(e instanceof Error)) {
       throw e;
     }
-    const msg = e instanceof Error ? e.message : String(e);
-    throw new Error(`tauri invoke failed: ${command}: ${msg}`);
+    const error = new InvokeError(
+      command,
+      e instanceof Error ? e.message : String(e),
+    );
+    log.info("command_invoke phase=failed", { command, error });
+    throw error;
   } finally {
     log_if_slow(command, started_at);
   }

@@ -67,7 +67,7 @@ function make_harness(events: RunEvent[]) {
   const read_note_mtime = vi.fn((note_path: string) => {
     calls.push(`mtime:${note_path}`);
     next_mtime += 1;
-    return Promise.resolve(next_mtime);
+    return Promise.resolve({ mtime_ms: next_mtime, markdown: "" });
   });
   const mutations = {
     proposals: new AssistantProposalStore(),
@@ -84,6 +84,7 @@ function make_harness(events: RunEvent[]) {
     read_note_mtime,
     mutations,
     () => Promise.resolve(),
+    () => [],
   );
   return {
     mutations,
@@ -173,10 +174,10 @@ describe("AgentRunner.run_turn", () => {
     expect(session?.changed_files).toEqual(["notes/a.md", "notes/b.md"]);
     expect(session?.agent_session_id).toBe("sess-1");
     expect(refresh_vault).toHaveBeenCalledTimes(1);
-    expect(sync_changed_notes).toHaveBeenCalledWith([
-      "notes/a.md",
-      "notes/b.md",
-    ]);
+    expect(sync_changed_notes).toHaveBeenCalledWith(
+      ["notes/a.md", "notes/b.md"],
+      [],
+    );
     const assistant = session?.messages.at(-1);
     expect(assistant?.role).toBe("assistant");
     expect(assistant?.content).toBe("Done.");
@@ -318,9 +319,10 @@ describe("AgentRunner.run_turn", () => {
       refresh_vault,
       vi.fn(),
       create_test_proposal_producer(),
-      () => Promise.resolve(1_000),
+      () => Promise.resolve({ mtime_ms: 1_000, markdown: "" }),
       { proposals: new AssistantProposalStore(), ops: new OpStore() },
       () => Promise.resolve(),
+      () => [],
     );
 
     const running = runner.run_turn(provider, "organize my notes", "acp");
@@ -330,7 +332,7 @@ describe("AgentRunner.run_turn", () => {
     release();
     const result = await running;
 
-    expect(result).toEqual({ status: "done" });
+    expect(result).toEqual({ status: "stopped" });
     expect(starter.stop_count).toBe(1);
     expect(rag_store.streaming_id).toBeNull();
     expect(rag_store.is_loading).toBe(false);
@@ -413,7 +415,7 @@ describe("AgentRunner.run_turn", () => {
     await runner.run_turn(provider, "write something", "acp");
 
     expect(refresh_vault).toHaveBeenCalledTimes(1);
-    expect(sync_changed_notes).toHaveBeenCalledWith([]);
+    expect(sync_changed_notes).toHaveBeenCalledWith([], []);
     expect(rag_store.active?.changed_files).toEqual([]);
   });
 
@@ -466,9 +468,10 @@ describe("AgentRunner.run_turn", () => {
       vi.fn(),
       vi.fn(),
       create_test_proposal_producer(),
-      () => Promise.resolve(1_000),
+      () => Promise.resolve({ mtime_ms: 1_000, markdown: "" }),
       { proposals: new AssistantProposalStore(), ops: new OpStore() },
       () => Promise.resolve(),
+      () => [],
     );
 
     const before = rag_store.active?.messages.length ?? 0;
@@ -542,17 +545,18 @@ describe("AgentRunner end-of-turn proposals", () => {
     expect(h.mutations.ops.is_pending(PROPOSAL_MUTATION_OP)).toBe(false);
   });
 
-  it("refuses to capture an anchor during another proposal mutation", async () => {
+  it("captures no anchor until another proposal mutation ends", async () => {
     const h = make_harness(writing_turn);
     h.mutations.ops.start(PROPOSAL_MUTATION_OP, 1);
-    const result = await h.runner.run_turn(
-      provider,
-      "organize my notes",
-      "acp",
-    );
-    expect(result.status).toBe("error");
+    const turn = h.runner.run_turn(provider, "organize my notes", "acp");
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(h.git.create_checkpoint).not.toHaveBeenCalled();
     expect(h.mutations.ops.is_pending(PROPOSAL_MUTATION_OP)).toBe(true);
+
+    h.mutations.ops.reset(PROPOSAL_MUTATION_OP);
+    expect((await turn).status).toBe("done");
+    expect(h.git.create_checkpoint).toHaveBeenCalledTimes(1);
+    expect(h.mutations.ops.is_pending(PROPOSAL_MUTATION_OP)).toBe(false);
   });
 
   // Producing proposals rolls the notes back, so the vault refresh and the
@@ -670,8 +674,8 @@ describe("AgentRunner end-of-turn proposals", () => {
     await runner.run_turn(provider, "organize my notes", "acp");
 
     expect(refresh_vault).toHaveBeenCalledTimes(1);
-    expect(sync_changed_notes).toHaveBeenCalledWith(["notes/a.md"]);
-    expect(rag_store.active?.changed_files).toEqual(["notes/a.md"]);
+    expect(sync_changed_notes).toHaveBeenCalledWith(["notes/a.md"], []);
+    expect(rag_store.active?.changed_files).toEqual([]);
   });
 
   it("reads the guard mtime at the writing tool call, before the turn ends", async () => {
@@ -725,9 +729,10 @@ describe("AgentRunner end-of-turn proposals", () => {
       vi.fn(),
       vi.fn(),
       proposals,
-      () => Promise.resolve(disk_mtime),
+      () => Promise.resolve({ mtime_ms: disk_mtime, markdown: "" }),
       { proposals: new AssistantProposalStore(), ops: new OpStore() },
       () => Promise.resolve(),
+      () => [],
     );
 
     await runner.run_turn(provider, "organize my notes", "acp");
@@ -783,6 +788,7 @@ describe("AgentRunner end-of-turn proposals", () => {
       () => Promise.reject(new Error("note vanished")),
       { proposals: new AssistantProposalStore(), ops: new OpStore() },
       () => Promise.resolve(),
+      () => [],
     );
 
     const result = await runner.run_turn(provider, "organize my notes", "acp");

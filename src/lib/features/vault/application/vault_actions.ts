@@ -1,7 +1,7 @@
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import { set_load_state, set_pagination } from "$lib/features/folder";
-import { save_dirty_tab } from "$lib/features/tab";
+import { save_dirty_tab, type PersistedTabState } from "$lib/features/tab";
 import { is_unavailable_vault_error } from "$lib/features/vault/domain/vault_errors";
 import { PAGE_SIZE } from "$lib/shared/constants/pagination";
 import type { EditorSettings } from "$lib/shared/types/editor_settings";
@@ -9,13 +9,20 @@ import type { VaultId, VaultPath } from "$lib/shared/types/ids";
 import type { VaultOpenResult } from "$lib/features/vault/types/vault_service_result";
 import { toast } from "$lib/shared/ui/toast";
 import { toast_error } from "$lib/shared/ui/error_toast";
+import { note_name_from_path } from "$lib/shared/utils/path";
 import { announce } from "$lib/shared/a11y/live_announcer.svelte";
 
 async function apply_opened_vault(
   input: ActionRegistrationInput,
   editor_settings: EditorSettings,
   root_total_count: number,
+  open_tabs?: PersistedTabState,
 ) {
+  // Not awaited: the discard is synchronous, and the tabs of the old vault must
+  // not stay open for one more tick.
+  if (input.stores.ui.settings_dialog.draft_loaded) {
+    void input.registry.execute(ACTION_IDS.settings_close);
+  }
   input.stores.git.reset();
   input.stores.tab.reset();
   input.stores.editor.clear_open_note();
@@ -42,9 +49,15 @@ async function apply_opened_vault(
     void input.registry.execute(ACTION_IDS.git_check_repo);
   }
 
-  const persisted = await input.services.tab.load_tabs();
+  const persisted = open_tabs ?? (await input.services.tab.load_tabs());
   if (persisted && persisted.tabs.length > 0) {
-    await input.services.tab.restore_tabs(persisted);
+    const failure = await input.services.tab.restore_tabs(persisted);
+    if (failure) {
+      toast_error(
+        `Couldn't open ${note_name_from_path(failure.note_path)}`,
+        failure.error,
+      );
+    }
   }
 }
 
@@ -135,7 +148,7 @@ export function register_vault_actions(input: ActionRegistrationInput) {
     if (result.status === "stale") {
       return;
     }
-    if (result.status === "skipped") {
+    if (result.status === "skipped" || result.status === "cancelled") {
       stores.ui.change_vault = {
         ...stores.ui.change_vault,
         is_loading: false,
@@ -309,6 +322,24 @@ export function register_vault_actions(input: ActionRegistrationInput) {
   });
 
   registry.register({
+    id: ACTION_IDS.vault_approve_links,
+    label: "Open Vault With Links",
+    when: () => stores.vault.link_question !== null,
+    execute: () => {
+      services.vault.answer_link_question(true);
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.vault_refuse_links,
+    label: "Cancel Vault With Links",
+    when: () => stores.vault.link_question !== null,
+    execute: () => {
+      services.vault.answer_link_question(false);
+    },
+  });
+
+  registry.register({
     id: ACTION_IDS.vault_select,
     label: "Select Vault",
     execute: async (vault_id: unknown) => {
@@ -454,9 +485,7 @@ export function register_vault_actions(input: ActionRegistrationInput) {
   registry.register({
     id: ACTION_IDS.vault_open_switcher,
     label: "Quick Switch Vault",
-    execute: () => {
-      stores.ui.toggle_vault_switcher();
-    },
+    execute: () => registry.execute(ACTION_IDS.vault_request_change),
   });
 
   registry.register({
@@ -477,6 +506,7 @@ export function register_vault_actions(input: ActionRegistrationInput) {
   });
 
   const promote = async () => {
+    const open_tabs = services.tab.capture_tabs();
     const result = await services.vault.promote_current_to_vault();
     stores.ui.change_vault = { ...stores.ui.change_vault, is_loading: false };
     if (result.status === "opened") {
@@ -484,6 +514,7 @@ export function register_vault_actions(input: ActionRegistrationInput) {
         input,
         result.editor_settings,
         result.root_total_count,
+        open_tabs,
       );
     } else if (result.status === "failed") {
       toast_error("Couldn't promote the folder to a vault", result.error);

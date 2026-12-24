@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick, untrack } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
   import {
     createVirtualizer,
     defaultRangeExtractor,
@@ -13,6 +14,7 @@
   } from "$lib/features/folder/domain/external_import";
   import type { FlatTreeNode, MoveItem } from "$lib/shared/types/filetree";
   import { is_linked_note_path, type NoteMeta } from "$lib/shared/types/note";
+  import { is_path_same_or_descendant } from "$lib/shared/utils/path";
   import type {
     FileTreeStyle,
     FileTreeBlurbPosition,
@@ -26,6 +28,14 @@
     show_blurb?: boolean;
     blurb_position?: FileTreeBlurbPosition;
     nodes: FlatTreeNode[];
+    // Gives the rows for a filter from more files than `nodes` has.
+    filter_nodes?:
+      | ((
+          query: string,
+          collapsed_paths: ReadonlySet<string>,
+        ) => FlatTreeNode[])
+      | undefined;
+    on_start_filter?: (() => void) | undefined;
     selected_path: string;
     revealed_note_path: string;
     open_note_path: string;
@@ -35,6 +45,7 @@
       | ((payload: {
           path: string;
           ordered_paths: string[];
+          range_excluded_paths: string[];
           shift_key: boolean;
           additive_key: boolean;
         }) => void)
@@ -48,6 +59,8 @@
     on_request_rename?: ((note: NoteMeta) => void) | undefined;
     on_request_delete_folder?: ((folder_path: string) => void) | undefined;
     on_request_rename_folder?: ((folder_path: string) => void) | undefined;
+    on_request_move_items?: ((items: MoveItem[]) => void) | undefined;
+    on_request_delete_items?: ((items: MoveItem[]) => void) | undefined;
     on_request_create_note?: ((folder_path: string) => void) | undefined;
     on_request_create_board?: ((folder: string) => void) | undefined;
     on_request_create_canvas?: (() => void) | undefined;
@@ -82,6 +95,8 @@
     show_blurb = false,
     blurb_position = "caption",
     nodes,
+    filter_nodes,
+    on_start_filter,
     selected_path,
     revealed_note_path,
     open_note_path,
@@ -97,6 +112,8 @@
     on_request_rename,
     on_request_delete_folder,
     on_request_rename_folder,
+    on_request_move_items,
+    on_request_delete_items,
     on_request_create_note,
     on_request_create_board,
     on_request_create_canvas,
@@ -248,7 +265,9 @@
   });
 
   const ordered_paths = $derived.by(() =>
-    nodes.filter((node) => !node.is_load_more).map((node) => node.path),
+    filtered_nodes
+      .filter((node) => !node.is_load_more)
+      .map((node) => node.path),
   );
 
   const all_selected_starred = $derived(
@@ -260,12 +279,22 @@
 
   const node_by_path = $derived.by(() => {
     const lookup = new Map<string, FlatTreeNode>();
-    for (const node of nodes) {
+    for (const node of filtered_nodes) {
       if (!node.is_load_more) {
         lookup.set(node.path, node);
       }
     }
     return lookup;
+  });
+
+  // The rows of the selection that the tree shows. A move or a delete takes no
+  // item that the user cannot see.
+  const selected_rows = $derived.by((): MoveItem[] => {
+    if (selected_items.some(is_linked_note_path)) return [];
+    return selected_items.flatMap((path) => {
+      const node = node_by_path.get(path);
+      return node ? [{ path, is_folder: node.is_folder }] : [];
+    });
   });
 
   $effect(() => {
@@ -342,6 +371,7 @@
     on_select_item?.({
       path: node.path,
       ordered_paths,
+      range_excluded_paths,
       shift_key: extend_selection,
       additive_key: false,
     });
@@ -356,7 +386,8 @@
       handled_reveal_path = "";
       return;
     }
-    if (path === handled_reveal_path || !node_by_path.has(path)) return;
+    if (path === handled_reveal_path) return;
+    if (!nodes.some((node) => node.path === path)) return;
     const index = filtered_nodes.findIndex((node) => node.path === path);
     if (index < 0) {
       clear_filter();
@@ -405,6 +436,10 @@
   }
 
   function toggle_folder(node: FlatTreeNode) {
+    if (is_vault_filter) {
+      if (!collapsed_paths.delete(node.path)) collapsed_paths.add(node.path);
+      return;
+    }
     if (on_toggle_folder_node) on_toggle_folder_node(node);
     else on_toggle_folder(node.path);
   }
@@ -425,9 +460,7 @@
   }
 
   function can_manage(node: FlatTreeNode): boolean {
-    const is_multiple =
-      selected_items.length > 1 && selected_items.includes(node.path);
-    return !is_multiple && !is_linked_note_path(node.path);
+    return !is_in_selection(node) && !is_linked_note_path(node.path);
   }
 
   function rename_row(node: FlatTreeNode) {
@@ -447,7 +480,45 @@
     );
   }
 
+  function is_in_selection(node: FlatTreeNode): boolean {
+    return selected_items.length > 1 && selected_items.includes(node.path);
+  }
+
+  function items_of(node: FlatTreeNode): MoveItem[] {
+    return is_in_selection(node)
+      ? selected_rows
+      : [{ path: node.path, is_folder: node.is_folder }];
+  }
+
+  // A range that ends on a folder of the filter result leaves the focus there.
+  function is_left_out_of_range(node: FlatTreeNode): boolean {
+    return (
+      range_excluded_paths.includes(node.path) &&
+      selected_items.length > 0 &&
+      !selected_items.includes(node.path)
+    );
+  }
+
+  function delete_selection(node: FlatTreeNode) {
+    if (selected_rows.length === 0 || !on_request_delete_items) return;
+    const deleted = (path: string) =>
+      selected_rows.some((item) => is_path_same_or_descendant(path, item.path));
+    const index = filtered_nodes.indexOf(node);
+    const is_kept = (entry: FlatTreeNode) =>
+      !entry.is_load_more && !deleted(entry.path);
+    const next = filtered_nodes.findIndex(
+      (entry, i) => i > index && is_kept(entry),
+    );
+    const neighbor = next < 0 ? filtered_nodes.findLastIndex(is_kept) : next;
+    on_request_delete_items(selected_rows);
+    if (neighbor >= 0) void focus_row(neighbor);
+  }
+
   function delete_row(node: FlatTreeNode, index: number) {
+    if (is_left_out_of_range(node) || is_in_selection(node)) {
+      delete_selection(node);
+      return;
+    }
     if (!can_manage(node)) return;
     if (node.file_meta) {
       void action_registry.execute(ACTION_IDS.file_request_delete, node.path);
@@ -522,6 +593,7 @@
     on_select_item?.({
       path: node.path,
       ordered_paths,
+      range_excluded_paths,
       shift_key: event.shiftKey,
       additive_key: event.metaKey || event.ctrlKey,
     });
@@ -534,6 +606,7 @@
     on_select_item?.({
       path: node.path,
       ordered_paths,
+      range_excluded_paths,
       shift_key: event.shiftKey,
       additive_key: event.metaKey || event.ctrlKey,
     });
@@ -704,6 +777,18 @@
 
   const FILTER_DEBOUNCE_MS = 100;
 
+  // The folders of a filter result are open. The user can close them there with
+  // no change to the open folders of the tree.
+  const collapsed_paths = new SvelteSet<string>();
+  const is_vault_filter = $derived(
+    filter_nodes !== undefined && debounced_filter.trim() !== "",
+  );
+  const has_filter_query = $derived(filter_query.trim() !== "");
+
+  $effect(() => {
+    if (has_filter_query) untrack(() => on_start_filter?.());
+  });
+
   $effect(() => {
     const q = filter_query;
     if (!q.trim()) {
@@ -715,6 +800,7 @@
     if (filter_debounce_timer) clearTimeout(filter_debounce_timer);
     filter_debounce_timer = setTimeout(() => {
       filter_debounce_timer = null;
+      collapsed_paths.clear();
       debounced_filter = q;
     }, FILTER_DEBOUNCE_MS);
   });
@@ -722,12 +808,25 @@
   const filtered_nodes = $derived.by(() => {
     const q = debounced_filter.trim();
     if (!q) return nodes;
+    if (filter_nodes) return filter_nodes(q, collapsed_paths);
     return nodes.filter((node) => {
       if (node.is_load_more) return false;
       if (node.is_folder) return true;
       return fuzzy_score(q, node.name) !== null;
     });
   });
+
+  // A folder of the filter result can hold files that the filter hides.
+  const range_excluded_paths = $derived(
+    debounced_filter.trim()
+      ? filtered_nodes.filter((node) => node.is_folder).map(({ path }) => path)
+      : [],
+  );
+
+  const match_count = $derived(
+    filtered_nodes.filter((node) => !node.is_folder && !node.is_load_more)
+      .length,
+  );
 
   function clear_filter() {
     filter_query = "";
@@ -798,7 +897,11 @@
       event.preventDefault();
       return;
     }
+    if (event.isComposing) return;
+    // WebKit types into the note while its text selection stays there.
+    if (event.key === "Backspace") event.preventDefault();
     if (event.key.length === 1 && (event.key !== " " || filter_query)) {
+      event.preventDefault();
       filter_query += event.key;
       requestAnimationFrame(() => filter_input_el?.focus());
     }
@@ -845,8 +948,13 @@
       placeholder="Filter files…"
       onkeydown={handle_filter_keydown}
     />
-    <span class="FileTreeFilter__count">{filtered_nodes.length}</span>
+    <span class="FileTreeFilter__count">{match_count}</span>
   </div>
+  {#if debounced_filter && match_count === 0}
+    <p class="px-2 py-1 text-xs text-muted-foreground" role="status">
+      No file matches this name
+    </p>
+  {/if}
 {/if}
 <div
   bind:this={scroll_container}
@@ -903,7 +1011,9 @@
             on_drop_row={handle_drop_row}
             on_drag_end_row={handle_drag_end}
             {on_toggle_folder}
-            {on_toggle_folder_node}
+            on_toggle_folder_node={is_vault_filter
+              ? toggle_folder
+              : on_toggle_folder_node}
             {on_select_note}
             {on_select_file}
             {on_select_folder}
@@ -911,6 +1021,13 @@
             {on_request_rename}
             {on_request_delete_folder}
             {on_request_rename_folder}
+            on_request_move={on_request_move_items
+              ? (entry) => on_request_move_items(items_of(entry))
+              : undefined}
+            on_request_delete_selection={on_request_delete_items
+              ? delete_selection
+              : undefined}
+            manageable_count={selected_rows.length}
             {on_request_create_note}
             {on_request_create_board}
             {on_request_create_canvas}

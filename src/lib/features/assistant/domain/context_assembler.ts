@@ -2,6 +2,15 @@ import type {
   ContextBlock,
   ContextSource,
 } from "$lib/features/assistant/domain/context_source";
+import { cut_around_focus } from "$lib/features/assistant/domain/focus_cut";
+import {
+  DEFAULT_CHARS_PER_TOKEN,
+  take_end,
+  take_start,
+  text_cost,
+} from "$lib/features/assistant/domain/text_cost";
+
+export { DEFAULT_CHARS_PER_TOKEN, text_cost };
 
 export type ContextBudget = {
   token_budget: number;
@@ -52,7 +61,6 @@ export const DEFAULT_CONTEXT_BUDGET: ContextBudget = {
   min_block_chars: 200,
 };
 
-export const DEFAULT_CHARS_PER_TOKEN = 4;
 const TRUNCATION_MARKER = "\n…[middle truncated]\n";
 const TRUNCATION_HEAD_RATIO = 0.75;
 
@@ -134,11 +142,8 @@ function drop_duplicates(candidates: Candidate[]): void {
 
 function truncate_middle(text: string, keep: number): string {
   const head = Math.floor(keep * TRUNCATION_HEAD_RATIO);
-  const tail = keep - head;
   return (
-    text.slice(0, head) +
-    TRUNCATION_MARKER +
-    (tail > 0 ? text.slice(-tail) : "")
+    take_start(text, head) + TRUNCATION_MARKER + take_end(text, keep - head)
   );
 }
 
@@ -149,16 +154,29 @@ export function shorten_to(text: string, max_chars: number): string {
   );
 }
 
+// A block can be cut two times, for its cap and for the budget. Each cut starts
+// from the full text, because the focus gives positions in that text.
+function cut_block(candidate: Candidate, max_cost: number): void {
+  const { text, focus = [] } = candidate.block;
+  candidate.text =
+    focus.length > 0
+      ? cut_around_focus(text, focus, max_cost)
+      : shorten_to(text, max_cost);
+  candidate.truncated = true;
+}
+
 // A capped block is shortened, never dropped: it still says what it matched
 // on, and the blocks behind it keep their share of the budget. Pinned blocks
 // are exempt — the question named them.
 function cap_blocks(candidates: Candidate[], max_block_chars: number): void {
   for (const candidate of candidates) {
-    if (candidate.block.pinned || candidate.text.length <= max_block_chars) {
+    if (
+      candidate.block.pinned ||
+      text_cost(candidate.text) <= max_block_chars
+    ) {
       continue;
     }
-    candidate.text = shorten_to(candidate.text, max_block_chars);
-    candidate.truncated = true;
+    cut_block(candidate, max_block_chars);
   }
 }
 
@@ -184,18 +202,17 @@ function fill(
       exhausted = true;
       continue;
     }
-    if (candidate.text.length <= remaining) {
-      spent += candidate.text.length;
+    const cost = text_cost(candidate.text);
+    if (cost <= remaining) {
+      spent += cost;
       continue;
     }
-    const keep = remaining - TRUNCATION_MARKER.length;
-    if (keep < budget.min_block_chars) {
+    if (remaining - TRUNCATION_MARKER.length < budget.min_block_chars) {
       candidate.drop_reason = "budget_exhausted";
       exhausted = true;
       continue;
     }
-    candidate.text = truncate_middle(candidate.text, keep);
-    candidate.truncated = true;
+    cut_block(candidate, remaining);
     spent = available;
     exhausted = true;
   }
@@ -224,10 +241,12 @@ function share_between_pinned(
   let held = pinned;
   while (held.length > 0) {
     const limit = share_limit(
-      held.map((candidate) => candidate.text.length),
+      held.map((candidate) => text_cost(candidate.text)),
       available,
     );
-    const oversized = held.filter((candidate) => candidate.text.length > limit);
+    const oversized = held.filter(
+      (candidate) => text_cost(candidate.text) > limit,
+    );
     const last = oversized.at(-1);
     if (last && limit - TRUNCATION_MARKER.length < min_block_chars) {
       last.drop_reason = "budget_exhausted";
@@ -235,12 +254,11 @@ function share_between_pinned(
       continue;
     }
     for (const candidate of oversized) {
-      candidate.text = shorten_to(candidate.text, limit);
-      candidate.truncated = true;
+      cut_block(candidate, limit);
     }
     break;
   }
-  return held.reduce((sum, candidate) => sum + candidate.text.length, 0);
+  return held.reduce((sum, candidate) => sum + text_cost(candidate.text), 0);
 }
 
 // Pinned blocks reserve budget first so retrieval cannot starve them, but they
@@ -296,6 +314,9 @@ export function assemble_context(
     });
   }
 
+  const chars_used = blocks.reduce((sum, b) => sum + b.text.length, 0);
+  const cost_used = blocks.reduce((sum, b) => sum + text_cost(b.text), 0);
+
   return {
     blocks,
     dropped,
@@ -304,8 +325,13 @@ export function assemble_context(
       used: blocks.length,
       truncated: blocks.filter((b) => b.truncated).length,
       dropped: dropped.length,
-      chars_used: blocks.reduce((sum, b) => sum + b.text.length, 0),
-      chars_available,
+      chars_used,
+      // In characters of the text that was used, so that used / available is
+      // the share of the token budget.
+      chars_available:
+        chars_available === null || cost_used === 0
+          ? chars_available
+          : Math.round((chars_available * chars_used) / cost_used),
     },
   };
 }

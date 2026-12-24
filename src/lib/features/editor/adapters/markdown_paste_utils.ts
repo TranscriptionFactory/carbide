@@ -19,6 +19,13 @@ export function is_bare_url(text: string): boolean {
   return BARE_URL_REGEX.test(text.trim());
 }
 
+const AUTOLINK_REGEX = /^<(https?:[^\s<>]+)>$/;
+
+export function clipboard_link_url(text: string): string | null {
+  const url = text.trim().replace(AUTOLINK_REGEX, "$1");
+  return is_bare_url(url) ? url : null;
+}
+
 export function pick_paste_mode(
   input: PasteModeInput,
   source: ClipboardSource,

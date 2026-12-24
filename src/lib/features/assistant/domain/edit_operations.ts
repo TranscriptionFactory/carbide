@@ -2,7 +2,7 @@ import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkFrontmatter from "remark-frontmatter";
 import { apply_proposal_hunks } from "$lib/features/assistant/domain/apply_proposal_hunks";
-import { isMap, parseDocument } from "yaml";
+import { Document, isMap, isScalar, parseDocument } from "yaml";
 import { compute_note_revision } from "$lib/features/assistant/domain/note_revision";
 import type {
   EditOperation,
@@ -20,6 +20,10 @@ const heading_parser = unified()
 type FrontmatterOperation = Extract<EditOperation, { kind: "set_frontmatter" }>;
 
 type Span = { start: number; end: number; text: string; hunk_id: string };
+
+export function rename_hunk_header(to_path: string): string {
+  return `Rename to ${to_path}`;
+}
 
 export function valid_note_operation_path(path: unknown): path is string {
   return (
@@ -119,7 +123,7 @@ export function validate_edit_operations(proposal: Proposal): void {
     if (!first) throw new Error("Review hunk has no operation");
     if (first.kind === "rename_with_repair") {
       if (
-        hunk.header !== `Rename to ${first.to_path}` ||
+        hunk.header !== rename_hunk_header(first.to_path) ||
         hunk.lines.length !== 0
       )
         throw new Error("Rename review does not match operation");
@@ -215,16 +219,136 @@ function parse_frontmatter(content: string) {
     (document.contents !== null && !isMap(document.contents))
   )
     throw new Error("Invalid frontmatter mapping");
-  return { block: match?.[0] ?? "", document };
+  return { block: match?.[0] ?? "", source: match?.[1] ?? "", document };
 }
 
 // Undefined means that the property is absent.
 function frontmatter_value(content: string, key: string): string | undefined {
-  const properties = (parse_frontmatter(content).document.toJS() ??
-    {}) as Record<string, unknown>;
+  return property_value(parse_frontmatter(content).document, key);
+}
+
+function property_value(document: Document, key: string): string | undefined {
+  const properties = (document.toJS() ?? {}) as Record<string, unknown>;
   return Object.hasOwn(properties, key)
     ? JSON.stringify(properties[key])
     : undefined;
+}
+
+function set_frontmatter_block(
+  base: string,
+  { key, value }: FrontmatterOperation,
+): { before: string; after: string } {
+  const { block: before, source, document } = parse_frontmatter(base);
+  if (property_value(document, key) === JSON.stringify(value))
+    return { before, after: before };
+  const line_end = /\r?\n/.exec(base)?.[0] ?? "\n";
+  const own_lines = replace_property_lines(
+    source,
+    document,
+    { key, value },
+    line_end,
+  );
+  document.set(key, value);
+  const text =
+    own_lines !== null && holds_same_properties(own_lines, document)
+      ? own_lines
+      : yaml_text(document, line_end);
+  if (before === "")
+    return { before, after: `---${line_end}${text}---${line_end}` };
+  const source_start = before.indexOf("\n") + 1;
+  return {
+    before,
+    after:
+      before.slice(0, source_start) +
+      text +
+      before.slice(source_start + source.length),
+  };
+}
+
+function yaml_text(document: Document, line_end: string): string {
+  return document.toString({ lineWidth: 0 }).replace(/\r?\n/g, line_end);
+}
+
+// Null means that the property has no lines of its own, for example in a flow
+// mapping, or that its lines are not valid without the others.
+function replace_property_lines(
+  source: string,
+  document: Document,
+  { key, value }: { key: string; value: unknown },
+  line_end: string,
+): string | null {
+  const { contents } = document;
+  const pair = isMap(contents)
+    ? contents.items.find(
+        (item) => isScalar(item.key) && item.key.value === key,
+      )
+    : undefined;
+  if (!pair)
+    return source + yaml_text(new Document({ [key]: value }), line_end);
+  const key_start = isScalar(pair.key) ? pair.key.range?.[0] : undefined;
+  const value_end = (
+    pair.value as { range?: [number, number, number] | null } | null
+  )?.range?.[1];
+  if (key_start === undefined || value_end === undefined) return null;
+  const start = source.lastIndexOf("\n", key_start - 1) + 1;
+  const end =
+    source[value_end - 1] === "\n"
+      ? value_end
+      : source.indexOf("\n", value_end) + 1;
+  const property = parseDocument(source.slice(start, end));
+  if (property.errors.length || !isMap(property.contents)) return null;
+  property.set(key, value);
+  return (
+    source.slice(0, start) + yaml_text(property, line_end) + source.slice(end)
+  );
+}
+
+function holds_same_properties(source: string, expected: Document): boolean {
+  const document = parseDocument(source);
+  return (
+    document.errors.length === 0 &&
+    JSON.stringify(document.toJS()) === JSON.stringify(expected.toJS())
+  );
+}
+
+type HeadingPart = { value?: string; alt?: string | null; children?: unknown };
+
+function heading_text(node: HeadingPart): string {
+  if (Array.isArray(node.children))
+    return (node.children as HeadingPart[]).map(heading_text).join("");
+  return node.value ?? node.alt ?? "";
+}
+
+function without_heading_markers(line: string): string {
+  return line
+    .replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "")
+    .replace(/^#{1,6}[ \t]+/, "");
+}
+
+// The Rust note tools use the same rule, so that an agent gets a true answer:
+// tests/fixtures/heading_match_cases.json holds the cases of the two.
+function find_heading(
+  base: string,
+  heading: string,
+): { start: number; end: number } {
+  const wanted = without_heading_markers(heading);
+  // The parser drops a byte order mark and does not count it.
+  const shift = base.startsWith("\ufeff") ? 1 : 0;
+  const matches = heading_parser.parse(base).children.flatMap((node) => {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (node.type !== "heading" || start === undefined || end === undefined)
+      return [];
+    const span = { start: start + shift, end: end + shift };
+    return heading_text(node) === wanted ||
+      without_heading_markers(base.slice(span.start, span.end)) === wanted
+      ? [span]
+      : [];
+  });
+  const [match] = matches;
+  if (match === undefined || matches.length > 1)
+    throw new Error("Heading must resolve uniquely");
+  return match;
 }
 
 function operation_span(base: string, operation: EditOperation): Span {
@@ -233,22 +357,7 @@ function operation_span(base: string, operation: EditOperation): Span {
     case "replace_span":
       return { ...operation };
     case "insert_at_heading": {
-      const headings = heading_parser
-        .parse(base)
-        .children.filter((node) => node.type === "heading");
-      const matches = headings.filter(
-        (node) =>
-          node.type === "heading" &&
-          node.children
-            .map((child) => ("value" in child ? child.value : ""))
-            .join("") === operation.heading,
-      );
-      if (matches.length !== 1)
-        throw new Error("Heading must resolve uniquely");
-      const start = matches[0]?.position?.start.offset;
-      const end = matches[0]?.position?.end.offset;
-      if (start === undefined || end === undefined)
-        throw new Error("Heading position is missing");
+      const { start, end } = find_heading(base, operation.heading);
       return {
         start,
         end,
@@ -257,9 +366,7 @@ function operation_span(base: string, operation: EditOperation): Span {
       };
     }
     case "set_frontmatter": {
-      const { block: before, document } = parse_frontmatter(base);
-      document.set(operation.key, operation.value);
-      const after = `---\n${document.toString()}---\n`;
+      const { before, after } = set_frontmatter_block(base, operation);
       let start = 0;
       while (
         start < Math.min(before.length, after.length) &&
@@ -333,11 +440,12 @@ export function apply_edit_operations(
     previous = span;
   }
   let content = apply_spans(current, spans);
+  const is_other_note = !shares_text(base, current);
   for (const operation of frontmatter) {
     const { key, value } = operation;
     const current_value = frontmatter_value(current, key);
     if (current_value === JSON.stringify(value)) continue;
-    if (current_value !== frontmatter_value(base, key)) {
+    if (is_other_note || current_value !== frontmatter_value(base, key)) {
       const { start, end, hunk_id } = operation_span(base, operation);
       return {
         content: current,
@@ -345,13 +453,28 @@ export function apply_edit_operations(
           hunk_id,
           start,
           end,
-          reason: `The property "${key}" changed in the note.`,
+          reason: is_other_note
+            ? "The note has no line of the text that the draft was made for."
+            : `The property "${key}" changed in the note.`,
         },
       };
     }
     content = apply_spans(content, [operation_span(content, operation)]);
   }
   return { content, conflict: null };
+}
+
+// A property has no anchor in the text, so this is what tells an edited note from
+// a different note at the same path.
+function shares_text(base: string, current: string): boolean {
+  const text_lines = (content: string) =>
+    content
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line !== "" && line !== "---");
+  const lines = text_lines(base);
+  const current_lines = new Set(text_lines(current));
+  return lines.length === 0 || lines.some((line) => current_lines.has(line));
 }
 
 function rebase_span(base: string, current: string, span: Span): number | null {
@@ -431,7 +554,7 @@ export function operation_hunks(
       if (rename?.kind === "rename_with_repair")
         return {
           id,
-          header: `Rename to ${rename.to_path}`,
+          header: rename_hunk_header(rename.to_path),
           selected: true,
           lines: [],
         };
@@ -476,6 +599,23 @@ export function operation_hunks(
       };
     },
   );
+}
+
+export function refresh_frontmatter_hunks(proposal: Proposal): Proposal {
+  const { base_content, operations = [] } = proposal;
+  if (base_content === undefined) return proposal;
+  return {
+    ...proposal,
+    hunks: proposal.hunks.map((hunk) => {
+      const own = operations.filter(
+        (operation) => operation.hunk_id === hunk.id,
+      );
+      if (!own.some((operation) => operation.kind === "set_frontmatter"))
+        return hunk;
+      const [refreshed = hunk] = operation_hunks(base_content, own);
+      return { ...hunk, ...refreshed, selected: hunk.selected };
+    }),
+  };
 }
 
 function common_line_count(left: string[], right: string[]): number {

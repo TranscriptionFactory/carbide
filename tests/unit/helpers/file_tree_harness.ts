@@ -184,6 +184,7 @@ export function render_tree(
     props: callbacks,
     viewport,
     row,
+    settle,
     press_on,
     tab_stops: () =>
       rows()

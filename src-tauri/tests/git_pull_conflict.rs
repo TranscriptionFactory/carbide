@@ -431,6 +431,10 @@ fn committed(vault: &Diverged, name: &str) -> String {
     run_git(Path::new(&vault.root), &["show", &format!("HEAD:{name}")])
 }
 
+fn use_rebase_backend(vault: &Diverged, backend: &str) {
+    run_git(Path::new(&vault.root), &["config", "rebase.backend", backend]);
+}
+
 fn rebase_with_two_conflicts() -> Diverged {
     let vault = diverged_note();
     commit_files(Path::new(&vault.root), &[("note.md", Some("local again\n"))], "local again");
@@ -519,21 +523,46 @@ fn cancel_after_a_finish_that_a_hook_stopped_keeps_the_edit() {
 
 #[test]
 fn finish_of_a_rebase_stops_when_a_later_commit_changes_an_edited_note() {
-    let vault = diverged_note();
-    commit_files(Path::new(&vault.root), &[("other.md", Some("later\n"))], "later");
-    vault.pull("rebase");
-    keep(&vault, "note.md", GitConflictVersion::Mine);
-    let head = vault.head();
-    fs::write(vault.path("other.md"), "edited\n").unwrap();
+    for backend in ["merge", "apply"] {
+        let vault = diverged_note();
+        use_rebase_backend(&vault, backend);
+        commit_files(Path::new(&vault.root), &[("other.md", Some("later\n"))], "later");
+        vault.pull("rebase");
+        keep(&vault, "note.md", GitConflictVersion::Mine);
+        let head = vault.head();
+        fs::write(vault.path("other.md"), "edited\n").unwrap();
 
-    let error = git_finish_pull_inner(vault.root.clone()).unwrap_err();
+        let error = git_finish_pull_inner(vault.root.clone()).unwrap_err();
 
-    assert!(error.contains("other.md") && error.contains("new note"), "{error}");
-    assert_eq!(vault.head(), head);
-    assert_cancel_keeps(&vault, "other.md", "edited\n");
-    fs::write(vault.path("other.md"), "other\n").unwrap();
-    git_finish_pull_inner(vault.root.clone()).unwrap();
-    assert_eq!(vault.read("other.md"), "later\n");
+        assert!(error.contains("other.md") && error.contains("new note"), "{backend}: {error}");
+        assert_eq!(vault.head(), head);
+        assert_cancel_keeps(&vault, "other.md", "edited\n");
+        fs::write(vault.path("other.md"), "other\n").unwrap();
+        git_finish_pull_inner(vault.root.clone()).unwrap();
+        assert_eq!(vault.read("other.md"), "later\n");
+    }
+}
+
+#[test]
+fn finish_of_a_rebase_ignores_the_commits_that_are_already_replayed() {
+    for backend in ["merge", "apply"] {
+        let vault = diverge(
+            &[("note.md", Some("base\n")), ("other.md", Some("other\n"))],
+            &[("other.md", Some("earlier\n"))],
+            &[("note.md", Some("remote\n"))],
+        );
+        use_rebase_backend(&vault, backend);
+        commit_files(Path::new(&vault.root), &[("note.md", Some("local\n"))], "conflict");
+        vault.pull("rebase");
+        assert_eq!(vault.conflicted(), ["note.md"], "{backend}");
+        keep(&vault, "note.md", GitConflictVersion::Mine);
+        fs::write(vault.path("other.md"), "edited\n").unwrap();
+
+        git_finish_pull_inner(vault.root.clone()).unwrap();
+
+        assert_eq!(vault.read("other.md"), "edited\n", "{backend}");
+        assert_eq!(committed(&vault, "other.md"), "earlier");
+    }
 }
 
 #[test]
@@ -1006,4 +1035,94 @@ fn cancel_continues_after_a_hook_stopped_a_commit_that_had_no_conflict() {
         assert_eq!(vault.read("later.md"), "later\n");
         assert_eq!(vault.read("note.md"), "local\n");
     }
+}
+
+#[test]
+fn cancel_after_a_finish_that_met_the_next_conflict_keeps_a_staged_edit() {
+    for (name, text) in [("other.md", "edited\n"), ("new.md", "new\n")] {
+        let vault = rebase_with_two_conflicts();
+        stage(&vault, name, text);
+
+        let error = git_finish_pull_inner(vault.root.clone()).unwrap_err();
+
+        assert!(error.contains("Choose a version for each file"), "{error}");
+        let _ = git_cancel_pull_inner(vault.root.clone());
+        assert_eq!(vault.read(name), text);
+    }
+}
+
+fn staged_changes(vault: &Diverged) -> String {
+    run_git(Path::new(&vault.root), &["diff", "--cached", "--name-status", "HEAD"])
+}
+
+#[test]
+fn finish_of_a_rebase_commits_the_resolution_and_leaves_staged_edits_uncommitted() {
+    let vault = rebase_with_clean_changes("merge");
+    stage(&vault, "note.md", "local and remote\n");
+    stage(&vault, "other.md", "edited\n");
+    stage(&vault, "both.md", "edited too\n");
+    stage(&vault, "new.md", "new\n");
+
+    git_finish_pull_inner(vault.root.clone()).unwrap();
+
+    assert_eq!(pull_in_progress(&vault), None);
+    assert_eq!(committed(&vault, "note.md"), "local and remote");
+    assert_eq!(committed(&vault, "added.md"), "added");
+    assert_eq!(committed(&vault, "other.md"), "other");
+    assert_eq!(committed(&vault, "both.md"), "remote\n2\n3\n4\n5\n6\nlocal");
+    assert_eq!(vault.read("other.md"), "edited\n");
+    assert_eq!(vault.read("both.md"), "edited too\n");
+    assert_eq!(vault.read("new.md"), "new\n");
+    assert_eq!(staged_changes(&vault), "");
+    let mut changed: Vec<_> = changes(&vault).into_iter().map(|(path, _)| path).collect();
+    changed.sort();
+    assert_eq!(changed, ["both.md", "new.md", "other.md"]);
+}
+
+#[test]
+fn finish_of_a_rebase_leaves_a_staged_deletion_uncommitted() {
+    let vault = rebase_with_clean_changes("merge");
+    keep(&vault, "note.md", GitConflictVersion::Mine);
+    run_git(Path::new(&vault.root), &["rm", "--quiet", "other.md"]);
+
+    git_finish_pull_inner(vault.root.clone()).unwrap();
+
+    assert_eq!(committed(&vault, "other.md"), "other");
+    assert_eq!(changes(&vault), [("other.md".to_string(), "deleted".to_string())]);
+}
+
+#[test]
+fn finish_of_a_rebase_changes_nothing_when_a_staged_edit_cannot_be_unstaged() {
+    let vault = rebase_with_clean_changes("merge");
+    stage(&vault, "note.md", "local and remote\n");
+    stage(&vault, "other.md", "edited\n");
+    let head = vault.head();
+    let staged = staged_changes(&vault);
+    fs::write(vault.path(".git/index.lock"), "").unwrap();
+
+    let error = git_finish_pull_inner(vault.root.clone()).unwrap_err();
+
+    fs::remove_file(vault.path(".git/index.lock")).unwrap();
+    assert!(error.contains("git restore failed"), "{error}");
+    assert_eq!(vault.head(), head);
+    assert_eq!(staged_changes(&vault), staged);
+    assert!(!vault.path(HELD_EDITS).exists());
+    assert_cancel_keeps(&vault, "other.md", "edited\n");
+}
+
+#[test]
+fn finish_of_a_rebase_stops_when_a_later_commit_changes_a_note_with_a_staged_edit() {
+    let vault = diverged_note();
+    commit_files(Path::new(&vault.root), &[("other.md", Some("later\n"))], "later");
+    vault.pull("rebase");
+    keep(&vault, "note.md", GitConflictVersion::Mine);
+    stage(&vault, "other.md", "edited\n");
+    let staged = staged_changes(&vault);
+
+    let error = git_finish_pull_inner(vault.root.clone()).unwrap_err();
+
+    assert!(error.contains("other.md"), "{error}");
+    assert!(error.contains("Copy your changes to a new note, undo them in the original"), "{error}");
+    assert_eq!(staged_changes(&vault), staged);
+    assert_cancel_keeps(&vault, "other.md", "edited\n");
 }

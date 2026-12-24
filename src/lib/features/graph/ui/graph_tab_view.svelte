@@ -3,6 +3,8 @@
   import { ACTION_IDS } from "$lib/app";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import { detect_file_type } from "$lib/features/document";
+  import type { GraphOrphanLink } from "$lib/features/graph/ports";
+  import { outlink_open_payload } from "$lib/features/links";
   import { is_linked_note_path } from "$lib/shared/types/note";
   import { Button } from "$lib/components/ui/button";
   import { Input } from "$lib/components/ui/input";
@@ -93,8 +95,14 @@
     }
   }
 
-  async function open_orphan_node(path: string) {
-    await action_registry.execute(ACTION_IDS.note_open_wiki_link, path);
+  async function open_orphan_node(link: GraphOrphanLink) {
+    await action_registry.execute(
+      ACTION_IDS.note_open_wiki_link,
+      outlink_open_payload(
+        { target: link.target_path, source: link.source },
+        snapshot?.center.path ?? "",
+      ),
+    );
   }
 </script>
 

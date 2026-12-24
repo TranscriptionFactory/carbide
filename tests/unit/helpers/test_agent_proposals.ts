@@ -1,8 +1,13 @@
 import { vi } from "vitest";
 import type {
+  AgentProposalLinks,
   AgentTurnProposalReport,
   AgentTurnProposalRequest,
 } from "$lib/features/assistant/application/agent_proposal_service";
+
+export const UNCHANGED_LINKS: AgentProposalLinks = {
+  rewrite_links_in_text: (_vault_id, markdown) => Promise.resolve(markdown),
+};
 
 export function empty_proposal_report(): AgentTurnProposalReport {
   return {
@@ -14,6 +19,8 @@ export function empty_proposal_report(): AgentTurnProposalReport {
     kept_creations: [],
     skipped_non_note: [],
     skipped_binary: [],
+    unattributed: [],
+    restored: [],
     failed: [],
   };
 }

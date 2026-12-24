@@ -1,7 +1,10 @@
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { toast } from "$lib/shared/ui/toast";
 import { build_proposal } from "$lib/features/ai";
-import { build_notice_draft_text } from "$lib/features/assistant/domain/ambient_notice_edit";
+import {
+  build_notice_draft_text,
+  notice_no_edit_reason,
+} from "$lib/features/assistant/domain/ambient_notice_edit";
 import { AMBIENT_PROPOSAL_ORIGIN } from "$lib/features/assistant/types/ambient";
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import type { AssistantNoticeStore } from "$lib/features/assistant/state/assistant_notice_store.svelte";
@@ -58,6 +61,8 @@ export function register_assistant_notice_actions(
       // a card whose offer can no longer do anything.
       if (draft_text === null) {
         assistant_notices.dismiss(notice_id);
+        const reason = notice_no_edit_reason(notice);
+        if (reason) toast.info(reason);
         return;
       }
 

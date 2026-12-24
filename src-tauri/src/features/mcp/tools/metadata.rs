@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use serde_json::Value;
 use tauri::AppHandle;
 
-use crate::features::mcp::shared_ops::{self};
+use crate::features::mcp::shared_ops::{self, VAULT_ID_OPTIONAL_DESC};
 use crate::features::mcp::tools::{op_err_to_tool_result, parse_args, prop};
 use crate::features::mcp::types::{InputSchema, ToolDefinition, ToolResult};
 
@@ -20,7 +20,7 @@ pub fn dispatch(app: &AppHandle, name: &str, arguments: Option<&Value>) -> Optio
 
 fn get_note_metadata_def() -> ToolDefinition {
     let mut properties = HashMap::new();
-    properties.insert("vault_id".into(), prop("string", "Vault identifier (use list_vaults to discover IDs)"));
+    properties.insert("vault_id".into(), prop("string", VAULT_ID_OPTIONAL_DESC));
     properties.insert(
         "path".into(),
         prop(
@@ -36,7 +36,7 @@ fn get_note_metadata_def() -> ToolDefinition {
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
-            required: vec!["vault_id".into(), "path".into()],
+            required: vec!["path".into()],
         },
     }
 }

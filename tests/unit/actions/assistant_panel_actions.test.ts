@@ -1,3 +1,4 @@
+import { UNCHANGED_LINKS } from "../helpers/test_agent_proposals";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const toast = vi.hoisted(() => ({
@@ -18,6 +19,7 @@ function with_permissions(permissions: Record<string, unknown>) {
   const h = create_assistant_run_harness();
   const registry = new ActionRegistry();
   register_chat_actions({
+    note_links: UNCHANGED_LINKS,
     registry,
     stores: h.stores as never,
     services: {} as never,

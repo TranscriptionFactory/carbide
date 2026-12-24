@@ -4,7 +4,9 @@
     VaultDialog,
     VaultDashboardDialog,
     ConfirmVaultSwitchDialog,
+    unsaved_file_titles,
     OpenFolderChoiceDialog,
+    VaultLinksDialog,
     ConfirmCrossVaultOpenDialog,
   } from "$lib/features/vault";
   import {
@@ -12,17 +14,21 @@
     RenameNoteDialog,
     SaveNoteDialog,
     ImagePasteDialog,
+    TrashDialog,
   } from "$lib/features/note";
   import {
     RenameFolderDialog,
     CreateFolderDialog,
     FiletreeMoveConflictDialog,
+    MoveItemsDialog,
   } from "$lib/features/folder";
-  import { BoardConnectDialog, SaveCanvasDialog } from "$lib/features/canvas";
+  import { SaveCanvasDialog } from "$lib/features/canvas";
+  import { AgentConnectDialog } from "$lib/features/mcp";
   import { ClipWebPageDialog } from "$lib/features/clip";
   import type { ClipFormats } from "$lib/features/clip";
   import { Omnibar, type OmnibarAskStatus } from "$lib/features/search";
-  import { TabCloseConfirmDialog } from "$lib/features/tab";
+  import { to_vault_relative_path } from "$lib/features/assistant";
+  import { TabCloseConfirmDialog, tab_file_path } from "$lib/features/tab";
   import {
     CheckpointDialog,
     AddRemoteDialog,
@@ -37,6 +43,7 @@
   import { QuickCaptureDialog } from "$lib/features/task";
   import { MissingLinkedSourceDialog } from "$lib/features/reference";
   import { PdfExportDialog, TrustedHtmlDialog } from "$lib/features/document";
+  import { IweConfigDialog } from "$lib/features/markdown_lsp";
   import type { PdfExportOptions } from "$lib/shared/types/pdf_export";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import SidebarViewSwitcher from "$lib/app/bootstrap/ui/sidebar_view_switcher.svelte";
@@ -91,6 +98,20 @@
     ask_error = null;
   }
 
+  function open_ask_path(path: string) {
+    const note_path = to_vault_relative_path(
+      String(stores.vault.vault?.path ?? ""),
+      path,
+    );
+    dismiss_ask();
+    void action_registry.execute(ACTION_IDS.rag_open_citation, note_path);
+  }
+
+  const mcp_server_state = $derived.by(() => {
+    if (!stores.ui.editor_settings.mcp_enabled) return "refused";
+    return stores.mcp.is_running ? "running" : "stopped";
+  });
+
   const has_vault = $derived(stores.vault.vault !== null);
   const is_vault_mode = $derived(stores.vault.is_vault_mode);
 
@@ -109,6 +130,47 @@
     is_vault_mode && stores.ui.vault_dashboard.open,
   );
 
+  // The welcome dialog leaves the screen while a different dialog is open. Each
+  // condition is the `open` of a mounted dialog: a flag with no dialog on the
+  // screen would hide the welcome dialog for good.
+  const is_other_dialog_open = $derived(
+    vault_dashboard_open ||
+      (has_vault &&
+        (stores.ui.change_vault.open || stores.ui.sidebar_switcher.open)) ||
+      stores.ui.change_vault.confirm_discard_open ||
+      stores.ui.folder_open_choice !== null ||
+      stores.vault.link_question !== null ||
+      stores.ui.omnibar.open ||
+      stores.ui.cross_vault_open_confirm.open ||
+      stores.ui.help_dialog.open ||
+      stores.ui.file_dialog.mode !== null ||
+      stores.ui.rename_note_dialog.open ||
+      stores.ui.save_note_dialog.open ||
+      stores.ui.rename_folder_dialog.open ||
+      stores.ui.create_folder_dialog.open ||
+      stores.ui.create_canvas_dialog.open ||
+      stores.ui.move_items_dialog.open ||
+      stores.ui.filetree_move_conflict_dialog.open ||
+      stores.ui.clip_web_page_dialog.open ||
+      stores.ui.pdf_export_dialog.open ||
+      stores.ui.board_connect_dialog.open ||
+      stores.ui.trash_dialog.open ||
+      stores.ui.mcp_connect_dialog.open ||
+      stores.ui.image_paste_dialog.open ||
+      stores.ui.tab_close_confirm.open ||
+      stores.ui.checkpoint_dialog.open ||
+      stores.ui.add_remote_dialog.open ||
+      stores.ui.diff_viewer_dialog.open ||
+      stores.ui.discard_changes_dialog.open ||
+      stores.ui.quick_capture_open ||
+      stores.ui.query_builder_open ||
+      stores.ui.hotkey_recorder.open ||
+      stores.vim_nav.cheatsheet_open ||
+      stores.reference.missing_linked_sources.length > 0 ||
+      stores.document.pending_trust_request !== null ||
+      stores.markdown_lsp.iwe_config_review !== null,
+  );
+
   const sidebar_switcher_views = $derived(
     combined_sidebar_view_registry(stores.plugin.sidebar_views).filter(
       (meta) => !meta.vault_only || is_vault_mode,
@@ -122,7 +184,11 @@
     })),
   );
 
-  const recent_notes_for_display = $derived(stores.notes.recent_notes);
+  const recent_notes_for_display = $derived.by(() => {
+    const tab = stores.tab.focused_tab;
+    const open_path = tab && tab_file_path(tab);
+    return stores.notes.recent_notes.filter((note) => note.path !== open_path);
+  });
 
   const has_multiple_vaults = $derived(stores.vault.recent_vaults.length > 1);
 
@@ -199,7 +265,7 @@
     on_search_vault={() =>
       void action_registry.execute(ACTION_IDS.omnibar_open)}
     on_open_recent={() => {
-      const recent_note = stores.notes.recent_notes[0];
+      const recent_note = recent_notes_for_display[0];
       if (recent_note) {
         void action_registry.execute(ACTION_IDS.note_open, recent_note.id);
         return;
@@ -227,7 +293,10 @@
 <ConfirmVaultSwitchDialog
   open={stores.ui.change_vault.confirm_discard_open}
   is_switching={stores.ui.change_vault.is_loading}
-  unsaved_note_label={stores.editor.open_note?.meta.title ?? null}
+  unsaved_titles={unsaved_file_titles(
+    stores.tab.get_dirty_tabs(),
+    stores.editor.open_note,
+  )}
   error={stores.ui.change_vault.error}
   on_save_and_switch={() =>
     void action_registry.execute(ACTION_IDS.vault_confirm_save_change)}
@@ -244,6 +313,12 @@
   on_browse={() => void action_registry.execute(ACTION_IDS.vault_browse_folder)}
   on_cancel={() =>
     void action_registry.execute(ACTION_IDS.vault_cancel_folder_choice)}
+/>
+
+<VaultLinksDialog
+  question={stores.vault.link_question}
+  on_open={() => void action_registry.execute(ACTION_IDS.vault_approve_links)}
+  on_cancel={() => void action_registry.execute(ACTION_IDS.vault_refuse_links)}
 />
 
 <DeleteNoteDialog
@@ -317,6 +392,44 @@
   on_retry={() => void action_registry.execute(ACTION_IDS.folder_retry_rename)}
 />
 
+<TrashDialog
+  open={stores.ui.trash_dialog.open}
+  entries={stores.notes.trashed_entries}
+  pending_delete={stores.ui.trash_dialog.pending_delete}
+  is_loading={stores.op.is_pending("note.trash_list")}
+  is_restoring={stores.op.is_pending("note.restore")}
+  is_deleting={stores.op.is_pending("note.trash_delete")}
+  error={stores.op.get("note.trash_list").error}
+  on_restore={(trash_id: string) =>
+    void action_registry.execute(ACTION_IDS.trash_restore, trash_id)}
+  on_request_delete={(trash_ids: string[], label: string) =>
+    void action_registry.execute(ACTION_IDS.trash_request_delete, {
+      trash_ids,
+      label,
+    })}
+  on_confirm_delete={() =>
+    void action_registry.execute(ACTION_IDS.trash_confirm_delete)}
+  on_cancel_delete={() =>
+    void action_registry.execute(ACTION_IDS.trash_cancel_delete)}
+  on_close={() => void action_registry.execute(ACTION_IDS.trash_close)}
+/>
+
+<MoveItemsDialog
+  open={stores.ui.move_items_dialog.open}
+  items={stores.ui.move_items_dialog.items}
+  target_folder={stores.ui.move_items_dialog.target_folder}
+  folder_paths={stores.notes.vault_folder_paths}
+  on_update_target={(folder: string) =>
+    void action_registry.execute(
+      ACTION_IDS.filetree_update_move_target,
+      folder,
+    )}
+  on_confirm={() =>
+    void action_registry.execute(ACTION_IDS.filetree_confirm_move)}
+  on_cancel={() =>
+    void action_registry.execute(ACTION_IDS.filetree_cancel_move)}
+/>
+
 <FiletreeMoveConflictDialog
   open={stores.ui.filetree_move_conflict_dialog.open}
   target_folder={stores.ui.filetree_move_conflict_dialog.target_folder}
@@ -335,7 +448,7 @@
   open={stores.ui.save_note_dialog.open}
   new_path={stores.ui.save_note_dialog.new_path}
   folder_path={stores.ui.save_note_dialog.folder_path}
-  folder_paths={stores.notes.folder_paths}
+  folder_paths={stores.notes.vault_folder_paths}
   is_saving={stores.op.is_pending("note.save")}
   is_checking={stores.ui.save_note_dialog.is_checking_existence}
   show_overwrite_confirm={stores.ui.save_note_dialog.show_overwrite_confirm}
@@ -356,7 +469,7 @@
   url={stores.ui.clip_web_page_dialog.url}
   name={stores.ui.clip_web_page_dialog.name}
   folder_path={stores.ui.clip_web_page_dialog.folder_path}
-  folder_paths={stores.notes.folder_paths}
+  folder_paths={stores.notes.vault_folder_paths}
   formats={stores.ui.clip_web_page_dialog.formats}
   capture={stores.ui.clip_web_page_dialog.capture}
   is_clipping={stores.op.is_pending("clip.page")}
@@ -420,10 +533,10 @@
     void action_registry.execute(ACTION_IDS.canvas_cancel_create)}
 />
 
-<BoardConnectDialog
+<AgentConnectDialog
   open={stores.ui.board_connect_dialog.open}
-  board_path={stores.canvas.watched_board?.path ?? null}
-  server_running={stores.mcp.is_running}
+  target={{ kind: "board", path: stores.canvas.watched_board?.path ?? null }}
+  server_state={stores.mcp.is_running ? "running" : "stopped"}
   port={stores.mcp.setup_status?.httpPort ?? null}
   on_copy_credential={() =>
     void action_registry.execute(ACTION_IDS.canvas_copy_board_credential)}
@@ -435,11 +548,33 @@
     void action_registry.execute(ACTION_IDS.canvas_close_board_connect)}
 />
 
+<AgentConnectDialog
+  open={stores.ui.mcp_connect_dialog.open}
+  target={{
+    kind: "vault",
+    path: stores.vault.vault ? String(stores.vault.vault.path) : null,
+    claude_code_configured:
+      stores.mcp.setup_status?.claudeCodeConfigured ?? false,
+  }}
+  server_state={mcp_server_state}
+  port={stores.mcp.setup_status?.httpPort ?? null}
+  on_copy_credential={() =>
+    void action_registry.execute(ACTION_IDS.mcp_copy_connect_token)}
+  on_copy_command={(command: string) =>
+    void action_registry.execute(ACTION_IDS.mcp_copy_connect_command, command)}
+  on_start_server={() =>
+    void action_registry.execute(ACTION_IDS.mcp_start_connect_server)}
+  on_open_setting={() =>
+    void action_registry.execute(ACTION_IDS.mcp_open_connect_setting)}
+  on_close={() => void action_registry.execute(ACTION_IDS.mcp_close_connect)}
+/>
+
 <Omnibar
   open={stores.ui.omnibar.open}
   query={stores.ui.omnibar.query}
   selected_index={stores.ui.omnibar.selected_index}
   is_searching={stores.ui.omnibar.is_searching}
+  search_failed={stores.ui.omnibar.search_failed}
   scope={stores.ui.omnibar.scope}
   file_type_filters={stores.ui.omnibar.file_type_filters}
   kind_filters={stores.ui.omnibar.kind_filters}
@@ -465,6 +600,9 @@
     },
     on_stop: () => omnibar_ask.stop(),
     on_dismiss: dismiss_ask,
+    on_open_path: open_ask_path,
+    on_open_url: (href: string) =>
+      void action_registry.execute(ACTION_IDS.shell_open_url, href),
   }}
   recent_notes={recent_notes_for_display}
   recent_command_ids={stores.ui.recent_command_ids}
@@ -618,15 +756,17 @@
 <OmniQueryDialog />
 
 <WelcomeDialog
-  open={stores.ui.welcome_dialog.open}
+  open={stores.ui.welcome_dialog.open && !is_other_dialog_open}
   hotkeys_config={stores.ui.hotkeys_config}
   {has_vault}
   {ai_configured}
   on_close={() => void action_registry.execute(ACTION_IDS.welcome_close)}
   on_choose_vault={() => void action_registry.execute(ACTION_IDS.vault_choose)}
   on_open_help={() => void action_registry.execute(ACTION_IDS.help_open)}
-  on_open_settings={(category) =>
-    void action_registry.execute(ACTION_IDS.settings_open, category)}
+  on_open_settings={(category) => {
+    void action_registry.execute(ACTION_IDS.welcome_close);
+    void action_registry.execute(ACTION_IDS.settings_open, category);
+  }}
   on_open_omnibar={() => void action_registry.execute(ACTION_IDS.omnibar_open)}
   on_open_docs={(url) =>
     void action_registry.execute(ACTION_IDS.shell_open_url, url)}
@@ -651,6 +791,7 @@
 <MissingLinkedSourceDialog />
 
 <TrustedHtmlDialog />
+<IweConfigDialog />
 
 <HotkeyRecorderDialog
   open={stores.ui.hotkey_recorder.open}
@@ -662,28 +803,18 @@
   on_record={(key: string) => {
     const recorder = stores.ui.hotkey_recorder;
     if (recorder.action_id) {
-      const binding =
-        stores.ui.settings_dialog.hotkey_draft_config.bindings.find(
-          (b) => b.action_id === recorder.action_id,
-        );
       void action_registry.execute(ACTION_IDS.hotkey_set_binding, {
         action_id: recorder.action_id,
         key,
-        phase: binding?.phase ?? "capture",
       });
     }
   }}
   on_save={() => {
     const recorder = stores.ui.hotkey_recorder;
     if (recorder.action_id && recorder.pending_key) {
-      const binding =
-        stores.ui.settings_dialog.hotkey_draft_config.bindings.find(
-          (b) => b.action_id === recorder.action_id,
-        );
       void action_registry.execute(ACTION_IDS.hotkey_set_binding, {
         action_id: recorder.action_id,
         key: recorder.pending_key,
-        phase: binding?.phase ?? "capture",
         force: true,
       });
     }

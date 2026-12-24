@@ -11,6 +11,7 @@
     Heading3,
     List,
     ListOrdered,
+    ListTodo,
     Quote,
     Code2,
     Table,
@@ -32,19 +33,13 @@
 
   interface Props {
     get_view: () => EditorView | null;
-    get_state_version: () => number;
     get_hotkey_label: (action_id: string) => string | null;
     on_command: (command: FormattingCommand) => void;
     on_image_pick?: () => Promise<void>;
   }
 
-  let {
-    get_view,
-    get_state_version,
-    get_hotkey_label,
-    on_command,
-    on_image_pick,
-  }: Props = $props();
+  let { get_view, get_hotkey_label, on_command, on_image_pick }: Props =
+    $props();
 
   let link_popover_open = $state(false);
 
@@ -106,6 +101,7 @@
       label: "Numbered List",
       group: "blocks",
     },
+    { id: "task_list", icon: ListTodo, label: "Task List", group: "blocks" },
     { id: "code_block", icon: Code2, label: "Code Block", group: "blocks" },
     { id: "table", icon: Table, label: "Table", group: "insert" },
     {
@@ -126,7 +122,6 @@
   ] as const);
 
   const active_marks = $derived.by(() => {
-    get_state_version();
     const view = get_view();
     return view ? get_active_marks(view) : new Set<string>();
   });
@@ -136,6 +131,12 @@
     if (button.mark_name) return active_marks.has(button.mark_name);
     const view = get_view();
     return view ? is_block_command_active(button.id, view) : false;
+  }
+
+  function is_button_available(button: ToolbarButton): boolean {
+    const view = get_view();
+    if (!view || !is_command_available(button.id, view)) return false;
+    return button.id !== "image" || !!on_image_pick;
   }
 
   export function toggle_link_popover() {
@@ -174,13 +175,8 @@
       <div class="FormattingToolbar__separator"></div>
     {/if}
     {#each buttons.filter((b) => b.group === group) as button (button.id)}
-      {@const _version = get_state_version()}
-      {@const current_view = get_view()}
       {@const is_active = is_button_active(button)}
-      {@const available = current_view
-        ? is_command_available(button.id, current_view) &&
-          (button.id !== "image" || !!on_image_pick)
-        : false}
+      {@const available = is_button_available(button)}
       {@const hint = shortcut_hint(button.id, get_hotkey_label)}
       {@const label = hint ? `${button.label} (${hint})` : button.label}
       <button

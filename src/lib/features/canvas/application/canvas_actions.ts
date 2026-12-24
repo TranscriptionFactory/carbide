@@ -5,6 +5,7 @@ import { toast } from "$lib/shared/ui/toast";
 import { toast_error } from "$lib/shared/ui/error_toast";
 import type { DocumentStore } from "$lib/features/document";
 import type { McpService, McpStore } from "$lib/features/mcp";
+import type { PathMove } from "$lib/shared/utils/path";
 import { format_note_name } from "$lib/features/note";
 
 function sanitize_canvas_name(name: string): string {
@@ -153,11 +154,21 @@ export function register_canvas_actions(
       const last_slash = file_path.lastIndexOf("/");
       const filename =
         last_slash >= 0 ? file_path.slice(last_slash + 1) : file_path;
-      const is_excalidraw = file_path.endsWith(".excalidraw");
-      const file_type = is_excalidraw ? "excalidraw" : "canvas";
+      const type_of_name = file_path.endsWith(".excalidraw")
+        ? "excalidraw"
+        : "canvas";
 
       input.services.note.keep_unsaved_open_note();
-      const tab = stores.tab.open_document_tab(file_path, filename, file_type);
+      const tab = stores.tab.open_document_tab(
+        file_path,
+        filename,
+        type_of_name,
+      );
+      // A drawing can have a name with no extension. Its tab has the type.
+      const file_type =
+        tab.kind === "document" && tab.file_type === "excalidraw"
+          ? "excalidraw"
+          : type_of_name;
       await canvas_service.open_canvas(tab.id, file_path, file_type);
     },
   });
@@ -388,13 +399,12 @@ export function register_canvas_actions(
   registry.register({
     id: ACTION_IDS.canvas_repair_refs,
     label: "Repair Canvas References",
-    execute: async (...args: unknown[]) => {
-      const vault_id = stores.vault.vault?.id;
-      if (!vault_id) return;
-      const old_path = args[0] as string;
-      const new_path = args[1] as string;
-      if (typeof old_path !== "string" || typeof new_path !== "string") return;
-      await canvas_service.repair_canvas_refs(vault_id, old_path, new_path);
+    execute: async (moves: unknown) => {
+      try {
+        await canvas_service.repair_refs(moves as PathMove[]);
+      } catch (error) {
+        toast_error("Couldn't update the links in some boards", error);
+      }
     },
   });
 }

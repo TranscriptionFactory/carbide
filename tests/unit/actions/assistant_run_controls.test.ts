@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
-import { chat_op_key } from "$lib/features/assistant/application/chat_actions";
+import { chat_op_key } from "$lib/features/assistant/domain/chat_op_key";
 import { format_edit_block } from "$lib/features/assistant/domain/edit_blocks";
 import type { RunEvent } from "$lib/features/assistant";
 import type { VaultId } from "$lib/shared/types/ids";
@@ -167,7 +167,7 @@ describe("Stop", () => {
     expect(is_busy(h)).toBe(false);
     expect(h.transcript(session_id)).toEqual(["user:q1"]);
     expect(h.saves().at(-1)?.transcript).toEqual(["user:q1"]);
-    expect(h.chat.composer_restore).toBe("q2");
+    expect(h.chat.queued_prompts.map((p) => p.text)).toEqual(["q2"]);
   });
 
   it("while the checkpoint is made keeps the agent from starting", async () => {
@@ -331,7 +331,7 @@ describe("a prompt typed while an edit runs", () => {
     const h = harness_with_note();
     const { ended, session_id } = await h.start_turn("greet", "edit");
     await h.registry.execute(ACTION_IDS.rag_ask, "and then?");
-    expect(h.chat.queued_prompt?.text).toBe("and then?");
+    expect(h.chat.queued_prompts[0]?.text).toBe("and then?");
     return { h, ended, session_id };
   }
 
@@ -347,31 +347,31 @@ describe("a prompt typed while an edit runs", () => {
       "user:and then?",
       "assistant:answer",
     ]);
-    expect(h.chat.queued_prompt).toBeNull();
+    expect(h.chat.queued_prompts).toEqual([]);
     expect(h.chat.composer_restore).toBeNull();
   });
 
-  it("returns to the composer when the edit fails", async () => {
+  it("stays in the queue when the edit fails", async () => {
     const { h, ended } = await edit_with_a_waiting_prompt();
     await h.channel(0).emit(failed);
     await ended;
 
     expect(h.channels).toHaveLength(1);
-    expect(h.chat.queued_prompt).toBeNull();
-    expect(h.chat.composer_restore).toBe("and then?");
+    expect(h.chat.queued_prompts.map((p) => p.text)).toEqual(["and then?"]);
+    expect(h.chat.composer_restore).toBeNull();
   });
 
-  it("returns to the composer when the edit is stopped", async () => {
+  it("stays in the queue when the edit is stopped", async () => {
     const { h, ended } = await edit_with_a_waiting_prompt();
     await h.registry.execute(ACTION_IDS.rag_stop);
     await ended;
 
     expect(h.channels).toHaveLength(1);
-    expect(h.chat.queued_prompt).toBeNull();
-    expect(h.chat.composer_restore).toBe("and then?");
+    expect(h.chat.queued_prompts.map((p) => p.text)).toEqual(["and then?"]);
+    expect(h.chat.composer_restore).toBeNull();
   });
 
-  it("goes back to its own chat when the user left it", async () => {
+  it("waits in its own chat when the user left it", async () => {
     const { h, ended, session_id } = await edit_with_a_waiting_prompt();
     h.chat.switch_session(h.other_chat());
     await h.channel(0).emit(greeting_edit, done);
@@ -379,7 +379,7 @@ describe("a prompt typed while an edit runs", () => {
 
     expect(h.channels).toHaveLength(1);
     h.chat.switch_session(session_id);
-    expect(h.chat.composer_restore).toBe("and then?");
+    expect(h.chat.queued_prompts.map((p) => p.text)).toEqual(["and then?"]);
   });
 });
 

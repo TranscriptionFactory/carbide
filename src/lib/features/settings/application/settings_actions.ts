@@ -19,6 +19,7 @@ export function register_settings_actions(input: ActionRegistrationInput) {
   const { registry, stores, services } = input;
   let settings_open_revision = 0;
   let last_active_category: SettingsCategory = "general";
+  const draft_key_owner_ids = new Set<string>();
 
   function arrays_equal(a: string[], b: string[]) {
     if (a.length !== b.length) {
@@ -94,10 +95,40 @@ export function register_settings_actions(input: ActionRegistrationInput) {
     };
   }
 
+  function provider_ids(settings: EditorSettings): string[] {
+    return settings.ai_providers.map((provider) => provider.id);
+  }
+
+  async function delete_api_key(provider_id: string) {
+    try {
+      await services.ai.delete_api_key(provider_id);
+    } catch (error) {
+      toast_error(
+        `The API key of "${provider_id}" can still be in the keychain`,
+        error,
+      );
+    }
+  }
+
+  function delete_unused_api_keys(kept_ids: string[]) {
+    for (const id of [...draft_key_owner_ids]) {
+      if (kept_ids.includes(id)) continue;
+      draft_key_owner_ids.delete(id);
+      void delete_api_key(id);
+    }
+  }
+
+  function remember_key_owners(settings: EditorSettings) {
+    for (const { id, transport } of settings.ai_providers) {
+      if (transport.kind === "api") draft_key_owner_ids.add(id);
+    }
+  }
+
   function discard_settings_draft() {
     last_active_category = stores.ui.settings_dialog.active_category;
     const persisted_settings = stores.ui.settings_dialog.persisted_settings;
     stores.ui.set_editor_settings(persisted_settings);
+    delete_unused_api_keys(provider_ids(persisted_settings));
 
     const { draft_overrides, draft_config } = build_hotkey_draft(
       stores.ui.hotkey_overrides,
@@ -203,6 +234,7 @@ export function register_settings_actions(input: ActionRegistrationInput) {
     label: "Update Settings",
     execute: (settings: unknown) => {
       const editor_settings = settings as EditorSettings;
+      remember_key_owners(editor_settings);
       stores.ui.settings_dialog = {
         ...stores.ui.settings_dialog,
         current_settings: editor_settings,
@@ -238,9 +270,14 @@ export function register_settings_actions(input: ActionRegistrationInput) {
         settings.embedding_model_id !== persisted_settings.embedding_model_id;
       const embedding_scope_changed =
         settings.embedding_scope !== persisted_settings.embedding_scope;
+      remember_key_owners(persisted_settings);
       const result = await services.settings.save_settings(settings);
 
       if (result.status === "success") {
+        delete_unused_api_keys([
+          ...provider_ids(settings),
+          ...provider_ids(stores.ui.settings_dialog.current_settings),
+        ]);
         stores.ui.set_editor_settings(settings);
         stores.ui.settings_dialog = {
           ...stores.ui.settings_dialog,

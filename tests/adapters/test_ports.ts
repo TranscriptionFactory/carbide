@@ -30,12 +30,6 @@ function create_test_ai_adapter(): AiPort {
         version: null,
         error: null,
       }),
-    execute: () =>
-      Promise.resolve({
-        success: true,
-        output: "",
-        error: null,
-      }),
     set_api_key: () => Promise.resolve(),
     delete_api_key: () => Promise.resolve(),
     open_vault_in_agent: () => Promise.resolve(),
@@ -123,7 +117,7 @@ export function create_test_ports(): Ports {
       save_view: () => Promise.resolve(),
       load_view: () => Promise.reject("Not found"),
       list_views: () => Promise.resolve([]),
-      delete_view: () => Promise.resolve(),
+      delete_view: () => Promise.resolve({ trash_id: "trash:view" }),
       update_property: () => Promise.resolve(),
       seed_default_views: () => Promise.resolve(0),
     },
@@ -167,7 +161,7 @@ export function create_test_ports(): Ports {
       write_file: () => Promise.resolve(),
       read_camera: () => Promise.resolve(null),
       write_camera: () => Promise.resolve(),
-      rewrite_refs_for_rename: () => Promise.resolve(0),
+      rewrite_refs_for_moves: () => Promise.resolve(0),
       read_svg_preview: () => Promise.resolve(null),
       write_svg_preview: () => Promise.resolve(),
     },
@@ -254,6 +248,14 @@ export function create_test_ports(): Ports {
         }),
       iwe_config_reset: () => Promise.resolve(),
       iwe_config_rewrite_provider: () => Promise.resolve(),
+      iwe_config_review: () =>
+        Promise.resolve({
+          config_path: "",
+          content: "",
+          content_hash: "",
+          unknown_commands: [],
+        }),
+      iwe_config_approve: () => Promise.resolve(),
       lsp_config_status: () =>
         Promise.resolve({
           has_config: false,
@@ -287,7 +289,7 @@ export function create_test_ports(): Ports {
       list: () => Promise.resolve([]),
       read: () => Promise.resolve(""),
       write: () => Promise.resolve(),
-      remove: () => Promise.resolve(),
+      move_to_trash: () => Promise.resolve({ trash_id: "trash:query" }),
     },
     assistant_permissions: {
       respond: () => Promise.resolve(),

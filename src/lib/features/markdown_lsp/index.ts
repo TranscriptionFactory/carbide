@@ -10,6 +10,7 @@ export type { MarkdownLspPort } from "$lib/features/markdown_lsp/ports";
 export {
   resolve_iwe_ai_provider,
   is_output_file_provider,
+  iwe_transforms_off_notice,
 } from "$lib/features/markdown_lsp/domain/iwe_provider_resolution";
 export {
   is_markdown_lsp_running,
@@ -38,7 +39,9 @@ export type {
   MarkdownLspDiagnosticsEvent,
   MarkdownLspStatusEvent,
   MarkdownLspEvent,
+  IweConfigReview,
   IweConfigStatus,
   IweActionInfo,
   LspProviderConfigStatus,
 } from "$lib/features/markdown_lsp/types";
+export { default as IweConfigDialog } from "$lib/features/markdown_lsp/ui/iwe_config_dialog.svelte";

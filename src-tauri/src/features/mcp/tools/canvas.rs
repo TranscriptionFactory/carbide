@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 
 use crate::features::canvas::watched_board::WatchedBoard;
-use crate::features::mcp::router::McpRouter;
+use crate::features::mcp::router::{unknown_tool, McpRouter};
 use crate::features::mcp::types::{
     method, JsonRpcError, JsonRpcRequest, JsonRpcResponse, ToolCallParams, INVALID_PARAMS,
     METHOD_NOT_FOUND,
@@ -27,11 +27,17 @@ fn operation_schema(op: &str, fields: &[&str]) -> Value {
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
 }
 
+fn is_board_tool(name: &str) -> bool {
+    catalog()["tools"]
+        .as_array()
+        .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == name))
+}
+
 fn catalog() -> Value {
     json!({"tools":[
         {"name":"canvas_read","description":"Read the watched JSON Canvas. The first text block is the full document; the second contains displayName, boardId and revision.","inputSchema":{
             "type":"object","properties":{},"additionalProperties":false
-        }},
+        },"annotations":{"readOnlyHint":true,"destructiveHint":false}},
         {"name":"canvas_apply","description":"Apply an ordered batch atomically. Use stable card and edge IDs. Omit coordinates for automatic placement. Success returns the resulting revision and ordered results (op, id, status: created/updated/removed/unchanged); card removal includes removedEdgeIds.","inputSchema":{
             "type":"object","additionalProperties":false,"required":["operations"],"properties":{
                 "expectedBoardId":{"type":"string","description":"Apply only to this share."},
@@ -42,7 +48,7 @@ fn catalog() -> Value {
                     operation_schema("disconnect", &[])
                 ]}}
             }
-        }}
+        },"annotations":{"readOnlyHint":false,"destructiveHint":true}}
     ]})
 }
 
@@ -63,7 +69,6 @@ pub async fn handle(
             let mut response = McpRouter::new().handle_request(request)?;
             if let Some(result) = response.result.as_mut() {
                 result["capabilities"] = json!({"tools":{}});
-                result["protocolVersion"] = json!("2025-03-26");
             }
             return Some(response);
         }
@@ -81,6 +86,9 @@ pub async fn handle(
                     },
                 ));
             };
+            if !is_board_tool(&call.name) {
+                return Some(JsonRpcResponse::error(id, unknown_tool(&call.name)));
+            }
             let result = blocking("watched_board_call", move || {
                 board.call(
                     &token,

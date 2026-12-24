@@ -203,6 +203,32 @@ describe("settings view search", () => {
     ).toBe(second);
   });
 
+  it("ties the search input to the list and to the selected result", () => {
+    render_view();
+    const input = search_input();
+    expect(input.getAttribute("role")).toBe("combobox");
+    expect(input.getAttribute("aria-expanded")).toBe("false");
+    expect(input.hasAttribute("aria-activedescendant")).toBe(false);
+
+    type_query("autosave");
+    press(input, { key: "ArrowDown" });
+
+    expect(input.getAttribute("aria-expanded")).toBe("true");
+    const list = document.getElementById(
+      input.getAttribute("aria-controls") ?? "",
+    );
+    expect(list?.getAttribute("role")).toBe("listbox");
+    expect(list?.getAttribute("aria-label")).toBe("Search results");
+    const option = document.getElementById(
+      input.getAttribute("aria-activedescendant") ?? "",
+    );
+    expect(option).toBe(
+      document.querySelector('[role="option"][aria-selected="true"]'),
+    );
+    expect(option).toBe(document.querySelectorAll('[role="option"]')[1]);
+    expect(option?.tabIndex).toBe(-1);
+  });
+
   it("ignores Enter during IME composition", () => {
     const on_category_change = vi.fn();
     render_view({ on_category_change });

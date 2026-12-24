@@ -1,3 +1,5 @@
+import type { CharWindow } from "$lib/features/assistant/domain/context_window";
+
 export type ContextBlock = {
   id: string;
   note_path: string | null;
@@ -6,6 +8,8 @@ export type ContextBlock = {
   score: number;
   source_tag: string;
   pinned: boolean;
+  // The parts of `text` that a cut keeps, the most important first.
+  focus?: CharWindow[];
 };
 
 // dedup_group defaults to the source's own id, so note-level dedup is opt-in:

@@ -1,10 +1,13 @@
 use crate::features::canvas::watched_board::WatchedBoard;
 use crate::features::search::db as search_db;
 use crate::features::search::service as search_service;
-use super::trash::{self, RestoredEntry, TrashedEntry};
-use crate::shared::buffer::BufferManager;
+use crate::features::vault::link_approval;
+use super::trash::{self, RestoredEntry, TrashListEntry, TrashedEntry};
+use crate::shared::buffer::{open_note, save_note};
+use crate::features::search::service::NoteTextIndex;
 use crate::shared::constants;
 use crate::shared::io_utils;
+use crate::shared::note_lock::{lock_every_note, lock_note};
 use crate::shared::storage;
 use crate::shared::vault_ignore;
 use serde::{Deserialize, Serialize};
@@ -80,7 +83,7 @@ fn parse_safe_relative_path(path: &str) -> Result<PathBuf, String> {
     Ok(rel)
 }
 
-fn canonical_vault_root(vault_root: &Path) -> Result<PathBuf, String> {
+pub(crate) fn canonical_vault_root(vault_root: &Path) -> Result<PathBuf, String> {
     vault_root.canonicalize().map_err(|e| e.to_string())
 }
 
@@ -490,16 +493,30 @@ pub fn list_notes_inner(app: AppHandle, vault_id: String) -> Result<Vec<NoteMeta
         e
     })?;
     let ignore_matcher = vault_ignore::load_vault_ignore_matcher(&app, &vault_id, &root)?;
-    let mut out = Vec::new();
+    list_note_paths(&root, &ignore_matcher, |_| true)?
+        .iter()
+        .map(|path| build_note_meta(&root, path, None))
+        .collect()
+}
 
-    for entry in WalkDir::new(&root)
+/// The sorted paths of the notes, from the folder entries only. `follows` tells
+/// if the walk goes to the target of a link.
+pub(crate) fn list_note_paths(
+    root: &Path,
+    ignore_matcher: &vault_ignore::VaultIgnoreMatcher,
+    follows: impl Fn(&Path) -> bool,
+) -> Result<Vec<String>, String> {
+    let mut paths = Vec::new();
+
+    for entry in WalkDir::new(root)
         .follow_links(true)
         .max_depth(constants::MAX_VAULT_WALK_DEPTH)
         .into_iter()
         .filter_entry(|e| {
             let name = e.file_name().to_string_lossy();
             !constants::is_excluded_folder(&name)
-                && !ignore_matcher.is_ignored(&root, e.path(), e.file_type().is_dir())
+                && !ignore_matcher.is_ignored(root, e.path(), e.file_type().is_dir())
+                && (!e.path_is_symlink() || follows(e.path()))
         })
         .filter_map(|e| e.ok())
     {
@@ -511,13 +528,12 @@ pub fn list_notes_inner(app: AppHandle, vault_id: String) -> Result<Vec<NoteMeta
             continue;
         }
 
-        let rel = p.strip_prefix(&root).map_err(|e| e.to_string())?;
-        let rel = storage::normalize_relative_path(rel);
-        out.push(build_note_meta(&root, &rel, None)?);
+        let rel = p.strip_prefix(root).map_err(|e| e.to_string())?;
+        paths.push(storage::normalize_relative_path(rel));
     }
 
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(out)
+    paths.sort();
+    Ok(paths)
 }
 
 #[tauri::command]
@@ -609,10 +625,9 @@ pub fn read_note_inner(
     vault_id: String,
     note_id: String,
 ) -> Result<NoteDoc, String> {
-    let buffer_manager = app.state::<BufferManager>();
     log::debug!("read_note phase=begin vault_id={} note_id={}", vault_id, note_id);
     let root = storage::vault_path(&app, &vault_id)?;
-    let markdown = buffer_manager.open_note(&root, &vault_id, &note_id)?;
+    let markdown = open_note(&root, &note_id)?;
 
     Ok(NoteDoc {
         meta: build_note_meta(&root, &note_id, None)?,
@@ -626,18 +641,26 @@ pub async fn write_note(args: NoteWriteArgs, app: AppHandle) -> Result<i64, Stri
     crate::shared::blocking::blocking("write_note", move || write_note_inner(args, app)).await
 }
 
-pub fn write_note_inner(args: NoteWriteArgs, app: AppHandle) -> Result<i64, String> {
-    let buffer_manager = app.state::<BufferManager>();
-    log::debug!(
-        "Writing note vault_id={} note_id={}",
-        args.vault_id,
-        args.note_id
-    );
-    let root = storage::vault_path(&app, &args.vault_id)?;
-    let abs = safe_vault_abs_for_write(&root, &args.note_id)?;
+/// Holds the note lock over the time check and the write, and returns the new time.
+pub(crate) fn save_if_unchanged(
+    abs: &Path,
+    expected_mtime_ms: Option<i64>,
+    save: impl FnOnce() -> Result<(), String>,
+) -> Result<i64, String> {
+    save_and_queue(abs, expected_mtime_ms, save, |_| ()).map(|(mtime_ms, ())| mtime_ms)
+}
 
-    if let Some(expected) = args.expected_mtime_ms {
-        match file_meta(&abs) {
+/// `queue` gets the new time and runs under the same lock, so the index queue has
+/// the writes of a note in the order of the disk. It must not wait.
+pub(crate) fn save_and_queue<T>(
+    abs: &Path,
+    expected_mtime_ms: Option<i64>,
+    save: impl FnOnce() -> Result<(), String>,
+    queue: impl FnOnce(i64) -> T,
+) -> Result<(i64, T), String> {
+    let _lock = lock_note(abs);
+    if let Some(expected) = expected_mtime_ms {
+        match file_meta(abs) {
             Ok((disk_mtime, _, _)) if disk_mtime != expected => {
                 return Err("conflict:mtime_mismatch".to_string());
             }
@@ -647,17 +670,23 @@ pub fn write_note_inner(args: NoteWriteArgs, app: AppHandle) -> Result<i64, Stri
             _ => {}
         }
     }
+    save()?;
+    let (mtime_ms, _, _) = file_meta(abs)?;
+    Ok((mtime_ms, queue(mtime_ms)))
+}
 
-    buffer_manager.save_note(
-        &app.state::<WatchedBoard>(),
-        &args.vault_id,
-        &args.note_id,
-        &abs,
-        &args.markdown,
-    )?;
+pub fn write_note_inner(args: NoteWriteArgs, app: AppHandle) -> Result<i64, String> {
+    log::debug!(
+        "Writing note vault_id={} note_id={}",
+        args.vault_id,
+        args.note_id
+    );
+    let root = storage::vault_path(&app, &args.vault_id)?;
+    let abs = safe_vault_abs_for_write(&root, &args.note_id)?;
 
-    let (new_mtime, _, _) = file_meta(&abs)?;
-    Ok(new_mtime)
+    save_if_unchanged(&abs, args.expected_mtime_ms, || {
+        save_note(&app.state::<WatchedBoard>(), &abs, &args.markdown)
+    })
 }
 
 #[derive(Serialize, Type)]
@@ -686,7 +715,6 @@ pub fn write_and_index_note_inner(
     args: NoteWriteArgs,
     app: AppHandle,
 ) -> Result<WriteAndIndexResult, String> {
-    let buffer_manager = app.state::<BufferManager>();
     log::debug!(
         "Write+index note vault_id={} note_id={}",
         args.vault_id,
@@ -695,41 +723,21 @@ pub fn write_and_index_note_inner(
     let root = storage::vault_path(&app, &args.vault_id)?;
     let abs = safe_vault_abs_for_write(&root, &args.note_id)?;
 
-    if let Some(expected) = args.expected_mtime_ms {
-        match file_meta(&abs) {
-            Ok((disk_mtime, _, _)) if disk_mtime != expected => {
-                return Err("conflict:mtime_mismatch".to_string());
-            }
-            Err(_) => {
-                return Err("conflict:file_missing".to_string());
-            }
-            _ => {}
-        }
-    }
-
-    buffer_manager.save_note(
-        &app.state::<WatchedBoard>(),
-        &args.vault_id,
-        &args.note_id,
+    let index = NoteTextIndex::open(&app, &args.vault_id, &args.note_id)?;
+    // The writer emits metadata-changed post-commit for this upsert; the save
+    // reply depends only on the file write.
+    let (new_mtime, index_reply) = save_and_queue(
         &abs,
-        &args.markdown,
+        args.expected_mtime_ms,
+        || save_note(&app.state::<WatchedBoard>(), &abs, &args.markdown),
+        |mtime_ms| index.queue(args.markdown.clone(), Some(mtime_ms)),
     )?;
-
-    let (new_mtime, _, _) = file_meta(&abs)?;
+    if args.wait_for_index.unwrap_or(false) {
+        index_reply.recv().map_err(|e| e.to_string())??;
+    }
     let blurb = extract_blurb_from_content(&args.markdown);
     let color = extract_frontmatter_str_field(&args.markdown, "color");
     let icon = extract_frontmatter_str_field(&args.markdown, "icon");
-
-    // The writer emits metadata-changed post-commit for this upsert; the save
-    // reply depends only on the file write above.
-    crate::features::search::service::index_upsert_note_with_content(
-        &app,
-        &args.vault_id,
-        &args.note_id,
-        args.markdown,
-        Some(new_mtime),
-        args.wait_for_index.unwrap_or(false),
-    )?;
 
     Ok(WriteAndIndexResult {
         new_mtime,
@@ -749,7 +757,12 @@ pub struct NoteCreateArgs {
 #[tauri::command]
 #[specta::specta]
 pub async fn create_note(args: NoteCreateArgs, app: AppHandle) -> Result<NoteMeta, String> {
-    crate::shared::blocking::blocking("create_note", move || create_note_inner(args, app)).await
+    crate::shared::blocking::blocking("create_note", move || {
+        let root = storage::vault_path(&app, &args.vault_id)?;
+        let _lock = lock_note(&safe_vault_abs(&root, &args.note_path)?);
+        create_note_inner(args, app)
+    })
+    .await
 }
 
 pub fn create_note_inner(args: NoteCreateArgs, app: AppHandle) -> Result<NoteMeta, String> {
@@ -1165,7 +1178,25 @@ pub async fn copy_file(
 #[tauri::command]
 #[specta::specta]
 pub async fn rename_note(args: NoteRenameArgs, app: AppHandle) -> Result<(), String> {
-    crate::shared::blocking::blocking("rename_note", move || rename_note_inner(args, app)).await
+    crate::shared::blocking::blocking("rename_note", move || {
+        let _locks = lock_every_note();
+        rename_note_inner(args, app)
+    })
+    .await
+}
+
+pub(crate) fn ensure_free_rename_target(from_abs: &Path, to_abs: &Path) -> Result<(), String> {
+    let is_case_change = || {
+        from_abs.to_string_lossy().to_lowercase() == to_abs.to_string_lossy().to_lowercase()
+            && from_abs.canonicalize().ok() == to_abs.canonicalize().ok()
+    };
+    if std::fs::symlink_metadata(to_abs).is_err()
+        || is_same_entry(from_abs, to_abs)
+        || is_case_change()
+    {
+        return Ok(());
+    }
+    Err("note already exists".to_string())
 }
 
 pub fn rename_note_inner(args: NoteRenameArgs, app: AppHandle) -> Result<(), String> {
@@ -1178,13 +1209,7 @@ pub fn rename_note_inner(args: NoteRenameArgs, app: AppHandle) -> Result<(), Str
     let root = storage::vault_path(&app, &args.vault_id)?;
     let from_abs = safe_vault_abs(&root, &args.from)?;
     let to_abs = safe_vault_rename_target_abs(&root, &args.to)?;
-    if to_abs.exists() {
-        let from_canon = from_abs.canonicalize().map_err(|e| e.to_string())?;
-        let to_canon = to_abs.canonicalize().map_err(|e| e.to_string())?;
-        if from_canon != to_canon {
-            return Err("note already exists".to_string());
-        }
-    }
+    ensure_free_rename_target(&from_abs, &to_abs)?;
     let dir = to_abs.parent().ok_or("invalid destination path")?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     rename_with_temp_path(&from_abs, &to_abs)?;
@@ -1194,7 +1219,6 @@ pub fn rename_note_inner(args: NoteRenameArgs, app: AppHandle) -> Result<(), Str
     if to_parent != from_parent {
         invalidate_folder_cache(&args.vault_id, &to_parent);
     }
-    update_backlinks_after_rename(&app, &args.vault_id, &root, &args.from, &args.to);
     emit_metadata_changed(
         &app,
         MetadataChangedEvent::Rename {
@@ -1204,43 +1228,6 @@ pub fn rename_note_inner(args: NoteRenameArgs, app: AppHandle) -> Result<(), Str
         },
     );
     Ok(())
-}
-
-fn update_backlinks_after_rename(
-    app: &AppHandle,
-    vault_id: &str,
-    vault_root: &std::path::Path,
-    old_path: &str,
-    new_path: &str,
-) {
-    let backlink_notes = match search_service::with_read_conn(app, vault_id, |conn| {
-        search_db::get_backlinks(conn, old_path)
-    }) {
-        Ok(notes) => notes,
-        Err(_) => return,
-    };
-
-    let mut target_map = HashMap::new();
-    target_map.insert(old_path.to_string(), new_path.to_string());
-
-    for note in &backlink_notes {
-        let abs_path = vault_root.join(&note.path);
-        let content = match std::fs::read_to_string(&abs_path) {
-            Ok(c) => c,
-            Err(_) => continue,
-        };
-
-        let result = search_service::rewrite_note_links(
-            content,
-            note.path.clone(),
-            note.path.clone(),
-            target_map.clone(),
-        );
-
-        if result.changed {
-            let _ = io_utils::atomic_write(&abs_path, result.markdown.as_bytes());
-        }
-    }
 }
 
 #[derive(Debug, Deserialize, Type)]
@@ -1466,10 +1453,30 @@ pub struct FolderStats {
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_note(args: NoteDeleteArgs, app: AppHandle) -> Result<TrashedEntry, String> {
-    crate::shared::blocking::blocking("delete_note", move || delete_note_inner(args, app)).await
+    crate::shared::blocking::blocking("delete_note", move || {
+        let root = storage::vault_path(&app, &args.vault_id)?;
+        let _lock = lock_note(&safe_vault_abs(&root, &args.note_id)?);
+        delete_note_inner(args, app)
+    })
+    .await
 }
 
-fn vault_and_trash_roots(app: &AppHandle, vault_id: &str) -> Result<(PathBuf, PathBuf), String> {
+pub(crate) fn vault_and_trash_roots(
+    app: &AppHandle,
+    vault_id: &str,
+) -> Result<(PathBuf, PathBuf), String> {
+    let (vault_root, trash_root) = vault_and_unfollowed_trash_roots(app, vault_id)?;
+    let approvals = link_approval::link_approvals(app)?;
+    let trash_root =
+        link_approval::trash_root_behind_link(&approvals, vault_id, &vault_root, trash_root);
+    Ok((vault_root, trash_root))
+}
+
+/// The purge asks nobody, so it gets the path that a link still refuses.
+fn vault_and_unfollowed_trash_roots(
+    app: &AppHandle,
+    vault_id: &str,
+) -> Result<(PathBuf, PathBuf), String> {
     let store = storage::load_store(app)?;
     let entry = store
         .vaults
@@ -1489,11 +1496,7 @@ pub fn delete_note_inner(args: NoteDeleteArgs, app: AppHandle) -> Result<Trashed
         args.note_id
     );
     let (root, trash_root) = vault_and_trash_roots(&app, &args.vault_id)?;
-    let abs = safe_vault_abs(&root, &args.note_id)?;
-    if abs.is_dir() {
-        return Err(format!("cannot delete {}: path is a directory", args.note_id));
-    }
-    let trashed = trash::move_to_trash(&trash_root, &abs, &args.note_id, storage::now_ms())?;
+    let trashed = trash_file(&root, &trash_root, &args.note_id)?;
     invalidate_note_parent_folder_cache(&args.vault_id, &args.note_id);
     emit_metadata_changed(
         &app,
@@ -1675,6 +1678,7 @@ fn is_descendant_path(path: &str, parent: &str) -> bool {
 // the target destroys the target.
 pub(crate) fn is_same_entry(source_abs: &Path, target_abs: &Path) -> bool {
     !source_abs.is_symlink()
+        && !target_abs.is_symlink()
         && matches!(
             (source_abs.canonicalize(), target_abs.canonicalize()),
             (Ok(source), Ok(target)) if source == target
@@ -2001,7 +2005,11 @@ pub async fn move_items(
     args: MoveItemsArgs,
     app: AppHandle,
 ) -> Result<Vec<MoveItemResult>, String> {
-    crate::shared::blocking::blocking("move_items", move || move_items_inner(args, app)).await
+    crate::shared::blocking::blocking("move_items", move || {
+        let _locks = lock_every_note();
+        move_items_inner(args, app)
+    })
+    .await
 }
 
 pub fn move_items_inner(
@@ -2043,7 +2051,11 @@ pub(crate) fn move_items_in_vault(
 #[tauri::command]
 #[specta::specta]
 pub async fn rename_folder(args: FolderRenameArgs, app: AppHandle) -> Result<(), String> {
-    crate::shared::blocking::blocking("rename_folder", move || rename_folder_inner(args, app)).await
+    crate::shared::blocking::blocking("rename_folder", move || {
+        let _locks = lock_every_note();
+        rename_folder_inner(args, app)
+    })
+    .await
 }
 
 pub fn rename_folder_inner(args: FolderRenameArgs, app: AppHandle) -> Result<(), String> {
@@ -2084,7 +2096,11 @@ pub struct FolderDeleteArgs {
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_folder(args: FolderDeleteArgs, app: AppHandle) -> Result<TrashedEntry, String> {
-    crate::shared::blocking::blocking("delete_folder", move || delete_folder_inner(args, app)).await
+    crate::shared::blocking::blocking("delete_folder", move || {
+        let _locks = lock_every_note();
+        delete_folder_inner(args, app)
+    })
+    .await
 }
 
 pub fn delete_folder_inner(args: FolderDeleteArgs, app: AppHandle) -> Result<TrashedEntry, String> {
@@ -2121,6 +2137,7 @@ pub async fn restore_trashed_entry(
     app: AppHandle,
 ) -> Result<RestoredEntry, String> {
     crate::shared::blocking::blocking("restore_trashed_entry", move || {
+        let _locks = lock_every_note();
         restore_trashed_entry_inner(args, app)
     })
     .await
@@ -2138,10 +2155,66 @@ fn restore_trashed_entry_inner(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn list_trash(app: AppHandle, vault_id: String) -> Result<Vec<TrashListEntry>, String> {
+    crate::shared::blocking::blocking("list_trash", move || {
+        let (_, trash_root) = vault_and_trash_roots(&app, &vault_id)?;
+        trash::list_trash(&trash_root)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_trashed_entries(
+    app: AppHandle,
+    vault_id: String,
+    trash_ids: Vec<String>,
+) -> Result<(), String> {
+    crate::shared::blocking::blocking("delete_trashed_entries", move || {
+        let _locks = lock_every_note();
+        let (_, trash_root) = vault_and_trash_roots(&app, &vault_id)?;
+        trash::delete_entries(&trash_root, &trash_ids)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn trash_vault_file(
+    app: AppHandle,
+    vault_id: String,
+    relative_path: String,
+) -> Result<TrashedEntry, String> {
+    crate::shared::blocking::blocking("trash_vault_file", move || {
+        let (root, trash_root) = vault_and_trash_roots(&app, &vault_id)?;
+        let trashed = trash_file(&root, &trash_root, &relative_path)?;
+        invalidate_note_parent_folder_cache(&vault_id, &relative_path);
+        Ok(trashed)
+    })
+    .await
+}
+
+pub(crate) fn trash_file(
+    root: &Path,
+    trash_root: &Path,
+    relative_path: &str,
+) -> Result<TrashedEntry, String> {
+    let abs = safe_vault_abs(root, relative_path)?;
+    if abs.is_dir() {
+        return Err(format!("cannot delete {relative_path}: path is a directory"));
+    }
+    trash::move_to_trash(trash_root, &abs, relative_path, storage::now_ms())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn purge_expired_trash(app: AppHandle, vault_id: String) -> Result<usize, String> {
     crate::shared::blocking::blocking("purge_expired_trash", move || {
-        let (_, trash_root) = vault_and_trash_roots(&app, &vault_id)?;
-        trash::purge_expired(&trash_root, storage::now_ms())
+        let (root, trash_root) = vault_and_unfollowed_trash_roots(&app, &vault_id)?;
+        if storage::vault_mode_for_id(&app, &vault_id)? == storage::VaultMode::Vault {
+            io_utils::remove_old_staging_files(&root, std::time::SystemTime::now());
+        }
+        trash::purge_expired(&trash_root, &root, storage::now_ms())
     })
     .await
 }
@@ -2430,19 +2503,76 @@ fn write_vault_file_inner(
     }
     let root = storage::vault_path(&app, &vault_id)?;
     let abs = safe_vault_abs(&root, &relative_path)?;
-    let board = app.state::<crate::features::canvas::watched_board::WatchedBoard>();
+    write_vault_text(&app.state(), &abs, &content, create_only, expected_content.as_deref())
+}
+
+pub(crate) fn write_vault_text(
+    board: &WatchedBoard,
+    abs: &Path,
+    content: &str,
+    create_only: bool,
+    expected_content: Option<&str>,
+) -> Result<(), String> {
+    let _lock = lock_note(abs);
     if let Some(expected) = expected_content {
         if create_only {
             return Err("Cannot compare existing content when creating a file".into());
         }
-        return board.save_local_board(&abs, &content, &expected);
+        return board.save_local_board(abs, content, expected);
     }
     if create_only {
         return board
-            .local_write(&abs, || io_utils::create_file(&abs, content.as_bytes()))?
+            .local_write(abs, || io_utils::create_file(abs, content.as_bytes()))?
             .ok_or_else(|| "This agent-managed canvas is watch-only".into());
     }
-    board.write_local_file(&abs, content.as_bytes())
+    board.write_local_file(abs, content.as_bytes())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn copy_vault_file_aside(
+    app: AppHandle,
+    vault_id: String,
+    relative_path: String,
+    copy_path: String,
+) -> Result<(), String> {
+    crate::shared::blocking::blocking("copy_vault_file_aside", move || {
+        if storage::vault_mode_for_id(&app, &vault_id)? == storage::VaultMode::Browse {
+            return Err("cannot write to .carbide/ in browse mode".to_string());
+        }
+        copy_app_file_aside(
+            &storage::vault_path(&app, &vault_id)?,
+            &relative_path,
+            &copy_path,
+        )
+    })
+    .await
+}
+
+/// Copies the bytes of a file of the app folder to a new name in that folder.
+/// Both real paths must be in the folder, so a link cannot bring in a note.
+pub(crate) fn copy_app_file_aside(
+    vault_root: &Path,
+    relative_path: &str,
+    copy_path: &str,
+) -> Result<(), String> {
+    let app_dir = canonical_vault_root(&vault_root.join(constants::APP_DIR))?;
+    let source = safe_vault_abs(vault_root, relative_path)?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    let copy = safe_vault_abs(vault_root, copy_path)?;
+    let copy_dir = copy
+        .parent()
+        .ok_or_else(|| format!("{copy_path}: the path has no folder"))?
+        .canonicalize()
+        .map_err(|e| e.to_string())?;
+    if !source.starts_with(&app_dir) || !copy_dir.starts_with(&app_dir) {
+        return Err(format!(
+            "cannot copy \"{relative_path}\" to \"{copy_path}\": the two paths must be in {}/",
+            constants::APP_DIR
+        ));
+    }
+    io_utils::copy_to_new_file(&source, &copy)
 }
 
 #[tauri::command]

@@ -16,10 +16,12 @@ import type {
 } from "$lib/features/folder/types/folder_service_result";
 import type { MoveConflictPolicy, MoveItem } from "$lib/shared/types/filetree";
 import { PAGE_SIZE } from "$lib/shared/constants/pagination";
+import { is_linked_note_path } from "$lib/shared/types/note";
 import { error_message } from "$lib/shared/utils/error_message";
 import {
   is_path_same_or_descendant,
   paths_equal_ignore_case,
+  type PathMove,
 } from "$lib/shared/utils/path";
 import { create_logger } from "$lib/shared/utils/logger";
 import { move_destination_path } from "$lib/features/folder/domain/filetree";
@@ -46,11 +48,16 @@ export class FolderService {
     private readonly watcher_service?: {
       suppress_tree_refresh(): void;
       resume_tree_refresh(): void;
+      begin_move(path: string): void;
+      end_move(path: string): void;
     } | null,
     private readonly open_editors?: Pick<
       NoteService,
-      "repath_open_notes"
+      "repath_open_notes" | "during_move"
     > | null,
+    private readonly follow_open_files: (
+      moves: readonly PathMove[],
+    ) => void = () => {},
   ) {}
 
   private get_active_vault_id(): VaultId | null {
@@ -128,9 +135,31 @@ export class FolderService {
     return path_map;
   }
 
+  private async list_indexed_notes_of_folders(
+    vault_id: VaultId,
+    items: MoveItem[],
+  ): Promise<Map<string, string[]>> {
+    const folders = items.filter((item) => item.is_folder);
+    return new Map(
+      await Promise.all(
+        folders.map(
+          async ({ path }) =>
+            [
+              path,
+              await this.index_port.list_note_paths_by_prefix(
+                vault_id,
+                `${path}/`,
+              ),
+            ] as const,
+        ),
+      ),
+    );
+  }
+
   private build_move_path_map(
     results: MoveItemResult[],
     items_by_path: Map<string, MoveItem>,
+    notes_by_folder: Map<string, string[]>,
   ): Map<string, string> {
     const path_map = new Map<string, string>();
 
@@ -152,7 +181,7 @@ export class FolderService {
       const folder_path_map = this.build_note_path_map_for_prefix_move(
         `${result.path}/`,
         `${result.new_path}/`,
-        this.notes_store.notes.map((note) => note.path),
+        notes_by_folder.get(result.path) ?? [],
       );
       for (const [old_note_path, new_note_path] of folder_path_map) {
         path_map.set(old_note_path, new_note_path);
@@ -219,32 +248,59 @@ export class FolderService {
     );
   }
 
-  private apply_move_result_sync(item: MoveItem, result: MoveItemResult): void {
+  // A viewer with no tab at its path is removed, so the open files change in the
+  // same step as the tabs, and before them. After a vault change, the tabs
+  // and the lists hold the files of the other vault.
+  private show_moves(
+    vault_id: VaultId,
+    moves: { item: MoveItem; new_path: string }[],
+  ): void {
+    if (this.get_active_vault_id() !== vault_id) return;
+    this.follow_open_files(
+      moves.map(({ item, new_path }) => ({ from: item.path, to: new_path })),
+    );
+    for (const { item, new_path } of moves) {
+      this.show_new_path(item, new_path);
+    }
+  }
+
+  private readonly is_stored_path = (path: string) =>
+    this.notes_store.holds_path(path);
+
+  private show_new_path(item: MoveItem, new_path: string): void {
     if (item.is_folder) {
-      this.apply_folder_rename(result.path, result.new_path);
+      this.apply_folder_rename(item.path, new_path);
       this.tab_store.update_tab_path_prefix(
-        `${result.path}/`,
-        `${result.new_path}/`,
+        `${item.path}/`,
+        `${new_path}/`,
+        this.is_stored_path,
       );
       return;
     }
 
-    const old_note_path = as_note_path(result.path);
-    const new_note_path = as_note_path(result.new_path);
+    const old_note_path = as_note_path(item.path);
+    const new_note_path = as_note_path(new_path);
     this.notes_store.rename_note(old_note_path, new_note_path);
     this.open_editors?.repath_open_notes({
       old_path: old_note_path,
       new_path: new_note_path,
     });
 
-    const renamed_note = this.notes_store.notes.find(
-      (note) => note.path === new_note_path,
-    );
-    if (renamed_note) {
-      this.notes_store.rename_recent_note(old_note_path, renamed_note);
-    }
+    this.notes_store.repath_recent_note(old_note_path, new_note_path);
 
-    this.tab_store.update_tab_path(old_note_path, new_note_path);
+    this.tab_store.update_tab_path(
+      old_note_path,
+      new_note_path,
+      undefined,
+      this.is_stored_path,
+    );
+  }
+
+  // For a move that a tool of an agent made. The tool also repairs the links and
+  // the index.
+  follow_move(item: MoveItem, new_path: string): void {
+    const vault_id = this.get_active_vault_id();
+    if (vault_id) this.show_moves(vault_id, [{ item, new_path }]);
   }
 
   private async apply_move_result_index(
@@ -406,6 +462,12 @@ export class FolderService {
     }
   }
 
+  // The open notes get the new path before the move counts as finished, so a
+  // save that waited for it writes to the new path.
+  private during_move<T>(paths: string[], move: () => Promise<T>): Promise<T> {
+    return this.open_editors?.during_move(paths, move) ?? move();
+  }
+
   async rename_folder(
     folder_path: string,
     new_path: string,
@@ -428,7 +490,12 @@ export class FolderService {
         ),
       );
 
-      await this.notes_port.rename_folder(vault_id, folder_path, new_path);
+      await this.during_move([folder_path], async () => {
+        await this.notes_port.rename_folder(vault_id, folder_path, new_path);
+        this.show_moves(vault_id, [
+          { item: { path: folder_path, is_folder: true }, new_path },
+        ]);
+      });
 
       await this.run_link_repair(vault_id, path_map);
 
@@ -449,6 +516,25 @@ export class FolderService {
     }
   }
 
+  private async move_files(
+    vault_id: VaultId,
+    items: MoveItem[],
+    target_folder: string,
+    on_conflict: MoveConflictPolicy,
+  ): Promise<MoveItemResult[]> {
+    for (const { path } of items) this.watcher_service?.begin_move(path);
+    try {
+      return await this.notes_port.move_items(
+        vault_id,
+        items,
+        target_folder,
+        on_conflict,
+      );
+    } finally {
+      for (const { path } of items) this.watcher_service?.end_move(path);
+    }
+  }
+
   async move_items(
     items: MoveItem[],
     target_folder: string,
@@ -463,25 +549,51 @@ export class FolderService {
 
     this.watcher_service?.suppress_tree_refresh();
     try {
-      const results = await this.notes_port.move_items(
+      // The watcher can take the old paths out of the index after the move.
+      const notes_by_folder = await this.list_indexed_notes_of_folders(
         vault_id,
         items,
-        target_folder,
-        on_conflict,
       );
-
       const items_by_path = new Map(
         items.map((item) => [item.path, item] as const),
       );
-      for (const result of results) {
-        if (!result.replaced_trash_id) continue;
-        await this.remove_replaced_target(
-          vault_id,
-          this.find_stored_path(result.new_path),
-          items_by_path.get(result.path)?.is_folder ?? false,
-        );
-      }
-      const path_map = this.build_move_path_map(results, items_by_path);
+      const target_removals: Promise<void>[] = [];
+      const results = await this.during_move(
+        items.map(({ path }) => path),
+        async () => {
+          const moved = await this.move_files(
+            vault_id,
+            items,
+            target_folder,
+            on_conflict,
+          );
+          for (const result of moved) {
+            if (!result.replaced_trash_id) continue;
+            target_removals.push(
+              this.remove_replaced_target(
+                vault_id,
+                this.find_stored_path(result.new_path),
+                items_by_path.get(result.path)?.is_folder ?? false,
+              ),
+            );
+          }
+          this.show_moves(
+            vault_id,
+            moved.flatMap(({ path, new_path, success }) => {
+              const item = items_by_path.get(path);
+              return item && success ? [{ item, new_path }] : [];
+            }),
+          );
+          return moved;
+        },
+      );
+
+      await Promise.all(target_removals);
+      const path_map = this.build_move_path_map(
+        results,
+        items_by_path,
+        notes_by_folder,
+      );
 
       await this.run_link_repair(vault_id, path_map);
 
@@ -490,7 +602,6 @@ export class FolderService {
         if (!result.success) continue;
         const item = items_by_path.get(result.path);
         if (!item) continue;
-        this.apply_move_result_sync(item, result);
         index_promises.push(
           this.update_index_after_move(
             result.new_path,
@@ -544,6 +655,25 @@ export class FolderService {
       },
       show_hidden_files,
     );
+  }
+
+  async load_indexed_paths(): Promise<void> {
+    const vault_id = this.get_active_vault_id();
+    if (!vault_id) return;
+    try {
+      const paths = await this.index_port.list_note_paths_by_prefix(
+        vault_id,
+        "",
+      );
+      if (this.get_active_vault_id() !== vault_id) return;
+      this.notes_store.set_indexed_paths(
+        paths.filter((path) => !is_linked_note_path(path)),
+      );
+    } catch (error) {
+      log.warn("List of the indexed files failed", {
+        error: error_message(error),
+      });
+    }
   }
 
   async clear_folder_cache(): Promise<void> {

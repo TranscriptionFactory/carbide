@@ -62,10 +62,18 @@
   );
   const drag_handle_always = $derived(drag_handle_mode === "always");
 
-  const create_note_hotkey = $derived(
-    stores.ui.hotkeys_config.bindings.find(
-      (b) => b.action_id === ACTION_IDS.note_create,
-    )?.key ?? null,
+  const EMPTY_LINKS = [
+    { label: "Open Notes", action_id: ACTION_IDS.omnibar_open },
+    { label: "Today's Note", action_id: ACTION_IDS.daily_notes_open_today },
+  ] as const;
+  const EMPTY_RECENTS_LIMIT = 5;
+
+  const hotkey_for = (action_id: string): string | null =>
+    stores.ui.hotkeys_config.bindings.find((b) => b.action_id === action_id)
+      ?.key ?? null;
+  const create_note_hotkey = $derived(hotkey_for(ACTION_IDS.note_create));
+  const recent_notes = $derived(
+    stores.notes.recent_notes.slice(0, EMPTY_RECENTS_LIMIT),
   );
 
   $effect(() => {
@@ -127,6 +135,10 @@
   {:else if active_tab?.kind === "assistant_session"}
     <AssistantSessionTabView
       session={stores.assistant_sessions.get(active_tab.session_id)}
+      vault={stores.vault.vault}
+      is_live={stores.assistant_runs.active.some(
+        (run) => run.origin.session_id === active_tab.session_id,
+      )}
       on_open_path={(path) =>
         void action_registry.execute(
           ACTION_IDS.rag_open_citation,
@@ -324,6 +336,39 @@
               void action_registry.execute(ACTION_IDS.canvas_create)}
             >New Drawing</Button
           >
+        </div>
+        <div class="w-full text-left">
+          {#each EMPTY_LINKS as link (link.action_id)}
+            {@const hotkey = hotkey_for(link.action_id)}
+            <Button
+              variant="ghost"
+              size="sm"
+              class="w-full justify-between"
+              onclick={() => void action_registry.execute(link.action_id)}
+            >
+              {link.label}
+              {#if hotkey}<HotkeyKey {hotkey} />{/if}
+            </Button>
+          {/each}
+          {#if recent_notes.length > 0}
+            <p class="px-3 pt-3 pb-1 text-xs text-muted-foreground">Recent</p>
+            {#each recent_notes as note (note.id)}
+              <Button
+                variant="ghost"
+                size="sm"
+                class="w-full justify-start"
+                title={note.path}
+                data-testid="empty-recent-note"
+                onclick={() =>
+                  void action_registry.execute(ACTION_IDS.note_open, {
+                    note_path: note.path,
+                    cleanup_if_missing: true,
+                  })}
+              >
+                <span class="truncate">{note.title}</span>
+              </Button>
+            {/each}
+          {/if}
         </div>
       </div>
     </div>

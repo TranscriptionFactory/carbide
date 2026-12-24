@@ -1,6 +1,7 @@
 import { set_toast_sink } from "$lib/shared/ui/toast_sink";
 import type { Ports } from "$lib/app/di/app_ports";
 import { create_app_stores } from "$lib/app/bootstrap/create_app_stores";
+import type { PathMove } from "$lib/shared/utils/path";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { register_actions } from "$lib/app/action_registry/register_actions";
@@ -61,10 +62,12 @@ import {
   DocumentEditService,
   ProposalApplyService,
   ProposalPersistenceService,
+  create_storage_problem_notice,
   ProposalRevertService,
   UnattendedRunService,
   build_unattended_prompt,
   create_proposal_mutation_tauri_adapter,
+  build_chat_query_input,
   create_assistant_transport_tauri_adapter,
   register_assistant_actions,
   register_assistant_edit_actions,
@@ -73,6 +76,7 @@ import {
   memory_notes_query,
   type AssistantDocumentPort,
   type MemoryIndexPort,
+  type OnPathsMoved,
   type ProposalCheckpointPort,
   type ProposalNotePort,
   type RetrievalPort,
@@ -134,7 +138,7 @@ import {
   register_reference_actions,
   CitationPicker,
 } from "$lib/features/reference";
-import { McpService } from "$lib/features/mcp";
+import { McpService, register_mcp_actions } from "$lib/features/mcp";
 import { SmartLinksService } from "$lib/features/smart_links";
 // STT removed — archived on archive/stt-main
 // import { SttService, register_stt_actions } from "$lib/features/stt";
@@ -657,13 +661,19 @@ export function create_app_context(input: {
     input.ports.index,
     stores.editor,
     stores.tab,
-    now_ms,
     (path) => {
       editor_service.close_buffer(path);
     },
-    (path) => {
-      watcher_service.suppress_next(path);
+    (path, mtime_ms) => {
+      if (mtime_ms === undefined) watcher_service.suppress_next(path);
+      else watcher_service.record_self_write(path, mtime_ms);
     },
+    () => ({
+      primary: editor_service,
+      secondary: secondary_editor_manager.get_editor(),
+      secondary_store: secondary_editor_manager.get_editor_store(),
+      is_vault_open: (vault_id) => stores.vault.vault?.id === vault_id,
+    }),
   );
 
   const folder_service = new FolderService(
@@ -679,6 +689,11 @@ export function create_app_context(input: {
     watcher_service,
     {
       repath_open_notes: (repath) => note_service?.repath_open_notes(repath),
+      during_move: (paths, move) =>
+        note_service ? note_service.during_move(paths, move) : move(),
+    },
+    (moves) => {
+      follow_open_files(moves);
     },
   );
 
@@ -736,6 +751,10 @@ export function create_app_context(input: {
     stores.tab,
     editor_callbacks,
   );
+  editor_service.set_side_pane({
+    get_editor: () => secondary_editor_manager.get_editor(),
+    is_focused: () => stores.tab.active_pane === "secondary",
+  });
 
   note_service = new NoteService(
     input.ports.notes,
@@ -751,6 +770,14 @@ export function create_app_context(input: {
     (path, detail) => {
       if (detail?.mtime_ms !== undefined) {
         watcher_service.record_self_write(path, detail.mtime_ms);
+        return;
+      }
+      if (detail?.kind === "move_start") {
+        watcher_service.begin_move(path);
+        return;
+      }
+      if (detail?.kind === "move_end") {
+        watcher_service.end_move(path);
         return;
       }
       watcher_service.suppress_next(
@@ -794,13 +821,13 @@ export function create_app_context(input: {
     input.ports.tag,
     note_service,
     stores.tab,
+    input.ports.index,
   );
 
   const tab_service = new TabService(
     input.ports.vault_settings,
     stores.vault,
     stores.tab,
-    stores.notes,
     note_service,
   );
 
@@ -896,6 +923,7 @@ export function create_app_context(input: {
   const assistant_sessions_service = new AssistantSessionService(
     input.ports.assistant_persistence,
     assistant_kernel,
+    create_storage_problem_notice("chats"),
   );
 
   const assistant_proposal_persistence = new ProposalPersistenceService(
@@ -934,6 +962,7 @@ export function create_app_context(input: {
     retrieval,
     memory_index,
     assistant_kernel,
+    () => stores.vault.active_vault_id,
   );
 
   const bases_service = new BasesService(input.ports.bases, stores.bases);
@@ -953,6 +982,7 @@ export function create_app_context(input: {
       editor_service.update_task_checkbox(line_number, status),
   );
 
+  const moving_note_service = note_service;
   const canvas_service = new CanvasService(
     input.ports.canvas,
     stores.vault,
@@ -960,7 +990,17 @@ export function create_app_context(input: {
     stores.op,
     now_ms,
     input.ports.notes,
+    (path, write) => moving_note_service.write_outside_move(path, write),
   );
+
+  const follow_open_files = (moves: readonly PathMove[]) => {
+    const is_stored = (path: string) => stores.notes.holds_path(path);
+    document_service.follow_moves(moves, is_stored);
+    canvas_service.follow_moves(moves, is_stored);
+  };
+  const repair_boards_after_moves = (moves: readonly PathMove[]) => {
+    void action_registry.execute(ACTION_IDS.canvas_repair_refs, moves);
+  };
 
   const tag_service = new TagService(
     input.ports.tag,
@@ -1034,10 +1074,32 @@ export function create_app_context(input: {
   //   now_ms,
   // );
 
+  const on_paths_moved: OnPathsMoved = (moves, chat_ids) => {
+    const { vault_id } = stores.assistant_sessions;
+    for (const id of stores.assistant_chat.move_scope_paths(moves, chat_ids)) {
+      const session = stores.assistant_sessions.get_loaded(id);
+      if (!vault_id || !session) continue;
+      void assistant_sessions_service.save_session(vault_id, session);
+    }
+  };
+
   const base_action_input = {
     registry: action_registry,
     workspace_reconcile,
     secondary_editor: () => secondary_editor_manager.get_editor(),
+    on_paths_moved,
+    on_files_moved: (moves: readonly PathMove[]) => {
+      follow_open_files(moves);
+      repair_boards_after_moves(moves);
+    },
+    follow_open_files,
+    repair_boards_after_moves,
+    save_boards_under: (path: string) =>
+      canvas_service.save_dirty_under(path, (tab_id) =>
+        stores.tab.tabs.some((tab) => tab.id === tab_id),
+      ),
+    chats_scoped_to: (path: string) =>
+      stores.assistant_chat.chats_scoped_to(path),
     stores: {
       ui: stores.ui,
       vault: stores.vault,
@@ -1053,6 +1115,7 @@ export function create_app_context(input: {
       task: stores.task,
       parsed_note_cache: stores.parsed_note_cache,
       reference: stores.reference,
+      assistant_proposals: stores.assistant_proposals,
       // stt: stores.stt,
     },
     services: {
@@ -1130,9 +1193,7 @@ export function create_app_context(input: {
           );
         },
         async delete_note(note_path) {
-          const note = stores.notes.notes.find(
-            (entry) => entry.path === note_path,
-          );
+          const note = await note_service.find_note(as_note_path(note_path));
           if (!note) throw new Error("Note not found");
           return note_service.delete_note(note);
         },
@@ -1303,7 +1364,7 @@ export function create_app_context(input: {
           markdown: open_note.markdown,
         };
       },
-      execute: (execute_input) => ai_service.execute(execute_input),
+      execute: (execute_input) => ai_service.execute_streaming(execute_input),
     }),
     sidecar: external_mcp_tauri_adapter,
   });
@@ -1454,6 +1515,7 @@ export function create_app_context(input: {
     notes: proposal_notes,
     git: proposal_git,
     documents: assistant_documents,
+    on_paths_moved,
   });
 
   const proposal_revert = new ProposalRevertService({
@@ -1463,6 +1525,7 @@ export function create_app_context(input: {
     notes: proposal_notes,
     git: git_service,
     checkpoint: proposal_git,
+    on_paths_moved,
   });
 
   const unattended_runs = new UnattendedRunService({
@@ -1522,6 +1585,7 @@ export function create_app_context(input: {
     assistant_kernel,
     permissions: input.ports.assistant_permissions,
     assistant_proposals: stores.assistant_proposals,
+    note_links: link_repair_service,
   });
 
   register_assistant_notice_actions({
@@ -1546,6 +1610,12 @@ export function create_app_context(input: {
     ...base_action_input,
     document_store: stores.document,
     canvas_service,
+    mcp_service,
+    mcp_store: stores.mcp,
+  });
+
+  register_mcp_actions({
+    ...base_action_input,
     mcp_service,
     mcp_store: stores.mcp,
   });
@@ -1677,7 +1747,7 @@ export function create_app_context(input: {
     stores.vault,
     stores.ui,
     stores.tab,
-    note_service,
+    base_action_input,
   );
 
   register_recents_actions({
@@ -1702,7 +1772,12 @@ export function create_app_context(input: {
 
   register_task_actions(action_registry, task_service, stores.task, stores.ui);
 
-  register_query_actions(action_registry, query_service, stores.ui);
+  register_query_actions(
+    action_registry,
+    query_service,
+    stores.ui,
+    base_action_input,
+  );
 
   register_daily_notes_actions(action_registry, daily_notes_service, stores.ui);
 
@@ -1749,6 +1824,7 @@ export function create_app_context(input: {
     daily_notes_service,
     bases_service,
     types_service,
+    folder_service,
     watcher_service,
     action_registry,
     workspace_reconcile,
@@ -1791,13 +1867,19 @@ export function create_app_context(input: {
   flush_lsp_sync = reactor_handles.flush_lsp_sync;
 
   const omnibar_ask = new OmnibarAskController({
-    query: (ask_input) => assistant_chat_service.query(ask_input),
+    query: (ask_input) =>
+      assistant_chat_service.query(
+        build_chat_query_input({
+          ...ask_input,
+          settings: stores.ui.editor_settings,
+        }),
+      ),
     sessions: stores.assistant_sessions,
     resolve_provider: () => assistant_kernel.resolve_provider(),
     insert_at_cursor: (text) => {
       editor_service.insert_text(text);
     },
-    can_insert: () => stores.editor.open_note !== null,
+    can_insert: () => editor_service.focused_editor().get_open_note() !== null,
     open_session: (session_id) => {
       void action_registry.execute(
         ACTION_IDS.assistant_open_session,

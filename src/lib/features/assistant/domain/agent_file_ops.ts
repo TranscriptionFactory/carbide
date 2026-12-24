@@ -1,6 +1,7 @@
 import type {
   NativeEditOperation,
   NativeProposal,
+  ToolKind,
 } from "$lib/generated/bindings";
 export type AgentToolCall = {
   id?: string;
@@ -8,6 +9,9 @@ export type AgentToolCall = {
   input_summary: string;
   paths?: string[];
   mutating?: boolean;
+  kind?: ToolKind;
+  // Whether the answer to a permission prompt kept the call from running.
+  refused?: boolean;
   // Set from the terminal event. A tool that was denied, was unavailable, or
   // never reported an outcome still carries the paths its start announced, so
   // "the agent touched this file" and "the agent wrote this file" are not the
@@ -16,6 +20,9 @@ export type AgentToolCall = {
   // Whether the backend reported that the user answered yes to this very call.
   // Auto-approve and a standing grant let a call run with no such answer.
   approved?: boolean;
+  // The proposals in the queue at the end of the call. One that is not here was
+  // made later, so it already names its note by the path that the call left.
+  queued_at_end?: ReadonlySet<string>;
   edit_operations?: NativeEditOperation[];
   proposals?: NativeProposal[];
 };
@@ -43,6 +50,10 @@ const MUTATING_BUILTIN_TOOLS = new Set([
   "NotebookEdit",
 ]);
 
+export function tool_base_name(name: string): string {
+  return name.replace(MCP_TOOL_PREFIX, "");
+}
+
 export function is_mutating_tool(name: string): boolean {
   if (name.startsWith(MCP_TOOL_PREFIX)) {
     return MUTATING_MCP_TOOLS.has(name.slice(MCP_TOOL_PREFIX.length));
@@ -52,6 +63,16 @@ export function is_mutating_tool(name: string): boolean {
 
 export function is_mutating_call(call: AgentToolCall): boolean {
   return call.mutating ?? is_mutating_tool(call.name);
+}
+
+// A shell command names no file that it writes, and one that failed can have
+// written some. The checkpoint tool has the same kind and changes no note.
+export function ran_shell_command(call: AgentToolCall): boolean {
+  return (
+    call.kind === "execute" &&
+    call.refused !== true &&
+    tool_base_name(call.name) !== "create_checkpoint"
+  );
 }
 
 // Rollback scope. Only a call that reported success actually wrote, and only
@@ -109,6 +130,15 @@ export function to_vault_relative_path(
     : normalized;
 }
 
+export function vault_paths_from_call(
+  call: AgentToolCall,
+  vault_path: string,
+): string[] {
+  return paths_from_call(call).map((path) =>
+    to_vault_relative_path(vault_path, path),
+  );
+}
+
 function files_from_tools(
   calls: AgentToolCall[],
   vault_path: string,
@@ -117,17 +147,16 @@ function files_from_tools(
   const paths: string[] = [];
   for (const call of calls) {
     if (!include(call)) continue;
-    for (const path of paths_from_call(call)) {
-      const relative = to_vault_relative_path(vault_path, path);
-      if (relative !== "" && !paths.includes(relative)) paths.push(relative);
+    for (const path of vault_paths_from_call(call, vault_path)) {
+      if (path !== "" && !paths.includes(path)) paths.push(path);
     }
   }
   return paths;
 }
 
 // Refresh scope, deliberately permissive: a mutating tool that failed halfway
-// still left the vault stale, so the tree refresh and the session's
-// changed-files record must see it.
+// still left the vault stale, so the tree refresh and the resync of open notes
+// must see it.
 export function changed_files_from_tools(
   calls: AgentToolCall[],
   vault_path: string,
@@ -140,4 +169,19 @@ export function rollback_files_from_tools(
   vault_path: string,
 ): string[] {
   return files_from_tools(calls, vault_path, is_successful_mutating_call);
+}
+
+// The entries of a session's changed-files record that these calls name. A
+// stored call keeps the path the agent reported, which can be absolute.
+export function paths_changed_by(
+  calls: (AgentToolCall & { kind?: string })[],
+  changed_files: string[],
+  vault_path: string,
+): string[] {
+  const named = new Set(
+    calls
+      .filter((call) => call.kind !== "read" && call.kind !== "search")
+      .flatMap((call) => vault_paths_from_call(call, vault_path)),
+  );
+  return changed_files.filter((file) => named.has(file));
 }

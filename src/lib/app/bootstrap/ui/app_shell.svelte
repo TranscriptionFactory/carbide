@@ -20,6 +20,7 @@
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import LiveRegion from "$lib/shared/a11y/live_region.svelte";
   import { ACTION_IDS } from "$lib/app";
+  import { is_blocking_dialog_open } from "$lib/app/orchestration/blocking_dialog";
   import type { VaultId } from "$lib/shared/types/ids";
 
   type Props = {
@@ -55,25 +56,6 @@
     return () => document.body.classList.remove("macos-drag-strip");
   });
 
-  const any_blocking_dialog_open = $derived(
-    stores.ui.system_dialog_open ||
-      stores.ui.change_vault.open ||
-      stores.ui.change_vault.confirm_discard_open ||
-      stores.ui.folder_open_choice !== null ||
-      stores.ui.file_dialog.mode !== null ||
-      stores.ui.rename_note_dialog.open ||
-      stores.ui.save_note_dialog.open ||
-      stores.ui.create_folder_dialog.open ||
-      stores.ui.rename_folder_dialog.open ||
-      stores.ui.image_paste_dialog.open ||
-      stores.ui.tab_close_confirm.open ||
-      stores.ui.discard_changes_dialog.open ||
-      stores.ui.help_dialog.open ||
-      stores.ui.welcome_dialog.open ||
-      stores.ui.create_canvas_dialog.open ||
-      stores.vim_nav.cheatsheet_open,
-  );
-
   const vault_selection_loading = $derived(
     stores.ui.startup.status === "loading" || stores.ui.change_vault.is_loading,
   );
@@ -81,7 +63,7 @@
   const keyboard = use_keyboard_shortcuts({
     hotkeys_config: () => stores.ui.hotkeys_config,
     is_enabled: () => has_vault,
-    is_blocked: () => any_blocking_dialog_open || omnibar_open,
+    is_blocked: () => omnibar_open || is_blocking_dialog_open(stores.ui),
     is_omnibar_open: () => omnibar_open,
     is_hotkey_recorder_open: () => stores.ui.hotkey_recorder.open,
     is_vault_switcher_open: () => stores.ui.change_vault.open,

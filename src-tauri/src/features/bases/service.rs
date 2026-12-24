@@ -1,4 +1,5 @@
 use crate::features::notes::service as notes_service;
+use crate::features::notes::trash::TrashedEntry;
 use crate::features::search::db as search_db;
 use crate::features::search::model::{
     BaseFilter, BaseQuery, BaseQueryResults, BaseSort, PropertyInfo,
@@ -266,7 +267,7 @@ pub async fn bases_delete_view(
     app: AppHandle,
     vault_id: String,
     path: String,
-) -> Result<(), String> {
+) -> Result<TrashedEntry, String> {
     crate::shared::blocking::blocking("bases_delete_view", move || {
         bases_delete_view_inner(app, vault_id, path)
     })
@@ -277,20 +278,18 @@ pub fn bases_delete_view_inner(
     app: AppHandle,
     vault_id: String,
     path: String,
-) -> Result<(), String> {
-    let root = storage::vault_path(&app, &vault_id)?;
-    delete_view_file(&root, &path)
+) -> Result<TrashedEntry, String> {
+    let (root, trash_root) = notes_service::vault_and_trash_roots(&app, &vault_id)?;
+    delete_view_file(&root, &trash_root, &path)
 }
 
-pub(crate) fn delete_view_file(root: &Path, path: &str) -> Result<(), String> {
+pub(crate) fn delete_view_file(
+    root: &Path,
+    trash_root: &Path,
+    path: &str,
+) -> Result<TrashedEntry, String> {
     require_view_path(path)?;
-    let abs = notes_service::safe_vault_abs(root, path)?;
-
-    if abs.is_file() {
-        std::fs::remove_file(abs).map_err(|e| e.to_string())?;
-    }
-
-    Ok(())
+    notes_service::trash_file(root, trash_root, path)
 }
 
 const SEED_SENTINEL: &str = ".seeded";
@@ -509,29 +508,32 @@ pub fn bases_update_property_inner(
     value: String,
 ) -> Result<(), String> {
     let root = storage::vault_path(&app, &vault_id)?;
-    let updated = write_note_property(&root, &note_path, &key, &value)?;
-
-    search_service::index_upsert_note_with_content(&app, &vault_id, &note_path, updated, None, true)?;
-
-    Ok(())
+    let index = search_service::NoteTextIndex::open(&app, &vault_id, &note_path)?;
+    let index_reply = write_note_property(&root, &note_path, &key, &value, |updated| {
+        index.queue(updated, None)
+    })?;
+    index_reply.recv().map_err(|e| e.to_string())?
 }
 
-pub(crate) fn write_note_property(
+/// `queue` gets the new text under the note lock, as in `save_and_queue`.
+pub(crate) fn write_note_property<T>(
     root: &Path,
     note_path: &str,
     key: &str,
     value: &str,
-) -> Result<String, String> {
+    queue: impl FnOnce(String) -> T,
+) -> Result<T, String> {
     if !note_path.to_lowercase().ends_with(".md") {
         return Err(format!(
             "{note_path}: properties work only on Markdown notes"
         ));
     }
     let abs = notes_service::safe_vault_abs_for_write(root, note_path)?;
-    let content = crate::shared::io_utils::read_file_to_string(&abs)?;
+    let _lock = crate::shared::note_lock::lock_note(&abs);
+    let content = crate::shared::buffer::read_note_text(&abs)?;
     let updated = update_frontmatter_key(&content, key, value)?;
     crate::shared::io_utils::atomic_write(&abs, updated.as_bytes())?;
-    Ok(updated)
+    Ok(queue(updated))
 }
 
 fn update_frontmatter_key(markdown: &str, key: &str, value: &str) -> Result<String, String> {

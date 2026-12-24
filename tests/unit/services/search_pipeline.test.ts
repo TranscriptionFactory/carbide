@@ -44,6 +44,7 @@ function make_mock_search_port(
     extract_local_note_links: vi
       .fn()
       .mockResolvedValue({ outlink_paths: [], external_links: [] }),
+    find_link_sources: vi.fn().mockResolvedValue([]),
     rewrite_note_links: vi
       .fn()
       .mockImplementation((markdown: string) =>
@@ -249,6 +250,7 @@ describe("GraphService uses shared search pipeline", () => {
     expect(run_pipeline_spy).toHaveBeenCalledWith("vault-1", "test query", {
       limit: 50,
       include_linked: true,
+      folder_scope: null,
     });
     expect(search_port.hybrid_search).toHaveBeenCalledTimes(1);
   });

@@ -53,6 +53,7 @@ type TauriSearchHit = {
   score: number;
   snippet: string | null;
   snippet_page: number | null;
+  line?: number | null;
 };
 
 type TauriSuggestionHit = {
@@ -97,6 +98,7 @@ type TauriHybridSearchHit = {
   score: number;
   snippet: string | null;
   snippet_page: number | null;
+  line?: number | null;
   source: HitSource;
   matched_section?: { start_line: number; end_line: number } | null;
 };
@@ -107,6 +109,7 @@ type TauriBlockSectionHit = {
   heading: string;
   start_line: number;
   end_line: number;
+  matched_lines?: { start_line: number; end_line: number } | null;
   distance: number;
 };
 
@@ -218,6 +221,7 @@ export function create_search_tauri_adapter(): SearchPort {
         score: hit.score,
         snippet: hit.snippet ?? undefined,
         snippet_page: hit.snippet_page ?? undefined,
+        line: hit.line ?? undefined,
       }));
     },
 
@@ -280,13 +284,25 @@ export function create_search_tauri_adapter(): SearchPort {
       return map_local_note_links_snapshot(snapshot);
     },
 
+    async find_link_sources(
+      vault_id: VaultId,
+      target_map: Record<string, string>,
+    ): Promise<string[]> {
+      return invoke_search<string[]>("find_link_sources", {
+        vaultId: vault_id,
+        targetMap: target_map,
+      });
+    },
+
     async rewrite_note_links(
+      vault_id: VaultId,
       markdown: string,
       old_source_path: string,
       new_source_path: string,
       target_map: Record<string, string>,
     ): Promise<RewriteResult> {
       return invoke_search<RewriteResult>("rewrite_note_links", {
+        vaultId: vault_id,
         markdown,
         oldSourcePath: old_source_path,
         newSourcePath: new_source_path,
@@ -397,6 +413,7 @@ export function create_search_tauri_adapter(): SearchPort {
           score: hit.score,
           snippet: hit.snippet ?? undefined,
           snippet_page: hit.snippet_page ?? undefined,
+          line: hit.line ?? undefined,
           source: hit.source,
           matched_section: hit.matched_section ?? undefined,
         })),
@@ -410,6 +427,7 @@ export function create_search_tauri_adapter(): SearchPort {
       limit = 15,
       date_range: DateRange | null = null,
       scope: ScopeFilter | null = null,
+      include_linked = true,
     ): Promise<BlockSectionHit[]> {
       const hits = await invoke_search<TauriBlockSectionHit[]>(
         "search_blocks",
@@ -419,6 +437,7 @@ export function create_search_tauri_adapter(): SearchPort {
           limit,
           dateRange: date_range,
           scope,
+          includeLinked: include_linked,
         },
       );
       return hits.map((hit) => ({
@@ -427,6 +446,7 @@ export function create_search_tauri_adapter(): SearchPort {
         heading: hit.heading,
         start_line: hit.start_line,
         end_line: hit.end_line,
+        matched_lines: hit.matched_lines ?? undefined,
         distance: hit.distance,
       }));
     },

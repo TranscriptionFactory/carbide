@@ -25,6 +25,10 @@ const WINDOWS_RESERVED = new Set([
 
 const MAX_LENGTH = 200;
 
+export function without_typed_md_extension(name: string): string {
+  return name.replace(/(.)\.md$/i, "$1");
+}
+
 export function sanitize_note_name(name: string): string {
   let sanitized = name.trim();
 
@@ -36,11 +40,7 @@ export function sanitize_note_name(name: string): string {
     sanitized = "_" + sanitized.slice(1);
   }
 
-  // Strip any existing extension (find last dot)
-  const ext_index = sanitized.lastIndexOf(".");
-  if (ext_index > 0) {
-    sanitized = sanitized.slice(0, ext_index);
-  }
+  sanitized = without_typed_md_extension(sanitized);
 
   if (sanitized.length > MAX_LENGTH) {
     sanitized = sanitized.slice(0, MAX_LENGTH);

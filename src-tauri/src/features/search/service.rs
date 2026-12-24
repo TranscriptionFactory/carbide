@@ -1,19 +1,22 @@
 use crate::features::notes::service as notes_service;
-use crate::features::search::db::{self as search_db, AttachmentLink, OrphanLink};
+use crate::features::search::db::{self as search_db, AttachmentLink, MissingUnits, OrphanLink};
 use crate::features::search::embed_scope::{
     embedding_scope_from_editor, note_embed_eligible, EmbeddingScope, NoteEmbedFacts,
 };
 use crate::features::search::embedding_model;
 use crate::features::search::embeddings::{
-    self, embed_with_singles_fallback, estimated_chunk_count, is_cancellation,
-    usable_query_vector, EmbeddingService, EmbeddingServiceState,
+    self, embed_with_singles_fallback, estimated_chunk_count, estimated_token_count,
+    is_cancellation, usable_query_vector, EmbeddingService, EmbeddingServiceState,
+    MAX_SEQUENCE_TOKENS,
 };
 use crate::features::search::graph_cache::{
     update_if_resident, GraphCache, GraphKind, GraphSlot, ResidentGraph, BLOCK_IDLE,
 };
 use crate::features::search::hnsw_index::{SharedVectorIndex, VectorIndex};
+use crate::features::search::block_window::BlockCandidates;
 use crate::features::search::cross_encoder::{CrossEncoder, RerankerState, RERANKER_ID};
-use crate::features::search::model_slot::ModelLoadNotify;
+use crate::features::search::model_slot::{LoadableModel, ModelLoadNotify, ModelSlot};
+use crate::features::search::link_rewrite::{self, LinkMoves};
 use crate::features::search::rerank;
 use crate::features::search::model::{
     BatchSemanticEdge, BlockSearchHit, BlockSectionHit, DateRange, EmbeddingStatus,
@@ -26,6 +29,8 @@ use crate::features::search::tag_promotion::{
 use crate::features::search::{hybrid, vector_db};
 use crate::features::settings::service as settings_service;
 use crate::features::vault_settings::service::get_vault_setting_value;
+use crate::shared::buffer::read_note_text;
+use crate::shared::note_lock::lock_note;
 use crate::shared::storage::{self, VaultMode};
 use crate::shared::vault_ignore;
 use rusqlite::Connection;
@@ -35,7 +40,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 #[cfg(test)]
 use std::sync::RwLock;
@@ -152,6 +157,25 @@ pub(crate) fn sweep_orphan_block_vectors(
         }
     });
     orphans.len()
+}
+
+/// Drops the vectors of plain files that the scope no longer includes. Notes keep
+/// their sections in every scope.
+pub(crate) fn sweep_out_of_scope_full_texts(
+    conn: &Connection,
+    block_index: &dyn ResidentGraph,
+    facts: &BTreeMap<String, NoteEmbedFacts>,
+    scope: EmbeddingScope,
+) -> Result<usize, String> {
+    let stale: Vec<String> = vector_db::get_paths_with_block(conn, search_db::FULL_TEXT_ID)?
+        .into_iter()
+        .filter(|path| !facts.get(path).is_some_and(|f| note_embed_eligible(f, scope)))
+        .collect();
+    for path in &stale {
+        vector_db::remove_block_embeddings(conn, path)?;
+        update_if_resident(block_index, |bi| bi.remove_by_prefix(&format!("{path}\0")));
+    }
+    Ok(stale.len())
 }
 
 /// Distinct code per `EmbeddingScope`, so a stored attempt scope can be compared
@@ -436,7 +460,7 @@ pub(crate) enum DbCommand {
         // file changed on disk before this command drains.
         mtime_ms: Option<i64>,
         app_handle: AppHandle,
-        reply: Option<SyncSender<Result<(), String>>>,
+        reply: SyncSender<Result<(), String>>,
     },
     RemoveNote {
         note_id: String,
@@ -554,6 +578,12 @@ pub struct SearchDbState {
 }
 
 impl SearchDbState {
+    /// The map is locked for the full open of an index, so a save must not wait for it.
+    fn sender_if_open(&self, vault_id: &str) -> Option<Sender<DbCommand>> {
+        let map = self.workers.try_lock().ok()?;
+        map.get(vault_id).map(|worker| worker.write_tx.clone())
+    }
+
     /// Stops every vault worker and joins the writer threads so their
     /// post-loop `maybe_dump_indices` persists dirty HNSW graphs. Called from
     /// app exit because `Drop` never runs in the shipped app: tao's macOS loop
@@ -1124,9 +1154,7 @@ fn dispatch_command(
                 ),
                 Err(e) => log::warn!("writer: upsert_with_content failed for {note_id}: {e}"),
             }
-            if let Some(reply) = reply {
-                let _ = reply.send(result);
-            }
+            let _ = reply.send(result);
         }
         DbCommand::RemoveNote { note_id, reply } => {
             let result = search_db::remove_note(conn, &note_id);
@@ -1206,6 +1234,11 @@ fn dispatch_command(
                         forget_note(stale, notes_cache, note_index, block_index);
                     }
                     notes_cache.insert(meta.path.clone(), meta.clone());
+                    if let Err(e) =
+                        prune_note_embedding_indices(conn, &meta.path, note_index, block_index)
+                    {
+                        log::warn!("writer: vector invalidation failed for {}: {e}", meta.path);
+                    }
                 }
                 Err(e) => {
                     log::warn!("writer: upsert_linked_content failed: {e}");
@@ -1246,8 +1279,14 @@ fn dispatch_command(
             new_prefix,
             reply,
         } => {
+            let replaced =
+                search_db::notes_indexed_at_both_paths(conn, &old_prefix, &new_prefix)
+                    .unwrap_or_default();
             let result = search_db::rename_folder_paths(conn, &old_prefix, &new_prefix);
             if let Ok(count) = &result {
+                for path in &replaced {
+                    forget_note(path, notes_cache, note_index, block_index);
+                }
                 if *count > 0 {
                     let old_keys: Vec<String> = notes_cache
                         .keys()
@@ -1274,8 +1313,13 @@ fn dispatch_command(
             new_path,
             reply,
         } => {
+            let replaced = search_db::is_indexed_at_both_paths(conn, &old_path, &new_path)
+                .unwrap_or_default();
             let result = search_db::rename_note_path(conn, &old_path, &new_path);
             if let Ok(retitled) = result {
+                if replaced {
+                    forget_note(&old_path, notes_cache, note_index, block_index);
+                }
                 if let Some(mut meta) = notes_cache.remove(&old_path) {
                     meta.id = new_path.clone();
                     meta.path = new_path.clone();
@@ -1476,13 +1520,7 @@ fn handle_upsert(
     notes_cache.insert(meta.path.clone(), meta);
 
     embed_note_on_save(
-        conn,
-        note_id,
-        &title,
-        &markdown,
-        note_index,
-        block_index,
-        app_handle,
+        conn, vault_id, note_id, &title, &markdown, note_index, block_index, app_handle,
     );
 
     Ok(())
@@ -1515,13 +1553,17 @@ fn handle_upsert_with_content(
     let title = meta.title.clone();
     notes_cache.insert(meta.path.clone(), meta);
 
-    embed_note_on_save(conn, note_id, &title, markdown, note_index, block_index, app_handle);
+    embed_note_on_save(
+        conn, vault_id, note_id, &title, markdown, note_index, block_index, app_handle,
+    );
 
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn embed_note_on_save(
     conn: &Connection,
+    vault_id: &str,
     note_id: &str,
     title: &str,
     markdown: &str,
@@ -1549,7 +1591,7 @@ fn embed_note_on_save(
     } else {
         None
     };
-    apply_note_embedding_on_save(
+    let embedding = apply_note_embedding_on_save(
         conn,
         note_id,
         title,
@@ -1560,6 +1602,23 @@ fn embed_note_on_save(
         block_embed_enabled,
         model.as_deref().map(|m| m as &dyn SaveEncoder),
     );
+    if embedding == SaveEmbedding::Deferred {
+        if let Err(e) = embed_sync_inner(app_handle.clone(), vault_id.to_string()) {
+            log::warn!("embed_on_save: no background pass for {note_id}: {e}");
+        }
+    }
+}
+
+/// The most windows that one save encodes, about one second of work: a full window
+/// takes 0.15 s on a desktop CPU in an optimized build. The save runs on the writer
+/// thread, where every other write waits for it. The background pass, which lets other
+/// writes run between its batches, embeds the sections of a larger save.
+pub(crate) const MAX_SAVE_WINDOWS: usize = 6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SaveEmbedding {
+    Done,
+    Deferred,
 }
 
 /// The two encode calls the save path makes. A seam, not an abstraction for its
@@ -1594,9 +1653,9 @@ pub(crate) fn apply_note_embedding_on_save(
     note_embed_enabled: bool,
     block_embed_enabled: bool,
     model: Option<&dyn SaveEncoder>,
-) {
+) -> SaveEmbedding {
     let old_hashes = vector_db::get_block_hashes(conn, note_id);
-    let candidates = search_db::embeddable_sections(markdown, title);
+    let candidates = search_db::embeddable_units(conn, note_id, markdown, title);
     let current_hashes: HashMap<String, String> = candidates
         .iter()
         .map(|c| (c.heading_id.clone(), c.hash.clone()))
@@ -1634,10 +1693,17 @@ pub(crate) fn apply_note_embedding_on_save(
         }
     });
 
-    let Some(model) = model else {
-        // No model: this save cannot recompose the note vector, so anything
-        // stale has to be cleared for the bulk pass to pick the note back up —
-        // it skips whatever is already in `note_embeddings`.
+    let to_embed: Vec<&search_db::EmbeddableSection> = candidates
+        .iter()
+        .filter(|c| block_embed_enabled && old_hashes.get(&c.heading_id) != Some(&c.hash))
+        .collect();
+    let windows: usize = to_embed.iter().map(|c| estimated_chunk_count(&c.text)).sum();
+    let is_deferred = model.is_some() && windows > MAX_SAVE_WINDOWS;
+
+    let Some(model) = model.filter(|_| !is_deferred) else {
+        // This save cannot recompose the note vector, so anything stale has to be
+        // cleared for the bulk pass to pick the note back up — it skips whatever
+        // is already in `note_embeddings`.
         //
         // Invalidation alone is not enough. It compares block hashes, so it
         // says nothing about a note with no embeddable sections: `{} == {}`
@@ -1652,38 +1718,31 @@ pub(crate) fn apply_note_embedding_on_save(
             }
             update_if_resident(note_index, |ni| ni.remove(note_id));
         }
-        return;
+        return if is_deferred { SaveEmbedding::Deferred } else { SaveEmbedding::Done };
     };
 
     // Block embeddings first; the note-level vector is composed from them below. (ref: DL-003)
     let mut blocks_encoded = true;
-    if block_embed_enabled {
-        let to_embed: Vec<&search_db::EmbeddableSection> = candidates
-            .iter()
-            .filter(|c| old_hashes.get(&c.heading_id) != Some(&c.hash))
-            .collect();
-
-        if !to_embed.is_empty() {
-            let texts: Vec<&str> = to_embed.iter().map(|c| c.text.as_str()).collect();
-            match model.encode_sections(&texts) {
-                Ok(embeddings) => {
-                    for (search_db::EmbeddableSection { heading_id, hash, .. }, embedding) in
-                        to_embed.iter().copied().zip(embeddings.iter())
-                    {
-                        if let Err(e) = vector_db::upsert_block_embeddings(
-                            conn, note_id, heading_id, embedding, hash,
-                        ) {
-                            blocks_encoded = false;
-                            log::warn!("embed_on_save: block storage failed for {note_id}: {e}");
-                            continue;
-                        }
-                        update_if_resident(block_index, |bi| publish_section_windows(bi, note_id, heading_id, embedding));
+    if !to_embed.is_empty() {
+        let texts: Vec<&str> = to_embed.iter().map(|c| c.text.as_str()).collect();
+        match model.encode_sections(&texts) {
+            Ok(embeddings) => {
+                for (search_db::EmbeddableSection { heading_id, hash, .. }, embedding) in
+                    to_embed.iter().copied().zip(embeddings.iter())
+                {
+                    if let Err(e) = vector_db::upsert_block_embeddings(
+                        conn, note_id, heading_id, embedding, hash,
+                    ) {
+                        blocks_encoded = false;
+                        log::warn!("embed_on_save: block storage failed for {note_id}: {e}");
+                        continue;
                     }
+                    update_if_resident(block_index, |bi| publish_section_windows(bi, note_id, heading_id, embedding));
                 }
-                Err(e) => {
-                    blocks_encoded = false;
-                    log::warn!("embed_on_save: block embed failed for {note_id}: {e}");
-                }
+            }
+            Err(e) => {
+                blocks_encoded = false;
+                log::warn!("embed_on_save: block embed failed for {note_id}: {e}");
             }
         }
     }
@@ -1708,11 +1767,12 @@ pub(crate) fn apply_note_embedding_on_save(
         if let Some(embedding) = note_vec {
             if let Err(e) = vector_db::upsert_embedding(conn, note_id, &embedding) {
                 log::warn!("embed_on_save: note upsert failed for {note_id}: {e}");
-                return;
+                return SaveEmbedding::Done;
             }
             update_if_resident(note_index, |ni| ni.insert(note_id, embedding));
         }
     }
+    SaveEmbedding::Done
 }
 
 /// Reclaims accumulated stale HNSW nodes once they exceed the rebuild threshold.
@@ -1812,10 +1872,10 @@ fn evict_note_from_indices(
 }
 
 /// CPU yield between embedding batches. The worker runs at background QoS, so a
-/// small slice of the batch time keeps the UI responsive; the cap stops a few
-/// slow batches from stalling the whole pass on proportional idle sleep.
-fn yield_sleep_ms(batch_elapsed: std::time::Duration) -> u64 {
-    (batch_elapsed.as_millis() as u64 / 4).min(50)
+/// small slice of the batch time keeps the UI responsive; the cap keeps the idle
+/// time of a batch of one full window near 5%.
+pub(crate) fn yield_sleep_ms(batch_elapsed: std::time::Duration) -> u64 {
+    (batch_elapsed.as_millis() as u64 / 4).min(10)
 }
 
 fn extract_title(markdown: &str) -> Option<String> {
@@ -2283,31 +2343,60 @@ pub(crate) fn note_embed_text(title: &str, body: &str) -> Option<String> {
         .then(|| embedding_model::embed_input(title, &[], embeddings::pretruncate(body)))
 }
 
+/// A caller that writes many notes in a row sends each write after the reply to the
+/// one before it. The pass waits this long for the next one, so that such a row does
+/// not wait for an encoder batch at each note.
+const NEXT_WRITE_WAIT: Duration = Duration::from_millis(100);
+
+/// The most time that writes get between two encoder batches, so that the pass ends
+/// also when they do not stop.
+const MAX_WRITE_TURN: Duration = Duration::from_secs(1);
+
+/// Applies the commands that wait, and those that come in the next `pause`. `apply`
+/// returns whether the command was a write.
+pub(crate) fn serve_writes<T>(
+    rx: &Receiver<T>,
+    pause: Duration,
+    mut apply: impl FnMut(T) -> bool,
+) {
+    let turn = Instant::now();
+    let mut wait = pause;
+    while turn.elapsed() < MAX_WRITE_TURN {
+        let Ok(cmd) = rx.recv_timeout(wait) else { return };
+        if apply(cmd) {
+            wait = NEXT_WRITE_WAIT;
+        }
+    }
+}
+
 /// Drains commands that queued up while an embedding pass held the writer
 /// thread. Anything that would re-enter the pass is deferred to the end of it;
 /// everything else is applied now, so a save made mid-pass is not delayed by
 /// the rest of the vault.
-fn drain_pending_commands(
+pub(crate) fn drain_pending_commands(
     conn: &Connection,
     rx: &Receiver<DbCommand>,
     notes_cache: &mut BTreeMap<String, IndexNoteMeta>,
     note_index: &GraphSlot,
     block_index: &GraphSlot,
     deferred: &mut Vec<DbCommand>,
+    pause: Duration,
 ) {
-    while let Ok(cmd) = rx.try_recv() {
-        match cmd {
-            DbCommand::Rebuild { .. }
-            | DbCommand::Sync { .. }
-            | DbCommand::SyncPaths { .. }
-            | DbCommand::EmbedBatch { .. }
-            | DbCommand::RebuildEmbeddings { .. }
-            | DbCommand::Shutdown => deferred.push(cmd),
-            _ => {
-                dispatch_command(conn, cmd, notes_cache, rx, note_index, block_index);
-            }
+    serve_writes(rx, pause, |cmd| match cmd {
+        DbCommand::Rebuild { .. }
+        | DbCommand::Sync { .. }
+        | DbCommand::SyncPaths { .. }
+        | DbCommand::EmbedBatch { .. }
+        | DbCommand::RebuildEmbeddings { .. }
+        | DbCommand::Shutdown => {
+            deferred.push(cmd);
+            false
         }
-    }
+        _ => {
+            dispatch_command(conn, cmd, notes_cache, rx, note_index, block_index);
+            true
+        }
+    });
 }
 
 /// Writes a composed or directly-embedded note vector to both SQLite and the
@@ -2373,12 +2462,11 @@ fn finish_embed_pass(
     }
 }
 
-/// The notes a pass still has to embed: cached, eligible under `scope`, and with
+/// The notes a pass still has to embed: indexed, eligible under `scope`, and with
 /// no stored vector. Model-free by design, so a pass can ask before deciding
 /// whether the encoder is needed at all.
 pub(crate) fn notes_pending_embedding(
     conn: &Connection,
-    notes_cache: &BTreeMap<String, IndexNoteMeta>,
     facts: &BTreeMap<String, NoteEmbedFacts>,
     note_embed_enabled: bool,
     scope: EmbeddingScope,
@@ -2387,34 +2475,29 @@ pub(crate) fn notes_pending_embedding(
         return Vec::new();
     }
     let already_embedded = vector_db::get_embedded_paths(conn);
-    notes_cache
-        .keys()
-        .filter(|path| {
-            !already_embedded.contains(path.as_str())
-                && facts
-                    .get(path.as_str())
-                    .is_some_and(|facts| note_embed_eligible(facts, scope))
+    facts
+        .iter()
+        .filter(|(path, facts)| {
+            !already_embedded.contains(path.as_str()) && note_embed_eligible(facts, scope)
         })
-        .cloned()
+        .map(|(path, _)| path.clone())
         .collect()
 }
 
-/// Whether the block pass has a section row left to embed. Split out of
-/// `handle_block_embed_batch` so the caller can answer that before loading the
-/// model; an unreadable section table reports work pending, so the pass surfaces
-/// its own error rather than being skipped silently.
-pub(crate) fn block_embed_work_pending(conn: &Connection) -> bool {
-    let already_embedded = vector_db::get_block_embedded_keys(conn);
-    match search_db::get_embeddable_sections(
-        conn,
-        search_db::BLOCK_EMBED_MIN_WORDS,
-        search_db::BLOCK_EMBED_MIN_LINES,
-    ) {
-        Ok(sections) => sections
-            .iter()
-            .any(|(path, heading_id, _, _)| {
-                !already_embedded.contains(&format!("{path}\0{heading_id}"))
-            }),
+/// Whether the block pass has a section or a file left to embed, so the caller can
+/// answer that before loading the model. An unreadable table reports work pending, so
+/// the pass surfaces its own error rather than being skipped silently.
+pub(crate) fn block_embed_work_pending(
+    conn: &Connection,
+    facts: &BTreeMap<String, NoteEmbedFacts>,
+    scope: EmbeddingScope,
+) -> bool {
+    match search_db::units_without_vectors(conn, facts, scope) {
+        Ok(missing) => missing.iter().any(|missing| {
+            search_db::indexed_units(conn, &missing.path)
+                .iter()
+                .any(|unit| missing.heading_ids.contains(&unit.heading_id))
+        }),
         Err(_) => true,
     }
 }
@@ -2435,6 +2518,10 @@ pub(crate) fn sweep_stale_embeddings(
     if swept_blocks > 0 {
         log::info!("embed_batch: swept block vectors of {swept_blocks} orphaned paths for {vault_id}");
     }
+    let swept_files = sweep_out_of_scope_full_texts(conn, block_index, &facts, scope)?;
+    if swept_files > 0 {
+        log::info!("embed_batch: swept block vectors of {swept_files} files out of scope for {vault_id}");
+    }
     Ok(facts)
 }
 
@@ -2450,18 +2537,17 @@ fn handle_embed_batch(
     block_index: &GraphSlot,
     rx: &Receiver<DbCommand>,
 ) -> LoopAction {
-    // Embedding pipeline for a vault. Runs in two ordered phases:
+    // Embedding pipeline for a vault (`run_embed_pass`). Two kinds of vectors:
     //
-    // 1. Block embedding (handle_block_embed_batch): embeds each qualifying section
-    //    (>= BLOCK_EMBED_MIN_WORDS AND BLOCK_EMBED_MIN_LINES) into block_embeddings.
-    //    Must complete before phase 2. (ref: DL-006)
+    // 1. Block vectors: each section that has text, and the full text of each file
+    //    that has no sections, in block_embeddings.
     //
-    // 2. Note composition: derives note_embeddings by mean-pooling block vectors for
-    //    each note, then L2-normalizing. No separate full-body embed pass; composition
-    //    from blocks covers all sections without truncation. Notes with zero block
+    // 2. Note vectors: the L2-normalized mean of the block vectors of a note, stored
+    //    when the last of them is. No separate full-body embed pass; composition from
+    //    blocks covers all sections without truncation. Notes with zero block
     //    embeddings fall back to a direct embed of the FTS body; a blank body is skipped. (ref: DL-003, DL-005)
     //
-    // Both phases are gated by global feature flags (embedding_block_enabled,
+    // Both kinds are gated by global feature flags (embedding_block_enabled,
     // embedding_note_enabled), checked before get_or_init so a disabled
     // setting never loads (or downloads) the model.
     let started = Instant::now();
@@ -2507,14 +2593,14 @@ fn handle_embed_batch(
         }
     };
     let notes_needing_embedding =
-        notes_pending_embedding(conn, notes_cache, &facts, note_embed_enabled, scope);
+        notes_pending_embedding(conn, &facts, note_embed_enabled, scope);
 
     // `clear_first` wipes every stored vector below: it is a user-triggered full
     // rebuild, so the plan above describes a state it is about to destroy and
     // must not be what it returns early on.
     if !clear_first
         && notes_needing_embedding.is_empty()
-        && !(block_embed_enabled && block_embed_work_pending(conn))
+        && !(block_embed_enabled && block_embed_work_pending(conn, &facts, scope))
     {
         log::info!("embed_batch: nothing to embed for {vault_id}; model not loaded");
         finish_embed_pass(app_handle, vault_id, scope, cancel, 0, started.elapsed());
@@ -2546,246 +2632,43 @@ fn handle_embed_batch(
     // and invalidated its rows. Apply it now, with the model resident so it
     // embeds inline, before the facts/section snapshot is taken.
     let mut deferred: Vec<DbCommand> = Vec::new();
-    drain_pending_commands(conn, rx, notes_cache, note_index, block_index, &mut deferred);
+    drain_pending_commands(
+        conn, rx, notes_cache, note_index, block_index, &mut deferred, Duration::ZERO,
+    );
 
-    // Re-planned after the drain: the saves applied above (and `clear_first`'s
-    // wipe) moved the work on, and the pass must run against the rows as they
-    // are now rather than against the state the pre-load gate saw.
-    let facts = match search_db::note_embed_facts(conn) {
-        Ok(facts) => facts,
+    // The pass makes its own plan: the saves applied above (and `clear_first`'s
+    // wipe) moved the work on since the pre-load gate.
+    let pass_start = Instant::now();
+    let result = run_embed_pass(EmbedPass {
+        conn,
+        cancel,
+        encoder: model.as_ref(),
+        vault_id,
+        scope,
+        note_embed_enabled,
+        block_embed_enabled,
+        note_index,
+        block_index,
+        emit: &|event| {
+            let _ = app_handle.emit("embedding_progress", event);
+        },
+        between_batches: &mut |batch_time| {
+            let pause = Duration::from_millis(yield_sleep_ms(batch_time));
+            drain_pending_commands(
+                conn, rx, notes_cache, note_index, block_index, &mut deferred, pause,
+            );
+        },
+        changes: 0,
+        embedded_units: 0,
+        embedded_notes: 0,
+    });
+    let embedded = match result {
+        Ok(embedded) => embedded,
         Err(e) => {
-            fail_pass(format!("Cannot replan embedding after pending writes: {e}"));
+            fail_pass(format!("Cannot plan embedding after pending writes: {e}"));
             return dispatch_deferred(conn, deferred, notes_cache, rx, note_index, block_index);
         }
     };
-    let notes_needing_embedding =
-        notes_pending_embedding(conn, notes_cache, &facts, note_embed_enabled, scope);
-
-    let total = notes_needing_embedding.len();
-    let pass_start = Instant::now();
-
-    if total > 0 {
-        let _ = app_handle.emit(
-            "embedding_progress",
-            EmbeddingProgressEvent::Started {
-                vault_id: vault_id.to_string(),
-                total,
-            },
-        );
-    }
-
-    if block_embed_enabled {
-        handle_block_embed_batch(
-            conn,
-            cancel,
-            &model,
-            vault_id,
-            app_handle,
-            block_index,
-            notes_cache,
-            rx,
-            note_index,
-            &mut deferred,
-        );
-    }
-
-    let mut embedded = 0usize;
-    if note_embed_enabled {
-        // Batch size for progress emission and deferred-command draining.
-        let progress_batch: usize = if cfg!(debug_assertions) { 5 } else { 16 };
-        if block_embed_enabled {
-            // Bulk-fetch all block embeddings in one query, then compose per note. (N+1 avoided)
-            let path_refs: Vec<&str> = notes_needing_embedding.iter().map(|s| s.as_str()).collect();
-            let all_block_vecs = vector_db::get_block_embeddings_for_notes(conn, &path_refs);
-
-            // Pass 1: compose from block vectors, which is pure arithmetic.
-            // Notes with none are only *collected* here — embedding them one at
-            // a time is what made this loop slow, and holding their bodies would
-            // materialise the whole fallback population in memory, so pass 2
-            // re-reads each body from its own chunk. (ref: DL-005)
-            let mut fallback: Vec<&str> = Vec::new();
-            for chunk in notes_needing_embedding.chunks(progress_batch) {
-                if cancel.load(Ordering::Relaxed) {
-                    break;
-                }
-                for path in chunk {
-                    match all_block_vecs.get(path) {
-                        Some(bvs) if !bvs.is_empty() => {
-                            let vecs: Vec<Vec<f32>> = bvs.iter().map(|(_, v)| v.clone()).collect();
-                            if store_note_embedding(
-                                conn,
-                                note_index,
-                                path,
-                                vector_db::mean_pool_normalize(&vecs),
-                            ) {
-                                embedded += 1;
-                            }
-                        }
-                        _ => fallback.push(path.as_str()),
-                    }
-                }
-                let _ = app_handle.emit(
-                    "embedding_progress",
-                    EmbeddingProgressEvent::Progress {
-                        vault_id: vault_id.to_string(),
-                        embedded,
-                        total,
-                    },
-                );
-                drain_pending_commands(
-                    conn,
-                    rx,
-                    notes_cache,
-                    note_index,
-                    block_index,
-                    &mut deferred,
-                );
-            }
-
-            // Pass 2: embed the fallback population in batches instead of one
-            // note at a time. Progress cadence over these notes is the batch
-            // width rather than `progress_batch`.
-            for chunk in fallback.chunks(EMBED_BATCH_SIZE) {
-                if cancel.load(Ordering::Relaxed) {
-                    break;
-                }
-                // `fallback` is a snapshot taken across the whole of pass 1, and
-                // commands drained during it can have moved on underneath us in
-                // two ways. A save may have embedded the note already — tested
-                // against the note table itself, since block rows only prove a
-                // *composition input* exists, not a vector. Or a delete may have
-                // removed it, in which case re-embedding would resurrect it as
-                // a ghost hit until the next restart reconciled it away.
-                let mut already = 0usize;
-                let pending: Vec<&str> = chunk
-                    .iter()
-                    .copied()
-                    .filter(|path| {
-                        if !notes_cache.contains_key(*path) {
-                            return false;
-                        }
-                        if vector_db::has_embedding(conn, path) {
-                            already += 1;
-                            return false;
-                        }
-                        true
-                    })
-                    .collect();
-                embedded += already;
-
-                let batch_start = Instant::now();
-                let pending: Vec<(&str, String)> = pending
-                    .into_iter()
-                    .filter_map(|path| embed_text_for_note(conn, path).map(|text| (path, text)))
-                    .filter(|(_, text)| !embeddings::is_unusable_content(text))
-                    .collect();
-                if !pending.is_empty() {
-                    let text_refs: Vec<&str> = pending.iter().map(|(_, t)| t.as_str()).collect();
-                    // Per-note error semantics have to survive batching: these
-                    // notes' rows were already invalidated, so a whole batch
-                    // lost to one bad text would stay unembedded.
-                    let embedded_texts = embed_with_singles_fallback(&text_refs, |window| {
-                        model.embed_documents(window, Some(cancel.as_ref()))
-                    });
-                    match embedded_texts {
-                        Ok(vectors) => {
-                            for ((path, text), vector) in pending.iter().zip(vectors) {
-                                if let Some(vector) = vector {
-                                    if store_note_embedding(conn, note_index, path, vector) {
-                                        embedded += 1;
-                                    } else {
-                                        embeddings::mark_unusable_content(text);
-                                    }
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            log::info!("embed_batch: {e}");
-                            break;
-                        }
-                    }
-                }
-
-                let _ = app_handle.emit(
-                    "embedding_progress",
-                    EmbeddingProgressEvent::Progress {
-                        vault_id: vault_id.to_string(),
-                        embedded,
-                        total,
-                    },
-                );
-                let sleep_ms = yield_sleep_ms(batch_start.elapsed());
-                std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
-                drain_pending_commands(
-                    conn,
-                    rx,
-                    notes_cache,
-                    note_index,
-                    block_index,
-                    &mut deferred,
-                );
-            }
-        } else {
-            // block embed disabled: fall back to direct batch embed on FTS bodies. (ref: DL-002)
-            for chunk in notes_needing_embedding.chunks(EMBED_BATCH_SIZE) {
-                if cancel.load(Ordering::Relaxed) {
-                    break;
-                }
-                let pending: Vec<(&str, String)> = chunk
-                    .iter()
-                    .filter_map(|path| {
-                        embed_text_for_note(conn, path).map(|text| (path.as_str(), text))
-                    })
-                    .filter(|(_, text)| !embeddings::is_unusable_content(text))
-                    .collect();
-                let batch_start = Instant::now();
-                if !pending.is_empty() {
-                    let text_refs: Vec<&str> = pending.iter().map(|(_, t)| t.as_str()).collect();
-                    let embedded_texts = embed_with_singles_fallback(&text_refs, |window| {
-                        model.embed_documents(window, Some(cancel.as_ref()))
-                    });
-                    match embedded_texts {
-                        Ok(vectors) => {
-                            for ((path, text), vector) in pending.iter().zip(vectors) {
-                                if let Some(vector) = vector {
-                                    if store_note_embedding(conn, note_index, path, vector) {
-                                        embedded += 1;
-                                    } else {
-                                        embeddings::mark_unusable_content(text);
-                                    }
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            log::info!("embed_batch: {e}");
-                            break;
-                        }
-                    }
-                }
-                let _ = app_handle.emit(
-                    "embedding_progress",
-                    EmbeddingProgressEvent::Progress {
-                        vault_id: vault_id.to_string(),
-                        embedded,
-                        total,
-                    },
-                );
-                // Yield CPU to the foreground without halving indexing throughput:
-                // the worker already runs at background QoS, so a short fraction of
-                // the batch time is enough to stay responsive. (was: full batch time)
-                let sleep_ms = yield_sleep_ms(batch_start.elapsed());
-                std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
-                drain_pending_commands(
-                    conn,
-                    rx,
-                    notes_cache,
-                    note_index,
-                    block_index,
-                    &mut deferred,
-                );
-            }
-        }
-    }
 
     // One exit for every path, including the one where no note needs embedding:
     // that path used to return early without a terminal event, leaving the
@@ -2818,272 +2701,403 @@ fn dispatch_deferred(
     LoopAction::Continue
 }
 
-/// Sections buffered for the next encoder batch. Texts are owned so the body
-/// they were sliced out of can be dropped as soon as its group is consumed.
-#[derive(Default)]
-struct PendingSections<'a> {
-    keys: Vec<(&'a str, &'a str)>,
-    texts: Vec<String>,
-    hashes: Vec<String>,
-    /// Encoder passes the buffer will cost, not sections it holds. Sub-chunking
-    /// expands a long section into several passes, so counting sections would
-    /// let one flush cost many times a nominal batch and starve the drain
-    /// between flushes.
-    chunks: usize,
-}
-
-impl<'a> PendingSections<'a> {
-    fn push(&mut self, path: &'a str, heading_id: &'a str, section: search_db::EmbeddableSection) {
-        self.chunks += estimated_chunk_count(&section.text);
-        self.keys.push((path, heading_id));
-        self.hashes.push(section.hash);
-        self.texts.push(section.text);
-    }
-
-    fn take(&mut self) -> Self {
-        self.chunks = 0;
-        Self {
-            keys: std::mem::take(&mut self.keys),
-            texts: std::mem::take(&mut self.texts),
-            hashes: std::mem::take(&mut self.hashes),
-            chunks: 0,
-        }
+/// The encoder calls of the bulk pass. A seam for the same reason as [`SaveEncoder`].
+pub(crate) trait WindowEncoder {
+    fn split(&self, text: &str) -> Vec<String>;
+    fn encode(&self, windows: &[&str], cancel: &AtomicBool) -> Result<Vec<Vec<f32>>, String>;
+    /// The most tokens of one batch, with the padding.
+    fn max_batch_tokens(&self) -> usize {
+        MAX_SEQUENCE_TOKENS
     }
 }
 
-/// Everything the block pass needs to turn a buffered batch into stored
-/// vectors. Bundled so the flush point stays a single call inside the streaming
-/// loop rather than a dozen threaded arguments.
-struct BlockEmbedPass<'a> {
-    conn: &'a Connection,
-    cancel: &'a Arc<AtomicBool>,
-    model: &'a EmbeddingService,
-    vault_id: &'a str,
-    app_handle: &'a AppHandle,
-    note_index: &'a GraphSlot,
-    block_index: &'a GraphSlot,
-    notes_cache: &'a mut BTreeMap<String, IndexNoteMeta>,
-    rx: &'a Receiver<DbCommand>,
-    deferred: &'a mut Vec<DbCommand>,
-    total: usize,
-    embedded: usize,
+impl WindowEncoder for EmbeddingService {
+    fn split(&self, text: &str) -> Vec<String> {
+        self.split_to_token_budget(text)
+    }
+
+    fn encode(&self, windows: &[&str], cancel: &AtomicBool) -> Result<Vec<Vec<f32>>, String> {
+        self.embed_documents(windows, Some(cancel))
+    }
+
+    fn max_batch_tokens(&self) -> usize {
+        self.max_batch_tokens()
+    }
 }
 
-impl BlockEmbedPass<'_> {
-    /// Embeds and stores the buffer, then yields the CPU and applies commands
-    /// that queued during the batch. Returns false when the pass was cancelled
-    /// and the caller must stop.
-    fn flush(&mut self, pending: &mut PendingSections<'_>) -> bool {
-        let batch = pending.take();
-        if batch.texts.is_empty() {
-            return true;
-        }
+/// Cuts `windows` into encoder batches of at most `max_tokens`. The encoder pads each
+/// row to the longest one, and each write waits until the batch ends.
+fn encoder_batches<'a, 't>(
+    windows: &'a [&'t str],
+    max_tokens: usize,
+) -> impl Iterator<Item = &'a [&'t str]> {
+    let mut rest = windows;
+    std::iter::from_fn(move || {
+        let mut longest = 0;
+        let width = rest
+            .iter()
+            .take(EMBED_BATCH_SIZE)
+            .enumerate()
+            .take_while(|(row, window)| {
+                longest = longest.max(estimated_token_count(window));
+                *row == 0 || (row + 1) * longest <= max_tokens
+            })
+            .count();
+        let (batch, after) = rest.split_at(width);
+        rest = after;
+        (width > 0).then_some(batch)
+    })
+}
 
-        let text_refs: Vec<&str> = batch.texts.iter().map(String::as_str).collect();
-        let batch_start = Instant::now();
-        match embed_section_texts(
-            self.model,
-            &text_refs,
-            EMBED_BATCH_SIZE,
-            Some(self.cancel.as_ref()),
-        ) {
-            Ok(embeddings) => {
-                let mut stored = 0usize;
-                // Counted, not logged per section: a systematically bad batch
-                // refuses every row, and one line per section buries the fact
-                // that the whole batch failed under thousands of identical ones.
-                let mut refused: Option<(String, String)> = None;
-                for ((((path, heading_id), embedding), hash), text) in batch
-                    .keys
-                    .iter()
-                    .zip(embeddings.iter())
-                    .zip(batch.hashes.iter())
-                    .zip(batch.texts.iter())
-                {
-                    if let Err(e) = vector_db::upsert_block_embeddings(
-                        self.conn, path, heading_id, embedding, hash,
-                    ) {
-                        refused = Some((format!("{path}#{heading_id}"), e));
-                        embeddings::mark_unusable_content(text);
-                        continue;
-                    }
-                    update_if_resident(self.block_index, |bi| publish_section_windows(bi, path, heading_id, embedding));
-                    stored += 1;
-                }
-                if let Some((key, error)) = refused {
+struct PendingUnit {
+    path: String,
+    unit: search_db::EmbeddableSection,
+    /// `EmbedPass::changes` when the text was read.
+    read_at: u64,
+}
+
+pub(crate) struct EmbedPass<'a> {
+    pub conn: &'a Connection,
+    pub cancel: &'a AtomicBool,
+    pub encoder: &'a dyn WindowEncoder,
+    pub vault_id: &'a str,
+    pub scope: EmbeddingScope,
+    pub note_embed_enabled: bool,
+    pub block_embed_enabled: bool,
+    pub note_index: &'a dyn ResidentGraph,
+    pub block_index: &'a dyn ResidentGraph,
+    pub emit: &'a dyn Fn(EmbeddingProgressEvent),
+    /// Runs after each batch with the time that it took. Saves that waited for the
+    /// writer thread are applied here.
+    pub between_batches: &'a mut dyn FnMut(Duration),
+    /// How many times `between_batches` changed the database.
+    pub changes: u64,
+    pub embedded_units: usize,
+    pub embedded_notes: usize,
+}
+
+/// Notes have sections. Files are plain text with one unit, which can be a book.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EmbedGroup {
+    Notes,
+    Files,
+}
+
+impl EmbedGroup {
+    fn of(is_plain_text: bool) -> Self {
+        if is_plain_text { Self::Files } else { Self::Notes }
+    }
+}
+
+impl EmbedPass<'_> {
+    fn yield_after_batch(&mut self, batch_time: Duration) {
+        let before = self.conn.total_changes();
+        (self.between_batches)(batch_time);
+        if self.conn.total_changes() != before {
+            self.changes += 1;
+        }
+    }
+
+    /// `None` when the windows have no vectors, because the pass was cancelled or the
+    /// encoder failed.
+    fn encode_windows(&mut self, windows: &[String]) -> Option<Vec<Vec<f32>>> {
+        let mut vectors = Vec::with_capacity(windows.len());
+        let windows: Vec<&str> = windows.iter().map(String::as_str).collect();
+        for batch in encoder_batches(&windows, self.encoder.max_batch_tokens()) {
+            if self.cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let started = Instant::now();
+            match self.encoder.encode(batch, self.cancel) {
+                Ok(encoded) if encoded.len() == batch.len() => vectors.extend(encoded),
+                Ok(encoded) => {
                     log::warn!(
-                        "block_embed: stored {stored}/{} sections, {} refused (e.g. {key}: {error})",
-                        batch.keys.len(),
-                        batch.keys.len() - stored,
+                        "block_embed: {} vectors for {} windows",
+                        encoded.len(),
+                        batch.len()
                     );
+                    return None;
                 }
-                // Counts complete sections written, not vectors returned: the ingest
-                // guard can refuse a degenerate one, and a section counted but
-                // not stored is retried by every later pass.
-                self.embedded += stored;
-                let _ = self.app_handle.emit(
-                    "embedding_progress",
-                    EmbeddingProgressEvent::BlockProgress {
-                        vault_id: self.vault_id.to_string(),
-                        embedded: self.embedded,
-                        total: self.total,
-                    },
-                );
+                Err(e) if is_cancellation(&e) => {
+                    log::info!("block_embed: cancelled");
+                    return None;
+                }
+                Err(e) => {
+                    log::warn!("block_embed: batch embedding failed: {e}");
+                    return None;
+                }
             }
-            Err(e) if is_cancellation(&e) => {
-                log::info!("block_embed: cancelled");
-                return false;
-            }
-            Err(e) => log::warn!("block_embed: batch embedding failed: {e}"),
+            self.yield_after_batch(started.elapsed());
         }
-
-        // Yield CPU to the foreground without halving indexing throughput:
-        // the worker already runs at background QoS, so a short fraction of
-        // the batch time is enough to stay responsive.
-        let sleep_ms = yield_sleep_ms(batch_start.elapsed());
-        std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
-
-        drain_pending_commands(
-            self.conn,
-            self.rx,
-            self.notes_cache,
-            self.note_index,
-            self.block_index,
-            self.deferred,
-        );
-        true
+        Some(vectors)
     }
-}
 
-fn handle_block_embed_batch(
-    conn: &Connection,
-    cancel: &Arc<AtomicBool>,
-    model: &EmbeddingService,
-    vault_id: &str,
-    app_handle: &AppHandle,
-    block_index: &GraphSlot,
-    notes_cache: &mut BTreeMap<String, IndexNoteMeta>,
-    rx: &Receiver<DbCommand>,
-    note_index: &GraphSlot,
-    deferred: &mut Vec<DbCommand>,
-) {
-    let sections = match search_db::get_embeddable_sections(
-        conn,
-        search_db::BLOCK_EMBED_MIN_WORDS,
-        search_db::BLOCK_EMBED_MIN_LINES,
-    ) {
-        Ok(s) => s,
-        Err(e) => {
-            log::warn!("block_embed: failed to get sections for {vault_id}: {e}");
+    /// Embeds and stores the buffer, then makes the note vector of each path in
+    /// `complete`, whose last unit is in it. A long unit takes many batches, and a save
+    /// between two of them can change its text.
+    fn flush(&mut self, pending: &mut Vec<PendingUnit>, complete: &mut Vec<String>) {
+        let pending = std::mem::take(pending);
+        let complete = std::mem::take(complete);
+        if self.cancel.load(Ordering::Relaxed) {
             return;
         }
-    };
-
-    let already_embedded = vector_db::get_block_embedded_keys(conn);
-    let needing: Vec<&(String, String, i64, i64)> = sections
-        .iter()
-        .filter(|(path, heading_id, _, _)| {
-            let key = format!("{path}\0{heading_id}");
-            !already_embedded.contains(&key)
-        })
-        .collect();
-
-    if needing.is_empty() {
-        return;
+        let windows: Vec<Vec<String>> =
+            pending.iter().map(|p| self.encoder.split(&p.unit.text)).collect();
+        let Some(vectors) = self.encode_windows(&windows.concat()) else {
+            return;
+        };
+        let mut vectors = vectors.into_iter();
+        let mut stored = 0usize;
+        // Counted, not logged per section: a systematically bad batch refuses every
+        // row, and one line per section buries the fact that the whole batch failed
+        // under thousands of identical ones.
+        let mut refused: Option<(String, String)> = None;
+        for (unit, windows) in pending.iter().zip(&windows) {
+            let vectors: Vec<Vec<f32>> = vectors.by_ref().take(windows.len()).collect();
+            if !self.is_current(unit) {
+                continue;
+            }
+            match self.store(unit, &vectors) {
+                Ok(()) => stored += 1,
+                Err(e) => {
+                    embeddings::mark_unusable_content(&unit.unit.text);
+                    refused = Some((format!("{}#{}", unit.path, unit.unit.heading_id), e));
+                }
+            }
+        }
+        if let Some((key, error)) = refused {
+            log::warn!(
+                "block_embed: stored {stored}/{} sections (e.g. {key}: {error})",
+                pending.len(),
+            );
+        }
+        // Counts complete sections written, not vectors returned: the ingest guard can
+        // refuse a degenerate one, and a section counted but not stored is retried by
+        // every later pass.
+        self.embedded_units += stored;
+        if self.note_embed_enabled {
+            let paths: Vec<&str> = complete.iter().map(String::as_str).collect();
+            self.compose_note_vectors(&paths);
+        }
     }
 
-    let block_total = needing.len();
-    log::info!("block_embed: {block_total} sections to embed for {vault_id}");
-    let _ = app_handle.emit(
-        "embedding_progress",
-        EmbeddingProgressEvent::BlockStarted {
-            vault_id: vault_id.to_string(),
-            total: block_total,
-        },
-    );
-
-    let mut pass = BlockEmbedPass {
-        conn,
-        cancel,
-        model,
-        vault_id,
-        app_handle,
-        note_index,
-        block_index,
-        notes_cache,
-        rx,
-        deferred,
-        total: block_total,
-        embedded: 0,
-    };
-
-    // Sections arrive grouped by path (`ORDER BY path, start_line`), so each
-    // body is fetched, split into lines once, and dropped as soon as its last
-    // section is consumed — where the old loop cloned the whole body and
-    // re-split it once *per section*, and kept every body it ever touched
-    // resident for the whole pass.
-    //
-    // Sections stream into `pending` and flush at the batch width rather than
-    // being embedded a path at a time: a path contributes only one to three
-    // sections, so flushing per path would multiply the yield sleep and the
-    // command drain by an order of magnitude and cost more than the copying
-    // saves.
-    let mut pending = PendingSections::default();
-    let mut group_start = 0usize;
-    'sections: while group_start < needing.len() {
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        let path = needing[group_start].0.as_str();
-        let group_end = needing[group_start..]
-            .iter()
-            .position(|section| section.0 != path)
-            .map_or(needing.len(), |offset| group_start + offset);
-        let group = &needing[group_start..group_end];
-        group_start = group_end;
-
-        let Some(body) = search_db::get_fts_body(conn, path) else {
-            continue;
-        };
-        let title = search_db::get_note_title(conn, path).unwrap_or_default();
-        let mut sections: HashMap<String, search_db::EmbeddableSection> =
-            search_db::embeddable_sections(&body, &title)
-                .into_iter()
-                .map(|section| (section.heading_id.clone(), section))
-                .collect();
-
-        for (_, heading_id, _, _) in group.iter().copied() {
-            let Some(section) = sections.remove(heading_id) else {
+    /// Makes the vector of each note from its section vectors, which is only
+    /// arithmetic, and returns the notes that have none.
+    fn compose_note_vectors<'p>(&mut self, paths: &[&'p str]) -> Vec<&'p str> {
+        let mut sections = vector_db::get_block_embeddings_for_notes(self.conn, paths);
+        let mut without_sections = Vec::new();
+        for path in paths {
+            let Some(windows) = sections.remove(*path) else {
+                without_sections.push(*path);
                 continue;
             };
-            if embeddings::is_unusable_content(&section.text) {
-                continue;
+            let windows: Vec<Vec<f32>> = windows.into_iter().map(|(_, v)| v).collect();
+            let vector = vector_db::mean_pool_normalize(&windows);
+            if store_note_embedding(self.conn, self.note_index, path, vector) {
+                self.embedded_notes += 1;
             }
-            pending.push(path, heading_id, section);
-            if pending.chunks >= EMBED_BATCH_SIZE && !pass.flush(&mut pending) {
-                break 'sections;
+        }
+        without_sections
+    }
+
+    /// Encodes the start of the text of each note. `paths` can be older than a save
+    /// that already embedded the note, or than its delete.
+    fn encode_note_vectors(&mut self, paths: &[&str]) -> Result<(), String> {
+        let texts: Vec<(&str, String)> = paths
+            .iter()
+            .filter(|path| !vector_db::has_embedding(self.conn, path))
+            .filter_map(|path| embed_text_for_note(self.conn, path).map(|text| (*path, text)))
+            .filter(|(_, text)| !embeddings::is_unusable_content(text))
+            .collect();
+        let read_at = self.changes;
+        let refs: Vec<&str> = texts.iter().map(|(_, text)| text.as_str()).collect();
+        let mut rows = texts.iter();
+        for batch in encoder_batches(&refs, self.encoder.max_batch_tokens()) {
+            let started = Instant::now();
+            // Per-note error semantics have to survive batching: these notes' rows were
+            // already invalidated, so a whole batch lost to one bad text would stay
+            // unembedded.
+            let vectors =
+                embed_with_singles_fallback(batch, |batch| self.encoder.encode(batch, self.cancel))?;
+            for (vector, (path, text)) in vectors.into_iter().zip(rows.by_ref()) {
+                let is_current = read_at == self.changes
+                    || (!vector_db::has_embedding(self.conn, path)
+                        && embed_text_for_note(self.conn, path).as_ref() == Some(text));
+                let Some(vector) = vector.filter(|_| is_current) else { continue };
+                if store_note_embedding(self.conn, self.note_index, path, vector) {
+                    self.embedded_notes += 1;
+                } else {
+                    embeddings::mark_unusable_content(text);
+                }
+            }
+            self.yield_after_batch(started.elapsed());
+        }
+        Ok(())
+    }
+
+    /// Embeds the notes of `group` that have no vector yet: those with no sections,
+    /// and those whose sections an earlier pass stored.
+    fn embed_missing_notes(&mut self, facts: &BTreeMap<String, NoteEmbedFacts>, group: EmbedGroup) {
+        let pending: Vec<String> =
+            notes_pending_embedding(self.conn, facts, self.note_embed_enabled, self.scope)
+                .into_iter()
+                .filter(|path| EmbedGroup::of(search_db::is_plain_text(&facts[path])) == group)
+                .collect();
+        let total = self.embedded_notes + pending.len();
+        for paths in pending.chunks(EMBED_BATCH_SIZE) {
+            if self.cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let started = Instant::now();
+            let mut paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+            if self.block_embed_enabled {
+                paths = self.compose_note_vectors(&paths);
+            }
+            if let Err(e) = self.encode_note_vectors(&paths) {
+                log::info!("embed_batch: {e}");
+                return;
+            }
+            (self.emit)(EmbeddingProgressEvent::Progress {
+                vault_id: self.vault_id.to_string(),
+                embedded: self.embedded_notes,
+                total,
+            });
+            self.yield_after_batch(started.elapsed());
+        }
+    }
+
+    fn is_current(&self, pending: &PendingUnit) -> bool {
+        pending.read_at == self.changes
+            || search_db::indexed_units(self.conn, &pending.path).iter().any(|unit| {
+                unit.heading_id == pending.unit.heading_id && unit.hash == pending.unit.hash
+            })
+    }
+
+    /// The note vector is made from the section vectors, so a new section vector makes
+    /// it stale. The composition after this pass makes it again.
+    fn store(&self, pending: &PendingUnit, vectors: &[Vec<f32>]) -> Result<(), String> {
+        let PendingUnit { path, unit, .. } = pending;
+        vector_db::upsert_block_embeddings(
+            self.conn, path, &unit.heading_id, vectors, &unit.hash,
+        )?;
+        update_if_resident(self.block_index, |bi| {
+            publish_section_windows(bi, path, &unit.heading_id, vectors)
+        });
+        vector_db::remove_embedding(self.conn, path)?;
+        update_if_resident(self.note_index, |ni| ni.remove(path));
+        Ok(())
+    }
+}
+
+/// Embeds what has no vector and returns the number of new note vectors. The notes come
+/// first, because a file can take minutes. A save during the files can leave a note to
+/// this pass, so the files then wait for the notes again.
+pub(crate) fn run_embed_pass(mut pass: EmbedPass) -> Result<usize, String> {
+    let (conn, scope) = (pass.conn, pass.scope);
+    let facts = search_db::note_embed_facts(conn)?;
+    let total = notes_pending_embedding(conn, &facts, pass.note_embed_enabled, scope).len();
+    if total > 0 {
+        let vault_id = pass.vault_id.to_string();
+        (pass.emit)(EmbeddingProgressEvent::Started { vault_id, total });
+    }
+    let mut have_files_waited = false;
+    loop {
+        let mut planned_at = pass.changes;
+        let facts = search_db::note_embed_facts(conn)?;
+        embed_missing_units(&mut pass, &facts, EmbedGroup::Notes, planned_at);
+        pass.embed_missing_notes(&facts, EmbedGroup::Notes);
+        // The files wait for the notes one time in a row, or saves that do not stop
+        // would keep them out for ever.
+        if have_files_waited {
+            planned_at = pass.changes;
+        }
+        have_files_waited = pass.changes != planned_at;
+        let is_complete = embed_missing_units(&mut pass, &facts, EmbedGroup::Files, planned_at);
+        if is_complete || pass.cancel.load(Ordering::Relaxed) {
+            pass.embed_missing_notes(&facts, EmbedGroup::Files);
+            break;
+        }
+    }
+    if pass.embedded_units > 0 {
+        log::info!("block_embed: embedded {} sections for {}", pass.embedded_units, pass.vault_id);
+        (pass.emit)(EmbeddingProgressEvent::BlockCompleted {
+            vault_id: pass.vault_id.to_string(),
+            embedded: pass.embedded_units,
+        });
+    }
+    Ok(pass.embedded_notes)
+}
+
+/// Each flush stores complete sections, so a pass that stops loses the sections of one
+/// flush at most, and the next pass embeds only what has no vector. Returns `false` when
+/// the files stopped for a change in the database after `planned_at`.
+fn embed_missing_units(
+    pass: &mut EmbedPass,
+    facts: &BTreeMap<String, NoteEmbedFacts>,
+    group: EmbedGroup,
+    planned_at: u64,
+) -> bool {
+    if !pass.block_embed_enabled {
+        return true;
+    }
+    let vault_id = pass.vault_id.to_string();
+    let missing = match search_db::units_without_vectors(pass.conn, facts, pass.scope) {
+        Ok(missing) => missing,
+        Err(e) => {
+            log::warn!("block_embed: failed to get sections for {vault_id}: {e}");
+            return true;
+        }
+    };
+    let total =
+        pass.embedded_units + missing.iter().map(|m| m.heading_ids.len()).sum::<usize>();
+    if pass.embedded_units == 0 && total > 0 {
+        log::info!("block_embed: {total} sections to embed for {vault_id}");
+        (pass.emit)(EmbeddingProgressEvent::BlockStarted { vault_id: vault_id.clone(), total });
+    }
+    let must_wait_for_notes =
+        |pass: &EmbedPass| group == EmbedGroup::Files && pass.changes != planned_at;
+
+    // Units stream into `pending` and flush at the batch width rather than one path at
+    // a time: a path often has only a few, so a flush for each would run many narrow
+    // encoder batches. The body of a path is dropped before the next one is read.
+    let mut pending: Vec<PendingUnit> = Vec::new();
+    let mut complete: Vec<String> = Vec::new();
+    let mut pending_windows = 0usize;
+    for MissingUnits { path, heading_ids, is_plain_text } in &missing {
+        if EmbedGroup::of(*is_plain_text) != group {
+            continue;
+        }
+        if pass.cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if must_wait_for_notes(pass) {
+            return false;
+        }
+        let read_at = pass.changes;
+        let mut units = search_db::indexed_units(pass.conn, path)
+            .into_iter()
+            .filter(|unit| heading_ids.contains(&unit.heading_id))
+            .filter(|unit| !embeddings::is_unusable_content(&unit.text))
+            .peekable();
+        while let Some(unit) = units.next() {
+            pending_windows += estimated_chunk_count(&unit.text);
+            pending.push(PendingUnit { path: path.clone(), unit, read_at });
+            if units.peek().is_none() {
+                complete.push(path.clone());
+            }
+            if pending_windows >= EMBED_BATCH_SIZE {
+                pass.flush(&mut pending, &mut complete);
+                pending_windows = 0;
+                (pass.emit)(EmbeddingProgressEvent::BlockProgress {
+                    vault_id: vault_id.clone(),
+                    embedded: pass.embedded_units,
+                    total,
+                });
             }
         }
     }
-    // Skip the trailing flush when cancelled: tokenizing the leftover buffer
-    // only for `embed_batch`'s own cancel check to discard it is pure waste.
-    if !cancel.load(Ordering::Relaxed) {
-        pass.flush(&mut pending);
-    }
-
-    if pass.embedded > 0 {
-        log::info!(
-            "block_embed: embedded {} sections for {vault_id}",
-            pass.embedded
-        );
-    }
-    let _ = app_handle.emit(
-        "embedding_progress",
-        EmbeddingProgressEvent::BlockCompleted {
-            vault_id: vault_id.to_string(),
-            embedded: pass.embedded,
-        },
-    );
+    pass.flush(&mut pending, &mut complete);
+    !must_wait_for_notes(pass)
 }
 
 pub(crate) fn resolve_embedding_cache_dir(app: &AppHandle) -> PathBuf {
@@ -3128,15 +3142,16 @@ pub(crate) fn read_handles(
     Ok((worker.read_conn.clone(), worker.graphs.clone()))
 }
 
+fn write_sender(app: &AppHandle, vault_id: &str) -> Result<Sender<DbCommand>, String> {
+    ensure_worker(app, vault_id)?;
+    let state = app.state::<SearchDbState>();
+    let map = state.workers.lock().map_err(|e| e.to_string())?;
+    let worker = map.get(vault_id).ok_or("vault worker not found")?;
+    Ok(worker.write_tx.clone())
+}
+
 fn send_write(app: &AppHandle, vault_id: &str, cmd: DbCommand) -> Result<(), String> {
-    let tx = {
-        ensure_worker(app, vault_id)?;
-        let state = app.state::<SearchDbState>();
-        let map = state.workers.lock().map_err(|e| e.to_string())?;
-        let worker = map.get(vault_id).ok_or("vault worker not found")?;
-        worker.write_tx.clone()
-    };
-    tx.send(cmd).map_err(|e| e.to_string())
+    write_sender(app, vault_id)?.send(cmd).map_err(|e| e.to_string())
 }
 
 fn send_write_reply<T>(
@@ -3175,9 +3190,15 @@ pub(crate) fn run_with_deadline<T: Send + 'static>(
 const MODEL_LOAD_WAIT: Duration = Duration::from_secs(10);
 
 fn wait_for_model(app: &AppHandle) -> Result<Arc<EmbeddingService>, String> {
+    let is_load_deferred = app
+        .state::<EmbeddingServiceState>()
+        .failed_recently(&resolve_embedding_model_id(app));
     match query_model(app) {
-        Err(KeywordOnlyReason::ModelLoading) => {}
-        other => return other.map_err(|reason| reason.to_string()),
+        Ok(model) => return Ok(model),
+        Err(reason) if is_load_deferred || reason == KeywordOnlyReason::EmbeddingsDisabled => {
+            return Err(reason.to_string())
+        }
+        Err(_) => {}
     }
     let app = app.clone();
     run_with_deadline(MODEL_LOAD_WAIT, move || {
@@ -3204,8 +3225,22 @@ fn query_model(app: &AppHandle) -> Result<Arc<EmbeddingService>, KeywordOnlyReas
     if !embedding_work_enabled(note_enabled, block_enabled) {
         return Err(KeywordOnlyReason::EmbeddingsDisabled);
     }
-    embedding_state.init_in_background(cache_dir, short_id, app);
-    Err(KeywordOnlyReason::ModelLoading)
+    let reason = absent_model_reason(&embedding_state, &short_id);
+    if !embedding_state.failed_recently(&short_id) {
+        embedding_state.init_in_background(cache_dir, short_id, app);
+    }
+    Err(reason)
+}
+
+pub(crate) fn absent_model_reason<M: LoadableModel>(
+    slot: &ModelSlot<M>,
+    id: &str,
+) -> KeywordOnlyReason {
+    if slot.did_last_load_fail(id) {
+        KeywordOnlyReason::ModelFailed
+    } else {
+        KeywordOnlyReason::ModelLoading
+    }
 }
 
 fn get_worker_is_embedding(app: &AppHandle, vault_id: &str) -> Result<Arc<AtomicBool>, String> {
@@ -3387,6 +3422,7 @@ pub async fn index_rebuild(app: AppHandle, vault_id: String) -> Result<(), Strin
 
 pub fn index_rebuild_inner(app: AppHandle, vault_id: String) -> Result<(), String> {
     log::info!("Rebuilding index vault_id={}", vault_id);
+    replace_damaged_index(&app, &vault_id)?;
     enqueue_index_command(
         &app,
         &vault_id,
@@ -3397,6 +3433,28 @@ pub fn index_rebuild_inner(app: AppHandle, vault_id: String) -> Result<(), Strin
             vault_id,
         },
     )
+}
+
+/// The worker map stays locked from the second check to the new file, so that no
+/// worker opens the file in that time and a second call finds a healthy index.
+fn replace_damaged_index(app: &AppHandle, vault_id: &str) -> Result<(), String> {
+    let path = search_db::db_path(app, vault_id)?;
+    if !search_db::is_damaged(&path) {
+        return Ok(());
+    }
+    log::warn!("{}: the search index is damaged, making a new one", path.display());
+    let state = app.state::<SearchDbState>();
+    loop {
+        shutdown_worker_internal(app, vault_id)?;
+        let map = state.workers.lock().map_err(|e| e.to_string())?;
+        if map.contains_key(vault_id) {
+            continue;
+        }
+        if search_db::is_damaged(&path) {
+            search_db::replace_damaged_db(&path)?;
+        }
+        return Ok(());
+    }
 }
 
 #[tauri::command]
@@ -3583,33 +3641,90 @@ pub fn index_upsert_note_inner(
     })
 }
 
-/// With `wait_for_index: false` the upsert (FTS row, embeddings, HNSW
-/// inserts, possible compaction) drains on the writer thread after the caller
-/// has moved on; failures are logged by the writer and repaired by the next
-/// mtime-diff sync. Either way `metadata-changed` fires post-commit.
-pub fn index_upsert_note_with_content(
-    app: &AppHandle,
-    vault_id: &str,
-    note_id: &str,
-    markdown: String,
-    mtime_ms: Option<i64>,
-    wait_for_index: bool,
-) -> Result<(), String> {
-    let vault_root = storage::vault_path(app, vault_id)?;
-    let make_cmd = |reply| DbCommand::UpsertNoteWithContent {
-        vault_root,
-        vault_id: vault_id.to_string(),
-        note_id: note_id.to_string(),
-        markdown,
-        mtime_ms,
-        app_handle: app.clone(),
-        reply,
-    };
-    if wait_for_index {
-        send_write_blocking(app, vault_id, |reply| make_cmd(Some(reply)))
-    } else {
-        send_write(app, vault_id, make_cmd(None))
+/// The way of one note text into the index queue. Neither step waits for the index,
+/// so a save can call `open` before the write and `queue` under the note lock. A
+/// caller that does not wait for the reply can drop it: a failure goes to the log,
+/// and the next mtime-diff sync repairs it. `metadata-changed` fires post-commit.
+pub(crate) struct NoteTextIndex {
+    sender: Option<Sender<DbCommand>>,
+    app: AppHandle,
+    vault_root: PathBuf,
+    vault_id: String,
+    note_id: String,
+}
+
+type IndexReply = SyncSender<Result<(), String>>;
+
+impl NoteTextIndex {
+    pub(crate) fn open(app: &AppHandle, vault_id: &str, note_id: &str) -> Result<Self, String> {
+        Ok(Self {
+            sender: app.state::<SearchDbState>().sender_if_open(vault_id),
+            app: app.clone(),
+            vault_root: storage::vault_path(app, vault_id)?,
+            vault_id: vault_id.to_string(),
+            note_id: note_id.to_string(),
+        })
     }
+
+    pub(crate) fn queue(
+        mut self,
+        markdown: String,
+        mtime_ms: Option<i64>,
+    ) -> Receiver<Result<(), String>> {
+        let (reply, on_reply) = mpsc::sync_channel(1);
+        let command = self.upsert(markdown, mtime_ms, reply.clone());
+        if !is_sent(self.sender.take(), command) {
+            std::thread::spawn(move || self.queue_when_open(reply));
+        }
+        on_reply
+    }
+
+    fn queue_when_open(self, reply: IndexReply) {
+        let note_id = self.note_id.clone();
+        let queued = write_sender(&self.app, &self.vault_id).and_then(|sender| {
+            let abs = notes_service::safe_vault_abs(&self.vault_root, &self.note_id)?;
+            queue_text_on_disk(&abs, |markdown, mtime_ms| {
+                sender
+                    .send(self.upsert(markdown, Some(mtime_ms), reply.clone()))
+                    .map_err(|e| e.to_string())
+            })
+        });
+        if let Err(e) = queued {
+            log::warn!("{note_id}: saved, but not indexed: {e}");
+            let _ = reply.send(Err(e));
+        }
+    }
+
+    fn upsert(&self, markdown: String, mtime_ms: Option<i64>, reply: IndexReply) -> DbCommand {
+        DbCommand::UpsertNoteWithContent {
+            vault_root: self.vault_root.clone(),
+            vault_id: self.vault_id.clone(),
+            note_id: self.note_id.clone(),
+            markdown,
+            mtime_ms,
+            app_handle: self.app.clone(),
+            reply,
+        }
+    }
+}
+
+/// False also when the worker stopped after its queue was taken: a rebuild of the
+/// index or a close of the vault can stop it while a note is written.
+fn is_sent(sender: Option<Sender<DbCommand>>, command: DbCommand) -> bool {
+    sender.is_some_and(|sender| sender.send(command).is_ok())
+}
+
+/// For a text that gets to the queue after its save. A later save can be in the queue
+/// already, so the text comes from the disk again, under the note lock: the last text
+/// in the queue is then always the text of the disk.
+pub(crate) fn queue_text_on_disk<T>(
+    abs: &Path,
+    queue: impl FnOnce(String, i64) -> Result<T, String>,
+) -> Result<T, String> {
+    let _lock = lock_note(abs);
+    let markdown = read_note_text(abs).map_err(|e| format!("{}: {e}", abs.display()))?;
+    let (mtime_ms, _, _) = notes_service::file_meta(abs)?;
+    queue(markdown, mtime_ms)
 }
 
 #[tauri::command]
@@ -4297,6 +4412,9 @@ pub(crate) fn missing_links_indexed(
         let mut candidates = Vec::new();
         for (_, heading_id, start_line, end_line) in sections {
             for hit in similar_blocks_indexed(idx, note_path, heading_id, fetch) {
+                if hit.heading_id == search_db::FULL_TEXT_ID {
+                    continue;
+                }
                 candidates.push(MissingLinkCandidate {
                     source_heading_id: heading_id.clone(),
                     source_start_line: *start_line,
@@ -4377,9 +4495,10 @@ pub async fn search_blocks(
     limit: Option<usize>,
     date_range: Option<DateRange>,
     scope: Option<ScopeFilter>,
+    include_linked: Option<bool>,
 ) -> Result<Vec<BlockSectionHit>, String> {
     crate::shared::blocking::blocking("search_blocks", move || {
-        search_blocks_inner(app, vault_id, query, limit, date_range, scope)
+        search_blocks_inner(app, vault_id, query, limit, date_range, scope, include_linked)
     })
     .await
 }
@@ -4391,6 +4510,7 @@ pub fn search_blocks_inner(
     limit: Option<usize>,
     date_range: Option<DateRange>,
     scope: Option<ScopeFilter>,
+    include_linked: Option<bool>,
 ) -> Result<Vec<BlockSectionHit>, String> {
     if limit == Some(0) || query.trim().is_empty() {
         return Ok(Vec::new());
@@ -4406,14 +4526,17 @@ pub fn search_blocks_inner(
     let blocks = graphs.acquire(GraphKind::Blocks)?;
     let conn = read_conn.lock().map_err(|e| e.to_string())?;
     let idx = blocks.read().map_err(|e| e.to_string())?;
-    search_blocks_indexed(
+    let candidates = search_blocks_indexed(
         &conn,
         &idx,
         &query_vec,
         limit.unwrap_or(15),
         date_range.map(|d| (d.start_ms, d.end_ms)),
         scope.as_ref(),
-    )
+        include_linked.unwrap_or(true),
+    )?;
+    drop((idx, conn));
+    Ok(candidates.into_hits(|text| model.window_spans(text)))
 }
 
 pub(crate) fn search_blocks_indexed(
@@ -4423,9 +4546,10 @@ pub(crate) fn search_blocks_indexed(
     limit: usize,
     date_range: Option<(i64, i64)>,
     scope: Option<&ScopeFilter>,
-) -> Result<Vec<BlockSectionHit>, String> {
+    include_linked: bool,
+) -> Result<BlockCandidates, String> {
     if limit == 0 {
-        return Ok(Vec::new());
+        return BlockCandidates::read(conn, idx, Vec::new());
     }
     let allowed = hybrid::resolve_allowed_paths(conn, date_range, scope, None)?;
     let scoped_keys: Option<Vec<&str>> = allowed.as_ref().map(|paths| idx.keys().filter(|key| {
@@ -4442,38 +4566,49 @@ pub(crate) fn search_blocks_indexed(
         let mut seen = HashSet::new();
         let mut results = Vec::with_capacity(limit);
         for (key, distance) in raw {
-            let Some((path, heading_id, _)) = vector_db::parse_block_window_key(&key) else {
+            let Some((path, heading_id, window_index)) = vector_db::parse_block_window_key(&key) else {
                 continue;
             };
+            if !include_linked && search_db::is_linked_path(path) {
+                continue;
+            }
             if !seen.insert((path.to_string(), heading_id.to_string())) {
                 continue;
             }
             if scope.is_some_and(|sf| sf.is_active() && !sf.matches(path)) {
                 continue;
             }
-            let Some((heading, start_line, end_line)) = search_db::get_section(conn, path, heading_id)? else {
+            let Some(note) = search_db::get_note_meta(conn, path)? else {
                 continue;
             };
-            let Some(note) = search_db::get_note_meta(conn, path)? else {
+            // `BlockCandidates` reads the text of the file, which gives its last line.
+            let section = if heading_id == search_db::FULL_TEXT_ID {
+                Some((note.title.clone(), 0, 0))
+            } else {
+                search_db::get_section(conn, path, heading_id)?
+            };
+            let Some((heading, start_line, end_line)) = section else {
                 continue;
             };
             if date_range.is_some_and(|(start, end)| note.mtime_ms < start || note.mtime_ms >= end) {
                 continue;
             }
-            results.push(BlockSectionHit {
+            let hit = BlockSectionHit {
                 note,
                 heading_id: heading_id.to_string(),
                 heading,
                 start_line: start_line as u32,
                 end_line: end_line as u32,
+                matched_lines: None,
                 distance,
-            });
+            };
+            results.push((hit, window_index));
             if results.len() == limit {
                 break;
             }
         }
         if results.len() >= limit || fetch >= available {
-            return Ok(results);
+            return BlockCandidates::read(conn, idx, results);
         }
         fetch = fetch.saturating_mul(2).min(available);
     }
@@ -4956,14 +5091,14 @@ fn strip_link_suffix(raw: &str) -> &str {
     }
 }
 
-fn source_dir(path: &str) -> &str {
+pub(crate) fn source_dir(path: &str) -> &str {
     match path.rfind('/') {
         Some(i) => &path[..i],
         None => "",
     }
 }
 
-fn resolve_relative_path(base_dir: &str, target: &str) -> Option<String> {
+pub(crate) fn resolve_relative_path(base_dir: &str, target: &str) -> Option<String> {
     let mut segments: Vec<&str> = if base_dir.is_empty() {
         vec![]
     } else {
@@ -5047,143 +5182,40 @@ pub struct RewriteLinksResult {
 
 #[tauri::command]
 #[specta::specta]
-pub fn rewrite_note_links(
+pub async fn rewrite_note_links(
+    app: AppHandle,
+    vault_id: String,
     markdown: String,
     old_source_path: String,
     new_source_path: String,
     target_map: HashMap<String, String>,
-) -> RewriteLinksResult {
-    use regex::Regex;
-    use std::sync::LazyLock;
-
-    // Suppress unused variable warning — new_source_path is part of the command
-    // signature for future relative-link support but resolution is currently absolute.
-    let _ = &new_source_path;
-
-    static WIKI_LINK_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(!?)\[\[([^\]\n]+?)]]").unwrap());
-
-    if target_map.is_empty() {
-        return RewriteLinksResult {
+) -> Result<RewriteLinksResult, String> {
+    crate::shared::blocking::blocking("rewrite_note_links", move || {
+        let note_paths = with_read_conn(&app, &vault_id, link_rewrite::list_note_paths)?;
+        let links = LinkMoves::for_text(note_paths, &target_map, &markdown);
+        Ok(link_rewrite::rewrite_links(
             markdown,
-            changed: false,
-        };
-    }
-
-    let mut changed = false;
-    let mut result = String::with_capacity(markdown.len());
-    let mut last_end = 0;
-    let mut in_frontmatter = false;
-    let mut in_code_block = false;
-
-    let mut next_line_start = 0;
-
-    for (line_idx, line) in markdown.split_inclusive('\n').enumerate() {
-        let line_start = next_line_start;
-        next_line_start += line.len();
-        let trimmed = line.trim();
-
-        if line_idx == 0 && trimmed == "---" {
-            in_frontmatter = true;
-            continue;
-        }
-        if in_frontmatter {
-            if trimmed == "---" {
-                in_frontmatter = false;
-            }
-            continue;
-        }
-
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_code_block = !in_code_block;
-            continue;
-        }
-        if in_code_block {
-            continue;
-        }
-
-        for caps in WIKI_LINK_RE.captures_iter(line) {
-            let full_match = caps.get(0).unwrap();
-            let prefix = &caps[1];
-            let inner = &caps[2];
-
-            let (target_part, display) = match inner.split_once('|') {
-                Some((t, d)) => (t.trim(), Some(d.trim())),
-                None => (inner.trim(), None),
-            };
-
-            let (link_target, anchor) = match target_part.split_once('#') {
-                Some((t, a)) => (t, Some(a)),
-                None => (target_part, None),
-            };
-
-            if link_target.is_empty() {
-                continue;
-            }
-
-            let resolved = resolve_wiki_link_target(link_target, &old_source_path);
-            let resolved_path = match resolved {
-                Some(r) => r,
-                None => continue,
-            };
-
-            let new_target = match target_map.get(&resolved_path) {
-                Some(t) => t,
-                None => continue,
-            };
-
-            let new_link_name = new_target.strip_suffix(".md").unwrap_or(new_target);
-
-            let new_inner = match (anchor, display) {
-                (Some(a), Some(d)) => format!("{new_link_name}#{a}|{d}"),
-                (Some(a), None) => format!("{new_link_name}#{a}"),
-                (None, Some(d)) => format!("{new_link_name}|{d}"),
-                (None, None) => new_link_name.to_string(),
-            };
-
-            let abs_start = line_start + full_match.start();
-            let abs_end = line_start + full_match.end();
-
-            result.push_str(&markdown[last_end..abs_start]);
-            result.push_str(&format!("{prefix}[[{new_inner}]]"));
-            last_end = abs_end;
-            changed = true;
-        }
-    }
-
-    if !changed {
-        return RewriteLinksResult {
-            markdown,
-            changed: false,
-        };
-    }
-
-    result.push_str(&markdown[last_end..]);
-    RewriteLinksResult {
-        markdown: result,
-        changed: true,
-    }
+            &old_source_path,
+            &new_source_path,
+            &links,
+        ))
+    })
+    .await
 }
 
-fn resolve_wiki_link_target(target: &str, source_path: &str) -> Option<String> {
-    if target.trim_start().starts_with('◈') {
-        return None;
-    }
-    let cleaned = target.trim_start_matches('/');
-    if cleaned.is_empty() {
-        return None;
-    }
-    let with_ext = if cleaned.ends_with(".md") {
-        cleaned.to_string()
-    } else {
-        format!("{cleaned}.md")
-    };
-    let base_dir = if cleaned.starts_with("./") || cleaned.starts_with("../") {
-        source_dir(source_path)
-    } else {
-        ""
-    };
-    resolve_relative_path(base_dir, &with_ext)
+#[tauri::command]
+#[specta::specta]
+pub async fn find_link_sources(
+    app: AppHandle,
+    vault_id: String,
+    target_map: HashMap<String, String>,
+) -> Result<Vec<String>, String> {
+    crate::shared::blocking::blocking("find_link_sources", move || {
+        with_read_conn(&app, &vault_id, |conn| {
+            link_rewrite::find_link_sources(conn, &target_map)
+        })
+    })
+    .await
 }
 
 #[derive(Serialize, Type)]
@@ -5225,6 +5257,83 @@ pub fn index_note_links_snapshot_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_save_does_not_wait_while_an_index_opens() {
+        let state = Arc::new(SearchDbState::default());
+        let opening = state.workers.lock().unwrap();
+        let (done, on_done) = mpsc::channel();
+        let saver = Arc::clone(&state);
+        std::thread::spawn(move || done.send(saver.sender_if_open("vault").is_none()));
+
+        let answer = on_done.recv_timeout(Duration::from_secs(2));
+        drop(opening);
+
+        assert_eq!(answer, Ok(true));
+    }
+
+    #[test]
+    fn a_text_is_not_sent_to_an_index_that_is_closed_or_stopped() {
+        let (open, on_command) = mpsc::channel();
+        let (stopped, receiver) = mpsc::channel();
+        drop(receiver);
+
+        assert!(is_sent(Some(open), DbCommand::Shutdown));
+        assert!(on_command.try_recv().is_ok());
+        assert!(!is_sent(Some(stopped), DbCommand::Shutdown));
+        assert!(!is_sent(None, DbCommand::Shutdown));
+    }
+
+    #[test]
+    fn a_save_takes_the_queue_of_an_open_index() {
+        let state = SearchDbState::default();
+        let dir = tempfile::tempdir().unwrap();
+        let (write_tx, on_command) = mpsc::channel();
+        let conn = search_db::open_search_db_at_path(&dir.path().join("vault.db")).unwrap();
+        let worker = VaultWorker {
+            write_tx,
+            read_conn: Arc::new(Mutex::new(conn)),
+            cancel: Arc::default(),
+            embed_cancel: Arc::default(),
+            is_embedding: Arc::default(),
+            embed_queued: Arc::default(),
+            embed_rearm: Arc::default(),
+            embed_attempts: AtomicU64::new(0),
+            embed_attempt_scope: AtomicU8::new(0),
+            join_handle: None,
+            graphs: Arc::new(GraphCache::new(dir.path().into(), "vault".into(), 2)),
+        };
+        state.workers.lock().unwrap().insert("vault".into(), worker);
+
+        state.sender_if_open("vault").expect("open").send(DbCommand::Shutdown).unwrap();
+
+        assert!(matches!(on_command.try_recv(), Ok(DbCommand::Shutdown)));
+        assert!(state.sender_if_open("other").is_none());
+    }
+
+    fn rewrite_note_links(
+        markdown: String,
+        old_source_path: String,
+        new_source_path: String,
+        target_map: HashMap<String, String>,
+    ) -> RewriteLinksResult {
+        rewrite_in_vault(markdown, old_source_path, new_source_path, target_map, Vec::new())
+    }
+
+    fn rewrite_in_vault(
+        markdown: String,
+        old_source_path: String,
+        new_source_path: String,
+        target_map: HashMap<String, String>,
+        note_paths: Vec<String>,
+    ) -> RewriteLinksResult {
+        let rewrite = |links: LinkMoves| {
+            link_rewrite::rewrite_links(markdown.clone(), &old_source_path, &new_source_path, &links)
+        };
+        let result = rewrite(LinkMoves::for_text(note_paths.clone(), &target_map, &markdown));
+        assert_eq!(result.markdown, rewrite(LinkMoves::new(note_paths, &target_map)).markdown);
+        result
+    }
 
     fn make_target_map(entries: &[(&str, &str)]) -> HashMap<String, String> {
         entries
@@ -5428,11 +5537,11 @@ mod tests {
     }
 
     #[test]
-    fn yield_sleep_is_quarter_batch_capped_at_50ms() {
+    fn yield_sleep_is_quarter_batch_capped_at_10ms() {
         use std::time::Duration;
-        assert_eq!(yield_sleep_ms(Duration::from_millis(40)), 10);
-        assert_eq!(yield_sleep_ms(Duration::from_millis(200)), 50);
-        assert_eq!(yield_sleep_ms(Duration::from_secs(2)), 50);
+        assert_eq!(yield_sleep_ms(Duration::from_millis(20)), 5);
+        assert_eq!(yield_sleep_ms(Duration::from_millis(200)), 10);
+        assert_eq!(yield_sleep_ms(Duration::from_secs(2)), 10);
     }
 
     #[test]
@@ -5592,10 +5701,10 @@ mod tests {
     #[test]
     fn multiple_links_on_same_line() {
         let md = "See [[a]] and [[b]] here.".to_string();
-        let map = make_target_map(&[("a.md", "x/a.md"), ("b.md", "x/b.md")]);
+        let map = make_target_map(&[("a.md", "x/c.md"), ("b.md", "x/d.md")]);
         let result = rewrite_note_links(md, "index.md".into(), "index.md".into(), map);
         assert!(result.changed);
-        assert_eq!(result.markdown, "See [[x/a]] and [[x/b]] here.");
+        assert_eq!(result.markdown, "See [[c]] and [[d]] here.");
     }
 
     #[test]
@@ -5625,6 +5734,8 @@ mod tests {
         input_markdown: String,
         expected_markdown: String,
         expected_changed: bool,
+        #[serde(default)]
+        note_paths: Vec<String>,
     }
 
     fn load_shared_fixture() -> LinkRepairFixture {
@@ -5646,11 +5757,12 @@ mod tests {
         assert!(!fixture.cases.is_empty(), "fixture must have cases");
 
         for case in fixture.cases {
-            let result = rewrite_note_links(
+            let result = rewrite_in_vault(
                 case.input_markdown.clone(),
                 case.old_source_path.clone(),
                 case.new_source_path.clone(),
                 case.target_map.clone(),
+                case.note_paths.clone(),
             );
             assert_eq!(
                 result.changed, case.expected_changed,

@@ -41,6 +41,14 @@ fn read_note_version_requires_path_and_ref_with_optional_vault_id() {
 }
 
 #[test]
+fn read_note_version_can_be_read_in_parts() {
+    let def = def("read_note_version");
+    for name in ["offset", "limit"] {
+        assert_eq!(def.input_schema.properties[name].prop_type, "integer", "{name}");
+    }
+}
+
+#[test]
 fn create_checkpoint_requires_description_and_is_mutating() {
     let def = def("create_checkpoint");
     assert_eq!(def.input_schema.required, vec!["description".to_string()]);
@@ -105,19 +113,19 @@ fn checkpoint_outcome_text_covers_created_warning_and_clean_tree() {
 }
 
 #[test]
-fn git_status_requires_vault_id() {
+fn git_status_requires_nothing() {
     let defs = git::tool_definitions();
     let def = defs.iter().find(|d| d.name == "git_status").unwrap();
-    assert!(def.input_schema.required.contains(&"vault_id".to_string()));
-    assert_eq!(def.input_schema.required.len(), 1);
+    assert!(!def.input_schema.required.contains(&"vault_id".to_string()));
+    assert_eq!(def.input_schema.required.len(), 0);
 }
 
 #[test]
-fn git_log_requires_vault_id() {
+fn git_log_requires_nothing() {
     let defs = git::tool_definitions();
     let def = defs.iter().find(|d| d.name == "git_log").unwrap();
-    assert!(def.input_schema.required.contains(&"vault_id".to_string()));
-    assert_eq!(def.input_schema.required.len(), 1);
+    assert!(!def.input_schema.required.contains(&"vault_id".to_string()));
+    assert_eq!(def.input_schema.required.len(), 0);
 }
 
 #[test]

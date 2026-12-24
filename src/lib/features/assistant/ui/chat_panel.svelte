@@ -17,6 +17,13 @@
   import { ACTION_IDS } from "$lib/app";
   import AssistantMessage from "$lib/features/assistant/ui/chat_message.svelte";
   import ChatInput from "$lib/features/assistant/ui/chat_input.svelte";
+  import ChatQueue from "$lib/features/assistant/ui/chat_queue.svelte";
+  import { agent_open_note_path } from "$lib/features/assistant/domain/agent_open_note";
+  import { chat_op_key } from "$lib/features/assistant/domain/chat_op_key";
+  import ChatFollowToggle from "$lib/features/assistant/ui/chat_follow_toggle.svelte";
+  import { searchable_text } from "$lib/features/assistant/domain/session_search";
+  import { session_run_states } from "$lib/features/assistant/domain/session_run_state";
+  import type { Proposal } from "$lib/features/assistant/types/proposal";
   import ChatModeToggle from "$lib/features/assistant/ui/chat_mode_toggle.svelte";
   import ChatWaitIndicator from "$lib/features/assistant/ui/chat_wait_indicator.svelte";
   import ChatErrorDetail from "$lib/features/assistant/ui/chat_error_detail.svelte";
@@ -36,6 +43,7 @@
   } from "$lib/features/assistant/types/session";
   import { has_open_permission } from "$lib/features/assistant/domain/open_permission";
   import { follows_after_scroll } from "$lib/features/assistant/domain/transcript_follow";
+  import { message_changed_files } from "$lib/features/assistant/domain/message_changed_files";
   import { scope_phrase } from "$lib/features/assistant/domain/chat_scope";
   import {
     build_question,
@@ -51,7 +59,7 @@
       stores.ui.editor_settings.ai_default_provider_id ||
       (providers[0]?.id ?? ""),
   );
-  const sessions = $derived(rag.summaries);
+  const sessions = $derived(stores.assistant_sessions.summaries);
 
   // Coverage the pass cannot finish, said the same way in the banner above the
   // transcript and in the composer's placeholder: how much of the embeddable set
@@ -75,6 +83,8 @@
   let messages_element = $state<HTMLElement>();
   let composer = $state<ReturnType<typeof ChatInput>>();
   let is_following = $state(true);
+  // The cards of a reply come below its text, and the text stays in view.
+  let is_paused_for_cards = false;
   let last_top = 0;
 
   function go_to_end() {
@@ -98,18 +108,19 @@
       top,
       distance_to_end: scrollHeight - top - clientHeight,
     });
+    if (top !== last_top) is_paused_for_cards = false;
     last_top = top;
   }
 
-  // The wait indicator and the queued bubble render after the message loop in
-  // the same container, so a message count alone misses the submit that only
+  // The wait indicator renders after the message loop, and the queue takes height
+  // from the transcript, so a message count alone misses the submit that only
   // produces one of those.
   const transcript_signal = $derived(
     [
       visible_messages.length,
       rag.is_loading,
       rag.streaming_id,
-      rag.queued_prompt !== null,
+      rag.queued_prompts.length,
     ].join("|"),
   );
 
@@ -153,6 +164,13 @@
   }
 
   let show_sessions = $state(false);
+
+  // A chat can be opened from outside the panel, also the one that is open
+  // already. A delete leaves no open chat, and the list stays for the next one.
+  $effect(() => {
+    void rag.revision;
+    if (untrack(() => rag.active_id) !== null) show_sessions = false;
+  });
 
   const templates = $derived(
     resolve_questions(stores.ui.editor_settings.ai_question_recipes).map(
@@ -270,10 +288,8 @@
     );
   }
 
-  const capability = $derived.by(() => {
-    const config = providers.find((p) => p.id === provider_id);
-    return config ? agent_capability(config) : null;
-  });
+  const provider = $derived(providers.find((p) => p.id === provider_id));
+  const capability = $derived(provider ? agent_capability(provider) : null);
   const agent_supported = $derived(capability !== null);
   const scope_copy = $derived(
     capability !== null ? agent_scope_copy(capability) : null,
@@ -290,14 +306,69 @@
     );
   }
 
-  const last_assistant_id = $derived(
-    rag.messages.findLast((m) => m.role === "assistant")?.id ?? null,
-  );
-  const changed_files = $derived(rag.active?.changed_files ?? []);
+  const vault_path = $derived(String(stores.vault.vault?.path ?? ""));
+  const session_files = $derived(rag.active?.changed_files ?? []);
+  const proposals_by_run = $derived.by(() => {
+    const by_run = new Map<RunId, Proposal[]>();
+    for (const proposal of stores.assistant_proposals.proposals) {
+      const { run_id } = proposal.origin;
+      if (run_id === null) continue;
+      by_run.set(run_id, [...(by_run.get(run_id) ?? []), proposal]);
+    }
+    return by_run;
+  });
 
-  const provider_name = $derived(
-    providers.find((p) => p.id === provider_id)?.name ?? "the AI provider",
-  );
+  const last_turn = $derived.by(() => {
+    const start = visible_messages.findLastIndex((m) => m.role === "user");
+    return {
+      question_id: visible_messages[start]?.id ?? null,
+      cards: visible_messages
+        .slice(start + 1)
+        .flatMap((m) => proposals_by_run.get(m.run_id ?? "") ?? []).length,
+    };
+  });
+
+  // A reply that comes together with its cards was never in view.
+  function show_answer_end() {
+    const element = transcript_element;
+    const line = [
+      ...(messages_element?.querySelectorAll(
+        '[data-testid="chat-message-turn-end"]',
+      ) ?? []),
+    ].at(-1);
+    if (!element || !line) return;
+    const hidden =
+      line.getBoundingClientRect().bottom -
+      element.getBoundingClientRect().bottom;
+    if (hidden <= 0) return;
+    element.scrollTop += hidden;
+    last_top = element.scrollTop;
+  }
+
+  async function pause_for_cards() {
+    is_following = false;
+    is_paused_for_cards = true;
+    await tick();
+    show_answer_end();
+    // All of a short transcript can be in view, and then it is at its end.
+    on_transcript_scroll();
+  }
+
+  let seen_turn: typeof last_turn | null = null;
+  $effect(() => {
+    const seen = seen_turn;
+    seen_turn = last_turn;
+    if (seen?.question_id !== last_turn.question_id) {
+      if (is_paused_for_cards) is_following = true;
+      is_paused_for_cards = false;
+      return;
+    }
+    if (last_turn.cards > seen.cards && untrack(() => is_following)) {
+      void pause_for_cards();
+    }
+  });
+
+  const provider_name = $derived(provider?.name ?? "the AI provider");
 
   const is_empty = $derived(visible_messages.length === 0 && !rag.is_loading);
   const ai_enabled = $derived(stores.ui.editor_settings.ai_enabled);
@@ -337,7 +408,6 @@
   }
 
   const error_remedy = $derived.by(() => {
-    const provider = providers.find((p) => p.id === provider_id);
     const raw = rag.error_detail ?? rag.error;
     return provider && raw ? ai_error_remedy(raw, provider) : null;
   });
@@ -348,8 +418,25 @@
     composer?.focus();
   }
 
+  async function edit_queued_prompt(id: string) {
+    await action_registry.execute(ACTION_IDS.rag_edit_queued_prompt, id);
+    await tick();
+    composer?.focus();
+  }
+
+  function remove_queued_prompt(id: string) {
+    void action_registry.execute(ACTION_IDS.rag_remove_queued_prompt, id);
+    composer?.focus();
+  }
+
+  function send_queued_prompts() {
+    is_following = true;
+    void action_registry.execute(ACTION_IDS.rag_send_queued_prompts);
+  }
+
   function persist_active_session() {
-    const vault_id = stores.vault.vault?.id;
+    const vault_id =
+      stores.assistant_sessions.vault_id ?? stores.vault.vault?.id;
     const session = rag.active_id
       ? stores.assistant_sessions.get_loaded(rag.active_id)
       : null;
@@ -366,6 +453,25 @@
     ) {
       set_mode("ask");
     }
+    persist_active_session();
+  }
+
+  const chat_model = $derived(
+    rag.model_choice?.provider_id === provider_id
+      ? rag.model_choice.model
+      : null,
+  );
+  const agent_note_path = $derived(
+    agent_open_note_path(stores.editor.open_note, stores.tab.active_tab),
+  );
+
+  function change_model(model: string | null) {
+    rag.set_model(model === null ? null : { provider_id, model });
+    persist_active_session();
+  }
+
+  function change_omit_open_note(omit: boolean) {
+    rag.set_omit_open_note(omit);
     persist_active_session();
   }
 
@@ -386,6 +492,14 @@
 
   function remove_session(id: string) {
     void action_registry.execute(ACTION_IDS.rag_delete_session, id);
+  }
+
+  function read_session_text(id: string): Promise<string | null> {
+    const loaded = stores.assistant_sessions.get_loaded(id);
+    if (loaded) return Promise.resolve(searchable_text(loaded.messages));
+    const { vault_id } = stores.assistant_sessions;
+    if (!vault_id) return Promise.resolve(null);
+    return services.assistant_sessions.read_text(vault_id, id);
   }
 
   function rename_session(id: string, title: string) {
@@ -456,6 +570,7 @@
           variant="ghost"
           size="xs"
           class={show_sessions ? "bg-accent" : ""}
+          data-testid="chat-panel-history"
           onclick={() => (show_sessions = !show_sessions)}
         >
           <History class="size-3.5" />
@@ -509,11 +624,13 @@
   {#if show_sessions}
     <div class="flex-1 overflow-y-auto p-2">
       <AssistantSessionList
-        sessions={stores.assistant_sessions.summaries}
+        {sessions}
         active_id={rag.active_id}
         on_open={switch_to}
         on_rename={rename_session}
         on_delete={remove_session}
+        read_text={read_session_text}
+        run_states={session_run_states(stores.assistant_runs.all)}
       />
     </div>
   {:else}
@@ -572,10 +689,14 @@
               {message}
               is_streaming={message.id === rag.streaming_id}
               on_edit={(id) => void edit_message(id)}
-              changed_files={message.id === last_assistant_id &&
-              changed_files.length > 0
-                ? changed_files
-                : undefined}
+              transcript={transcript_element}
+              changed_files={message_changed_files(
+                message,
+                session_files,
+                vault_path,
+              )}
+              standing_grants={rag.standing_grants}
+              proposals={proposals_by_run.get(message.run_id ?? "") ?? []}
             />
           {/each}
 
@@ -585,22 +706,6 @@
 
           {#if rag.is_loading}
             <ChatWaitIndicator stage={rag.loading_stage} {provider_name} />
-          {/if}
-
-          {#if rag.queued_prompt}
-            <div class="flex justify-end">
-              <div
-                class="flex max-w-[85%] flex-col gap-1 rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground"
-                data-testid="chat-queued-prompt"
-              >
-                <span class="select-text whitespace-pre-wrap"
-                  >{rag.queued_prompt.text}</span
-                >
-                <span class="text-xs"
-                  >Queued — sends when this run finishes</span
-                >
-              </div>
-            </div>
           {/if}
 
           {#if rag.error}
@@ -663,6 +768,16 @@
     </button>
   {/if}
 
+  {#if rag.queued_prompts.length > 0}
+    <ChatQueue
+      prompts={rag.queued_prompts}
+      is_running={stores.op.is_pending(chat_op_key(rag.active_id))}
+      on_edit={(id) => void edit_queued_prompt(id)}
+      on_remove={remove_queued_prompt}
+      on_send={send_queued_prompts}
+    />
+  {/if}
+
   <ChatModeToggle
     mode={rag.mode}
     auto_approve={rag.auto_approve}
@@ -671,6 +786,13 @@
     on_set_mode={set_mode}
     on_set_auto_approve={set_auto_approve}
   />
+
+  {#if rag.mode === "agent"}
+    <ChatFollowToggle
+      enabled={rag.follow_edits}
+      on_change={(enabled) => (rag.follow_edits = enabled)}
+    />
+  {/if}
 
   <ChatInput
     bind:this={composer}
@@ -702,5 +824,11 @@
     on_edit={edit_open_tab}
     restore_text={rag.composer_restore}
     on_restore_consumed={() => rag.clear_composer_restore()}
+    {chat_model}
+    agent_picks_model={rag.mode === "agent" && capability?.backend === "acp"}
+    on_model_change={change_model}
+    {agent_note_path}
+    omit_open_note={rag.omit_open_note}
+    on_omit_open_note_change={change_omit_open_note}
   />
 </div>

@@ -3,7 +3,7 @@ use crate::features::search::embedding_model::{
     EMBEDDING_MODELS,
 };
 use crate::features::search::embeddings::{
-    chunk_by_offsets, normalize_rows, pool_and_normalize, pool_on_device,
+    normalize_rows, pool_and_normalize, pool_on_device, window_spans,
 };
 use crate::features::search::hnsw_index::{SharedVectorIndex, VectorIndex};
 use crate::features::search::service::reconcile_model_version;
@@ -128,6 +128,13 @@ fn degenerate_norms_never_produce_nan() {
             );
         }
     }
+}
+
+fn chunk_by_offsets(text: &str, offsets: &[(usize, usize)], budget: usize) -> Vec<String> {
+    window_spans(text, offsets, budget, 0)
+        .into_iter()
+        .map(|span| text[span].to_string())
+        .collect()
 }
 
 // The on-device path is the one production runs; the pure function above is the

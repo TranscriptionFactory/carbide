@@ -406,6 +406,29 @@ mod process_tree {
         stopped.expect("stop must finish within 5 s").expect("stop");
     }
 
+    /// The runtime of the test has one thread, so each timer that fires wakes it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_idle_server_wakes_the_app_only_a_few_times() {
+        fn wakeups() -> u64 {
+            let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+            let count = status
+                .lines()
+                .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
+                .expect("the count of context switches");
+            count.trim().parse().unwrap()
+        }
+        let state = ExternalMcpState::default();
+        state.start("idle".into(), mock_mcp_config()).await.expect("start");
+        let before = wakeups();
+
+        tokio::time::sleep(Duration::from_secs(4)).await;
+
+        let count = wakeups() - before;
+        state.stop("idle").await.expect("stop");
+        assert!(count < 30, "{count} wakeups in 4 s");
+    }
+
     #[tokio::test]
     async fn a_failed_start_ends_the_server_behind_a_wrapper() {
         let dir = tempfile::tempdir().unwrap();
@@ -442,4 +465,130 @@ mod process_tree {
             ExternalMcpStatus::Error { .. }
         ));
     }
+}
+
+/// Sends its own messages before each reply, as the MCP specification permits.
+/// Each of its requests has the id of the open client request, or a string id.
+/// The result of `tools/call` holds the replies and the notifications that the
+/// server received.
+const TALKATIVE_SERVER: &str = r#"
+import sys, json
+received = []
+def send(msg):
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", **msg}) + "\n")
+    sys.stdout.flush()
+def ask(id, method):
+    send({"id": id, "method": method})
+    received.append(json.loads(sys.stdin.readline()))
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        received.append(msg)
+        continue
+    send({"method": "notifications/message", "params": {"level": "info", "data": "busy"}})
+    ask(msg["id"], "ping")
+    ask("roots-1", "roots/list")
+    result = {}
+    if msg["method"] == "tools/list":
+        result = {"tools": [{"name": "report"}]}
+    if msg["method"] == "tools/call":
+        if msg["params"]["name"] == "hang":
+            continue
+        result = {"received": received}
+    send({"id": msg["id"], "result": result})
+    received = []
+"#;
+
+async fn started_talkative_server(request_timeout_ms: u64) -> ExternalMcpState {
+    let state = ExternalMcpState::default();
+    let mut config = python_config(vec![TALKATIVE_SERVER], vec![]);
+    config.request_timeout_ms = request_timeout_ms;
+    within(20, "the start", state.start("talk".into(), config))
+        .await
+        .expect("start");
+    state
+}
+
+#[tokio::test]
+async fn messages_of_the_server_do_not_count_as_replies_at_the_start() {
+    let state = started_talkative_server(5_000).await;
+
+    assert!(matches!(
+        state.status("talk").await,
+        ExternalMcpStatus::Running { tool_count: 1 }
+    ));
+    state.stop("talk").await.expect("stop");
+}
+
+#[tokio::test]
+async fn a_server_request_gets_a_reply_and_does_not_end_the_open_call() {
+    let state = started_talkative_server(5_000).await;
+
+    let result = within(
+        10,
+        "the call",
+        state.call_tool("talk", "report", serde_json::json!({})),
+    )
+    .await
+    .expect("call");
+
+    let replies: Vec<_> = result["received"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the call returned {result}"))
+        .iter()
+        .filter(|message| message.get("method").is_none())
+        .collect();
+    assert_eq!(replies.len(), 2, "{replies:?}");
+    assert!(replies[0]["id"].is_i64());
+    assert_eq!(replies[0]["result"], serde_json::json!({}));
+    assert_eq!(replies[1]["id"], "roots-1");
+    assert_eq!(replies[1]["error"]["code"], -32601);
+    state.stop("talk").await.expect("stop");
+}
+
+#[tokio::test]
+async fn a_call_that_times_out_is_cancelled_at_the_server() {
+    let state = started_talkative_server(1_000).await;
+
+    let error = state
+        .call_tool("talk", "hang", serde_json::json!({}))
+        .await
+        .expect_err("the call must time out");
+    assert!(error.to_string().contains("timed out"), "{error}");
+
+    let result = within(
+        10,
+        "the next call",
+        state.call_tool("talk", "report", serde_json::json!({})),
+    )
+    .await
+    .expect("the next call");
+    let cancel = result["received"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the call returned {result}"))
+        .iter()
+        .find(|message| message["method"] == "notifications/cancelled")
+        .unwrap_or_else(|| panic!("no cancel in {result}"));
+    assert!(cancel["params"]["requestId"].is_i64(), "{cancel}");
+    state.stop("talk").await.expect("stop");
+}
+
+#[tokio::test]
+async fn notifications_do_not_extend_the_init_limit() {
+    const NEVER_READY: &str = r#"
+import sys, json, time
+while True:
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/message"}) + "\n")
+    sys.stdout.flush()
+    time.sleep(0.1)
+"#;
+    let state = ExternalMcpState::default();
+    let mut config = python_config(vec![NEVER_READY], vec![]);
+    config.init_timeout_ms = 1_500;
+
+    let error = within(10, "the start", state.start("never".into(), config))
+        .await
+        .expect_err("the start must fail");
+
+    assert!(error.to_string().contains("timed out"), "{error}");
 }

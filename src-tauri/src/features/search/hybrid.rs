@@ -115,6 +115,7 @@ pub(crate) fn fts_search(
         score: hit.score,
         snippet: hit.snippet,
         snippet_page: hit.snippet_page,
+        line: hit.line,
     })
     .collect())
 }
@@ -165,6 +166,7 @@ fn list_allowed_notes(
                 score: 0.0,
                 snippet: None,
                 snippet_page: None,
+                line: None,
             });
         }
     }
@@ -195,8 +197,9 @@ pub fn hybrid_search(
 
 /// Retrieval for a reader that sees only the hits (the assistant, MCP). A name
 /// is weaker evidence than text here, and each text match says which section
-/// holds it. A query that no text and no name matches as a whole, such as a
-/// question, matches on its content words. [`hybrid_search`] is the lookup for a
+/// holds it. Notes that hold only some of the content words of the query follow the
+/// notes that hold each word, because a question seldom has all its words in one
+/// note. [`hybrid_search`] is the lookup for a
 /// person who types a name.
 #[allow(clippy::too_many_arguments)]
 pub fn context_search(
@@ -232,7 +235,7 @@ pub(crate) fn context_search_with_embedder(
     include_linked: bool,
     path_scope: Option<&ScopeFilter>,
 ) -> Result<Vec<HybridSearchHit>, String> {
-    let (mut hits, rule) = fuse_legs(
+    let (mut hits, partial_matches) = fuse_legs(
         conn,
         note_index,
         || Ok(embed_query().inspect_err(|e| log::warn!("context search: keywords only: {e}")).ok()),
@@ -244,22 +247,48 @@ pub(crate) fn context_search_with_embedder(
         true,
         append_name_only_hits,
     )?;
-    attach_matched_sections(conn, query, rule, &mut hits)?;
+    attach_matched_sections(conn, query, &partial_matches, &mut hits)?;
     Ok(hits)
+}
+
+/// The keyword half of [`context_search`], for a caller that has no query vector
+/// and no vector index.
+pub(crate) fn context_keyword_search(
+    conn: &Connection,
+    query: &SearchQueryInput,
+    limit: usize,
+    include_linked: bool,
+) -> Result<Vec<HybridSearchHit>, String> {
+    fuse_legs(
+        conn,
+        &VectorIndex::new(0),
+        || Ok(None),
+        query,
+        limit,
+        None,
+        include_linked,
+        None,
+        true,
+        append_name_only_hits,
+    )
+    .map(|(hits, _)| hits)
 }
 
 fn attach_matched_sections(
     conn: &Connection,
     query: &SearchQueryInput,
-    rule: KeywordRule,
+    partial_matches: &HashSet<String>,
     hits: &mut [HybridSearchHit],
 ) -> Result<(), String> {
-    let text_matches: Vec<&str> = hits
+    let (partial, whole): (Vec<&str>, Vec<&str>) = hits
         .iter()
         .filter(|hit| hit.source != HitSource::Vector)
         .map(|hit| hit.note.path.as_str())
-        .collect();
-    let sections = search_db::matched_sections(conn, &query.text, query.scope, rule, &text_matches)?;
+        .partition(|path| partial_matches.contains(*path));
+    let mut sections = HashMap::new();
+    for (rule, paths) in [(KeywordRule::EveryWord, whole), (KeywordRule::AnyContentWord, partial)] {
+        sections.extend(search_db::matched_sections(conn, &query.text, query.scope, rule, &paths)?);
+    }
     for hit in hits {
         hit.matched_section = sections.get(&hit.note.path).copied();
     }
@@ -305,9 +334,9 @@ fn fuse_legs(
     date_range: Option<(i64, i64)>,
     include_linked: bool,
     path_scope: Option<&ScopeFilter>,
-    fall_back_to_content_words: bool,
+    add_partial_matches: bool,
     merge_names: MergeNames,
-) -> Result<(Vec<HybridSearchHit>, KeywordRule), String> {
+) -> Result<(Vec<HybridSearchHit>, HashSet<String>), String> {
     let over_fetch = limit * 3;
     // FTS pushes the date and scope filters into SQL, but the vector index has
     // no filter API below FILTERED_EXACT_MAX, so both over-fetch and filter
@@ -329,10 +358,11 @@ fn fuse_legs(
 
     if let Some(hits) = folder_listing(conn, query, allowed.as_ref(), limit, include_linked)? {
         let listed = hits.into_iter().map(listed_hybrid_hit).collect();
-        return Ok((listed, KeywordRule::EveryWord));
+        return Ok((listed, HashSet::new()));
     }
 
     let query_vec = embed_query()?;
+    let has_query_vec = query_vec.is_some();
     let folder_scope = allowed
         .as_ref()
         .filter(|_| query.path_filter.is_some())
@@ -362,14 +392,25 @@ fn fuse_legs(
             include_linked,
             folder_scope.as_ref().or(path_scope),
         )
-        .unwrap_or_default()
+        .or_else(|e| {
+            log::warn!("keyword search in {:?} failed: {e}", query.scope);
+            if has_query_vec { Ok(Vec::new()) } else { Err(e) }
+        })
     };
     let filenames = filename_hits(conn, query, allowed.as_ref(), include_linked)?;
-    let mut rule = KeywordRule::EveryWord;
-    let mut fts_hits = keyword_leg(rule);
-    if fall_back_to_content_words && fts_hits.is_empty() && !filenames.iter().any(names_the_query) {
-        rule = KeywordRule::AnyContentWord;
-        fts_hits = keyword_leg(rule);
+    let mut fts_hits = keyword_leg(KeywordRule::EveryWord)?;
+    let mut content_words = None;
+    let mut partial_matches = HashSet::new();
+    if add_partial_matches && fts_hits.len() < over_fetch && !filenames.iter().any(names_the_query) {
+        content_words = Some(KeywordRule::AnyContentWord.terms(&query.text).join(" "));
+        let whole_matches: HashSet<String> =
+            fts_hits.iter().map(|hit| hit.note.path.clone()).collect();
+        let mut partial = keyword_leg(KeywordRule::AnyContentWord)?;
+        partial.retain(|hit| !whole_matches.contains(&hit.note.path));
+        partial.truncate(over_fetch - fts_hits.len());
+        partial_matches.extend(partial.iter().map(|hit| hit.note.path.clone()));
+        // One list, so a partial match takes a rank after each whole match.
+        fts_hits.append(&mut partial);
     }
 
     let fts_paths: Vec<&str> = fts_hits.iter().map(|h| h.note.path.as_str()).collect();
@@ -381,22 +422,22 @@ fn fuse_legs(
     }
 
     let phrase_paths = search_db::paths_matching_phrase(conn, &query.text, query.scope, &fts_paths)
-        .unwrap_or_default();
+        .unwrap_or_else(|e| {
+            log::warn!("phrase search in {:?} failed: {e}", query.scope);
+            HashSet::new()
+        });
 
-    let ranked_text = match rule {
-        KeywordRule::EveryWord => query.text.clone(),
-        KeywordRule::AnyContentWord => rule.terms(&query.text).join(" "),
-    };
     let merged = rrf_merge(
         conn,
         &fts_hits,
         &vector_hits,
         &phrase_paths,
         usize::MAX,
-        &ranked_text,
+        &query.text,
+        content_words.as_deref().filter(|words| !words.is_empty()),
     );
 
-    Ok((merge_names(merged, filenames, limit), rule))
+    Ok((merge_names(merged, filenames, limit), partial_matches))
 }
 
 fn normalize_filename(value: &str) -> String {
@@ -461,6 +502,7 @@ fn filename_hits(
                 score,
                 snippet: None,
                 snippet_page: None,
+                line: None,
                 source: HitSource::Fts,
                 matched_section: None,
             });
@@ -574,6 +616,7 @@ fn listed_hybrid_hit(hit: SearchHit) -> HybridSearchHit {
         score: hit.score,
         snippet: hit.snippet,
         snippet_page: hit.snippet_page,
+        line: hit.line,
         source: HitSource::Fts,
         matched_section: None,
     }
@@ -649,17 +692,17 @@ fn rrf_merge(
     phrase_paths: &HashSet<String>,
     limit: usize,
     query: &str,
+    content_words: Option<&str>,
 ) -> Vec<HybridSearchHit> {
-    const K: f64 = RRF_K;
-    // Title boosts act like one extra RRF list (max ~1/K total) so rank fusion
+    // Title boosts act like one extra RRF list (max ~1/RRF_K total) so rank fusion
     // stays the primary signal; whole-word matching keeps substring/stopword
     // hits ("the" in "theory") from counting.
-    const TITLE_BONUS: f64 = 0.5 / K;
+    const TITLE_BONUS: f64 = 0.5 / RRF_K;
 
     let mut scores: HashMap<String, (f64, HitSource)> = HashMap::new();
 
     for (rank, hit) in fts_hits.iter().enumerate() {
-        let rrf_score = 1.0 / (K + rank as f64 + 1.0);
+        let rrf_score = 1.0 / (RRF_K + rank as f64 + 1.0);
         let entry = scores
             .entry(hit.note.path.clone())
             .or_insert((0.0, HitSource::Fts));
@@ -667,7 +710,7 @@ fn rrf_merge(
     }
 
     for (rank, (path, _distance)) in vector_hits.iter().enumerate() {
-        let rrf_score = 1.0 / (K + rank as f64 + 1.0);
+        let rrf_score = 1.0 / (RRF_K + rank as f64 + 1.0);
         let entry = scores
             .entry(path.clone())
             .or_insert((0.0, HitSource::Vector));
@@ -682,7 +725,7 @@ fn rrf_merge(
         .filter(|h| phrase_paths.contains(&h.note.path));
     for (rank, hit) in phrase_ranked.enumerate() {
         if let Some(entry) = scores.get_mut(&hit.note.path) {
-            entry.0 += 1.0 / (K + rank as f64 + 1.0);
+            entry.0 += 1.0 / (RRF_K + rank as f64 + 1.0);
         }
     }
 
@@ -690,7 +733,8 @@ fn rrf_merge(
         fts_hits.iter().map(|h| (h.note.path.as_str(), h)).collect();
 
     let query_lower = query.to_lowercase();
-    let query_terms: Vec<&str> = query_lower
+    let title_text = content_words.map_or_else(|| query_lower.clone(), str::to_lowercase);
+    let query_terms: Vec<&str> = title_text
         .split(|c: char| !c.is_alphanumeric())
         .filter(|t| !t.is_empty())
         .collect();
@@ -722,18 +766,22 @@ fn rrf_merge(
                 / query_terms.len().max(1) as f64;
             final_score += term_overlap * TITLE_BONUS;
 
-            if term_overlap == 1.0 && title_lower.contains(&query_lower) {
+            if term_overlap == 1.0
+                && (title_lower.contains(&query_lower) || title_lower.contains(&title_text))
+            {
                 final_score += TITLE_BONUS;
             }
 
             let snippet = fts_hit.and_then(|h| h.snippet.clone());
             let snippet_page = fts_hit.and_then(|h| h.snippet_page);
+            let line = fts_hit.and_then(|h| h.line);
 
             Some(HybridSearchHit {
                 note,
                 score: final_score as f32,
                 snippet,
                 snippet_page,
+                line,
                 source,
                 matched_section: None,
             })
@@ -771,6 +819,7 @@ mod tests {
             score: -1.0,
             snippet: None,
             snippet_page: None,
+            line: None,
         }
     }
 
@@ -787,7 +836,7 @@ mod tests {
     ) -> Vec<HybridSearchHit> {
         let conn = Connection::open_in_memory().expect("in-memory db");
         let phrase: HashSet<String> = phrase.iter().map(|p| p.to_string()).collect();
-        rrf_merge(&conn, fts, vector, &phrase, 10, query)
+        rrf_merge(&conn, fts, vector, &phrase, 10, query, None)
     }
 
     // The reported failure: the only verbatim match ranks first in FTS but is
@@ -1206,6 +1255,7 @@ mod tests {
             &HashSet::new(),
             usize::MAX,
             "report.pdf",
+            None,
         );
         let names = filename_hits(
             &conn,

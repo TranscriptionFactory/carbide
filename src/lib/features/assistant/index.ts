@@ -19,6 +19,7 @@ export type {
 
 export {
   start_run_stream,
+  stop_on_abort,
   type RunStream,
   type RunStreamEnd,
   type RunStreamItem,
@@ -438,3 +439,20 @@ export {
 export { AssistantUnattendedStore } from "./state/assistant_unattended_store.svelte";
 export { stop_vault_turns } from "./application/assistant_sessions_load";
 export { is_note_path } from "./domain/agent_turn_proposals";
+export { create_storage_problem_notice } from "./application/storage_problem_notice";
+export { DamagedFileError } from "./types/storage_problem";
+export { lose_deleted_notes } from "./application/follow_moved_proposals";
+export { free_tag_suffix } from "./domain/chat_prompt_builder";
+export { follow_moved_paths } from "./application/follow_moved_proposals";
+export type {
+  ChatId,
+  OnPathsMoved,
+} from "./application/follow_moved_proposals";
+export { default as AssistantMarkdown } from "./ui/assistant_markdown.svelte";
+
+export { EditFollower } from "$lib/features/assistant/application/edit_follower";
+export { last_edited_note } from "$lib/features/assistant/domain/last_edited_note";
+export { live_proposals_under } from "./application/follow_moved_proposals";
+
+export { keyword_only_notice } from "$lib/features/assistant/domain/keyword_only_causes";
+export { dropped_mentions_notice } from "$lib/features/assistant/domain/dropped_mentions_notice";

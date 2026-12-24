@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::features::ai::tool_paths::real_location;
+use crate::shared::io_utils::{atomic_write_with_mode, current_mode};
 
 /// The file that a write to `path` changes. An error if the file or its folder is
 /// not in the vault, because a vault from another person can hold any link.
@@ -44,15 +45,16 @@ fn real_path_in_vault(vault_path: &Path, path: &Path) -> Result<PathBuf, String>
     ))
 }
 
-/// The real path has no link, so the write replaces only a file of the vault.
 pub(crate) fn write_vault_file(
     vault_path: &Path,
     path: &Path,
     content: &str,
 ) -> Result<(), String> {
-    let file = real_file_in_vault(vault_path, path)?;
-    file.parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&file, content))
-        .map_err(|e| format!("Failed to write {}: {}", file.display(), e))
+    replace_file(&real_file_in_vault(vault_path, path)?, content)
+}
+
+/// Keeps the mode of the file that it replaces.
+pub(crate) fn replace_file(path: &Path, content: &str) -> Result<(), String> {
+    atomic_write_with_mode(path, content.as_bytes(), current_mode(path))
+        .map_err(|e| format!("Failed to write {}: {}", path.display(), e))
 }

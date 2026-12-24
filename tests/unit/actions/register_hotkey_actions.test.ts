@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { register_hotkey_actions } from "$lib/features/hotkey/application/hotkey_actions";
@@ -16,7 +17,7 @@ import { GraphStore } from "$lib/features/graph";
 import { OutlineStore } from "$lib/features/outline";
 import { ParsedNoteCache } from "$lib/features/note/state/parsed_note_cache.svelte";
 import { ReferenceStore } from "$lib/features/reference/state/reference_store.svelte";
-import { DEFAULT_HOTKEYS } from "$lib/features/hotkey";
+import { DEFAULT_HOTKEYS, HotkeyService } from "$lib/features/hotkey";
 import type { HotkeyBinding, HotkeyOverride } from "$lib/features/hotkey";
 
 function merge_config_impl(
@@ -51,6 +52,7 @@ function create_harness() {
     outline: new OutlineStore(),
     parsed_note_cache: new ParsedNoteCache(),
     reference: new ReferenceStore(),
+    assistant_proposals: new AssistantProposalStore(),
   };
 
   const services = {
@@ -275,6 +277,40 @@ describe("register_hotkey_actions", () => {
       expect(stores.ui.hotkey_recorder.pending_key).toBe("CmdOrCtrl+B");
       expect(stores.ui.hotkey_recorder.error).toBeNull();
       expect(stores.ui.hotkey_recorder.open).toBe(true);
+    });
+
+    it("warns before a capture action takes the key of Save, then unbinds Save", async () => {
+      const { registry, stores, services } = create_harness();
+      const real = new HotkeyService(
+        {} as never,
+        stores.op,
+        () => 0,
+        {} as never,
+      );
+      services.hotkey.detect_conflict.mockImplementation(
+        real.detect_conflict.bind(real),
+      );
+      const record = (force: boolean) =>
+        registry.execute(ACTION_IDS.hotkey_set_binding, {
+          action_id: ACTION_IDS.tab_close,
+          key: "CmdOrCtrl+S",
+          phase: "capture",
+          force,
+        });
+      const draft_key = (action_id: string) =>
+        stores.ui.settings_dialog.hotkey_draft_config.bindings.find(
+          (binding) => binding.action_id === action_id,
+        )?.key;
+
+      await record(false);
+      expect(stores.ui.hotkey_recorder.conflict?.existing_action_id).toBe(
+        ACTION_IDS.note_request_save,
+      );
+      expect(draft_key(ACTION_IDS.tab_close)).toBe("CmdOrCtrl+W");
+
+      await record(true);
+      expect(draft_key(ACTION_IDS.tab_close)).toBe("CmdOrCtrl+S");
+      expect(draft_key(ACTION_IDS.note_request_save)).toBeNull();
     });
 
     it("applies binding with force=true and unbinds conflicting action", async () => {

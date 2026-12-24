@@ -13,6 +13,8 @@
   import { local_date_key } from "$lib/shared/utils/local_date";
   import EmptyMessage from "$lib/components/ui/empty_message.svelte";
 
+  const TODAY_CHECK_INTERVAL_MS = 30_000;
+
   const { stores, action_registry } = use_app_context();
 
   const indexed_paths = $derived(
@@ -36,7 +38,18 @@
     return dates;
   });
 
-  const today_date = today(getLocalTimeZone());
+  let today_date = $state.raw(today(getLocalTimeZone()));
+
+  // A timer that is set for midnight fires late after the computer sleeps.
+  $effect(() => {
+    const timer = setInterval(() => {
+      const current = today(getLocalTimeZone());
+      if (current.compare(today_date) !== 0) today_date = current;
+    }, TODAY_CHECK_INTERVAL_MS);
+    return () => {
+      clearInterval(timer);
+    };
+  });
 
   function has_note(date: DateValue): boolean {
     return daily_dates.has(date.toString());

@@ -43,14 +43,14 @@ describe("/code before a line", () => {
     expect(editor.view.state.selection.$from.parentOffset).toBe(0);
   });
 
-  it("leaves a callout title in place", async () => {
+  it("puts the block after a callout and leaves its title in place", async () => {
     const markdown = "> [!note] Title $x^2$\n> body\n";
     session = await start_typed_session(markdown);
     session.cursor_before("Title");
     session.type("/code");
     session.press("Enter");
 
-    expect(session.markdown()).toBe(markdown);
+    expect(session.markdown()).toBe(`${markdown}\n\`\`\`\n\`\`\`\n`);
   });
 
   it("gives the line back with undo", async () => {

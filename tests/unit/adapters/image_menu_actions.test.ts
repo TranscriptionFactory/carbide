@@ -28,6 +28,7 @@ afterEach(async () => {
   editor?.destroy();
   editor = null;
   on_action.mockReset();
+  vi.restoreAllMocks();
   await settle();
   document.body.innerHTML = "";
 });
@@ -39,7 +40,7 @@ async function settle() {
 function image_positions(session: TypedEditorSession): number[] {
   const positions: number[] = [];
   session.view.state.doc.descendants((node, pos) => {
-    if (node.type.name === "image") positions.push(pos);
+    if (["image", "image-block"].includes(node.type.name)) positions.push(pos);
   });
   return positions;
 }
@@ -187,13 +188,40 @@ describe("the image menu", () => {
     expect(session.markdown()).toBe(NOTE);
   });
 
-  it("Resize sets the width of the image", async () => {
-    const session = await open_menu(NOTE);
+  it.each([
+    ["an image in a line", NOTE, 401, "one ![cat|201](a.png) two\n"],
+    ["an image on its own line", "![cat](a.png)\n", 400, "![cat|200](a.png)\n"],
+    [
+      "an image with a width",
+      "![cat|300](a.png)\n",
+      300,
+      "![cat|150](a.png)\n",
+    ],
+  ])(
+    "Resize writes the width in pixels for %s",
+    async (_name, note, shown_width, expected) => {
+      vi.spyOn(
+        HTMLImageElement.prototype,
+        "offsetWidth",
+        "get",
+      ).mockReturnValue(shown_width);
+      const session = await open_menu(note);
+      await open_resize_menu();
+      await choose("50%");
+
+      expect(session.markdown()).toBe(expected);
+      expect(serialize_markdown(parse_markdown(session.markdown()))).toBe(
+        expected,
+      );
+    },
+  );
+
+  it("Resize changes nothing while the image has no size on the screen", async () => {
+    const session = await open_menu("![cat|300](a.png)\n");
     await open_resize_menu();
     await choose("50%");
 
-    const pos = image_positions(session)[0] ?? -1;
-    expect(session.view.state.doc.nodeAt(pos)?.attrs["width"]).toBe("50%");
+    expect(session.markdown()).toBe("![cat|300](a.png)\n");
   });
 
   it("Original Size removes the width of the image", async () => {

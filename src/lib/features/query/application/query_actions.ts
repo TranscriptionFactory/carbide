@@ -1,12 +1,16 @@
 import type { ActionRegistry } from "$lib/app/action_registry/action_registry";
+import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { QueryService } from "./query_service";
+import { delete_saved_file_with_undo } from "$lib/features/folder";
+import { query_name_from_path } from "../domain/saved_query";
 import type { UIStore } from "$lib/app/orchestration/ui_store.svelte";
 
 export function register_query_actions(
   registry: ActionRegistry,
   query_service: QueryService,
   ui_store: UIStore,
+  undo_input: ActionRegistrationInput,
 ) {
   registry.register({
     id: ACTION_IDS.query_execute,
@@ -72,7 +76,12 @@ export function register_query_actions(
     label: "Delete Saved Query",
     execute: async (path: unknown) => {
       if (typeof path !== "string") return;
-      await query_service.delete_saved(path);
+      const is_deleted = await delete_saved_file_with_undo(
+        undo_input,
+        { path, label: query_name_from_path(path) },
+        () => query_service.delete_saved(path),
+      );
+      if (!is_deleted) await query_service.list_saved();
     },
   });
 

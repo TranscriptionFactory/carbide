@@ -1,12 +1,8 @@
 /** @vitest-environment jsdom */
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock(
   "$lib/app/context/app_context.svelte",
   async () => import("../helpers/mock_app_context"),
-);
-vi.mock(
-  "$lib/app/bootstrap/ui/app_shell_dialogs.svelte",
-  async () => import("../helpers/ui_stubs/dialog_fragment.svelte"),
 );
 vi.mock(
   "$lib/app/bootstrap/ui/workspace_layout.svelte",
@@ -19,9 +15,22 @@ vi.mock(
 import AppShell from "$lib/app/bootstrap/ui/app_shell.svelte";
 import { create_app_stores } from "$lib/app/bootstrap/create_app_stores";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
+import { stub_match_media } from "../helpers/chat_panel_fixture";
 import { create_test_vault } from "../helpers/test_fixtures";
 import { render_with_app_context } from "../helpers/render_with_app_context";
 import { flushSync } from "../helpers/svelte_client_runtime";
+
+// bits-ui releases its scroll lock on a timer that needs the document.
+const SCROLL_LOCK_RELEASE_MS = 50;
+let cleanup = () => {};
+
+beforeEach(stub_match_media);
+afterEach(async () => {
+  cleanup();
+  await new Promise((resolve) => setTimeout(resolve, SCROLL_LOCK_RELEASE_MS));
+  vi.unstubAllGlobals();
+  document.body.innerHTML = "";
+});
 
 describe("file dialog keyboard blocking", () => {
   it("blocks tab shortcuts for Rename/Delete and restores shortcuts after close", () => {
@@ -30,8 +39,15 @@ describe("file dialog keyboard blocking", () => {
     stores.tab.open_document_tab("a.pdf", "a", "pdf");
     const execute = vi.fn().mockResolvedValue(undefined);
     const view = render_with_app_context(AppShell, {
-      app_context: { stores, action_registry: { execute } as never },
+      app_context: {
+        stores,
+        services: {},
+        action_registry: { execute },
+      } as never,
     });
+    cleanup = () => {
+      view.cleanup();
+    };
     function press_tab_shortcut() {
       window.dispatchEvent(
         new KeyboardEvent("keydown", {
@@ -64,6 +80,5 @@ describe("file dialog keyboard blocking", () => {
     });
     press_tab_shortcut();
     expect(execute).toHaveBeenCalledWith(ACTION_IDS.tab_activate_by_index, 0);
-    view.cleanup();
   });
 });

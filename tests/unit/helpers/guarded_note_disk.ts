@@ -64,8 +64,13 @@ export function guard_note_disk(
     };
   };
   notes.write_note = write;
-  notes.write_and_index_note = async (vault_id, path, markdown, mtime_ms) => ({
-    new_mtime: await write(vault_id, path, markdown, mtime_ms),
+  notes.write_and_index_note = async (
+    vault_id,
+    path,
+    markdown,
+    expected_mtime_ms,
+  ) => ({
+    new_mtime: await write(vault_id, path, markdown, expected_mtime_ms),
     blurb: "",
   });
   notes.rename_note = async (_vault_id, from, to) => {

@@ -413,7 +413,6 @@ describe("HotkeyService", () => {
       const config = service.merge_config(DEFAULT_HOTKEYS, []);
       const conflict = service.detect_conflict(
         "CmdOrCtrl+Shift+Y",
-        "capture",
         "note.request_save",
         config,
       );
@@ -424,7 +423,6 @@ describe("HotkeyService", () => {
       const config = service.merge_config(DEFAULT_HOTKEYS, []);
       const conflict = service.detect_conflict(
         "CmdOrCtrl+Shift+B",
-        "capture",
         "note.request_save",
         config,
       );
@@ -437,22 +435,31 @@ describe("HotkeyService", () => {
       const config = service.merge_config(DEFAULT_HOTKEYS, []);
       const conflict = service.detect_conflict(
         "CmdOrCtrl+S",
-        "bubble",
         "note.request_save",
         config,
       );
       expect(conflict).toBeNull();
     });
 
-    it("only conflicts within same phase", () => {
+    it.each([
+      ["a capture action", "tab.close", "CmdOrCtrl+S", "note.request_save"],
+      ["a bubble action", "note.request_save", "CmdOrCtrl+W", "tab.close"],
+    ])(
+      "detects that %s takes a key of the other phase",
+      (_, action_id, key, existing_action_id) => {
+        const config = service.merge_config(DEFAULT_HOTKEYS, []);
+        const conflict = service.detect_conflict(key, action_id, config);
+        expect(conflict?.existing_action_id).toBe(existing_action_id);
+      },
+    );
+
+    it("reports no conflict in the default set", () => {
       const config = service.merge_config(DEFAULT_HOTKEYS, []);
-      const conflict = service.detect_conflict(
-        "CmdOrCtrl+B",
-        "bubble",
-        "note.request_save",
-        config,
+      const conflicts = config.bindings.filter(
+        ({ key, action_id }) =>
+          key !== null && service.detect_conflict(key, action_id, config),
       );
-      expect(conflict).toBeNull();
+      expect(conflicts).toEqual([]);
     });
 
     it("detects conflict after override", () => {
@@ -463,7 +470,6 @@ describe("HotkeyService", () => {
 
       const conflict = service.detect_conflict(
         "CmdOrCtrl+S",
-        "capture",
         "note.request_save",
         config,
       );

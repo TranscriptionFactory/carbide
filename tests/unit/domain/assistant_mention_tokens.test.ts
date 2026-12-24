@@ -56,6 +56,52 @@ describe("parse_mentions", () => {
     expect(result.mentions).toEqual(["spaced title"]);
   });
 
+  it("does not read an email address as a mention", () => {
+    const question = "What did foo@bar.com and first.last@mail.example ask?";
+
+    expect(parse_mentions(question)).toEqual({
+      mentions: [],
+      cleaned_question: question,
+    });
+  });
+
+  it.each([
+    ["in brackets", "the plan (@note)", ["note"]],
+    ["after a line end", "Compare these:\n@note", ["note"]],
+    ["after CJK text with no space", "总结@note", ["note"]],
+    ["at the start", "@note says what?", ["note"]],
+    ["in quotes, which only [ ] can replace", '@"two words"', []],
+    ["with spaces, after a word", "see@[two words]", ["two words"]],
+  ])("reads a mention %s", (_name, question, mentions) => {
+    expect(parse_mentions(question).mentions).toEqual(mentions);
+  });
+
+  it.each([
+    ["an accented name", "Compare @Café and @Über", ["Café", "Über"]],
+    ["an accent in its own code point", "read @Cafe\u0301 now", ["Cafe\u0301"]],
+    ["a Cyrillic name", "что в @план?", ["план"]],
+    ["a CJK name", "总结 @会议纪要 的内容", ["会议纪要"]],
+    ["a name before CJK text", "@note的内容是什么", ["note"]],
+    [
+      "a name before a period",
+      "Read @spec. Then @notes/a.md.",
+      ["spec", "notes/a.md"],
+    ],
+    ["a name with ] in it", "read @[notes/a\\]b.md]", ["notes/a]b.md"]],
+    ["a name that ends with a backslash", "read @[a\\] now", ["a\\"]],
+  ])("reads %s whole", (_name, question, mentions) => {
+    expect(parse_mentions(question).mentions).toEqual(mentions);
+  });
+
+  it("does not read an email address with an accent as a mention", () => {
+    const question = "Did josé@example.com or иван@почта.рф reply?";
+
+    expect(parse_mentions(question)).toEqual({
+      mentions: [],
+      cleaned_question: question,
+    });
+  });
+
   it("does not treat an unclosed bracket as a mention", () => {
     const result = parse_mentions("read @[unclosed now");
     expect(result.mentions).toEqual([]);
@@ -76,6 +122,34 @@ describe("format_mention_token", () => {
 
   it("uses the delimited form for any character outside the bare charset", () => {
     expect(format_mention_token("q&a")).toBe("@[q&a]");
+  });
+});
+
+describe("a picked note", () => {
+  const paths = [
+    "notes/spec.md",
+    "notes/a]b.md",
+    "notes/[a] b.md",
+    "notes/a\\b].md",
+    "notes/ends with\\",
+    "Ends with a dot.",
+    "ends.",
+    "@linked/papers/a.pdf",
+    "ビール/メモ.md",
+    "会议/note.md",
+    "note的内容.md",
+    "Café/Über.md",
+    "Cafe\u0301.md",
+  ];
+
+  it.each(paths)("comes back from its token: %s", (path) => {
+    const question = `read ${format_mention_token(path)} now`;
+
+    expect(parse_mentions(question)).toEqual({
+      mentions: [path],
+      cleaned_question: `read ${path} now`,
+    });
+    expect(strip_mention(question, path)).toBe("read now");
   });
 });
 
@@ -102,5 +176,19 @@ describe("strip_mention", () => {
     expect(strip_mention("read @alpha and @alphabet", "alpha")).toBe(
       "read and @alphabet",
     );
+  });
+
+  it.each([
+    ["the start", "@spec please", "please"],
+    ["the end", "read @spec", "read"],
+    ["a place used twice", "@spec and @spec @spec again", "and again"],
+    [
+      "indented text",
+      "fix @spec:\n    if x:\n        y  = 1\n",
+      "fix:\n    if x:\n        y  = 1\n",
+    ],
+    ["an indented line", "a\n    @spec b", "a\n    b"],
+  ])("changes no other space (%s)", (_place, text, expected) => {
+    expect(strip_mention(text, "spec")).toBe(expected);
   });
 });

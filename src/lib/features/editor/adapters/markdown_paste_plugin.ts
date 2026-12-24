@@ -2,7 +2,11 @@ import { Plugin, TextSelection } from "prosemirror-state";
 import { Slice } from "prosemirror-model";
 import type { Node } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
-import { is_bare_url, pick_paste_mode } from "./markdown_paste_utils";
+import {
+  clipboard_link_url,
+  is_bare_url,
+  pick_paste_mode,
+} from "./markdown_paste_utils";
 import { detect_clipboard_source } from "$lib/features/editor/domain/detect_clipboard_source";
 import { html_to_markdown } from "$lib/shared/html";
 
@@ -92,8 +96,6 @@ export function insert_parsed_content(
   return true;
 }
 
-const AUTOLINK_REGEX = /^<(https?:[^\s<>]+)>$/;
-
 function is_only_a_url({ content }: Slice): boolean {
   let text = "";
   let has_other_nodes = false;
@@ -107,8 +109,8 @@ function is_only_a_url({ content }: Slice): boolean {
 function link_selected_text(view: EditorView, clipboard_text: string): boolean {
   const { selection, schema, tr } = view.state;
   const link_type = schema.marks.link;
-  const url = clipboard_text.trim().replace(AUTOLINK_REGEX, "$1");
-  if (!link_type || !is_bare_url(url)) return false;
+  const url = clipboard_link_url(clipboard_text);
+  if (!link_type || !url) return false;
   if (!(selection instanceof TextSelection) || selection.empty) return false;
 
   const { $from, $to, from, to } = selection;
@@ -178,6 +180,13 @@ export function create_markdown_paste_prose_plugin(
         if (mode === "native") return false;
 
         if (mode === "none") {
+          if (text_plain.trim() !== "") {
+            return insert_parsed_content(
+              view,
+              text_plain.replace(/\r\n/g, "\n"),
+              parse_fn,
+            );
+          }
           if (!has_clipboard_files(clipboardData)) {
             event.preventDefault();
             void read_and_paste_async(view, parse_fn);

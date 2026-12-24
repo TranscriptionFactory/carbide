@@ -2,7 +2,10 @@ import type { WatcherPort } from "$lib/features/watcher/ports";
 import type { VaultFsEvent } from "$lib/features/watcher/types/watcher";
 import type { VaultId } from "$lib/shared/types/ids";
 import { create_logger } from "$lib/shared/utils/logger";
-import { normalize_path_key } from "$lib/shared/utils/path";
+import {
+  is_path_same_or_descendant,
+  normalize_path_key,
+} from "$lib/shared/utils/path";
 
 const log = create_logger("watcher_service");
 
@@ -13,9 +16,6 @@ const log = create_logger("watcher_service");
 // outlast that debounce, or a self-write's own event arrives after its
 // suppression entry expired and Carbide reads its own save as an external edit.
 const SUPPRESS_WINDOW_MS = 2_000;
-
-// Rust atomic_write stages "<file>.tmp" beside the target before renaming.
-const ATOMIC_WRITE_TMP_SUFFIX = ".tmp";
 
 // How long an arming stays interesting for diagnostics. Longer than
 // SUPPRESS_WINDOW_MS on purpose: the question a conflict log has to answer is
@@ -51,6 +51,11 @@ export class WatcherService {
   // the entry it matches. Without this a conflict raised by the *second* event
   // of one write looks identical to a genuine external edit.
   private last_armed = new Map<string, number>();
+  // Old paths of the notes and folders that Carbide moves, with the end time of
+  // each entry. One rename gives several note_removed events, and they arrive
+  // before the tabs have the new path.
+  private moved_away = new Map<string, number>();
+  private watched_vault_id: VaultId | null = null;
   private lifecycle = Promise.resolve();
   private _tree_refresh_suppressed = false;
 
@@ -87,6 +92,26 @@ export class WatcherService {
     this.last_armed.set(key, Date.now());
   }
 
+  begin_move(path: string): void {
+    this.moved_away.set(normalize_path_key(path), Infinity);
+  }
+
+  end_move(path: string): void {
+    this.moved_away.set(
+      normalize_path_key(path),
+      Date.now() + SUPPRESS_WINDOW_MS,
+    );
+  }
+
+  is_moved_away(path: string): boolean {
+    const key = normalize_path_key(path);
+    for (const [moved, ends_at] of this.moved_away) {
+      if (Date.now() > ends_at) this.moved_away.delete(moved);
+      else if (is_path_same_or_descendant(key, moved)) return true;
+    }
+    return false;
+  }
+
   record_self_write(path: string, mtime_ms: number): void {
     this.last_written_mtime.set(normalize_path_key(path), mtime_ms);
   }
@@ -107,8 +132,6 @@ export class WatcherService {
   // it covers every event a single write produces. The one-shot path arming
   // stays behind it for the events that carry no mtime and for the window
   // between arming and the write completing, when the mtime is not yet known.
-  // The staging ".tmp" event does not consume the arming, because the real
-  // event for the target path still follows it.
   is_suppressed(path: string, observed: ObservedEvent = {}): boolean {
     const kind = observed.kind ?? "change";
     const key = normalize_path_key(path);
@@ -120,18 +143,11 @@ export class WatcherService {
       this.consume_kind(key, kind);
       return true;
     }
-    return (
-      kind === "change" &&
-      key.endsWith(ATOMIC_WRITE_TMP_SUFFIX) &&
-      this.is_key_suppressed(
-        key.slice(0, -ATOMIC_WRITE_TMP_SUFFIX.length),
-        kind,
-      )
-    );
+    return false;
   }
 
   // Non-consuming variant for events that can precede the write's own change
-  // event: atomic_write's tmp→target rename may surface as a Create, with the
+  // event: atomic_write's rename may surface as a Create, with the
   // Modify for the same path still to come. It reads both mechanisms for the
   // same reason is_suppressed does — an arming is spent by whichever event
   // reaches it first, and content identity is what still holds afterwards.
@@ -183,6 +199,9 @@ export class WatcherService {
   }
 
   async start(vault_id: VaultId): Promise<void> {
+    // The end of a move in the last vault does not arrive here.
+    if (vault_id !== this.watched_vault_id) this.moved_away.clear();
+    this.watched_vault_id = vault_id;
     await this.run_lifecycle(async () => {
       await this.teardown_port();
       this.port_unsubscribe = this.port.subscribe_fs_events((event) => {

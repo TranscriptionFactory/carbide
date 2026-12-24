@@ -1,5 +1,6 @@
 import type { NoteMeta } from "$lib/shared/types/note";
 import type { NoteSearchHit } from "$lib/shared/types/search";
+import { parent_folder_path } from "$lib/shared/utils/path";
 import { path_to_note_meta } from "$lib/features/links/domain/merge_suggestions";
 
 function take_distinct(
@@ -17,6 +18,24 @@ function take_distinct(
     if (out.length >= limit) break;
   }
   return out;
+}
+
+export function collect_sibling_notes(
+  note_path: string,
+  loaded_notes: NoteMeta[],
+  indexed_paths: string[],
+  limit: number,
+): NoteMeta[] {
+  const folder = parent_folder_path(note_path);
+  const siblings = [
+    ...loaded_notes,
+    ...indexed_paths
+      .filter((path) => path.endsWith(".md"))
+      .map(path_to_note_meta),
+  ].filter((note) => parent_folder_path(note.path) === folder);
+  return take_distinct(siblings, [note_path], siblings.length)
+    .sort((a, b) => a.path.localeCompare(b.path))
+    .slice(0, limit);
 }
 
 function local_day_start(ms: number): number {

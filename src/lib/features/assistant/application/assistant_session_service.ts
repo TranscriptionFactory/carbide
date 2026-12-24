@@ -10,9 +10,14 @@ import type {
   AssistantSessionSummary,
 } from "$lib/features/assistant/types/session";
 import {
+  DamagedFileError,
+  type StorageProblemNotice,
+} from "$lib/features/assistant/types/storage_problem";
+import {
   migrate_stored_session,
   sanitize_generated_title,
 } from "$lib/features/assistant/types/assistant_session_model";
+import { searchable_text } from "$lib/features/assistant/domain/session_search";
 
 const log = create_logger("assistant_session_service");
 
@@ -24,19 +29,23 @@ const TITLE_SYSTEM_PROMPT =
 // reading and writing them plus the field migration every load runs through;
 // retrieval never sees a stored session.
 //
-// Every CRUD method swallows and logs its failure rather than throwing: a chat
-// that cannot reach disk must still answer, and the callers are UI actions with
-// nowhere to put an exception.
+// No CRUD method throws: a chat that cannot reach disk must still answer, and
+// the callers are UI actions with nowhere to put an exception. The notice tells
+// the user about an index that was not read and a chat that was not saved.
 export class AssistantSessionService {
   constructor(
     private readonly persistence_port: AssistantSessionPersistencePort,
     private readonly run_starter: RunStarter,
+    private readonly notice?: StorageProblemNotice,
   ) {}
 
   async list_sessions(vault_id: string): Promise<AssistantSessionSummary[]> {
     try {
-      return await this.persistence_port.list_sessions(vault_id);
+      const summaries = await this.persistence_port.list_sessions(vault_id);
+      this.notice?.recovered("read", vault_id);
+      return summaries;
     } catch (err) {
+      this.notice?.failed("read", vault_id, err);
       log.warn("Assistant list_sessions failed", { error: error_message(err) });
       return [];
     }
@@ -59,20 +68,47 @@ export class AssistantSessionService {
     }
   }
 
+  // The text that a search looks in, or null when the chat cannot be read.
+  async read_text(vault_id: string, id: string): Promise<string | null> {
+    const session = await this.load_session(vault_id, id);
+    return session ? searchable_text(session.messages) : null;
+  }
+
   async save_session(
     vault_id: string,
     session: AssistantSession,
   ): Promise<void> {
     try {
-      await this.persistence_port.save_session(vault_id, session);
+      await this.past_damaged_index(vault_id, () =>
+        this.persistence_port.save_session(vault_id, session),
+      );
+      this.notice?.recovered("save", vault_id);
     } catch (err) {
+      this.notice?.failed("save", vault_id, err);
       log.warn("Assistant save_session failed", { error: error_message(err) });
+    }
+  }
+
+  // The adapter has replaced a damaged index when it reports one, so a second
+  // try changes the new index.
+  private async past_damaged_index(
+    vault_id: string,
+    change: () => Promise<void>,
+  ): Promise<void> {
+    try {
+      await change();
+    } catch (err) {
+      if (!(err instanceof DamagedFileError)) throw err;
+      this.notice?.failed("read", vault_id, err);
+      await change();
     }
   }
 
   async delete_session(vault_id: string, id: string): Promise<void> {
     try {
-      await this.persistence_port.delete_session(vault_id, id);
+      await this.past_damaged_index(vault_id, () =>
+        this.persistence_port.delete_session(vault_id, id),
+      );
     } catch (err) {
       log.warn("Assistant delete_session failed", {
         error: error_message(err),

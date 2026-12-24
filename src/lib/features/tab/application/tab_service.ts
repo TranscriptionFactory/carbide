@@ -5,8 +5,7 @@ import {
   tab_file_path,
   type TabStore,
 } from "$lib/features/tab/state/tab_store.svelte";
-import type { NotesStore } from "$lib/features/note";
-import type { NoteService } from "$lib/features/note";
+import { is_draft_note_path, type NoteService } from "$lib/features/note";
 import type { Tab, PersistedTabState } from "$lib/features/tab/types/tab";
 import type { NotePath, VaultId } from "$lib/shared/types/ids";
 import {
@@ -37,14 +36,14 @@ import {
 const log = create_logger("tab_service");
 const TABS_KEY = "open_tabs";
 
-type SecondaryLoadFailure = { note_path: NotePath; error: unknown };
+type NoteLoadFailure = { note_path: NotePath; error: unknown };
 
-function persisted_active_path(
-  tab: Tab | null,
-  known_paths: Set<string>,
-): string | null {
-  if (!tab) return null;
-  if (tab.kind === "note" && !known_paths.has(tab.note_path)) return null;
+function is_draft_tab(tab: Tab): boolean {
+  return tab.kind === "note" && is_draft_note_path(tab.note_path);
+}
+
+function persisted_active_path(tab: Tab | null): string | null {
+  if (!tab || is_draft_tab(tab)) return null;
   return tab_file_path(tab) ?? tab.id;
 }
 
@@ -53,15 +52,11 @@ export class TabService {
   // The store does not hold the saved tabs of this vault yet, so a save would
   // replace them.
   private vault_with_unrestored_tabs: VaultId | null = null;
-  // The notes store lists only the loaded folders, and a restored tab can show
-  // a note of a folder that is not loaded.
-  private restored_note_paths: NotePath[] = [];
 
   constructor(
     private readonly vault_settings_port: VaultSettingsPort,
     private readonly vault_store: VaultStore,
     private readonly tab_store: TabStore,
-    private readonly notes_store: NotesStore,
     private readonly note_service: NoteService,
   ) {}
 
@@ -69,20 +64,10 @@ export class TabService {
     return this.vault_store.vault?.id ?? null;
   }
 
-  private list_known_note_paths(): Set<string> {
-    return new Set([
-      ...this.notes_store.notes.map((note) => note.path),
-      ...this.restored_note_paths,
-    ]);
-  }
-
-  private build_persisted_tabs_state(
-    known_paths: Set<string>,
-  ): PersistedTabState {
-    const persistable_tabs = this.tab_store.tabs.filter((tab) => {
-      if (tab.kind === "note") return known_paths.has(tab.note_path);
-      return true;
-    });
+  capture_tabs(): PersistedTabState {
+    const persistable_tabs = this.tab_store.tabs.filter(
+      (tab) => !is_draft_tab(tab),
+    );
 
     return {
       tabs: persistable_tabs.map((tab) => {
@@ -148,13 +133,9 @@ export class TabService {
           file_type: tab.file_type,
         };
       }),
-      active_tab_path: persisted_active_path(
-        this.tab_store.active_tab,
-        known_paths,
-      ),
+      active_tab_path: persisted_active_path(this.tab_store.active_tab),
       secondary_active_tab_path: persisted_active_path(
         this.tab_store.secondary_tab,
-        known_paths,
       ),
       active_pane: this.tab_store.active_pane,
       split_direction: this.tab_store.split_direction,
@@ -200,8 +181,7 @@ export class TabService {
     const vault_id = this.get_active_vault_id();
     if (!vault_id || vault_id === this.vault_with_unrestored_tabs) return;
 
-    const known_paths = this.list_known_note_paths();
-    const state = this.build_persisted_tabs_state(known_paths);
+    const state = this.capture_tabs();
 
     try {
       await this.vault_settings_port.set_local_setting(
@@ -235,10 +215,23 @@ export class TabService {
   }
 
   remove_tab(note_path: NotePath) {
+    this.keep_unsaved_side_note();
     this.tab_store.remove_tab_by_path(note_path);
   }
 
-  async load_secondary_note(): Promise<SecondaryLoadFailure | null> {
+  // The side pane moves to the main pane when the last main tab goes. The main
+  // editor then opens the note from the tab cache.
+  private keep_unsaved_side_note() {
+    const secondary = this.tab_store.secondary_tab;
+    if (secondary?.kind !== "note") return;
+    this.note_service.flush_secondary_note();
+    const note = this.note_service.secondary_open_note();
+    if (!note?.is_dirty || note.meta.path !== secondary.note_path) return;
+    this.tab_store.set_cached_note(secondary.id, note);
+    this.tab_store.set_dirty(secondary.id, true);
+  }
+
+  async load_secondary_note(): Promise<NoteLoadFailure | null> {
     const vault_id = this.get_active_vault_id();
     if (!vault_id) return null;
 
@@ -288,7 +281,6 @@ export class TabService {
     const vault_id = this.get_active_vault_id();
     if (!vault_id) return null;
 
-    this.restored_note_paths = [];
     this.vault_with_unrestored_tabs = vault_id;
     const stored = await this.read_saved_tabs(vault_id);
     if (this.get_active_vault_id() !== vault_id) return null;
@@ -315,7 +307,9 @@ export class TabService {
     }
   }
 
-  async restore_tabs(persisted: PersistedTabState): Promise<void> {
+  async restore_tabs(
+    persisted: PersistedTabState,
+  ): Promise<NoteLoadFailure | null> {
     const restored_tabs: Tab[] = persisted.tabs.flatMap((t): Tab[] => {
       const pane = t.pane ?? "primary";
       if (t.kind === "graph") {
@@ -430,11 +424,8 @@ export class TabService {
     });
 
     this.vault_with_unrestored_tabs = null;
-    if (restored_tabs.length === 0) return;
+    if (restored_tabs.length === 0) return null;
 
-    this.restored_note_paths = restored_tabs.flatMap((tab) =>
-      tab.kind === "note" ? [tab.note_path] : [],
-    );
     this.tab_store.restore_tabs(
       restored_tabs,
       persisted.active_tab_path,
@@ -451,7 +442,7 @@ export class TabService {
     this.restore_cursor_snapshots(restored_tabs, persisted.tabs);
 
     const active_tab = this.tab_store.active_tab;
-    if (active_tab?.kind !== "note") return;
+    if (active_tab?.kind !== "note") return null;
 
     const result = await this.note_service.open_note(
       active_tab.note_path,
@@ -460,5 +451,8 @@ export class TabService {
     if (result.status === "not_found") {
       this.tab_store.remove_tab_by_path(active_tab.note_path);
     }
+    return result.status === "failed"
+      ? { note_path: active_tab.note_path, error: result.error }
+      : null;
   }
 }

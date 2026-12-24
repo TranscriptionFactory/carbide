@@ -8,8 +8,58 @@ use std::process::Stdio;
 use std::time::Instant;
 use tauri::{AppHandle, Manager};
 
+use super::iwe_config_approval::{
+    check_iwe_config, iwe_config_path, locate_iwe_config, prepare_iwe_config, IweConfigApprovals,
+    IWE_CONFIG_NOT_APPROVED,
+};
 use super::types::MarkdownLspProvider;
-use super::vault_write::{real_file_in_vault, write_vault_file};
+use super::vault_write::write_vault_file;
+use crate::features::ai::service::AiProviderConfig;
+
+pub struct IweStartup<'a> {
+    pub approvals: IweConfigApprovals,
+    pub vault_id: &'a str,
+    pub provider_config: Option<&'a AiProviderConfig>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum PreflightError {
+    /// The user must see the cause, so no other server starts in the place of `iwes`.
+    Refused(String),
+    Failed(String),
+}
+
+impl From<String> for PreflightError {
+    fn from(error: String) -> Self {
+        if error == IWE_CONFIG_NOT_APPROVED {
+            Self::Refused(error)
+        } else {
+            Self::Failed(error)
+        }
+    }
+}
+
+impl IweStartup<'_> {
+    /// `preflight_iwe_startup` starts `iwes`, so the config is checked before it.
+    pub(crate) async fn preflight(
+        &self,
+        default_config: impl FnOnce() -> Result<String, String>,
+        vault_path: &Path,
+        binary_path: &Path,
+    ) -> Result<(), PreflightError> {
+        locate_iwe_config(vault_path).map_err(PreflightError::Refused)?;
+        ensure_vault_config(vault_path, &iwe_config_path(vault_path), default_config)?;
+        let config_path = locate_iwe_config(vault_path).map_err(PreflightError::Refused)?;
+        prepare_iwe_config(
+            &self.approvals,
+            self.vault_id,
+            &config_path,
+            self.provider_config,
+        )?;
+        check_iwe_config(&self.approvals, self.vault_id, &config_path)?;
+        Ok(preflight_iwe_startup(vault_path, binary_path).await?)
+    }
+}
 
 pub struct MarkdownLspStartupResolution {
     pub effective_provider: MarkdownLspProvider,
@@ -51,31 +101,41 @@ async fn preflight_iwe_startup(vault_path: &Path, binary_path: &Path) -> Result<
     Ok(())
 }
 
-/// The config file behind each link. An error if it is not in the vault.
-pub(crate) fn locate_iwe_config(vault_path: &Path) -> Result<PathBuf, String> {
-    real_file_in_vault(vault_path, &vault_path.join(".iwe").join("config.toml"))
+/// A config that exists is not changed here.
+pub(crate) fn ensure_vault_config(
+    vault_path: &Path,
+    config_path: &Path,
+    default_config: impl FnOnce() -> Result<String, String>,
+) -> Result<(), String> {
+    if config_path.exists() {
+        return Ok(());
+    }
+    write_vault_file(vault_path, config_path, &default_config()?)?;
+    log::info!("Wrote the default config {}", config_path.display());
+    Ok(())
 }
 
-/// A config that exists keeps its text. `iwes` can fail to start with a config that
-/// has no `commands` table.
-pub(crate) fn ensure_iwe_config(default_config: &Path, vault_path: &Path) -> Result<(), String> {
-    let iwe_config = locate_iwe_config(vault_path)?;
-    let read = |path: &Path| {
-        std::fs::read_to_string(path)
-            .map_err(|e| format!("Failed to read the IWE config {}: {}", path.display(), e))
-    };
-    let content = if iwe_config.exists() {
-        let current = read(&iwe_config)?;
-        if current.contains("[commands]") {
-            return Ok(());
-        }
-        format!("{current}\n[commands]\n")
-    } else {
-        read(default_config)?
-    };
-    write_vault_file(vault_path, &iwe_config, &content)?;
-    log::info!("Wrote IWE config at {}", iwe_config.display());
+fn reset_vault_config(
+    app: &AppHandle,
+    name: &str,
+    vault_path: &Path,
+    config_path: &Path,
+) -> Result<(), String> {
+    write_vault_file(vault_path, config_path, &default_config(app, name)?)?;
+    log::info!("Reset the config {}", config_path.display());
     Ok(())
+}
+
+fn default_config(app: &AppHandle, name: &str) -> Result<String, String> {
+    let path = app
+        .path()
+        .resolve(
+            format!("resources/{name}-default-config.toml"),
+            tauri::path::BaseDirectory::Resource,
+        )
+        .map_err(|e| format!("Failed to resolve the default config of {name}: {e}"))?;
+    std::fs::read_to_string(&path)
+        .map_err(|e| format!("Failed to read the default config {}: {}", path.display(), e))
 }
 
 pub struct IweProvider;
@@ -166,21 +226,6 @@ impl LspProvider for IweProvider {
         }
     }
 
-    async fn on_pre_start(
-        &self,
-        app: &AppHandle,
-        vault_path: &Path,
-    ) -> Result<(), String> {
-        let default_config = app
-            .path()
-            .resolve(
-                "resources/iwe-default-config.toml",
-                tauri::path::BaseDirectory::Resource,
-            )
-            .map_err(|e| format!("Failed to resolve default config: {}", e))?;
-        ensure_iwe_config(&default_config, vault_path)
-    }
-
     fn completion_trigger_characters(&self) -> Vec<String> {
         vec!["+".to_string(), "[".to_string(), "(".to_string()]
     }
@@ -190,30 +235,11 @@ impl LspProvider for IweProvider {
     }
 
     fn config_path(&self, vault_path: &Path) -> Option<PathBuf> {
-        Some(vault_path.join(".iwe").join("config.toml"))
+        Some(iwe_config_path(vault_path))
     }
 
     async fn reset_config(&self, app: &AppHandle, vault_path: &Path) -> Result<(), String> {
-        let iwe_dir = vault_path.join(".iwe");
-
-        let default_config = app
-            .path()
-            .resolve(
-                "resources/iwe-default-config.toml",
-                tauri::path::BaseDirectory::Resource,
-            )
-            .map_err(|e| format!("Failed to resolve default config: {}", e))?;
-
-        let config_path = locate_iwe_config(vault_path)?;
-        tokio::fs::create_dir_all(&iwe_dir)
-            .await
-            .map_err(|e| format!("Failed to create .iwe directory: {}", e))?;
-        tokio::fs::copy(&default_config, &config_path)
-            .await
-            .map_err(|e| format!("Failed to copy default config: {}", e))?;
-
-        log::info!("Reset IWE config at {}", config_path.display());
-        Ok(())
+        reset_vault_config(app, "iwe", vault_path, &iwe_config_path(vault_path))
     }
 }
 
@@ -298,23 +324,10 @@ impl LspProvider for MarkdownOxideProvider {
         app: &AppHandle,
         vault_path: &Path,
     ) -> Result<(), String> {
-        let moxide_config = vault_path.join(".moxide.toml");
-        if !moxide_config.exists() {
-            let moxide_config = real_file_in_vault(vault_path, &moxide_config)?;
-            if let Ok(default_config) = app.path().resolve(
-                "resources/markdown-oxide-default-config.toml",
-                tauri::path::BaseDirectory::Resource,
-            ) {
-                std::fs::copy(&default_config, &moxide_config)
-                    .map_err(|e| format!("Failed to copy default .moxide.toml: {}", e))?;
-            } else {
-                let content = "# Generated by Carbide\n";
-                std::fs::write(&moxide_config, content)
-                    .map_err(|e| format!("Failed to write .moxide.toml: {}", e))?;
-            }
-            log::info!("Wrote .moxide.toml at {}", moxide_config.display());
-        }
-        Ok(())
+        ensure_vault_config(vault_path, &vault_path.join(".moxide.toml"), || {
+            Ok(default_config(app, "markdown-oxide")
+                .unwrap_or_else(|_| "# Generated by Carbide\n".to_string()))
+        })
     }
 
     fn completion_trigger_characters(&self) -> Vec<String> {
@@ -331,21 +344,7 @@ impl LspProvider for MarkdownOxideProvider {
     }
 
     async fn reset_config(&self, app: &AppHandle, vault_path: &Path) -> Result<(), String> {
-        let config_path = real_file_in_vault(vault_path, &vault_path.join(".moxide.toml"))?;
-        let default_config = app
-            .path()
-            .resolve(
-                "resources/markdown-oxide-default-config.toml",
-                tauri::path::BaseDirectory::Resource,
-            )
-            .map_err(|e| format!("Failed to resolve default config: {}", e))?;
-
-        tokio::fs::copy(&default_config, &config_path)
-            .await
-            .map_err(|e| format!("Failed to copy default config: {}", e))?;
-
-        log::info!("Reset .moxide.toml at {}", config_path.display());
-        Ok(())
+        reset_vault_config(app, "markdown-oxide", vault_path, &vault_path.join(".moxide.toml"))
     }
 }
 
@@ -425,21 +424,7 @@ impl LspProvider for MarksmanProvider {
     }
 
     async fn reset_config(&self, app: &AppHandle, vault_path: &Path) -> Result<(), String> {
-        let config_path = real_file_in_vault(vault_path, &vault_path.join(".marksman.toml"))?;
-        let default_config = app
-            .path()
-            .resolve(
-                "resources/marksman-default-config.toml",
-                tauri::path::BaseDirectory::Resource,
-            )
-            .map_err(|e| format!("Failed to resolve default config: {}", e))?;
-
-        tokio::fs::copy(&default_config, &config_path)
-            .await
-            .map_err(|e| format!("Failed to copy default config: {}", e))?;
-
-        log::info!("Reset .marksman.toml at {}", config_path.display());
-        Ok(())
+        reset_vault_config(app, "marksman", vault_path, &vault_path.join(".marksman.toml"))
     }
 }
 
@@ -461,6 +446,7 @@ pub async fn resolve_markdown_lsp_startup(
     preferred: &str,
     custom_ref: Option<&str>,
     vault_path: &Path,
+    iwe: &IweStartup<'_>,
 ) -> Result<MarkdownLspStartupResolution, String> {
     let chain: Vec<FallbackEntry> = match preferred {
         "iwes" => vec![
@@ -504,11 +490,10 @@ pub async fn resolve_markdown_lsp_startup(
         match entry.lsp_provider.resolve_binary(app, custom).await {
             Ok(binary_path) => {
                 if matches!(entry.provider_id, MarkdownLspProvider::Iwes) {
-                    // The user must see the cause, so no other server starts here.
-                    locate_iwe_config(vault_path)?;
-                    match preflight_iwe_startup(vault_path, &binary_path).await {
+                    match iwe.preflight(|| default_config(app, "iwe"), vault_path, &binary_path).await {
                         Ok(()) => {}
-                        Err(error) => {
+                        Err(PreflightError::Refused(error)) => return Err(error),
+                        Err(PreflightError::Failed(error)) => {
                             log_fallback(
                                 preferred,
                                 entry.provider_id.as_str(),

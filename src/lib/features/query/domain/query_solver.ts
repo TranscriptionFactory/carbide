@@ -481,6 +481,10 @@ const BASES_OPERATORS: Record<string, string> = {
   "<=": "lte",
 };
 
+const PROPERTY_PAGE_SIZE = 200;
+
+type BasePage = Awaited<ReturnType<BasesPort["query"]>>;
+
 async function resolve_with_property(
   vault_id: VaultId,
   property_name: string,
@@ -490,15 +494,25 @@ async function resolve_with_property(
 ): Promise<QueryResultItem[]> {
   const text = extract_text(value);
   const bases_operator = BASES_OPERATORS[operator] ?? operator;
-  const results = await backends.bases.query(vault_id, {
-    filters: [
-      { property: property_name, operator: bases_operator, value: text },
-    ],
-    sort: [],
-    limit: 200,
-    offset: 0,
-  });
-  return results.rows.map((row) => ({
+  const filters = [
+    { property: property_name, operator: bases_operator, value: text },
+  ];
+  // The index can change between two pages, and a row then moves to the next page.
+  const rows = new Map<string, BasePage["rows"][number]>();
+  let offset = 0;
+  let has_more = true;
+  while (has_more) {
+    const page = await backends.bases.query(vault_id, {
+      filters,
+      sort: [],
+      limit: PROPERTY_PAGE_SIZE,
+      offset,
+    });
+    for (const row of page.rows) rows.set(row.note.path, row);
+    offset += page.rows.length;
+    has_more = page.rows.length > 0 && offset < page.total;
+  }
+  return [...rows.values()].map((row) => ({
     note: row.note,
     matched_clauses: [`${property_name}${operator}${text}`],
   }));

@@ -170,15 +170,15 @@ describe("the draft of a chat", () => {
     expect(chat.composer_restore).toBeNull();
   });
 
-  it("goes with a chat that is deleted", () => {
+  it("moves to the new chat when its chat is deleted", () => {
     const chat = create_chat();
     const first = add_chat(chat, "first");
     chat.switch_session(first);
-    chat.set_draft("gone");
+    chat.set_draft("still wanted");
 
     chat.delete_session(first);
 
-    expect(chat.draft).toBe("");
+    expect(chat.draft).toBe("still wanted");
     chat.active_id = first;
     expect(chat.draft).toBe("");
   });

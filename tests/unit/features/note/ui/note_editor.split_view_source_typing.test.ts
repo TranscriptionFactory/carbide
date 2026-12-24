@@ -181,7 +181,7 @@ describe("text typed in the source pane of a split view", () => {
       const open = await open_split(markdown);
       type_in_visual_after(open, "here.", " visual");
       type_in_source_after(open, "old", " ");
-      open.app.services.editor.get_markdown();
+      open.app.services.editor.publish_visual_edit();
       await wait(SYNC_MS);
 
       const complete = markdown
@@ -211,7 +211,7 @@ describe("a real change from outside the source pane", () => {
     await wait(SYNC_MS);
 
     const rewritten = "# Split\n\nagent text\n\nLink [[b]] here.\n";
-    open.app.services.editor.replace_markdown(rewritten);
+    open.app.services.editor.replace_markdown_undoable(rewritten);
     await wait(SYNC_MS);
 
     expect(open.source_text()).toBe(rewritten);
@@ -223,7 +223,7 @@ describe("a real change from outside the source pane", () => {
     type_in_source_after(open, "old", " ");
     await wait(SYNC_MS);
 
-    open.app.services.editor.replace_markdown(WITH_LINK);
+    open.app.services.editor.replace_markdown_undoable(WITH_LINK);
     await wait(SYNC_MS);
 
     expect(open.source_text()).toBe(WITH_LINK);

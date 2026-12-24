@@ -1,7 +1,9 @@
 use crate::features::git::service::has_held_edits;
 use crate::features::notes::service as notes_service;
+use crate::features::search::cjk_tokenizer::{self, is_cjk};
+use crate::features::search::link_rewrite::{FenceTracker, LinkResolver, LinkTarget};
 use crate::features::search::model::{IndexNoteMeta, LineRange, ScopeFilter, SearchHit, SearchScope};
-use crate::features::search::embed_scope::NoteEmbedFacts;
+use crate::features::search::embed_scope::{note_embed_eligible, EmbeddingScope, NoteEmbedFacts};
 use crate::features::search::embedding_model;
 use crate::features::search::text_extractor::{classify_file, FileCategory};
 use crate::features::search::vector_db;
@@ -301,7 +303,7 @@ pub(crate) fn extract_frontmatter_properties(markdown: &str) -> Vec<(String, Str
     let mut current_key: Option<String> = None;
     let mut array_values: Vec<String> = Vec::new();
 
-    let flush_array =
+    let flush_key =
         |key: &str, arr: &mut Vec<String>, out: &mut Vec<(String, String, String)>| {
             if !arr.is_empty() {
                 let json = format!(
@@ -313,18 +315,20 @@ pub(crate) fn extract_frontmatter_properties(markdown: &str) -> Vec<(String, Str
                 );
                 out.push((key.to_string(), json, "array".to_string()));
                 arr.clear();
+            } else {
+                out.push((key.to_string(), String::new(), "string".to_string()));
             }
         };
 
     for line in lines {
         if line.trim() == "---" {
             if let Some(ref key) = current_key.take() {
-                flush_array(key, &mut array_values, &mut props);
+                flush_key(key, &mut array_values, &mut props);
             }
             break;
         }
 
-        if line.starts_with("  - ") || line.starts_with("\t- ") {
+        if line.starts_with("- ") || line.starts_with("  - ") || line.starts_with("\t- ") {
             let item = line
                 .trim_start_matches(|c: char| c == ' ' || c == '\t')
                 .trim_start_matches("- ")
@@ -336,7 +340,7 @@ pub(crate) fn extract_frontmatter_properties(markdown: &str) -> Vec<(String, Str
         }
 
         if let Some(ref key) = current_key.take() {
-            flush_array(key, &mut array_values, &mut props);
+            flush_key(key, &mut array_values, &mut props);
         }
 
         if let Some(colon_pos) = line.find(':') {
@@ -399,6 +403,7 @@ struct ExtractedLink {
     target: String,
     display_text: String,
     link_type: &'static str,
+    is_wiki: bool,
     anchor: Option<String>,
     section_heading: Option<String>,
 }
@@ -683,7 +688,7 @@ fn find_closing_backtick_run(bytes: &[u8], from: usize, run_len: usize) -> Optio
     None
 }
 
-fn mask_inline_code(line: &str) -> String {
+pub(crate) fn mask_inline_code(line: &str) -> String {
     let bytes = line.as_bytes();
     let mut masked = bytes.to_vec();
     let mut i = 0;
@@ -843,7 +848,7 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-fn simple_percent_decode(input: &str) -> String {
+pub(crate) fn simple_percent_decode(input: &str) -> String {
     let mut result = Vec::with_capacity(input.len());
     let bytes = input.as_bytes();
     let mut i = 0;
@@ -861,19 +866,16 @@ fn simple_percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&result).into_owned()
 }
 
+pub(crate) static WIKI_LINK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(!?)\[\[([^\]\n]+?)]]").unwrap());
+
+static MD_LINK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(!?)\[([^\]\n]*)\]\(<?([^>)\n]+)>?\)").unwrap());
+
 fn extract_links(markdown: &str, headings: &[ExtractedHeading]) -> Vec<ExtractedLink> {
-    use regex::Regex;
-    use std::sync::LazyLock;
-
-    static WIKI_LINK_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(!?)\[\[([^\]\n]+?)]]").unwrap());
-
-    static MD_LINK_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(!?)\[([^\]\n]*)\]\(<?([^>)\n]+)>?\)").unwrap());
-
     let mut links = Vec::new();
     let mut in_frontmatter = false;
-    let mut in_code_block = false;
+    let mut fence = FenceTracker::default();
 
     let lines: Vec<&str> = markdown.lines().collect();
 
@@ -891,11 +893,7 @@ fn extract_links(markdown: &str, headings: &[ExtractedHeading]) -> Vec<Extracted
             continue;
         }
 
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_code_block = !in_code_block;
-            continue;
-        }
-        if in_code_block {
+        if fence.covers(line) {
             continue;
         }
 
@@ -933,6 +931,7 @@ fn extract_links(markdown: &str, headings: &[ExtractedHeading]) -> Vec<Extracted
                 target: target_str,
                 display_text: display,
                 link_type: if is_embed { "embed" } else { "wikilink" },
+                is_wiki: true,
                 anchor,
                 section_heading: section_heading.clone(),
             });
@@ -973,6 +972,7 @@ fn extract_links(markdown: &str, headings: &[ExtractedHeading]) -> Vec<Extracted
                 target,
                 display_text: display,
                 link_type: if is_embed { "embed" } else { "markdown" },
+                is_wiki: false,
                 anchor,
                 section_heading: section_heading.clone(),
             });
@@ -1059,6 +1059,66 @@ fn fts_schema_needs_migration(conn: &Connection) -> bool {
     }
 }
 
+fn fts_tokenizer_needs_migration(conn: &Connection) -> bool {
+    let sql = "SELECT sql FROM sqlite_master WHERE type='table' AND name='notes_fts'";
+    match conn.query_row(sql, [], |row| row.get::<_, String>(0)) {
+        Ok(ddl) => !ddl.contains(cjk_tokenizer::TOKENIZER_NAME),
+        Err(_) => false,
+    }
+}
+
+fn create_fts_table(name: &str) -> String {
+    format!(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS {name} USING fts5(
+            {EXPECTED_FTS_COLUMNS},
+            tokenize='{} remove_diacritics 2'
+        );",
+        cjk_tokenizer::TOKENIZER_NAME
+    )
+}
+
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(5000);
+const MIGRATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Builds the text index again from its own text. The note rows and the vectors
+/// stay, so nothing is read from the vault or embedded again. One transaction
+/// holds all of it: a stop leaves the old table, and the next open starts again.
+/// A second connection waits for the first and then finds the work done.
+fn rebuild_fts_with_current_tokenizer(conn: &Connection) -> Result<(), String> {
+    migrate_in_one_transaction(conn, |tx| {
+        if !fts_tokenizer_needs_migration(tx) {
+            return Ok(());
+        }
+        tx.execute_batch(&format!(
+            "{}
+             INSERT INTO notes_fts_next ({EXPECTED_FTS_COLUMNS})
+                 SELECT {EXPECTED_FTS_COLUMNS} FROM notes_fts;
+             DROP TABLE notes_fts;
+             ALTER TABLE notes_fts_next RENAME TO notes_fts;",
+            create_fts_table("notes_fts_next")
+        ))
+        .map_err(|e| e.to_string())
+    })
+    .map_err(|e| format!("rebuild the text index: {e}"))
+}
+
+/// A second connection that opens at the same time waits here, so `migrate` must
+/// check that the work is still necessary.
+fn migrate_in_one_transaction(
+    conn: &Connection,
+    migrate: impl FnOnce(&Connection) -> Result<(), String>,
+) -> Result<(), String> {
+    conn.busy_timeout(MIGRATION_TIMEOUT).map_err(|e| e.to_string())?;
+    let result = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())
+        .and_then(|tx| {
+            migrate(&tx)?;
+            tx.commit().map_err(|e| e.to_string())
+        });
+    conn.busy_timeout(BUSY_TIMEOUT).map_err(|e| e.to_string())?;
+    result
+}
+
 fn tasks_schema_needs_migration(conn: &Connection) -> bool {
     let sql = "SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'";
     match conn.query_row(sql, [], |row| row.get::<_, String>(0)) {
@@ -1098,7 +1158,14 @@ fn tags_schema_needs_migration(conn: &Connection) -> bool {
 /// while the pragma is behind, so the bump is what makes an addition run once per
 /// database instead of once per connection open. The `*_schema_needs_migration`
 /// content repairs are probed before that guard and need no bump. (ref: R5)
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 4;
+
+/// The first schema revision whose property index holds the keys with no value.
+const BLANK_PROPERTIES_VERSION: i32 = 3;
+
+/// The first schema revision whose `outlinks` hold paths from the vault root for
+/// embeds and relative links.
+const RESOLVED_LINKS_VERSION: i32 = 4;
 
 fn schema_version(conn: &Connection) -> i32 {
     conn.pragma_query_value(None, "user_version", |row| row.get(0))
@@ -1106,6 +1173,45 @@ fn schema_version(conn: &Connection) -> i32 {
 }
 
 fn init_schema(conn: &Connection) -> Result<(), String> {
+    prepare_tables(conn)?;
+    update_text_index(conn)?;
+    update_indexed_rows(conn)
+}
+
+/// With a full disk or a damaged text index the older text index stays, so that names,
+/// vectors and saves work. The schema version stays too, and the next open tries again.
+fn init_schema_for_open(conn: &Connection) -> Result<(), String> {
+    prepare_tables(conn)?;
+    if let Err(e) = update_text_index(conn) {
+        log::warn!("the search index keeps its older text index: {e}");
+        return Ok(());
+    }
+    update_indexed_rows(conn)
+}
+
+fn update_text_index(conn: &Connection) -> Result<(), String> {
+    if fts_tokenizer_needs_migration(conn) {
+        rebuild_fts_with_current_tokenizer(conn)?;
+    }
+    Ok(())
+}
+
+fn update_indexed_rows(conn: &Connection) -> Result<(), String> {
+    if schema_version(conn) < BLANK_PROPERTIES_VERSION {
+        add_missing_properties(conn)?;
+    }
+    if schema_version(conn) < RESOLVED_LINKS_VERSION {
+        relink_notes(conn)?;
+    }
+    if schema_version(conn) < SCHEMA_VERSION {
+        let _ = conn.pragma_update(None, "user_version", SCHEMA_VERSION);
+    }
+    Ok(())
+}
+
+fn prepare_tables(conn: &Connection) -> Result<(), String> {
+    cjk_tokenizer::register(conn)?;
+
     // Every connection open used to replay the whole schema: ~35 `ALTER TABLE
     // notes ADD COLUMN` attempts that fail one by one once the columns exist,
     // plus the CREATE TABLE/INDEX batch. The pragma makes that a header read on
@@ -1161,10 +1267,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
             size_bytes INTEGER NOT NULL
         );
 
-        CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
-            {EXPECTED_FTS_COLUMNS},
-            tokenize='unicode61 remove_diacritics 2'
-        );
+        {}
 
         CREATE TABLE IF NOT EXISTS outlinks (
             source_path TEXT NOT NULL,
@@ -1265,7 +1368,8 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
         );
-        "
+        ",
+        create_fts_table("notes_fts")
     ))
     .map_err(|e| e.to_string())?;
 
@@ -1313,9 +1417,38 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
 
     migrate_linked_paths(conn);
 
-    let _ = conn.pragma_update(None, "user_version", SCHEMA_VERSION);
-
     Ok(())
+}
+
+/// Reads the frontmatter again from the indexed text. A scan visits only changed
+/// files, so it would leave the keys out of the notes that nobody edits.
+fn add_missing_properties(conn: &Connection) -> Result<(), String> {
+    migrate_in_one_transaction(conn, |tx| {
+        if schema_version(tx) >= BLANK_PROPERTIES_VERSION {
+            return Ok(());
+        }
+        let notes: Vec<(String, String)> = tx
+            .prepare(
+                "SELECT path, body FROM notes_fts
+                 WHERE path LIKE '%.md' AND path NOT LIKE '@linked/%' AND body LIKE '---%'",
+            )
+            .and_then(|mut stmt| {
+                stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
+            })
+            .map_err(|e| e.to_string())?;
+        for (path, body) in notes {
+            for (key, value, typ) in extract_frontmatter_properties(&body) {
+                tx.execute(
+                    "INSERT INTO note_properties (path, key, value, type) SELECT ?1, ?2, ?3, ?4
+                     WHERE NOT EXISTS (SELECT 1 FROM note_properties WHERE path = ?1 AND key = ?2)",
+                    params![path, key, value, typ],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    })
+    .map_err(|e| format!("add the properties with no value: {e}"))
 }
 
 pub fn open_search_db(app: &AppHandle, vault_id: &str) -> Result<Connection, String> {
@@ -1336,11 +1469,99 @@ fn try_init_vector_tables(conn: &Connection) {
 
 pub fn open_search_db_at_path(path: &Path) -> Result<Connection, String> {
     let conn = Connection::open(path).map_err(|e| e.to_string())?;
-    conn.busy_timeout(std::time::Duration::from_millis(5000))
+    conn.busy_timeout(BUSY_TIMEOUT)
         .map_err(|e| e.to_string())?;
     apply_connection_pragmas(&conn)?;
-    init_schema(&conn)?;
+    init_schema_for_open(&conn)?;
     Ok(conn)
+}
+
+/// True only when SQLite reads the file and finds damage. A file that is in use or
+/// cannot be opened gives false, because it must not be moved.
+pub(crate) fn is_damaged(path: &Path) -> bool {
+    match quick_check(path) {
+        Ok(result) => result != "ok",
+        Err(e) => {
+            log::warn!("{}: check the search index: {e}", path.display());
+            e.sqlite_error_code().is_some_and(is_damage)
+        }
+    }
+}
+
+/// `Unknown` is the general SQLite error. The check gives it for a text index with a
+/// part that is gone.
+fn is_damage(code: rusqlite::ErrorCode) -> bool {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase, Unknown};
+    matches!(code, DatabaseCorrupt | NotADatabase | Unknown)
+}
+
+fn quick_check(path: &Path) -> rusqlite::Result<String> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    cjk_tokenizer::register(&conn).map_err(rusqlite::Error::InvalidParameterName)?;
+    conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+}
+
+/// Moves the database to `<vault>.damaged.db` and makes a new one with the vectors
+/// that can be read. The caller closes each connection first. The storage settings
+/// list the moved file as a database with no vault, so the user can remove it there.
+pub(crate) fn replace_damaged_db(path: &Path) -> Result<(), String> {
+    let aside = path.with_extension("damaged.db");
+    for suffix in ["", "-wal", "-shm"] {
+        move_or_clear(&with_suffix(path, suffix), &with_suffix(&aside, suffix))?;
+    }
+    let conn = open_search_db_at_path(path)?;
+    if let Err(e) = copy_vectors(&conn, &aside) {
+        log::warn!("{}: the vectors are not kept: {e}", aside.display());
+    }
+    Ok(())
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+/// A log file that stays from an earlier move would be read as part of the new one.
+fn move_or_clear(from: &Path, to: &Path) -> Result<(), String> {
+    let result = if from.exists() {
+        std::fs::rename(from, to)
+    } else if to.exists() {
+        std::fs::remove_file(to)
+    } else {
+        Ok(())
+    };
+    result.map_err(|e| format!("move {} to {}: {e}", from.display(), to.display()))
+}
+
+/// Vectors with no known model must not be kept: a search compares them with the
+/// vectors of the current model.
+fn copy_vectors(conn: &Connection, damaged: &Path) -> Result<(), String> {
+    vector_db::init_vector_schema(conn)?;
+    conn.execute("ATTACH DATABASE ?1 AS damaged", [damaged.to_string_lossy()])
+        .map_err(|e| e.to_string())?;
+    let model: String = conn
+        .query_row(
+            "SELECT value FROM damaged.embedding_meta WHERE key = 'model_version'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| format!("read the model name: {e}"))?;
+    vector_db::set_model_version(conn, &model)?;
+    for (table, columns) in [
+        ("note_embeddings", "path, embedding"),
+        ("block_embeddings", "path, heading_id, window_index, embedding, content_hash"),
+    ] {
+        let copied = conn.execute(
+            &format!("INSERT INTO main.{table} ({columns}) SELECT {columns} FROM damaged.{table}"),
+            [],
+        );
+        if let Err(e) = copied {
+            log::warn!("{}: {table} is not kept: {e}", damaged.display());
+        }
+    }
+    Ok(())
 }
 
 fn apply_connection_pragmas(conn: &Connection) -> Result<(), String> {
@@ -1360,6 +1581,16 @@ fn commit_or_rollback(conn: &Connection) -> Result<(), String> {
     })
 }
 
+fn finish_transaction<T>(conn: &Connection, result: Result<T, String>) -> Result<T, String> {
+    match result {
+        Ok(value) => commit_or_rollback(conn).map(|()| value),
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
+}
+
 /// Task rows stay scoped to markdown notes: a `.canvas` file reaches this
 /// module as either raw JSON or flattened node text, and a checkbox found in
 /// either would get a `line_number` that no writer could map back to the file.
@@ -1375,7 +1606,7 @@ pub fn upsert_note_simple(
     conn: &Connection,
     meta: &IndexNoteMeta,
     raw_markdown: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<LinkTarget>, String> {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -1418,62 +1649,43 @@ pub fn upsert_note_simple(
 
     sync_links(conn, &meta.path, &links)?;
 
-    let targets: Vec<String> = links
-        .iter()
-        .filter(|l| (l.link_type == "wikilink" || l.link_type == "markdown") && !l.target.is_empty())
-        .filter(|l| !is_attachment_target(&l.target))
-        .map(|l| l.target.clone())
-        .collect();
-
-    Ok(targets)
+    Ok(note_targets(&links))
 }
 
 /// Upserts a note and resolves its outlinks inside one write transaction, so
 /// the save path issues a single commit instead of autocommitting per
-/// statement (the batch path wraps the same way). Returns the resolved
-/// wikilink targets.
+/// statement (the batch path wraps the same way). A new note also gets the
+/// links that name it.
 pub fn upsert_note_with_links(
     conn: &Connection,
     meta: &IndexNoteMeta,
     body: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<(), String> {
     conn.execute_batch("BEGIN IMMEDIATE")
         .map_err(|e| e.to_string())?;
-    let result = (|| -> Result<Vec<String>, String> {
+    let result = (|| -> Result<(), String> {
+        let is_new = !is_indexed(conn, &meta.path)?;
         let targets = upsert_note_simple(conn, meta, body)?;
-        resolve_batch_outlinks(conn, &[(meta.path.clone(), targets.clone())])?;
-        Ok(targets)
+        resolve_batch_outlinks(conn, &[(meta.path.clone(), targets)])?;
+        if is_new {
+            link_planned_notes(conn, Some(&meta.path))?;
+        }
+        Ok(())
     })();
-    match result {
-        Ok(targets) => {
-            commit_or_rollback(conn)?;
-            Ok(targets)
-        }
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            Err(e)
-        }
-    }
+    finish_transaction(conn, result)
 }
 
 pub fn upsert_note(conn: &Connection, meta: &IndexNoteMeta, body: &str) -> Result<(), String> {
     conn.execute_batch("BEGIN IMMEDIATE")
         .map_err(|e| e.to_string())?;
-    let result = upsert_note_simple(conn, meta, body);
-    match result {
-        Ok(_targets) => commit_or_rollback(conn),
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            Err(e)
-        }
-    }
+    finish_transaction(conn, upsert_note_simple(conn, meta, body)).map(|_targets| ())
 }
 
 fn upsert_note_inner(
     conn: &Connection,
     meta: &IndexNoteMeta,
     body: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<LinkTarget>, String> {
     upsert_note_simple(conn, meta, body)
 }
 
@@ -1500,9 +1712,7 @@ fn upsert_plain_content(
     let content_hash = blake3::hash(body.as_bytes()).to_hex().to_string();
 
     if plain_content_changed(conn, &meta.path, &meta.title, body, &content_hash) {
-        if let Err(e) = vector_db::remove_embedding(conn, &meta.path) {
-            log::debug!("vector_db::remove_embedding skipped: {e}");
-        }
+        drop_note_vectors(conn, &meta.path);
     }
 
     conn.execute(
@@ -1524,7 +1734,7 @@ fn upsert_plain_content(
 }
 
 /// Plain-content rows have no sections, and the bulk embed pass only fills in
-/// missing keys, so a changed title or body has to evict its note vector here. Rows
+/// missing keys, so a changed title or body has to evict its vectors here. Rows
 /// indexed before `content_hash` existed fall back to the stored FTS body, so
 /// an upgrade neither re-embeds every document nor misses its first edit.
 fn plain_content_changed(
@@ -2175,7 +2385,7 @@ pub fn get_cached_note_meta(
 
     let prop_sql = format!(
         "SELECT path, key, value FROM note_properties \
-         WHERE path IN ({}) AND key IN ('color','icon','type')",
+         WHERE path IN ({}) AND key IN ('color','icon','type') AND value != ''",
         placeholders
     );
     let mut prop_stmt = conn.prepare(&prop_sql).map_err(|e| e.to_string())?;
@@ -2332,130 +2542,138 @@ pub fn get_attachment_links(conn: &Connection, path: &str) -> Result<Vec<Attachm
         .map_err(|e| e.to_string())
 }
 
-fn resolve_wikilink_targets(
+fn note_targets(links: &[ExtractedLink]) -> Vec<LinkTarget> {
+    links
+        .iter()
+        .filter(|link| !link.target.is_empty() && !is_attachment_target(&link.target))
+        .map(|link| {
+            let target = link.target.clone();
+            if link.is_wiki { LinkTarget::Wiki(target) } else { LinkTarget::Markdown(target) }
+        })
+        .collect()
+}
+
+fn is_indexed(conn: &Connection, path: &str) -> Result<bool, String> {
+    conn.query_row("SELECT EXISTS (SELECT 1 FROM notes WHERE path = ?1)", params![path], |row| row.get(0))
+        .map_err(|e| e.to_string())
+}
+
+/// The first column of each row.
+pub(crate) fn query_texts(
     conn: &Connection,
-    raw_targets: &BTreeSet<&str>,
-) -> Result<HashMap<String, String>, String> {
-    let mut resolved: HashMap<String, String> = HashMap::new();
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<String>, String> {
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let texts = stmt.query_map(params, |row| row.get(0)).map_err(|e| e.to_string())?;
+    texts.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
 
-    let mut stmt = conn
-        .prepare("SELECT path FROM notes WHERE path LIKE '%/' || ?1 || '.md' OR path = ?1 || '.md' LIMIT 2")
-        .map_err(|e| e.to_string())?;
-
-    for &raw in raw_targets {
-        if is_attachment_target(raw) {
-            continue;
-        }
-
-        if raw.contains('/') || raw.ends_with(".md") {
-            let path = if raw.ends_with(".md") {
-                raw.to_string()
-            } else {
-                format!("{}.md", raw)
-            };
-            resolved.insert(raw.to_string(), path);
-        } else {
-            let matches: Vec<String> = stmt
-                .query_map(params![raw], |row| row.get(0))
-                .map_err(|e| e.to_string())?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| e.to_string())?;
-
-            let path = if matches.len() == 1 {
-                matches.into_iter().next().unwrap()
-            } else {
-                format!("{}.md", raw)
-            };
-            resolved.insert(raw.to_string(), path);
-        }
-    }
-
-    Ok(resolved)
+fn all_note_paths(conn: &Connection) -> Result<Vec<String>, String> {
+    query_texts(conn, "SELECT path FROM notes", [])
 }
 
 pub fn resolve_batch_outlinks(
     conn: &Connection,
-    pending_links: &[(String, Vec<String>)],
+    pending_links: &[(String, Vec<LinkTarget>)],
 ) -> Result<(), String> {
     if pending_links.is_empty() {
         return Ok(());
     }
-
-    let all_raw: BTreeSet<&str> = pending_links
-        .iter()
-        .flat_map(|(_, targets)| targets.iter().map(|t| t.as_str()))
-        .collect();
-    let resolved = resolve_wikilink_targets(conn, &all_raw)?;
+    let has_links = pending_links.iter().any(|(_, targets)| !targets.is_empty());
+    let resolver = LinkResolver::new(if has_links { all_note_paths(conn)? } else { Vec::new() });
 
     for (source, targets) in pending_links {
-        let mut deduped: BTreeSet<String> = BTreeSet::new();
-        for target in targets {
-            let path = resolved
-                .get(target.as_str())
-                .cloned()
-                .unwrap_or_else(|| format!("{}.md", target));
-            if path != *source {
-                deduped.insert(path);
-            }
-        }
-        set_outlinks(conn, source, &deduped.into_iter().collect::<Vec<_>>())?;
+        let paths: BTreeSet<String> = targets
+            .iter()
+            .filter_map(|target| resolver.resolve(source, target))
+            .filter(|path| path != source)
+            .collect();
+        set_outlinks(conn, source, &paths.into_iter().collect::<Vec<_>>())?;
     }
-
     Ok(())
 }
 
-pub fn re_resolve_orphan_outlinks(conn: &Connection) -> Result<usize, String> {
-    let sql = "SELECT DISTINCT o.target_path
-               FROM outlinks o
-               LEFT JOIN notes n ON n.path = o.target_path
-               WHERE n.path IS NULL AND o.target_path NOT LIKE '@linked/%'";
-
-    let orphan_targets: Vec<String> = conn
-        .prepare(sql)
-        .map_err(|e| e.to_string())?
-        .query_map([], |row| row.get(0))
-        .map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
-
-    if orphan_targets.is_empty() {
-        return Ok(0);
-    }
-
-    let raw_set: BTreeSet<&str> = orphan_targets
-        .iter()
-        .filter_map(|t| {
-            let stem = t.strip_suffix(".md").unwrap_or(t);
-            if stem.contains('/') {
-                None
-            } else {
-                Some(stem)
-            }
+/// Resolves the links of each note that has a planned link, because a note can be
+/// indexed after the notes that link to it. With `made`, only the notes with a
+/// planned link to that file name.
+fn link_planned_notes(conn: &Connection, made: Option<&str>) -> Result<(), String> {
+    let made_name = made.map(|path| file_name_from_path(path).to_lowercase());
+    let sources: BTreeSet<String> = conn
+        .prepare(
+            "SELECT o.source_path, o.target_path FROM outlinks o
+             LEFT JOIN notes n ON n.path = o.target_path
+             WHERE n.path IS NULL AND o.source_path NOT LIKE '@linked/%'",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()
         })
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|(_, target)| {
+            made_name.as_ref().is_none_or(|name| file_name_from_path(target).to_lowercase() == *name)
+        })
+        .map(|(source, _)| source)
         .collect();
-
-    if raw_set.is_empty() {
-        return Ok(0);
+    if sources.is_empty() {
+        return Ok(());
     }
+    let (notes, boards): (Vec<String>, Vec<String>) =
+        sources.into_iter().partition(|path| path.ends_with(".md"));
+    let mut pending = targets_from_indexed_text(conn, Some(&notes))?;
+    for board in boards {
+        let targets = outlink_paths(conn, &board)?.into_iter().map(LinkTarget::Wiki).collect();
+        pending.push((board, targets));
+    }
+    resolve_batch_outlinks(conn, &pending)
+}
 
-    let resolved = resolve_wikilink_targets(conn, &raw_set)?;
-    let mut updated = 0usize;
+fn outlink_paths(conn: &Connection, source: &str) -> Result<Vec<String>, String> {
+    query_texts(conn, "SELECT target_path FROM outlinks WHERE source_path = ?1", params![source])
+}
 
-    let mut update_stmt = conn
-        .prepare("UPDATE outlinks SET target_path = ?1 WHERE target_path = ?2")
+fn link_planned_notes_in_transaction(conn: &Connection) -> Result<(), String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    link_planned_notes(&tx, None)?;
+    tx.commit().map_err(|e| e.to_string())
+}
+
+/// The link targets of `paths`, or of each note, from the indexed text.
+fn targets_from_indexed_text(
+    conn: &Connection,
+    paths: Option<&[String]>,
+) -> Result<Vec<(String, Vec<LinkTarget>)>, String> {
+    let paths_json = paths.map(serde_json::to_string).transpose().map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT path, body FROM notes_fts
+             WHERE path LIKE '%.md' AND path NOT LIKE '@linked/%'
+               AND (?1 IS NULL OR path IN (SELECT value FROM json_each(?1)))",
+        )
         .map_err(|e| e.to_string())?;
+    let targets = stmt
+        .query_map(params![paths_json], |row| {
+            let body: String = row.get(1)?;
+            Ok((row.get(0)?, note_targets(&extract_links(&body, &[]))))
+        })
+        .map_err(|e| e.to_string())?;
+    targets.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
 
-    for (raw_stem, new_path) in &resolved {
-        let old_path = format!("{}.md", raw_stem);
-        if *new_path != old_path {
-            let count = update_stmt
-                .execute(params![new_path, old_path])
-                .map_err(|e| e.to_string())?;
-            updated += count;
+/// Resolves the links of each note again from the indexed text. A scan visits only
+/// changed files, so it would leave the old targets in the notes that nobody edits.
+fn relink_notes(conn: &Connection) -> Result<(), String> {
+    migrate_in_one_transaction(conn, |tx| {
+        if schema_version(tx) >= RESOLVED_LINKS_VERSION {
+            return Ok(());
         }
-    }
-
-    Ok(updated)
+        resolve_batch_outlinks(tx, &targets_from_indexed_text(tx, None)?)?;
+        tx.pragma_update(None, "user_version", RESOLVED_LINKS_VERSION).map_err(|e| e.to_string())
+    })
+    .map_err(|e| format!("resolve the links of the indexed notes: {e}"))
 }
 
 pub fn rebuild_index(
@@ -2509,6 +2727,8 @@ pub fn rebuild_index(
     )
     .map_err(|e| e.to_string())?;
 
+    init_schema(conn)?;
+
     let paths = list_indexable_files(app, vault_id, vault_root)?;
     let total = paths.len();
     on_progress(0, total);
@@ -2520,7 +2740,7 @@ pub fn rebuild_index(
             cancelled = true;
             break;
         }
-        let mut pending_links: Vec<(String, Vec<String>)> = Vec::new();
+        let mut pending_links: Vec<(String, Vec<LinkTarget>)> = Vec::new();
 
         conn.execute_batch("BEGIN IMMEDIATE")
             .map_err(|e| e.to_string())?;
@@ -2544,10 +2764,7 @@ pub fn rebuild_index(
         yield_fn();
     }
 
-    let re_resolved = re_resolve_orphan_outlinks(conn).unwrap_or(0);
-    if re_resolved > 0 {
-        log::info!("rebuild_index: re-resolved {} cross-batch orphan outlinks", re_resolved);
-    }
+    link_planned_notes_in_transaction(conn)?;
 
     if let Err(e) = run_pragma_optimize(conn) {
         log::warn!("rebuild_index: PRAGMA optimize failed: {e}");
@@ -2565,7 +2782,7 @@ fn index_single_file_from_disk(
     conn: &Connection,
     abs: &Path,
     meta: &mut IndexNoteMeta,
-    pending_links: &mut Vec<(String, Vec<String>)>,
+    pending_links: &mut Vec<(String, Vec<LinkTarget>)>,
 ) -> Result<(), String> {
     use crate::features::search::text_extractor::extract_content;
 
@@ -2642,13 +2859,14 @@ fn index_single_file_text(
     abs: &Path,
     raw: &str,
     meta: &mut IndexNoteMeta,
-    pending_links: &mut Vec<(String, Vec<String>)>,
+    pending_links: &mut Vec<(String, Vec<LinkTarget>)>,
 ) -> Result<(), String> {
     if is_canvas_file(abs) {
         let body = extract_indexable_body(abs, raw);
         upsert_note_inner(conn, meta, &body)?;
         let targets = crate::features::canvas::canvas_link_extractor::extract_all_link_targets(raw)
             .unwrap_or_default();
+        let targets = targets.into_iter().map(LinkTarget::Wiki).collect();
         pending_links.push((meta.path.clone(), targets));
     } else if abs.extension().and_then(|x| x.to_str()) == Some("md") {
         meta.title = extract_title_from_markdown(raw).unwrap_or_else(|| meta.name.clone());
@@ -2762,7 +2980,7 @@ pub fn sync_index(
             cancelled = true;
             break;
         }
-        let mut pending_links: Vec<(String, Vec<String>)> = Vec::new();
+        let mut pending_links: Vec<(String, Vec<LinkTarget>)> = Vec::new();
 
         conn.execute_batch("BEGIN IMMEDIATE")
             .map_err(|e| e.to_string())?;
@@ -2784,6 +3002,10 @@ pub fn sync_index(
         commit_or_rollback(conn)?;
         on_progress(indexed, total);
         yield_fn();
+    }
+
+    if !plan.added.is_empty() {
+        link_planned_notes_in_transaction(conn)?;
     }
 
     // A cancelled sync left files unvisited, so recording the commit would mark
@@ -2855,7 +3077,8 @@ pub fn sync_index_paths(
 
     if !cancelled && !changed_paths.is_empty() {
         let committed = indexed;
-        let mut pending_links: Vec<(String, Vec<String>)> = Vec::new();
+        let mut pending_links: Vec<(String, Vec<LinkTarget>)> = Vec::new();
+        let mut has_new_notes = false;
         conn.execute_batch("BEGIN IMMEDIATE")
             .map_err(|e| e.to_string())?;
 
@@ -2878,6 +3101,7 @@ pub fn sync_index_paths(
                     continue;
                 }
             };
+            has_new_notes |= !is_indexed(conn, &meta.path)?;
             index_single_file_from_disk(conn, &abs, &mut meta, &mut pending_links)?;
             indexed += 1;
         }
@@ -2890,6 +3114,9 @@ pub fn sync_index_paths(
             indexed = committed;
         } else {
             resolve_batch_outlinks(conn, &pending_links)?;
+            if has_new_notes {
+                link_planned_notes(conn, None)?;
+            }
             commit_or_rollback(conn)?;
             on_progress(indexed, total);
         }
@@ -2976,9 +3203,29 @@ pub fn get_fts_body(conn: &Connection, path: &str) -> Option<String> {
     .map(|body| body.replace('\0', ""))
 }
 
+/// The bodies of `paths`, in one read of the table: `notes_fts` has no index on `path`.
+pub(crate) fn get_fts_bodies(
+    conn: &Connection,
+    paths: &[&str],
+) -> Result<HashMap<String, String>, String> {
+    if paths.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let paths_json = serde_json::to_string(paths).map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare("SELECT path, body FROM notes_fts WHERE path IN (SELECT value FROM json_each(?1))")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![paths_json], |row| {
+            Ok((row.get(0)?, row.get::<_, String>(1)?.replace('\0', "")))
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
 pub fn note_embed_facts(conn: &Connection) -> Result<BTreeMap<String, NoteEmbedFacts>, String> {
     let mut stmt = conn
-        .prepare("SELECT path, file_type, source, word_count FROM notes")
+        .prepare("SELECT path, file_type, source, word_count, mtime_ms, size_bytes FROM notes")
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([], |row| {
@@ -2988,6 +3235,8 @@ pub fn note_embed_facts(conn: &Connection) -> Result<BTreeMap<String, NoteEmbedF
                     file_type: row.get(1)?,
                     source: row.get(2)?,
                     word_count: row.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                    mtime_ms: row.get(4)?,
+                    size_bytes: row.get(5)?,
                 },
             ))
         })
@@ -3212,11 +3461,28 @@ fn content_terms(query: &str) -> Vec<String> {
         .split(|c: char| !c.is_alphanumeric() && c != '\'')
         .filter(|word| !word.to_lowercase().ends_with("n't"))
         .flat_map(fts_terms)
+        .flat_map(|term| split_cjk_pairs(&term))
         .filter(|term| {
             let word = term.to_lowercase();
             !FUNCTION_WORDS.contains(&word.as_str()) && seen.insert(word)
         })
         .take(MAX_CONTENT_TERMS)
+        .collect()
+}
+
+/// Chinese and Japanese have no spaces to tell the words of a question apart, so
+/// each two characters in sequence are a term. Most words have two or more.
+fn split_cjk_pairs(term: &str) -> Vec<String> {
+    let chars: Vec<char> = term.chars().collect();
+    chars
+        .chunk_by(|a, b| is_cjk(*a) == is_cjk(*b))
+        .flat_map(|run| {
+            if is_cjk(run[0]) && run.len() > 2 {
+                run.windows(2).map(String::from_iter).collect()
+            } else {
+                vec![String::from_iter(run)]
+            }
+        })
         .collect()
 }
 
@@ -3293,6 +3559,8 @@ const MATCH_CLOSE: char = '\u{2}';
 /// best match: the verbatim phrase first, then the most distinct query words,
 /// then the most matches, then the earliest. FTS marks the matches itself, so a
 /// section matches by the same case, accent and prefix rules as the note did.
+/// Matches with no text between them get one pair of marks, as the parts of a Chinese
+/// or Japanese question do.
 pub fn matched_sections(
     conn: &Connection,
     query: &str,
@@ -3329,6 +3597,15 @@ pub fn matched_sections(
         }
     }
     Ok(matched)
+}
+
+/// The zero-based line in `body` of the first match in `marked`, which is a part of
+/// `body` with marks around each match.
+fn line_of_first_match(marked: &str, body: &str) -> Option<u32> {
+    let (before_match, _) = marked.split_once(MATCH_OPEN)?;
+    let part = marked.replace([MATCH_OPEN, MATCH_CLOSE], "");
+    let match_start = body.find(&part)? + before_match.len();
+    Some(body[..match_start].matches('\n').count() as u32)
 }
 
 /// Each marked match with the zero-based line it starts on.
@@ -3375,31 +3652,38 @@ fn best_matched_section(
 ) -> Option<LineRange> {
     let mut best: Option<((bool, usize, usize), LineRange)> = None;
     for section in sections {
-        let words: Vec<Vec<String>> = matches
+        let found: Vec<Vec<String>> = matches
             .iter()
             .filter(|(line, _)| (section.start_line..=section.end_line).contains(line))
-            .map(|(_, text)| fts_terms(&text.to_lowercase()))
+            .map(|(_, text)| matched_terms(&text.to_lowercase(), terms))
             .collect();
-        if words.is_empty() {
+        if found.is_empty() {
             continue;
         }
-        let has_phrase = terms.len() > 1 && words.iter().any(|w| w.len() >= terms.len());
-        let distinct: HashSet<&str> = words
-            .iter()
-            .flatten()
-            .map(|word| {
-                terms
-                    .iter()
-                    .find(|term| word.starts_with(term.as_str()))
-                    .map_or(word.as_str(), String::as_str)
-            })
-            .collect();
-        let score = (has_phrase, distinct.len(), words.len());
+        let has_phrase = terms.len() > 1 && found.iter().any(|f| f.len() >= terms.len());
+        let distinct: HashSet<&String> = found.iter().flatten().collect();
+        let score = (has_phrase, distinct.len(), found.len());
         if best.map_or(true, |(top, _)| score > top) {
             best = Some((score, *section));
         }
     }
     best.map(|(_, section)| section)
+}
+
+/// The query terms in one marked text. A run of Chinese or Japanese has no spaces, so
+/// it can hold more than one term. Another word holds the term that it starts with.
+fn matched_terms(marked: &str, terms: &[String]) -> Vec<String> {
+    fts_terms(marked)
+        .into_iter()
+        .flat_map(|word| {
+            let in_run = |term: &&String| term.chars().any(is_cjk) && word.contains(term.as_str());
+            let mut held: Vec<String> = terms.iter().filter(in_run).cloned().collect();
+            held.extend(terms.iter().find(|term| {
+                !term.chars().any(is_cjk) && word.starts_with(term.as_str())
+            }).cloned());
+            if held.is_empty() { vec![word] } else { held }
+        })
+        .collect()
 }
 
 fn like_contains_pattern(query: &str) -> String {
@@ -3534,6 +3818,7 @@ pub fn search_by_rule(
         let offsets_json: Option<String> = row.get(7)?;
         let body: Option<String> = row.get(8)?;
         let source: Option<String> = row.get(9)?;
+        let marked_snippet: Option<String> = row.get(11)?;
         let snippet_page = resolve_snippet_page_from_json(
             snippet.as_deref(),
             body.as_deref(),
@@ -3547,11 +3832,16 @@ pub fn search_by_rule(
             },
         )?;
         note.source = source;
+        let line = marked_snippet
+            .filter(|_| note.path.ends_with(".md"))
+            .zip(body.as_deref())
+            .and_then(|(marked, body)| line_of_first_match(&marked, body));
         Ok(SearchHit {
             note,
             score: row.get(5)?,
             snippet,
             snippet_page,
+            line,
         })
     }
 
@@ -3586,7 +3876,8 @@ pub fn search_by_rule(
                 n.page_offsets,
                 notes_fts.body,
                 n.source,
-                n.content_snippet
+                n.content_snippet,
+                snippet(notes_fts, 3, char(1), char(2), '', 30)
          FROM notes_fts
          JOIN notes n ON n.path = notes_fts.path
          WHERE notes_fts MATCH ?1{clauses}
@@ -4113,16 +4404,14 @@ pub fn get_note_headings(
         .map_err(|e| e.to_string())
 }
 
-/// A section qualifies for its own block embedding when it is long enough to
-/// carry standalone meaning. These thresholds define "embeddable" everywhere:
-/// the section queries below, the embed passes, and the staleness check.
+/// A section this long can stand on its own as the source of a link suggestion.
+/// Shorter ones have a vector too, but their few words match too many notes.
 pub(crate) const BLOCK_EMBED_MIN_WORDS: i64 = 20;
 pub(crate) const BLOCK_EMBED_MIN_LINES: i64 = 10;
 
-/// Whether a section is substantial enough to warrant its own block embedding.
-pub(crate) fn is_embeddable_section(word_count: i64, line_span: i64) -> bool {
-    word_count >= BLOCK_EMBED_MIN_WORDS || line_span >= BLOCK_EMBED_MIN_LINES
-}
+/// The one unit of a file that has no sections: a PDF, a text file, a linked source.
+/// Heading IDs start with `h-`, so it cannot be one of them.
+pub(crate) const FULL_TEXT_ID: &str = "full-text";
 
 /// Slices a section's text out of `lines` the one way every embedding path must
 /// agree on, so the content hash is identical across indexing and embedding.
@@ -4147,6 +4436,13 @@ pub(crate) struct EmbeddableSection {
     pub hash: String,
 }
 
+impl EmbeddableSection {
+    fn new(heading_id: &str, text: String) -> Self {
+        let hash = blake3::hash(text.as_bytes()).to_hex().to_string();
+        Self { heading_id: heading_id.to_string(), text, hash }
+    }
+}
+
 /// A note's embeddable sections as the encoder sees them: each section's text
 /// wrapped by [`embedding_model::embed_input`], and the hash of that text. The
 /// save path, the bulk pass and the staleness check all go through here, so a
@@ -4157,18 +4453,172 @@ pub(crate) fn embeddable_sections(body: &str, title: &str) -> Vec<EmbeddableSect
     sections
         .iter()
         .zip(section_ancestors(&sections))
-        .filter(|(s, _)| is_embeddable_section(s.word_count, s.end_line - s.start_line))
         .filter_map(|(s, ancestors)| {
             let slice = slice_section_text(&lines, s.start_line, s.end_line)?;
+            if !has_text_below_heading(&slice, s.level) {
+                return None;
+            }
             let text = embedding_model::embed_input(title, &ancestors, &slice);
-            let hash = blake3::hash(text.as_bytes()).to_hex().to_string();
-            Some(EmbeddableSection {
-                heading_id: s.heading_id.clone(),
-                text,
-                hash,
-            })
+            Some(EmbeddableSection::new(&s.heading_id, text))
         })
         .collect()
+}
+
+fn has_text_below_heading(slice: &str, level: i32) -> bool {
+    let heading_lines = usize::from(level > 0);
+    slice.lines().skip(heading_lines).any(|line| line.chars().any(char::is_alphanumeric))
+}
+
+fn full_text_section(body: &str, title: &str) -> Option<EmbeddableSection> {
+    let lines: Vec<&str> = body.lines().collect();
+    let slice = slice_section_text(&lines, 0, lines.len() as i64)?;
+    Some(EmbeddableSection::new(FULL_TEXT_ID, embedding_model::embed_input(title, &[], &slice)))
+}
+
+pub(crate) fn embeddable_section(
+    body: &str,
+    title: &str,
+    heading_id: &str,
+) -> Option<EmbeddableSection> {
+    if heading_id == FULL_TEXT_ID {
+        return full_text_section(body, title);
+    }
+    embeddable_sections(body, title).into_iter().find(|s| s.heading_id == heading_id)
+}
+
+/// A linked file and each type but Markdown and canvas is indexed as plain text, with
+/// no rows in `note_sections`. A `# ` in one is a comment or a list, not a heading.
+pub(crate) fn is_plain_text(facts: &NoteEmbedFacts) -> bool {
+    facts.source.as_deref() == Some("linked")
+        || !matches!(facts.file_type.as_deref(), None | Some("markdown" | "canvas"))
+}
+
+fn is_plain_text_path(conn: &Connection, path: &str) -> bool {
+    conn.query_row(
+        "SELECT file_type, source FROM notes WHERE path = ?1",
+        params![path],
+        |row| {
+            let (file_type, source) = (row.get(0)?, row.get(1)?);
+            Ok(NoteEmbedFacts { file_type, source, ..Default::default() })
+        },
+    )
+    .is_ok_and(|facts| is_plain_text(&facts))
+}
+
+/// Everything in the file at `path` that gets vectors.
+pub(crate) fn embeddable_units(
+    conn: &Connection,
+    path: &str,
+    body: &str,
+    title: &str,
+) -> Vec<EmbeddableSection> {
+    if is_plain_text_path(conn, path) {
+        return full_text_section(body, title).into_iter().collect();
+    }
+    embeddable_sections(body, title)
+}
+
+pub(crate) fn indexed_units(conn: &Connection, path: &str) -> Vec<EmbeddableSection> {
+    let Some(body) = get_fts_body(conn, path) else {
+        return Vec::new();
+    };
+    let title = get_note_title(conn, path).unwrap_or_default();
+    embeddable_units(conn, path, &body, &title)
+}
+
+pub(crate) struct MissingUnits {
+    pub path: String,
+    pub heading_ids: Vec<String>,
+    pub is_plain_text: bool,
+}
+
+/// A note of this size can take most of a minute. A pass that stops in a long section
+/// starts it again, so such a note must not stand before the others.
+const LONG_NOTE_BYTES: i64 = 256 * 1024;
+
+/// Notes before files. The notes that changed last come first, and long ones last. The
+/// files go from short to long by their words: a PDF of 50 MB can hold one page of text.
+fn embed_order(facts: Option<&NoteEmbedFacts>) -> (bool, bool, i64) {
+    match facts {
+        Some(facts) if is_plain_text(facts) => (true, false, facts.word_count),
+        Some(facts) => (false, facts.size_bytes > LONG_NOTE_BYTES, -facts.mtime_ms),
+        None => (false, false, 0),
+    }
+}
+
+/// Units with no vector, in the order in which they are embedded. The section table
+/// gives the number of words and not the words, so a section with only a rule or a
+/// closed heading (`## A ##`) can be in the list: [`indexed_units`] decides.
+pub(crate) fn units_without_vectors(
+    conn: &Connection,
+    facts: &BTreeMap<String, NoteEmbedFacts>,
+    scope: EmbeddingScope,
+) -> Result<Vec<MissingUnits>, String> {
+    let embedded = vector_db::get_block_embedded_keys(conn);
+    let is_missing =
+        |path: &str, heading_id: &str| !embedded.contains(&format!("{path}\0{heading_id}"));
+    let mut missing: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    let mut stmt = conn
+        .prepare("SELECT path, heading_id, level, title, word_count FROM note_sections ORDER BY path, start_line")
+        .map_err(|e| e.to_string())?;
+    let sections = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    for section in sections {
+        let (path, heading_id, level, title, words) = section.map_err(|e| e.to_string())?;
+        let heading_words =
+            if level > 0 { 1 + title.split_whitespace().count() as i64 } else { 0 };
+        if words > heading_words
+            && is_missing(&path, &heading_id)
+            && !facts.get(&path).is_some_and(is_plain_text)
+        {
+            missing.entry(path).or_default().push(heading_id);
+        }
+    }
+
+    for (path, facts) in facts {
+        if is_plain_text(facts)
+            && note_embed_eligible(facts, scope)
+            && is_missing(path, FULL_TEXT_ID)
+        {
+            missing.insert(path.clone(), vec![FULL_TEXT_ID.to_string()]);
+        }
+    }
+    let mut missing: Vec<MissingUnits> = missing
+        .into_iter()
+        .map(|(path, heading_ids)| {
+            let is_plain_text = facts.get(&path).is_some_and(is_plain_text);
+            MissingUnits { path, heading_ids, is_plain_text }
+        })
+        .collect();
+    missing.sort_by_key(|missing| embed_order(facts.get(&missing.path)));
+    Ok(missing)
+}
+
+/// The section at `range` with the context the encoder sees, also when it is too
+/// short to have a vector.
+pub(crate) fn section_text_with_context(
+    body: &str,
+    title: &str,
+    range: LineRange,
+) -> Option<String> {
+    let (_, _, sections) = extract_markdown_structure(body, "");
+    let lines: Vec<&str> = body.lines().collect();
+    let (section, ancestors) = sections
+        .iter()
+        .zip(section_ancestors(&sections))
+        .find(|(s, _)| s.start_line == i64::from(range.start_line))?;
+    let text = slice_section_text(&lines, section.start_line, section.end_line)?;
+    Some(embedding_model::embed_input(title, &ancestors, &text))
 }
 
 /// Maps `heading_id -> content_hash` for a note's current embeddable sections.
@@ -4201,27 +4651,6 @@ pub fn get_note_title(conn: &Connection, path: &str) -> Option<String> {
         |row| row.get(0),
     )
     .ok()
-}
-
-pub fn get_embeddable_sections(
-    conn: &Connection,
-    min_words: i64,
-    min_lines: i64,
-) -> Result<Vec<(String, String, i64, i64)>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT path, heading_id, start_line, end_line FROM note_sections
-             WHERE word_count >= ?1 OR (end_line - start_line) >= ?2
-             ORDER BY path, start_line",
-        )
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map(params![min_words, min_lines], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })
-        .map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())
 }
 
 pub fn get_embeddable_sections_for_note(
@@ -4696,6 +5125,92 @@ more text").expect("note");
             word_count INTEGER NOT NULL,
             PRIMARY KEY (path, heading_id)
         );";
+
+    #[test]
+    fn a_text_index_rebuild_that_stops_leaves_the_old_table_for_the_next_open() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let path = tmp.path().join("search.db");
+        let conn = open_search_db_at_path(&path).expect("open");
+        conn.execute_batch(
+            "DROP TABLE notes_fts;
+             CREATE VIRTUAL TABLE notes_fts USING fts5(
+                 title, name, path, body, tokenize='unicode61 remove_diacritics 2'
+             );",
+        )
+        .expect("older table");
+        for n in 0..200 {
+            conn.execute(
+                "INSERT INTO notes_fts VALUES ('t', 'n', ?1, ?2)",
+                params![format!("{n}.md"), "学习 words ".repeat(500)],
+            )
+            .expect("row");
+        }
+        let pages: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0)).expect("pages");
+        conn.query_row(&format!("PRAGMA max_page_count = {}", pages + 20), [], |_| Ok(()))
+            .expect("limit");
+
+        let error = init_schema(&conn).expect_err("the disk is full");
+
+        assert!(error.contains("full"), "{error}");
+        assert!(fts_tokenizer_needs_migration(&conn));
+        assert_eq!(count_table(&conn, "notes_fts"), 200);
+        drop(conn);
+
+        let reopened = open_search_db_at_path(&path).expect("the next open repairs it");
+        assert!(!fts_tokenizer_needs_migration(&reopened));
+        assert_eq!(count_table(&reopened, "notes_fts"), 200);
+        assert_eq!(count_table(&reopened, "sqlite_master WHERE name LIKE 'notes_fts_next%'"), 0);
+    }
+
+    #[test]
+    fn a_full_disk_opens_the_index_with_the_older_text_index() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let conn = open_search_db_at_path(&tmp.path().join("search.db")).expect("open");
+        conn.execute_batch(
+            "DROP TABLE notes_fts;
+             CREATE VIRTUAL TABLE notes_fts USING fts5(
+                 title, name, path, body, tokenize='unicode61 remove_diacritics 2'
+             );
+             PRAGMA user_version = 2;",
+        )
+        .expect("older table");
+        for n in 0..200 {
+            conn.execute(
+                "INSERT INTO notes_fts VALUES ('t', 'n', ?1, ?2)",
+                params![format!("{n}.md"), "older words ".repeat(500)],
+            )
+            .expect("row");
+        }
+        let pages: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0)).expect("pages");
+        conn.query_row(&format!("PRAGMA max_page_count = {}", pages + 20), [], |_| Ok(()))
+            .expect("limit");
+
+        init_schema_for_open(&conn).expect("the index opens");
+
+        assert!(fts_tokenizer_needs_migration(&conn));
+        assert_eq!(count_table(&conn, "notes_fts WHERE notes_fts MATCH 'older'"), 200);
+        assert_eq!(schema_version(&conn), 2, "the next open tries again");
+    }
+
+    #[test]
+    fn a_connection_without_the_tokenizer_reports_it_and_does_not_crash() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let path = tmp.path().join("search.db");
+        drop(open_search_db_at_path(&path).expect("open"));
+
+        let older_app = Connection::open(&path).expect("raw open");
+
+        let error = older_app
+            .query_row("SELECT COUNT(*) FROM notes_fts", [], |row| row.get::<_, i64>(0))
+            .expect_err("no tokenizer");
+        assert!(error.to_string().contains("no such tokenizer"), "{error}");
+        assert_eq!(note_count(&older_app), 0);
+    }
+
+    fn count_table(conn: &Connection, table: &str) -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+            .expect("count")
+    }
 
     fn seed_note(conn: &Connection) {
         conn.execute(
@@ -6291,7 +6806,7 @@ more text").expect("note");
         let meta = note("src.md", "Src");
         let body = "Link to [[target-a]] and ![[embed.png]] and [[target-b]]";
         let targets = upsert_note_simple(&conn, &meta, body).expect("upsert");
-        assert_eq!(targets, vec!["target-a", "target-b"]);
+        assert_eq!(targets, ["target-a", "target-b"].map(|t| LinkTarget::Wiki(t.into())));
     }
 
     #[test]
@@ -6521,7 +7036,7 @@ more text").expect("note");
     }
 
     #[test]
-    fn get_embeddable_sections_filters_by_threshold() {
+    fn get_embeddable_sections_for_note_filters_by_threshold() {
         let conn = Connection::open_in_memory().expect("in-memory db");
         init_schema(&conn).expect("schema");
 
@@ -6529,7 +7044,7 @@ more text").expect("note");
         let body = "# Short\n\nTwo words.\n\n## Long Section\n\nOne two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty-one words here.";
         upsert_note(&conn, &meta, body).expect("upsert");
 
-        let sections = get_embeddable_sections(&conn, 20, 10).expect("query");
+        let sections = get_embeddable_sections_for_note(&conn, "e.md", 20, 10).expect("query");
         assert_eq!(sections.len(), 1);
         assert_eq!(sections[0].0, "e.md");
         assert_eq!(sections[0].1, "h-2-long-section-0");
@@ -6544,7 +7059,7 @@ more text").expect("note");
         let body = "# Intro\n\nIntro words here.\n\n## Details\n\nThe answer lives in this section with plenty of words.";
         upsert_note(&conn, &meta, body).expect("upsert");
 
-        let sections = get_embeddable_sections(&conn, 0, 0).expect("sections");
+        let sections = get_embeddable_sections_for_note(&conn, "s.md", 0, 0).expect("sections");
         assert!(!sections.is_empty());
         for (path, heading_id, start, end) in &sections {
             let (title, s_start, s_end) = get_section(&conn, path, heading_id)
@@ -6560,7 +7075,7 @@ more text").expect("note");
     }
 
     #[test]
-    fn get_embeddable_sections_line_count_gate() {
+    fn get_embeddable_sections_for_note_line_count_gate() {
         let conn = Connection::open_in_memory().expect("in-memory db");
         init_schema(&conn).expect("schema");
 
@@ -6578,7 +7093,7 @@ more text").expect("note");
         let body = lines.join("\n");
         upsert_note(&conn, &meta, &body).expect("upsert");
 
-        let sections = get_embeddable_sections(&conn, 20, 10).expect("query");
+        let sections = get_embeddable_sections_for_note(&conn, "lines.md", 20, 10).expect("query");
         assert_eq!(
             sections.len(),
             1,
@@ -6722,7 +7237,7 @@ more text").expect("note");
         let body = "Check [Target](target.md) for details.";
         let targets = upsert_note_simple(&conn, &meta, body).expect("upsert_note_simple");
 
-        assert_eq!(targets, vec!["target.md".to_string()]);
+        assert_eq!(targets, [LinkTarget::Markdown("target.md".into())]);
     }
 
     #[test]
@@ -6881,20 +7396,54 @@ pub fn get_orphan_outlinks(conn: &Connection, path: &str) -> Result<Vec<OrphanLi
         .map_err(|e| e.to_string())
 }
 
+/// The notes below `old_prefix` that the index also has at their new path. The
+/// row of the new path was made from the moved file, so its text is the newest.
+pub fn notes_indexed_at_both_paths(
+    conn: &Connection,
+    old_prefix: &str,
+    new_prefix: &str,
+) -> Result<Vec<String>, String> {
+    if old_prefix == new_prefix {
+        return Ok(Vec::new());
+    }
+    let old_len = old_prefix.chars().count() as i64;
+    query_texts(
+        conn,
+        "SELECT path FROM notes AS old
+         WHERE path LIKE ?1 ESCAPE '\\' AND substr(path, 1, ?2) = ?3
+           AND EXISTS (SELECT 1 FROM notes WHERE path = ?4 || substr(old.path, ?2 + 1))",
+        params![like_prefix_pattern(old_prefix), old_len, old_prefix, new_prefix],
+    )
+}
+
+pub fn is_indexed_at_both_paths(
+    conn: &Connection,
+    old_path: &str,
+    new_path: &str,
+) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT COUNT(*) = 2 FROM notes WHERE path IN (?1, ?2)",
+        params![old_path, new_path],
+        |row| row.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
 pub fn rename_folder_paths(
     conn: &Connection,
     old_prefix: &str,
     new_prefix: &str,
 ) -> Result<usize, String> {
-    let like_pattern = like_prefix_pattern(old_prefix);
+    // LIKE ignores ASCII case, so each query compares the prefix with `=`:
+    // `notes/` must not take the rows of `NOTES/`.
     // SQLite substr() is character-based for TEXT; a byte count would strip
     // extra characters when the prefix contains multi-byte UTF-8.
     let old_len = old_prefix.chars().count() as i64;
 
     let count: usize = conn
         .query_row(
-            "SELECT COUNT(*) FROM notes WHERE path LIKE ?1 ESCAPE '\\'",
-            params![like_pattern],
+            "SELECT COUNT(*) FROM notes WHERE substr(path, 1, ?1) = ?2",
+            params![old_len, old_prefix],
             |row| row.get(0),
         )
         .map_err(|e| e.to_string())?;
@@ -6903,21 +7452,23 @@ pub fn rename_folder_paths(
         return Ok(0);
     }
 
+    let replaced = notes_indexed_at_both_paths(conn, old_prefix, new_prefix)?;
+
     conn.execute_batch("PRAGMA defer_foreign_keys = ON; BEGIN IMMEDIATE")
         .map_err(|e| e.to_string())?;
 
-    let result = conn.execute_batch(
+    let result = remove_notes(conn, &replaced).and_then(|()| conn.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS _fts_rename(title TEXT, name TEXT, path TEXT, body TEXT)",
     )
     .and_then(|_| conn.execute("DELETE FROM _fts_rename", []))
     .and_then(|_| conn.execute(
         "INSERT INTO _fts_rename SELECT title, name, ?1 || substr(path, ?2 + 1), body
-         FROM notes_fts WHERE path LIKE ?3 ESCAPE '\\'",
-        params![new_prefix, old_len, like_pattern],
+         FROM notes_fts WHERE substr(path, 1, ?2) = ?3",
+        params![new_prefix, old_len, old_prefix],
     ))
     .and_then(|_| conn.execute(
-        "DELETE FROM notes_fts WHERE path LIKE ?1 ESCAPE '\\'",
-        params![like_pattern],
+        "DELETE FROM notes_fts WHERE substr(path, 1, ?1) = ?2",
+        params![old_len, old_prefix],
     ))
     .and_then(|_| conn.execute(
         "INSERT INTO notes_fts(title, name, path, body) SELECT * FROM _fts_rename",
@@ -6925,88 +7476,86 @@ pub fn rename_folder_paths(
     ))
     .and_then(|_| conn.execute("DROP TABLE IF EXISTS _fts_rename", []))
     .and_then(|_| conn.execute(
-        "UPDATE notes SET path = ?1 || substr(path, ?2 + 1) WHERE path LIKE ?3 ESCAPE '\\'",
-        params![new_prefix, old_len, like_pattern],
+        "UPDATE notes SET path = ?1 || substr(path, ?2 + 1) WHERE substr(path, 1, ?2) = ?3",
+        params![new_prefix, old_len, old_prefix],
     ))
     .and_then(|_| conn.execute(
         "UPDATE outlinks SET source_path = ?1 || substr(source_path, ?2 + 1)
-         WHERE source_path LIKE ?3 ESCAPE '\\'",
-        params![new_prefix, old_len, like_pattern],
+         WHERE substr(source_path, 1, ?2) = ?3",
+        params![new_prefix, old_len, old_prefix],
     ))
     .and_then(|_| conn.execute(
-        "UPDATE outlinks SET target_path = ?1 || substr(target_path, ?2 + 1)
-         WHERE target_path LIKE ?3 ESCAPE '\\'",
-        params![new_prefix, old_len, like_pattern],
+        "UPDATE OR REPLACE outlinks SET target_path = ?1 || substr(target_path, ?2 + 1)
+         WHERE substr(target_path, 1, ?2) = ?3",
+        params![new_prefix, old_len, old_prefix],
     ))
     .and_then(|_| conn.execute(
         "UPDATE note_properties SET path = ?1 || substr(path, ?2 + 1)
-         WHERE path LIKE ?3 ESCAPE '\\'",
-        params![new_prefix, old_len, like_pattern],
+         WHERE substr(path, 1, ?2) = ?3",
+        params![new_prefix, old_len, old_prefix],
     ))
     .and_then(|_| conn.execute(
         "UPDATE note_inline_tags SET path = ?1 || substr(path, ?2 + 1)
-         WHERE path LIKE ?3 ESCAPE '\\'",
-        params![new_prefix, old_len, like_pattern],
+         WHERE substr(path, 1, ?2) = ?3",
+        params![new_prefix, old_len, old_prefix],
     ))
     .and_then(|_| conn.execute(
         "UPDATE note_sections SET path = ?1 || substr(path, ?2 + 1)
-         WHERE path LIKE ?3 ESCAPE '\\'",
-        params![new_prefix, old_len, like_pattern],
+         WHERE substr(path, 1, ?2) = ?3",
+        params![new_prefix, old_len, old_prefix],
     ))
     .and_then(|_| conn.execute(
         "UPDATE note_code_blocks SET path = ?1 || substr(path, ?2 + 1)
-         WHERE path LIKE ?3 ESCAPE '\\'",
-        params![new_prefix, old_len, like_pattern],
+         WHERE substr(path, 1, ?2) = ?3",
+        params![new_prefix, old_len, old_prefix],
     ))
     .and_then(|_| conn.execute(
         "UPDATE note_headings SET note_path = ?1 || substr(note_path, ?2 + 1)
-         WHERE note_path LIKE ?3 ESCAPE '\\'",
-        params![new_prefix, old_len, like_pattern],
+         WHERE substr(note_path, 1, ?2) = ?3",
+        params![new_prefix, old_len, old_prefix],
     ))
     .and_then(|_| conn.execute(
         "UPDATE note_links SET source_path = ?1 || substr(source_path, ?2 + 1)
-         WHERE source_path LIKE ?3 ESCAPE '\\'",
-        params![new_prefix, old_len, like_pattern],
+         WHERE substr(source_path, 1, ?2) = ?3",
+        params![new_prefix, old_len, old_prefix],
     ))
     .and_then(|_| conn.execute(
         "UPDATE note_links SET target_path = ?1 || substr(target_path, ?2 + 1)
-         WHERE target_path LIKE ?3 ESCAPE '\\'",
-        params![new_prefix, old_len, like_pattern],
+         WHERE substr(target_path, 1, ?2) = ?3",
+        params![new_prefix, old_len, old_prefix],
     ))
     .and_then(|_| conn.execute(
         "UPDATE tasks SET path = ?1 || substr(path, ?2 + 1),
          id = ?1 || substr(path, ?2 + 1) || ':' || line_number
-         WHERE path LIKE ?3 ESCAPE '\\'",
-        params![new_prefix, old_len, like_pattern],
+         WHERE substr(path, 1, ?2) = ?3",
+        params![new_prefix, old_len, old_prefix],
     ))
-    .map_err(|e| e.to_string());
+    .map_err(|e| e.to_string()));
 
-    match result {
-        Ok(_) => {
-            commit_or_rollback(conn)?;
-            if let Err(e) = vector_db::rename_embeddings_by_prefix(conn, old_prefix, new_prefix) {
-                log::debug!("vector_db::rename_embeddings_by_prefix skipped: {e}");
-            }
-            if let Err(e) =
-                vector_db::rename_block_embeddings_by_prefix(conn, old_prefix, new_prefix)
-            {
-                log::debug!("vector_db::rename_block_embeddings_by_prefix skipped: {e}");
-            }
-            Ok(count)
-        }
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            Err(e)
-        }
+    finish_transaction(conn, result)?;
+    if let Err(e) = vector_db::rename_embeddings_by_prefix(conn, old_prefix, new_prefix) {
+        log::debug!("vector_db::rename_embeddings_by_prefix skipped: {e}");
     }
+    if let Err(e) = vector_db::rename_block_embeddings_by_prefix(conn, old_prefix, new_prefix) {
+        log::debug!("vector_db::rename_block_embeddings_by_prefix skipped: {e}");
+    }
+    Ok(count)
 }
 
 /// Renames a single note. Returns whether its title changed with the name, in
 /// which case its note and block vectors are dropped rather than rekeyed: every
 /// embedded text carries the title.
 pub fn rename_note_path(conn: &Connection, old_path: &str, new_path: &str) -> Result<bool, String> {
+    let replaced = is_indexed_at_both_paths(conn, old_path, new_path)?;
+
     conn.execute_batch("PRAGMA defer_foreign_keys = ON; BEGIN IMMEDIATE")
         .map_err(|e| e.to_string())?;
+
+    if replaced {
+        let result = remove_note(conn, old_path)
+            .and_then(|()| retarget_outlinks(conn, old_path, new_path));
+        return finish_transaction(conn, result).map(|()| false);
+    }
 
     let result = conn
         .execute(
@@ -7069,23 +7618,25 @@ pub fn rename_note_path(conn: &Connection, old_path: &str, new_path: &str) -> Re
         })
         .map(|_| ())
         .map_err(|e| e.to_string())
+        .and_then(|()| retarget_outlinks(conn, old_path, new_path))
         .and_then(|()| retitle_renamed_note(conn, old_path, new_path));
 
-    match result {
-        Ok(retitled) => {
-            commit_or_rollback(conn)?;
-            if retitled {
-                drop_note_vectors(conn, old_path);
-            } else {
-                rekey_note_vectors(conn, old_path, new_path);
-            }
-            Ok(retitled)
-        }
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            Err(e)
-        }
+    let retitled = finish_transaction(conn, result)?;
+    if retitled {
+        drop_note_vectors(conn, old_path);
+    } else {
+        rekey_note_vectors(conn, old_path, new_path);
     }
+    Ok(retitled)
+}
+
+fn retarget_outlinks(conn: &Connection, old_path: &str, new_path: &str) -> Result<(), String> {
+    conn.execute(
+        "UPDATE OR REPLACE outlinks SET target_path = ?1 WHERE target_path = ?2",
+        params![new_path, old_path],
+    )
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 fn retitle_renamed_note(conn: &Connection, old_path: &str, new_path: &str) -> Result<bool, String> {
@@ -7152,8 +7703,8 @@ pub fn rebuild_property_registry(conn: &Connection) -> Result<(), String> {
     conn.execute(
         "INSERT INTO property_registry (key, inferred_type, note_count)
          SELECT key,
-                (SELECT type FROM note_properties np2 WHERE np2.key = np.key
-                 GROUP BY type ORDER BY COUNT(*) DESC LIMIT 1) AS inferred_type,
+                COALESCE((SELECT type FROM note_properties np2 WHERE np2.key = np.key AND np2.value != ''
+                 GROUP BY type ORDER BY COUNT(*) DESC LIMIT 1), 'string') AS inferred_type,
                 COUNT(DISTINCT path) AS note_count
          FROM note_properties np
          GROUP BY key",
@@ -7313,11 +7864,11 @@ pub fn get_notes_for_tag(conn: &Connection, tag: &str) -> Result<Vec<String>, St
 pub fn get_notes_for_tag_prefix(conn: &Connection, tag: &str) -> Result<Vec<String>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT DISTINCT path FROM note_inline_tags WHERE (tag = ?1 OR tag LIKE ?2) ORDER BY path ASC",
+            "SELECT DISTINCT path FROM note_inline_tags WHERE (tag = ?1 OR tag LIKE ?2 ESCAPE '\\') ORDER BY path ASC",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map(params![tag, format!("{tag}/%")], |row| row.get(0))
+        .query_map(params![tag, like_prefix_pattern(&format!("{tag}/"))], |row| row.get(0))
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())
@@ -7328,39 +7879,44 @@ pub fn list_all_properties(
 ) -> Result<Vec<crate::features::search::model::PropertyInfo>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT key, type, COUNT(*)
+            "SELECT key, type, value = '' AS blank, COUNT(*)
              FROM note_properties
-             GROUP BY key, type
-             ORDER BY key ASC",
+             GROUP BY key, blank, type
+             ORDER BY key ASC, blank ASC, type ASC",
         )
         .map_err(|e| e.to_string())?;
+    let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
 
-    let rows = stmt
-        .query_map([], |row| {
-            Ok(crate::features::search::model::PropertyInfo {
-                name: row.get(0)?,
-                property_type: row.get(1)?,
-                count: row.get(2)?,
+    // A key with no value has no type of its own, so it counts under a type
+    // that the values of the same key have.
+    let mut props: Vec<crate::features::search::model::PropertyInfo> = Vec::new();
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let read = || -> rusqlite::Result<(String, String, bool, usize)> {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        };
+        let (name, property_type, blank, count) = read().map_err(|e| e.to_string())?;
+        match props.last_mut().filter(|last| blank && last.name == name) {
+            Some(last) => last.count += count,
+            None => props.push(crate::features::search::model::PropertyInfo {
+                name,
+                property_type,
+                count,
                 unique_values: None,
-            })
-        })
-        .map_err(|e| e.to_string())?;
-
-    let mut props: Vec<_> = rows
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+            }),
+        }
+    }
 
     let mut uv_stmt = conn
         .prepare(
             "SELECT value FROM (
                  SELECT value, ROW_NUMBER() OVER (ORDER BY value) AS rn
-                 FROM (SELECT DISTINCT value FROM note_properties WHERE key = ?1)
+                 FROM (SELECT DISTINCT value FROM note_properties WHERE key = ?1 AND value != '')
              ) WHERE rn <= 20",
         )
         .map_err(|e| e.to_string())?;
 
     let mut count_stmt = conn
-        .prepare("SELECT COUNT(DISTINCT value) FROM note_properties WHERE key = ?1")
+        .prepare("SELECT COUNT(DISTINCT value) FROM note_properties WHERE key = ?1 AND value != ''")
         .map_err(|e| e.to_string())?;
 
     for prop in props.iter_mut() {
@@ -7386,7 +7942,7 @@ pub fn list_types(conn: &Connection) -> Result<Vec<TypeCount>, String> {
         .prepare(
             "SELECT value AS name, COUNT(*) AS count
              FROM note_properties
-             WHERE key = 'type'
+             WHERE key = 'type' AND value != ''
              GROUP BY value
              ORDER BY name ASC",
         )
@@ -7493,7 +8049,7 @@ pub fn query_bases(
             )
         } else {
             format!(
-                "ORDER BY (SELECT value FROM note_properties WHERE path = notes.path AND key = ?{}) {} NULLS LAST",
+                "ORDER BY (SELECT NULLIF(value, '') FROM note_properties WHERE path = notes.path AND key = ?{}) {} NULLS LAST",
                 params.len() + 1,
                 if sort.descending { "DESC" } else { "ASC" }
             )
@@ -7785,7 +8341,7 @@ fn build_bases_where(
             let numeric_ops = matches!(filter.operator.as_str(), "gt" | "lt" | "gte" | "lte");
             if numeric_ops {
                 where_clauses.push(format!(
-                    "notes.path IN (SELECT path FROM note_properties WHERE key = ?{} AND CAST(value AS REAL) {} CAST(?{} AS REAL))",
+                    "notes.path IN (SELECT path FROM note_properties WHERE key = ?{} AND value != '' AND CAST(value AS REAL) {} CAST(?{} AS REAL))",
                     params.len() + 1,
                     op,
                     params.len() + 2

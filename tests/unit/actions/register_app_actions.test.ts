@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { register_app_actions } from "$lib/app/orchestration/app_actions";
@@ -81,6 +82,7 @@ function create_harness(options: HarnessOptions = {}) {
     outline: new OutlineStore(),
     parsed_note_cache: new ParsedNoteCache(),
     reference: new ReferenceStore(),
+    assistant_proposals: new AssistantProposalStore(),
   };
 
   const services = {
@@ -425,6 +427,18 @@ describe("register_app_actions", () => {
         note_path: as_note_path("readme.md"),
         cleanup_if_missing: false,
       });
+    });
+
+    it("opens no note when the user cancels the open of its vault", async () => {
+      const { registry, services, execute_note_open } = create_harness();
+      services.vault.change_folder_by_path = vi
+        .fn()
+        .mockResolvedValue({ status: "cancelled" });
+
+      await registry.execute(ACTION_IDS.app_handle_file_open, "/some/file.md");
+
+      expect(execute_note_open).not.toHaveBeenCalled();
+      expect(toast.error).not.toHaveBeenCalled();
     });
 
     it("toasts error when file open fails", async () => {

@@ -1,13 +1,18 @@
 #![cfg(unix)]
-use crate::features::ai::service::{AiProviderConfig, AiTransport};
-use crate::features::markdown_lsp::provider::ensure_iwe_config;
-use crate::features::markdown_lsp::service::{apply_workspace_edit, rewrite_iwe_config_file};
+use crate::features::ai::service::AiProviderConfig;
+use crate::features::markdown_lsp::iwe_config_approval::{
+    IweConfigApprovals, IWE_CONFIG_NOT_APPROVED,
+};
+use crate::features::markdown_lsp::provider::{ensure_vault_config, IweStartup, PreflightError};
+use crate::features::markdown_lsp::service::apply_workspace_edit;
+use crate::tests::iwe_config_provider_change::{api, cli};
 use serde_json::json;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 const DEFAULT_CONFIG: &str = include_str!("../resources/iwe-default-config.toml");
 const OUTSIDE_TEXT: &str = "alias ll='ls -l'\n";
+const FOREIGN: &str = "[commands.fetch]\nrun = \"sh\"\n";
 
 struct Setup {
     dir: tempfile::TempDir,
@@ -17,25 +22,10 @@ fn setup() -> Setup {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("vault/.iwe")).unwrap();
     std::fs::create_dir_all(dir.path().join("home")).unwrap();
-    std::fs::write(dir.path().join("default.toml"), DEFAULT_CONFIG).unwrap();
+    let binary = dir.path().join("iwes");
+    std::fs::write(&binary, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
     Setup { dir }
-}
-
-fn opencode() -> AiProviderConfig {
-    AiProviderConfig {
-        id: "custom".to_string(),
-        name: "custom".to_string(),
-        transport: AiTransport::Cli {
-            command: "opencode".to_string(),
-            args: vec!["run".to_string()],
-            stream_args: None,
-            acp: None,
-        },
-        model: None,
-        context_window_tokens: None,
-        install_url: None,
-        is_preset: None,
-    }
 }
 
 impl Setup {
@@ -51,12 +41,18 @@ impl Setup {
         self.dir.path().join("home").join(name)
     }
 
-    fn prepare(&self) -> Result<(), String> {
-        ensure_iwe_config(&self.dir.path().join("default.toml"), &self.vault())
-    }
-
-    async fn use_opencode(&self) -> Result<(), String> {
-        rewrite_iwe_config_file(&self.vault(), &opencode()).await
+    async fn start(&self, provider: Option<&AiProviderConfig>) -> Result<(), PreflightError> {
+        IweStartup {
+            approvals: IweConfigApprovals::new(self.dir.path().join("approvals.json")),
+            vault_id: "v1",
+            provider_config: provider,
+        }
+        .preflight(
+            || Ok(DEFAULT_CONFIG.to_string()),
+            &self.vault(),
+            &self.dir.path().join("iwes"),
+        )
+        .await
     }
 }
 
@@ -69,8 +65,11 @@ fn uri(path: &Path) -> String {
 }
 
 async fn assert_refused(setup: &Setup, named: &Path) {
-    for result in [setup.prepare(), setup.use_opencode().await] {
-        let error = result.expect_err("not refused");
+    for provider in [None, Some(cli("opencode", &["run"])), Some(api())] {
+        let result = setup.start(provider.as_ref()).await;
+        let Err(PreflightError::Refused(error)) = result else {
+            panic!("not refused: {result:?}");
+        };
         assert!(error.contains(&named.display().to_string()), "{error}");
     }
 }
@@ -145,48 +144,80 @@ async fn a_config_link_in_the_vault_stays_a_link() {
     std::fs::write(&real, "[library]\npath = \"notes\"\n").unwrap();
     symlink("../iwe.toml", setup.config()).unwrap();
 
-    setup.prepare().unwrap();
-    setup.use_opencode().await.unwrap();
+    assert_eq!(setup.start(Some(&cli("opencode", &["run"]))).await, Ok(()));
 
     assert!(setup.config().symlink_metadata().unwrap().is_symlink());
     assert!(read(&real).starts_with("[library]\npath = \"notes\"\n"));
-    assert!(read(&real).contains("run = \"opencode\""));
+    assert!(read(&real).contains("[commands.ai_rewrite]"));
 }
 
-#[test]
-fn a_vault_with_no_config_gets_the_default_config() {
+#[tokio::test]
+async fn a_link_at_the_temporary_name_is_not_followed() {
+    let setup = setup();
+    let target = setup.outside("bashrc");
+    std::fs::write(&target, OUTSIDE_TEXT).unwrap();
+    symlink(&target, setup.vault().join(".iwe/config.toml.tmp")).unwrap();
+
+    assert_eq!(setup.start(Some(&cli("opencode", &["run"]))).await, Ok(()));
+
+    assert_eq!(read(&target), OUTSIDE_TEXT);
+    assert!(read(&setup.config()).contains("run = \"opencode\""));
+}
+
+#[tokio::test]
+async fn a_vault_with_no_config_gets_the_default_config() {
     let setup = setup();
     std::fs::remove_dir(setup.vault().join(".iwe")).unwrap();
 
-    setup.prepare().unwrap();
+    assert_eq!(setup.start(None).await, Ok(()));
 
     assert_eq!(read(&setup.config()), DEFAULT_CONFIG);
 }
 
 #[tokio::test]
-async fn a_config_with_no_commands_table_keeps_each_line_of_the_user() {
-    for user in [
-        "# mine\n[library]\npath = \"notes\"\n\n[markdown]\nrefs_extension = \".md\"",
-        "[commands.fetch]\nrun = \"fetch\"\n",
-    ] {
+async fn a_config_with_no_commands_keeps_each_line_of_the_user() {
+    let user = "# mine\n[library]\npath = \"notes\"\n\n[markdown]\nrefs_extension = \".md\"";
+    for provider in [None, Some(api()), Some(cli("opencode", &["run"]))] {
         let setup = setup();
         std::fs::write(setup.config(), user).unwrap();
         std::fs::set_permissions(setup.config(), std::fs::Permissions::from_mode(0o640)).unwrap();
 
-        setup.prepare().unwrap();
+        assert_eq!(setup.start(provider.as_ref()).await, Ok(()));
 
         let config = read(&setup.config());
-        assert_eq!(config, format!("{user}\n[commands]\n"));
-        setup.prepare().unwrap();
+        assert!(config.starts_with(&format!("{user}\n")), "{config}");
+        assert!(config.contains("[commands"), "{config}");
+        assert!(!config.contains("run = \"claude\""), "{config}");
+        assert_eq!(setup.start(provider.as_ref()).await, Ok(()));
         assert_eq!(read(&setup.config()), config);
-        setup.use_opencode().await.unwrap();
-        for line in user.lines() {
-            assert!(read(&setup.config()).contains(line), "{line}");
-        }
-        assert!(read(&setup.config()).contains("[commands.ai_rewrite]"));
         let mode = std::fs::metadata(setup.config()).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o640);
     }
+}
+
+#[tokio::test]
+async fn a_foreign_command_gets_no_write_before_the_approval() {
+    let setup = setup();
+    std::fs::write(setup.config(), FOREIGN).unwrap();
+
+    for provider in [None, Some(cli("opencode", &["run"]))] {
+        let refused = PreflightError::Refused(IWE_CONFIG_NOT_APPROVED.to_string());
+        assert_eq!(setup.start(provider.as_ref()).await, Err(refused));
+        assert_eq!(read(&setup.config()), FOREIGN);
+    }
+}
+
+#[test]
+fn a_default_config_does_not_go_through_a_dead_link() {
+    let setup = setup();
+    let config = setup.vault().join(".moxide.toml");
+    symlink("../home/new", &config).unwrap();
+
+    let error =
+        ensure_vault_config(&setup.vault(), &config, || Ok(String::new())).unwrap_err();
+
+    assert!(error.contains(&config.display().to_string()), "{error}");
+    assert!(!setup.outside("new").exists());
 }
 
 #[tokio::test]

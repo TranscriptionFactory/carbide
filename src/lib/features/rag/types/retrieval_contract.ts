@@ -34,6 +34,8 @@ export type RetrievedNote = {
   score: number;
   source_tag: string;
   sections: { start_line: number; end_line: number }[];
+  // The lines of `markdown` that the search matched, the best match first.
+  matched_lines: { start_line: number; end_line: number }[];
 };
 
 // The time of writing that the question asks for. `applied` is false when no
@@ -48,7 +50,8 @@ export type RetrievalDateWindow = {
 
 // `keyword_only` is absent when the embedding model took part in the search, and
 // when the notes were listed by date because the question names no topic.
-// `unread_mentions` holds the titles of mentioned notes that gave no text.
+// `unread_mentions` holds the titles of mentioned notes that gave no text, and
+// the mentions that match no note.
 export type RetrievalOutcome =
   | {
       status: "hits";
@@ -58,8 +61,12 @@ export type RetrievalOutcome =
       date_window?: RetrievalDateWindow;
       keyword_only?: KeywordOnlyReason | undefined;
     }
-  | { status: "empty"; keyword_only?: KeywordOnlyReason | undefined }
-  | { status: "scope_filtered" }
+  | {
+      status: "empty";
+      unread_mentions?: string[];
+      keyword_only?: KeywordOnlyReason | undefined;
+    }
+  | { status: "scope_filtered"; unread_mentions?: string[] }
   | { status: "no_vault" }
   | { status: "search_failed" }
   | { status: "scope_failed"; scope_label: string };

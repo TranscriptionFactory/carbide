@@ -1,3 +1,4 @@
+use super::db::query_texts;
 use super::embedding_model;
 use super::hnsw_index::{is_usable_vector, VectorIndex};
 use rusqlite::{params, Connection};
@@ -139,17 +140,12 @@ pub fn rename_embeddings_by_prefix(
     old_prefix: &str,
     new_prefix: &str,
 ) -> Result<(), String> {
-    let escaped = old_prefix
-        .replace('\\', r"\\")
-        .replace('%', r"\%")
-        .replace('_', r"\_");
-    let pattern = format!("{escaped}%");
     // SQLite substr() is character-based for TEXT; a byte count would strip
     // extra characters when the prefix contains multi-byte UTF-8.
     let old_len = old_prefix.chars().count() as i64;
     conn.execute(
-        "UPDATE note_embeddings SET path = ?1 || substr(path, ?2 + 1) WHERE path LIKE ?3 ESCAPE '\\'",
-        params![new_prefix, old_len, pattern],
+        "UPDATE note_embeddings SET path = ?1 || substr(path, ?2 + 1) WHERE substr(path, 1, ?2) = ?3",
+        params![new_prefix, old_len, old_prefix],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -331,6 +327,17 @@ pub fn remove_block_embeddings(conn: &Connection, path: &str) -> Result<(), Stri
     Ok(())
 }
 
+pub(crate) fn get_paths_with_block(
+    conn: &Connection,
+    heading_id: &str,
+) -> Result<Vec<String>, String> {
+    query_texts(
+        conn,
+        "SELECT DISTINCT path FROM block_embeddings WHERE heading_id = ?1",
+        params![heading_id],
+    )
+}
+
 pub fn get_block_hashes(conn: &Connection, path: &str) -> HashMap<String, String> {
     let mut stmt = match conn
         .prepare("SELECT DISTINCT heading_id, content_hash FROM block_embeddings WHERE path = ?1")
@@ -363,6 +370,10 @@ pub fn invalidate_changed_block_embeddings(
     path: &str,
     current_hashes: &HashMap<String, String>,
 ) -> Result<bool, String> {
+    // A text index with no vector tables has nothing to invalidate.
+    if !vector_schema_initialized(conn) {
+        return Ok(false);
+    }
     let stored = get_block_hashes(conn, path);
     if stored == *current_hashes {
         return Ok(false);
@@ -412,17 +423,12 @@ pub fn rename_block_embeddings_by_prefix(
     old_prefix: &str,
     new_prefix: &str,
 ) -> Result<(), String> {
-    let escaped = old_prefix
-        .replace('\\', r"\\")
-        .replace('%', r"\%")
-        .replace('_', r"\_");
-    let pattern = format!("{escaped}%");
     // SQLite substr() is character-based for TEXT; a byte count would strip
     // extra characters when the prefix contains multi-byte UTF-8.
     let old_len = old_prefix.chars().count() as i64;
     conn.execute(
-        "UPDATE block_embeddings SET path = ?1 || substr(path, ?2 + 1) WHERE path LIKE ?3 ESCAPE '\\'",
-        params![new_prefix, old_len, pattern],
+        "UPDATE block_embeddings SET path = ?1 || substr(path, ?2 + 1) WHERE substr(path, 1, ?2) = ?3",
+        params![new_prefix, old_len, old_prefix],
     )
     .map_err(|e| e.to_string())?;
     Ok(())

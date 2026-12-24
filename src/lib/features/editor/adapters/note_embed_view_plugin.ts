@@ -103,6 +103,7 @@ function extract_block_by_id(markdown: string, block_id: string): string {
 }
 
 const MIN_NOTE_EMBED_HEIGHT = 60;
+const TARGET_ATTRS = ["src", "fragment", "display_src"] as const;
 
 function apply_note_embed_height(content: HTMLElement, height: unknown): void {
   if (typeof height === "number") {
@@ -250,6 +251,10 @@ class NoteEmbedView implements NodeView {
 
   update(updated: ProseNode): boolean {
     if (updated.type.name !== "note_embed") return false;
+    const shows_same_target = TARGET_ATTRS.every(
+      (name) => updated.attrs[name] === this.node.attrs[name],
+    );
+    if (!shows_same_target) return false;
     this.node = updated;
     this.dom.dataset["collapsed"] = String(updated.attrs["collapsed"]);
     apply_note_embed_height(this._content_el, updated.attrs["height"]);

@@ -1,6 +1,11 @@
 <script lang="ts">
   import { Input } from "$lib/components/ui/input";
   import AskIcon from "@lucide/svelte/icons/message-circle-question-mark";
+  import {
+    AssistantMarkdown,
+    dropped_mentions_notice,
+    keyword_only_notice,
+  } from "$lib/features/assistant";
   import { is_mac } from "$lib/features/window";
   import OmnibarModeSegment from "$lib/features/search/ui/omnibar_mode_segment.svelte";
   import type { OmnibarAskView } from "$lib/features/search/types/omnibar_ask";
@@ -23,6 +28,8 @@
     on_promote,
     on_stop,
     on_dismiss,
+    on_open_path,
+    on_open_url,
   }: Props = $props();
 
   let input_ref: HTMLInputElement | null = $state(null);
@@ -33,21 +40,29 @@
   );
   const has_answer = $derived((answer?.content ?? "") !== "");
   const citations = $derived(answer?.citations ?? []);
+  const dropped_mentions = $derived(
+    answer?.context_stats?.dropped_mentions ?? [],
+  );
+  const keyword_only = $derived(answer?.context_stats?.keyword_only);
+  const citation_map = $derived(
+    new Map(citations.map((citation) => [citation.index, citation])),
+  );
 
   // Every branch stops propagation: the dialog closes itself on Escape and the
   // omnibar's window keymap is still listening, so letting these bubble would
   // tear the surface down behind whichever handler ran first.
-  function handle_keydown(event: KeyboardEvent) {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      if (status === "running") {
-        on_stop();
-        return;
-      }
-      on_dismiss();
+  function handle_escape(event: KeyboardEvent) {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (status === "running") {
+      on_stop();
       return;
     }
+    on_dismiss();
+  }
+
+  function handle_keydown(event: KeyboardEvent) {
     if (event.key !== "Enter" || event.isComposing) return;
 
     event.preventDefault();
@@ -70,7 +85,14 @@
   });
 </script>
 
-<div class="OmnibarAsk" data-testid="omnibar-ask">
+<!-- The capture phase: Svelte delegates a bubble handler to the document, where the
+     dialog has already seen the key. -->
+<div
+  class="OmnibarAsk"
+  data-testid="omnibar-ask"
+  role="presentation"
+  onkeydowncapture={handle_escape}
+>
   <div class="OmnibarAsk__input">
     <span
       class="OmnibarAsk__presence"
@@ -103,18 +125,49 @@
     </p>
   {:else if has_answer}
     <div class="OmnibarAsk__answer">
-      <p class="OmnibarAsk__body" data-testid="omnibar-ask-answer">
-        {answer?.content}
-      </p>
+      <div data-testid="omnibar-ask-answer">
+        <AssistantMarkdown
+          content={answer?.content ?? ""}
+          citations={citation_map}
+          on_citation={(citation) => on_open_path(citation.note_path)}
+          {on_open_url}
+          {on_open_path}
+        />
+      </div>
       {#if citations.length > 0}
         <ul class="OmnibarAsk__cites" data-testid="omnibar-ask-citations">
           {#each citations as citation (citation.index)}
             <li>
-              <span class="OmnibarAsk__cite-index">[{citation.index}]</span>
-              {citation.title}
+              <button
+                type="button"
+                class="flex w-full min-w-0 items-center gap-2 rounded px-1 py-1 text-left hover:bg-accent hover:text-accent-foreground"
+                onclick={() => on_open_path(citation.note_path)}
+              >
+                <span class="OmnibarAsk__cite-index">[{citation.index}]</span>
+                <span class="truncate">{citation.title}</span>
+                <span class="truncate text-muted-foreground"
+                  >{citation.note_path}</span
+                >
+              </button>
             </li>
           {/each}
         </ul>
+      {/if}
+      {#if dropped_mentions.length > 0}
+        <p
+          class="mt-2 text-xs text-muted-foreground"
+          data-testid="omnibar-ask-dropped-mentions"
+        >
+          {dropped_mentions_notice(dropped_mentions)}
+        </p>
+      {/if}
+      {#if keyword_only}
+        <p
+          class="mt-2 text-xs text-muted-foreground"
+          data-testid="omnibar-ask-keyword-only"
+        >
+          {keyword_only_notice(keyword_only)}
+        </p>
       {/if}
     </div>
   {:else if status === "running"}
@@ -176,9 +229,10 @@
     color: var(--destructive);
   }
 
-  .OmnibarAsk__body {
-    color: var(--foreground);
-    white-space: pre-wrap;
+  .OmnibarAsk__answer {
+    max-height: var(--size-dialog-list-height-lg);
+    overflow-y: auto;
+    user-select: text;
   }
 
   .OmnibarAsk__cites {

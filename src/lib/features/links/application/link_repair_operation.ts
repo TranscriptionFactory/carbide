@@ -7,15 +7,22 @@ import type { VaultId } from "$lib/shared/types/ids";
 
 export function build_link_repair_success_message(
   result: LinkRepairResult,
-): string {
-  if (result.scanned === 0) {
-    return "Link repair complete: no notes scanned";
-  }
-  return `Link repair complete: ${String(result.rewritten)}/${String(result.scanned)} notes updated`;
+): string | null {
+  if (result.rewritten === 0) return null;
+  const noun = result.rewritten === 1 ? "note" : "notes";
+  return `Link repair complete: ${String(result.rewritten)} ${noun} updated`;
 }
 
-export function build_link_repair_failed_message(failed_count: number): string {
-  return `Link repair failed for ${String(failed_count)} notes`;
+const MAX_NAMED_FAILURES = 3;
+
+export function build_link_repair_failed_message(
+  failed: readonly string[],
+): string {
+  const named = failed.slice(0, MAX_NAMED_FAILURES).join(", ");
+  const unnamed = failed.length - MAX_NAMED_FAILURES;
+  const more = unnamed > 0 ? ` and ${String(unnamed)} more` : "";
+  const noun = failed.length === 1 ? "note" : "notes";
+  return `${String(failed.length)} ${noun} not updated: ${named}${more}`;
 }
 
 export function build_link_repair_progress_message(
@@ -30,7 +37,7 @@ export async function run_link_repair_operation(input: {
   path_map: Map<string, string>;
   on_start: (message: string) => void;
   on_progress: (message: string) => void;
-  on_success: (message: string) => void;
+  on_success: (message: string | null) => void;
   on_failed: (message: string) => void;
   on_error: (error: unknown) => void;
 }): Promise<void> {
@@ -60,7 +67,7 @@ export async function run_link_repair_operation(input: {
       },
     );
     if (result.failed.length > 0) {
-      on_failed(build_link_repair_failed_message(result.failed.length));
+      on_failed(build_link_repair_failed_message(result.failed));
       return;
     }
     on_success(build_link_repair_success_message(result));

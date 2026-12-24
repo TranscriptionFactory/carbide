@@ -759,3 +759,86 @@ describe("assemble_context degenerate inputs", () => {
     ]);
   });
 });
+
+describe("assemble_context with CJK text", () => {
+  const tokens = budget({
+    token_budget: 1000,
+    chars_per_token: 4,
+    min_block_chars: 40,
+  });
+
+  function assemble(blocks: ContextBlock[], limits = tokens) {
+    return assemble_context([source("s", blocks)], limits);
+  }
+
+  function count(text: string | undefined, char: string): number {
+    return (text ?? "").split(char).length - 1;
+  }
+
+  it.each(["漢", "あ", "カ", "한", "。", "𠮷"])(
+    "counts %s as one token",
+    (char) => {
+      const fits = assemble([block({ text: char.repeat(1000) })]);
+      const too_long = assemble([block({ text: char.repeat(1001) })]);
+
+      expect(fits.blocks[0]?.truncated).toBe(false);
+      expect(too_long.blocks[0]?.truncated).toBe(true);
+      const kept = count(too_long.blocks[0]?.text, char);
+      expect(kept).toBeLessThanOrEqual(1000);
+      expect(kept).toBeGreaterThan(950);
+    },
+  );
+
+  it("shares the budget between pinned blocks in tokens", () => {
+    const { blocks } = assemble([
+      block({
+        id: "a",
+        note_path: "a.md",
+        pinned: true,
+        text: "漢".repeat(900),
+      }),
+      block({
+        id: "b",
+        note_path: "b.md",
+        pinned: true,
+        text: "x".repeat(4000),
+      }),
+    ]);
+
+    expect(blocks).toHaveLength(2);
+    expect(count(blocks[0]?.text, "漢")).toBeLessThanOrEqual(500);
+    expect(count(blocks[1]?.text, "x")).toBeGreaterThan(1900);
+  });
+
+  it("applies the cap of one block in tokens", () => {
+    const { blocks } = assemble([block({ text: "漢".repeat(900) })], {
+      ...tokens,
+      max_block_chars: 400,
+    });
+
+    expect(count(blocks[0]?.text, "漢")).toBeLessThanOrEqual(100);
+  });
+
+  it("reports a full budget as full, in characters of that text", () => {
+    const { stats } = assemble([block({ text: "漢".repeat(1000) })]);
+
+    expect(stats.chars_used).toBe(1000);
+    expect(stats.chars_available).toBe(1000);
+  });
+});
+
+describe("assemble_context truncation of surrogate pairs", () => {
+  it("never cuts an emoji in half", () => {
+    for (let size = 60; size < 72; size += 1) {
+      const { blocks } = assemble_context(
+        [source("s", [block({ text: `a${"😀".repeat(100)}b` })])],
+        budget({ token_budget: size }),
+      );
+      const text = blocks[0]?.text ?? "";
+
+      expect(text).toContain("[middle truncated]");
+      expect(text.isWellFormed()).toBe(true);
+      expect(text.length).toBeLessThanOrEqual(size);
+    }
+  });
+});

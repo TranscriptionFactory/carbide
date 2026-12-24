@@ -10,6 +10,7 @@ export { default as RelatedPanel } from "$lib/features/links/ui/related_panel.sv
 export type {
   AttachmentLink,
   ExternalLink,
+  LocalOutlink,
 } from "$lib/features/links/types/link";
 export { extract_local_links } from "$lib/features/links/domain/extract_local_links";
 export { merge_suggestions } from "$lib/features/links/domain/merge_suggestions";
@@ -18,3 +19,4 @@ export {
   filter_unlinked_mentions,
 } from "$lib/features/links/domain/related_context";
 export { link_mentions } from "$lib/features/links/domain/link_mention";
+export { outlink_open_payload } from "$lib/features/links/domain/outlink_open_payload";

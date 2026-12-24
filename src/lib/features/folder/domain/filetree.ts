@@ -228,3 +228,40 @@ export function get_invalid_drop_reason(
 
   return null;
 }
+
+// A selected folder takes its content with it.
+export function top_level_items(items: MoveItem[]): MoveItem[] {
+  const folders = items.filter((item) => item.is_folder);
+  return items.filter(
+    ({ path }) =>
+      !folders.some(
+        (folder) =>
+          folder.path !== path && is_path_same_or_descendant(path, folder.path),
+      ),
+  );
+}
+
+export function items_outside_folder(
+  items: MoveItem[],
+  target_folder: string,
+): MoveItem[] {
+  return items.filter((item) => parent_path(item.path) !== target_folder);
+}
+
+export function move_target_error(
+  items: MoveItem[],
+  target_folder: string,
+  folder_paths: string[],
+): string | null {
+  if (target_folder && !folder_paths.includes(target_folder)) {
+    return "This folder does not exist";
+  }
+  const moving = items_outside_folder(items, target_folder);
+  if (moving.length === 0) {
+    return items.length === 1
+      ? "The item is already in this folder"
+      : "The items are already in this folder";
+  }
+  const reason = get_invalid_drop_reason(moving, target_folder);
+  return reason && `${reason.charAt(0).toUpperCase()}${reason.slice(1)}`;
+}

@@ -13,6 +13,10 @@
   import { AlertDialog } from "bits-ui";
   import type { Snippet } from "svelte";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
+  import {
+    focus_dialog_below,
+    set_dialog_open,
+  } from "$lib/components/ui/dialog/dialog_layer";
   import { Button } from "$lib/components/ui/button";
 
   type Props = {
@@ -39,6 +43,8 @@
     class: class_name = "max-w-md",
   }: Props = $props();
 
+  set_dialog_open(() => open);
+
   let content_el = $state<HTMLElement | null>(null);
 
   const primary = $derived(actions.at(-1));
@@ -61,13 +67,14 @@
     if (!value && !busy) on_cancel();
   }}
 >
-  <AlertDialog.Portal>
+  <Dialog.Portal>
     <Dialog.Overlay />
     <AlertDialog.Content
       bind:ref={content_el}
       data-slot="dialog-content"
       class="bg-background data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 fixed top-[50%] left-[50%] z-50 grid w-full max-w-[calc(100%-2rem)] translate-x-[-50%] translate-y-[-50%] gap-4 rounded-lg border p-6 shadow-lg duration-200 {class_name}"
       onOpenAutoFocus={focus_initial_button}
+      onCloseAutoFocus={() => focus_dialog_below(content_el)}
     >
       <Dialog.Header>
         <Dialog.Title>{title}</Dialog.Title>
@@ -97,5 +104,5 @@
         {/each}
       </Dialog.Footer>
     </AlertDialog.Content>
-  </AlertDialog.Portal>
+  </Dialog.Portal>
 </AlertDialog.Root>

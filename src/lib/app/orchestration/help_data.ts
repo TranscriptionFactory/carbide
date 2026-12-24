@@ -147,6 +147,8 @@ export const EDITOR_SHORTCUTS: EditorShortcut[] = [
   { label: "Indent", key: "Tab" },
   { label: "Outdent", key: "Shift+Tab" },
   { label: "Line Break", key: "Shift+Enter" },
+  { label: "Move Block Up", key: "Alt+ArrowUp" },
+  { label: "Move Block Down", key: "Alt+ArrowDown" },
 ];
 
 // Shortcuts that act only in one place, so they live outside the global

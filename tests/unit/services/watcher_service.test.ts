@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WatcherService } from "$lib/features/watcher/application/watcher_service";
 import { create_mock_watcher_port } from "../helpers/mock_ports";
-import type { VaultId } from "$lib/shared/types/ids";
+import { as_vault_id, type VaultId } from "$lib/shared/types/ids";
 
 function setup() {
   const port = create_mock_watcher_port();
@@ -108,50 +108,26 @@ describe("WatcherService", () => {
     expect(service.is_suppressed("notes/test.md")).toBe(true);
   });
 
-  it("suppresses the atomic-write .tmp sibling of a suppressed path", () => {
+  it.each(["notes/test.md.tmp", "notes/test.md.TMP"])(
+    "does not hide a change to the user file %s next to a saved note",
+    (path) => {
+      const { service } = setup();
+
+      service.suppress_next("Notes/Test.md");
+
+      expect(service.is_suppressed(path)).toBe(false);
+      expect(service.is_suppressed("notes/test.md")).toBe(true);
+    },
+  );
+
+  it("hides both note_added events of one save", () => {
     const { service } = setup();
+    const observed = { kind: "change", mtime_ms: 5_000 } as const;
 
     service.suppress_next("notes/test.md");
-
-    expect(service.is_suppressed("notes/test.md.tmp")).toBe(true);
-  });
-
-  it("matches .tmp siblings case-insensitively", () => {
-    const { service } = setup();
-
-    service.suppress_next("Notes/Test.md");
-
-    expect(service.is_suppressed("notes/test.md.TMP")).toBe(true);
-  });
-
-  it("does not suppress .tmp siblings of unsuppressed paths", () => {
-    const { service } = setup();
-
-    service.suppress_next("notes/test.md");
-
-    expect(service.is_suppressed("notes/other.md.tmp")).toBe(false);
-  });
-
-  it(".tmp sibling suppression expires with the window", () => {
-    vi.useFakeTimers();
-    const { service } = setup();
-
-    service.suppress_next("notes/test.md");
-    vi.advanceTimersByTime(2_001);
-
-    expect(service.is_suppressed("notes/test.md.tmp")).toBe(false);
-    vi.useRealTimers();
-  });
-
-  // The staging event precedes the real one, so it must not eat the arming.
-  it(".tmp sibling hit leaves the arming intact for the target path", () => {
-    const { service } = setup();
-
-    service.suppress_next("notes/test.md");
-
-    expect(service.is_suppressed("notes/test.md.tmp")).toBe(true);
-    expect(service.is_suppressed("notes/test.md")).toBe(true);
-    expect(service.is_suppressed("notes/test.md")).toBe(false);
+    expect(service.peek_suppressed("notes/test.md", observed)).toBe(true);
+    service.record_self_write("notes/test.md", 5_000);
+    expect(service.peek_suppressed("notes/test.md", observed)).toBe(true);
   });
 
   // The Create for a rename-into-place precedes the Modify, so it must not
@@ -408,6 +384,56 @@ describe("WatcherService", () => {
       true,
     );
     expect(service.is_suppressed("notes/test.md")).toBe(true);
+  });
+
+  describe("a path that Carbide moves away", () => {
+    afterEach(() => vi.useRealTimers());
+
+    it("counts as moved for each event during the move", () => {
+      vi.useFakeTimers();
+      const { service } = setup();
+
+      service.begin_move("notes/test.md");
+      vi.advanceTimersByTime(60_000);
+
+      expect(service.is_moved_away("notes/test.md")).toBe(true);
+      expect(service.is_moved_away("Notes/Test.md")).toBe(true);
+      expect(service.is_moved_away("notes/other.md")).toBe(false);
+    });
+
+    it("covers the notes of a moved folder and no folder with a longer name", () => {
+      const { service } = setup();
+
+      service.begin_move("notes");
+
+      expect(service.is_moved_away("notes/sub/test.md")).toBe(true);
+      expect(service.is_moved_away("notes 2/test.md")).toBe(false);
+    });
+
+    it("stops to count as moved 2 seconds after the move", () => {
+      vi.useFakeTimers();
+      const { service } = setup();
+
+      service.begin_move("notes/test.md");
+      service.end_move("notes/test.md");
+      vi.advanceTimersByTime(2_000);
+      expect(service.is_moved_away("notes/test.md")).toBe(true);
+
+      vi.advanceTimersByTime(1);
+      expect(service.is_moved_away("notes/test.md")).toBe(false);
+    });
+
+    it("does not count in the next vault, where the end of the move does not arrive", async () => {
+      const { service } = setup();
+
+      await service.start(as_vault_id("first"));
+      service.begin_move("notes/test.md");
+      await service.start(as_vault_id("first"));
+      expect(service.is_moved_away("notes/test.md")).toBe(true);
+
+      await service.start(as_vault_id("second"));
+      expect(service.is_moved_away("notes/test.md")).toBe(false);
+    });
   });
 
   // Diagnostics for the external-modification card. is_suppressed consumes the

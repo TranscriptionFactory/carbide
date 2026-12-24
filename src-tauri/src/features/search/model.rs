@@ -60,6 +60,10 @@ pub struct BlockSectionHit {
     pub heading: String,
     pub start_line: u32,
     pub end_line: u32,
+    /// The lines of the part that is nearest the query. `None` when the section
+    /// was embedded as one part, or its text changed after that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_lines: Option<LineRange>,
     pub distance: f32,
 }
 
@@ -92,6 +96,8 @@ pub struct HybridSearchHit {
     pub source: HitSource,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub matched_section: Option<LineRange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
 }
 
 /// Why a search ranked by keywords alone.
@@ -108,7 +114,7 @@ impl std::fmt::Display for KeywordOnlyReason {
         f.write_str(match self {
             Self::ModelLoading => "embedding model not ready; initializing in background",
             Self::EmbeddingsDisabled => "embeddings are off in the settings",
-            Self::ModelFailed => "the embedding model could not encode the query",
+            Self::ModelFailed => "the embedding model did not load or could not encode the query",
         })
     }
 }
@@ -241,6 +247,9 @@ pub struct SearchHit {
     pub snippet: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snippet_page: Option<u32>,
+    /// The zero-based line of the match in the text of a Markdown note.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Type)]

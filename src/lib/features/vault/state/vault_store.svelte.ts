@@ -1,5 +1,6 @@
 import type { Vault } from "$lib/shared/types/vault";
 import type { VaultId } from "$lib/shared/types/ids";
+import type { VaultLinkQuestion } from "$lib/features/vault/types/vault_link_question";
 import { SvelteMap } from "svelte/reactivity";
 
 export type VaultGitInfo = { branch: string; is_dirty: boolean };
@@ -21,6 +22,7 @@ export class VaultStore {
   pinned_vault_ids = $state<VaultId[]>([]);
   vault_git_cache = new SvelteMap<VaultId, VaultGitInfo>();
   generation = $state(0);
+  link_question = $state<VaultLinkQuestion | null>(null);
 
   get is_vault_mode(): boolean {
     return this.vault?.mode === "vault";
@@ -91,6 +93,10 @@ export class VaultStore {
     }
   }
 
+  set_link_question(question: VaultLinkQuestion | null) {
+    this.link_question = question;
+  }
+
   get_pinned_vault_id_by_slot(slot: number): VaultId | null {
     if (slot < 0) return null;
     return this.pinned_vault_ids[slot] ?? null;
@@ -113,6 +119,7 @@ export class VaultStore {
     this.recent_vaults = [];
     this.pinned_vault_ids = [];
     this.vault_git_cache.clear();
+    this.link_question = null;
     this.generation += 1;
   }
 

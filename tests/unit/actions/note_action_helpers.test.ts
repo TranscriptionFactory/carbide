@@ -30,6 +30,7 @@ function make_input(
     services: {
       note: {
         save_pasted_image,
+        secondary_open_note: () => null,
       },
       editor: {
         insert_text,
@@ -214,6 +215,7 @@ describe("save_and_insert_file", () => {
       services: {
         note: {
           save_pasted_image: vi.fn().mockResolvedValue(save_result),
+          secondary_open_note: () => null,
         },
         editor: { insert_text },
       },

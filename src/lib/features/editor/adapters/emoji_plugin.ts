@@ -1,5 +1,6 @@
 import { Plugin, PluginKey } from "prosemirror-state";
 import { get } from "node-emoji";
+import { has_code_mark, inline_text } from "./inline_text";
 
 const SHORTCODE_REGEX = /^[a-zA-Z0-9_+-]+$/;
 
@@ -31,23 +32,12 @@ export function create_emoji_prose_plugin(): Plugin {
 
         const { state } = view;
         const $from = state.doc.resolve(from);
+        const marks = state.storedMarks ?? $from.marks();
 
         if ($from.parent.type.name === "code_block") return false;
-        if (
-          $from
-            .marks()
-            .some(
-              (m) => m.type.name === "code_inline" || m.type.name === "code",
-            )
-        )
-          return false;
+        if (has_code_mark(marks)) return false;
 
-        const text_before = $from.parent.textBetween(
-          0,
-          $from.parentOffset,
-          undefined,
-          "\ufffc",
-        );
+        const text_before = inline_text($from.parent, $from.parentOffset);
 
         const match = extract_emoji_shortcode(
           text_before + ":",
@@ -64,7 +54,7 @@ export function create_emoji_prose_plugin(): Plugin {
         const tr = state.tr.replaceWith(
           replace_from,
           replace_to,
-          state.schema.text(emoji),
+          state.schema.text(emoji, marks),
         );
         view.dispatch(tr);
         return true;

@@ -62,6 +62,15 @@ export function create_markdown_lsp_lifecycle_reactor(
 
   const cleanup_effect = $effect.root(() => {
     $effect(() => {
+      const asked_vault_id = markdown_lsp_store?.iwe_approval_vault_id;
+      if (!asked_vault_id || asked_vault_id === vault_store.active_vault_id) {
+        return;
+      }
+      last_requested_start_key = "";
+      markdown_lsp_service.drop_iwe_question();
+    });
+
+    $effect(() => {
       const vault_id = vault_store.active_vault_id;
       const is_vault_mode = vault_store.is_vault_mode;
       const settings_loaded = ui_store.editor_settings_loaded;
@@ -89,7 +98,11 @@ export function create_markdown_lsp_lifecycle_reactor(
         return;
       }
 
-      const requested_start_key = `${vault_id}:${provider}:${custom_path ?? ""}`;
+      const iwe_provider =
+        provider === "iwes"
+          ? resolve_iwe_ai_provider(ui_store.editor_settings)
+          : null;
+      const requested_start_key = `${vault_id}:${provider}:${custom_path ?? ""}:${iwe_provider?.id ?? ""}`;
       if (
         !should_start_markdown_lsp(
           requested_start_key,
@@ -129,7 +142,10 @@ export function create_markdown_lsp_lifecycle_reactor(
       void markdown_lsp_service
         .start(provider, custom_path || undefined, start_options)
         .then((result) => {
-          if (result?.effective_provider) {
+          if (
+            result?.effective_provider ||
+            markdown_lsp_store?.awaiting_iwe_approval
+          ) {
             active_vault_id = vault_id;
             last_requested_start_key = requested_start_key;
             failed_start_key = "";
@@ -163,6 +179,8 @@ export function create_markdown_lsp_lifecycle_reactor(
         const enabled = ui_store.editor_settings.markdown_lsp_enabled;
         const provider = ui_store.editor_settings.markdown_lsp_provider;
         const vault_id = vault_store.active_vault_id;
+        // The start of the server can change the transforms in the config.
+        void markdown_lsp_store.is_running;
         if (!vault_id || !enabled || provider !== "iwes") return;
 
         if (refresh_timer) clearTimeout(refresh_timer);

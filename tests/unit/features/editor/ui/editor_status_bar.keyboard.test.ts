@@ -74,6 +74,7 @@ function render_editor_status_bar(overrides?: {
       on_git_sync: vi.fn(),
       on_git_add_remote: vi.fn(),
       on_sync_click: vi.fn(),
+      on_embedding_retry: vi.fn(),
       on_mode_toggle: vi.fn(),
       split_view: false,
       on_split_toggle: vi.fn(),

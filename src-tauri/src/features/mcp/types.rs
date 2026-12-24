@@ -105,6 +105,10 @@ pub const INTERNAL_ERROR: i32 = -32603;
 
 // --- MCP Protocol Types ---
 
+/// The newest one comes first. A client gets the version that it asks for when
+/// it is in this list, and the newest one when it is not.
+pub const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerInfo {
     pub name: String,
@@ -167,6 +171,43 @@ pub struct ToolDefinition {
     pub description: String,
     pub mutating: bool,
     pub input_schema: InputSchema,
+}
+
+/// The hints of the MCP specification. They come from `mutating`, which is
+/// Carbide's own field for the consent checks.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolAnnotations {
+    pub read_only_hint: bool,
+    pub destructive_hint: bool,
+}
+
+/// The tools that write and never replace or remove text of the user.
+pub(crate) const ADDITIVE_TOOLS: [&str; 5] = [
+    "append_note",
+    "prepend_note",
+    "ensure_frontmatter",
+    "create_checkpoint",
+    "reindex",
+];
+
+/// A tool as a client gets it.
+#[derive(Debug, Clone, Serialize)]
+pub struct ListedTool {
+    #[serde(flatten)]
+    pub definition: ToolDefinition,
+    pub annotations: ToolAnnotations,
+}
+
+impl From<ToolDefinition> for ListedTool {
+    fn from(definition: ToolDefinition) -> Self {
+        let annotations = ToolAnnotations {
+            read_only_hint: !definition.mutating,
+            destructive_hint: definition.mutating
+                && !ADDITIVE_TOOLS.contains(&definition.name.as_str()),
+        };
+        Self { definition, annotations }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

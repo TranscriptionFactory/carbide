@@ -1,0 +1,278 @@
+[
+  {
+    "name": "plain heading",
+    "content": "# Intro\nbody",
+    "heading": "Intro",
+    "insert_after_line": 1
+  },
+  {
+    "name": "bold text",
+    "content": "# A\n\n## **Bold** plan\nbody",
+    "heading": "Bold plan",
+    "insert_after_line": 3
+  },
+  {
+    "name": "nested emphasis",
+    "content": "## a ***b `c`*** d\nbody",
+    "heading": "a b c d",
+    "insert_after_line": 1
+  },
+  {
+    "name": "link text",
+    "content": "## See [the docs](https://example.com)\nbody",
+    "heading": "See the docs",
+    "insert_after_line": 1
+  },
+  {
+    "name": "reference link text",
+    "content": "## See [the docs][d]\nbody\n\n[d]: https://example.com",
+    "heading": "See the docs",
+    "insert_after_line": 1
+  },
+  {
+    "name": "image text",
+    "content": "## Map ![of *Rome*](rome.png)\nbody",
+    "heading": "Map of Rome",
+    "insert_after_line": 1
+  },
+  {
+    "name": "heading with its markers",
+    "content": "# T\n\n## Plan\nbody",
+    "heading": "## Plan",
+    "insert_after_line": 3
+  },
+  {
+    "name": "markers of a different level",
+    "content": "## Plan\nbody",
+    "heading": "# Plan",
+    "insert_after_line": 1
+  },
+  {
+    "name": "heading as it is in the note",
+    "content": "## See [the **docs**](https://example.com)\nbody",
+    "heading": "## See [the **docs**](https://example.com)",
+    "insert_after_line": 1
+  },
+  {
+    "name": "Markdown text with no markers",
+    "content": "## **Bold** plan\nbody",
+    "heading": "**Bold** plan",
+    "insert_after_line": 1
+  },
+  {
+    "name": "closing markers",
+    "content": "## Plan ##\nbody",
+    "heading": "Plan",
+    "insert_after_line": 1
+  },
+  {
+    "name": "closing markers in the request",
+    "content": "## Plan ##\nbody",
+    "heading": "## Plan ##",
+    "insert_after_line": 1
+  },
+  {
+    "name": "spaces around the request",
+    "content": "## Plan\nbody",
+    "heading": "  ## Plan \n",
+    "insert_after_line": 1
+  },
+  {
+    "name": "indented heading",
+    "content": "  ## Plan\nbody",
+    "heading": "Plan",
+    "insert_after_line": 1
+  },
+  {
+    "name": "a tag is not a marker",
+    "content": "## #idea list\nbody",
+    "heading": "#idea list",
+    "insert_after_line": 1
+  },
+  {
+    "name": "a request with a tag does not match the word",
+    "content": "## idea\nbody",
+    "heading": "#idea",
+    "insert_after_line": null
+  },
+  {
+    "name": "wiki link",
+    "content": "## About [[Rome|the city]]\nbody",
+    "heading": "About [[Rome|the city]]",
+    "insert_after_line": 1
+  },
+  {
+    "name": "highlight",
+    "content": "## The ==main== part\nbody",
+    "heading": "The ==main== part",
+    "insert_after_line": 1
+  },
+  {
+    "name": "entity",
+    "content": "## R&amp;D\nbody",
+    "heading": "R&D",
+    "insert_after_line": 1
+  },
+  {
+    "name": "escaped character",
+    "content": "## 1\\. Setup \\*\nbody",
+    "heading": "1. Setup *",
+    "insert_after_line": 1
+  },
+  {
+    "name": "number at the start",
+    "content": "## 1. Setup\nbody",
+    "heading": "1. Setup",
+    "insert_after_line": 1
+  },
+  {
+    "name": "inline HTML",
+    "content": "## Water H<sub>2</sub>O\nbody",
+    "heading": "Water H<sub>2</sub>O",
+    "insert_after_line": 1
+  },
+  {
+    "name": "other letters",
+    "content": "## Größe 😀 日本\nbody",
+    "heading": "Größe 😀 日本",
+    "insert_after_line": 1
+  },
+  {
+    "name": "setext heading",
+    "content": "Intro\n=====\nbody",
+    "heading": "Intro",
+    "insert_after_line": 2
+  },
+  {
+    "name": "setext heading on two lines",
+    "content": "First\nsecond\n---\nbody",
+    "heading": "First\nsecond",
+    "insert_after_line": 3
+  },
+  {
+    "name": "CRLF line ends",
+    "content": "---\r\na: 1\r\n---\r\n# T\r\n\r\n## **Plan**\r\nbody\r\n",
+    "heading": "## Plan",
+    "insert_after_line": 6
+  },
+  {
+    "name": "frontmatter that looks like a heading",
+    "content": "---\ntext: |\n  # Intro\n---\n# Intro\nbody",
+    "heading": "Intro",
+    "insert_after_line": 5
+  },
+  {
+    "name": "comment in the frontmatter",
+    "content": "---\n# Intro\na: 1\n---\nbody",
+    "heading": "Intro",
+    "insert_after_line": null
+  },
+  {
+    "name": "empty frontmatter",
+    "content": "---\n---\n# Intro\nbody",
+    "heading": "Intro",
+    "insert_after_line": 3
+  },
+  {
+    "name": "spaces after the frontmatter fence",
+    "content": "--- \n# Intro\n---  \n# Intro\nbody",
+    "heading": "Intro",
+    "insert_after_line": 4
+  },
+  {
+    "name": "thematic break is not frontmatter",
+    "content": "text\n\n---\n\n# Intro\nbody",
+    "heading": "Intro",
+    "insert_after_line": 5
+  },
+  {
+    "name": "frontmatter with no end",
+    "content": "---\n# Intro\nbody",
+    "heading": "Intro",
+    "insert_after_line": 2
+  },
+  {
+    "name": "only in a code fence",
+    "content": "```\n# Intro\n```",
+    "heading": "Intro",
+    "insert_after_line": null
+  },
+  {
+    "name": "only in a comment",
+    "content": "<!--\n# Intro\n-->",
+    "heading": "Intro",
+    "insert_after_line": null
+  },
+  {
+    "name": "only in a list",
+    "content": "- # Intro\n  body",
+    "heading": "Intro",
+    "insert_after_line": null
+  },
+  {
+    "name": "only in a quote",
+    "content": "> # Intro\n> body",
+    "heading": "Intro",
+    "insert_after_line": null
+  },
+  {
+    "name": "missing",
+    "content": "# Intro\nbody",
+    "heading": "Outro",
+    "insert_after_line": null
+  },
+  {
+    "name": "different case",
+    "content": "# Intro\nbody",
+    "heading": "intro",
+    "insert_after_line": null
+  },
+  {
+    "name": "part of a heading",
+    "content": "# Intro to Rome\nbody",
+    "heading": "Intro",
+    "insert_after_line": null
+  },
+  {
+    "name": "repeated",
+    "content": "# Intro\n\n# Intro\nbody",
+    "heading": "Intro",
+    "insert_after_line": null
+  },
+  {
+    "name": "repeated at two levels",
+    "content": "# Intro\n\n## Intro\nbody",
+    "heading": "## Intro",
+    "insert_after_line": null
+  },
+  {
+    "name": "repeated with a different format",
+    "content": "# Intro\n\n## **Intro**\nbody",
+    "heading": "Intro",
+    "insert_after_line": null
+  },
+  {
+    "name": "no headings",
+    "content": "body",
+    "heading": "Intro",
+    "insert_after_line": null
+  },
+  {
+    "name": "empty note",
+    "content": "",
+    "heading": "Intro",
+    "insert_after_line": null
+  },
+  {
+    "name": "heading with no text",
+    "content": "#\n\n## Plan\nbody",
+    "heading": "Plan",
+    "insert_after_line": 3
+  },
+  {
+    "name": "byte order mark",
+    "content": "﻿# Intro\nbody",
+    "heading": "Intro",
+    "insert_after_line": 1
+  }
+]

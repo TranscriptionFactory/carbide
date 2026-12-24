@@ -21,6 +21,7 @@ import type { AssetsPort } from "$lib/features/note/ports";
 import type {
   DeletedItemRestoreResult,
   TrashDeleteResult,
+  TrashedEntriesDeleteResult,
   NoteOpenResult,
   NoteRenameResult,
   NoteSaveResult,
@@ -29,8 +30,15 @@ import { error_message } from "$lib/shared/utils/error_message";
 import {
   create_untitled_open_note,
   is_draft_note_path,
+  replace_untitled_title,
 } from "$lib/features/note/domain/ensure_open_note";
-import { parent_folder_path } from "$lib/shared/utils/path";
+import {
+  is_path_same_or_descendant,
+  normalize_path_key,
+  note_name_from_path,
+  parent_folder_path,
+  paths_equal_ignore_case,
+} from "$lib/shared/utils/path";
 import { resolve_existing_note_path } from "$lib/features/note/domain/note_lookup";
 import { note_path_exists } from "$lib/features/note/domain/note_path_exists";
 import { relocate_removed_subtree } from "$lib/features/note/domain/relocate_removed_subtree";
@@ -39,7 +47,11 @@ import {
   type LinkRepairService,
 } from "$lib/features/links";
 import type { EditorService } from "$lib/features/editor";
-import type { SecondaryEditorManager, TabStore } from "$lib/features/tab";
+import type {
+  NotePlace,
+  SecondaryEditorManager,
+  TabStore,
+} from "$lib/features/tab";
 import type { ParsedNoteCache } from "$lib/features/note/state/parsed_note_cache.svelte";
 import type { DiagnosticsStore } from "$lib/features/diagnostics";
 import {
@@ -71,6 +83,13 @@ type SaveSession = {
 // unformatted and formatting retries on the next save.
 const FORMAT_ON_SAVE_TIMEOUT_MS = 2_000;
 
+function is_under(path: string, ancestor: string): boolean {
+  return is_path_same_or_descendant(
+    normalize_path_key(path),
+    normalize_path_key(ancestor),
+  );
+}
+
 // on_applied fires only when the formatted text was actually adopted by the
 // editor — a timed-out or superseded format result must leave no trace.
 export type FormatOnSaveHook = {
@@ -90,6 +109,8 @@ type SavePlan =
       overwrite: boolean;
     };
 
+type PathWork = { paths: string[]; finished: Promise<void> };
+
 type SavePlanDecision =
   | { status: "skipped" }
   | { status: "conflict" }
@@ -97,7 +118,11 @@ type SavePlanDecision =
 
 export class NoteService {
   private readonly enqueue_write = create_write_queue();
+  private readonly moves = new Set<PathWork>();
+  private readonly writes = new Set<PathWork>();
+  private readonly names_of_drafts = new Map<NotePath, string>();
   private open_abort: AbortController | null = null;
+  private readonly latest_reloads = new Map<NotePath, symbol>();
   private active_save_count = 0;
   private pending_save_error: string | null = null;
 
@@ -114,7 +139,10 @@ export class NoteService {
     private readonly link_repair: LinkRepairService | null = null,
     private readonly on_file_written?: (
       path: string,
-      detail?: { mtime_ms?: number; kind?: "change" | "removal" },
+      detail?: {
+        mtime_ms?: number;
+        kind?: "change" | "removal" | "move_start" | "move_end";
+      },
     ) => void,
     private readonly secondary_editor_manager?: SecondaryEditorManager,
     private readonly parsed_note_cache?: ParsedNoteCache,
@@ -226,6 +254,27 @@ export class NoteService {
       committed = true;
     });
     return committed;
+  }
+
+  // The notes store lists only the folders that the tree loaded.
+  async find_note(note_path: NotePath): Promise<NoteMeta | null> {
+    const loaded = this.notes_store.notes.find(
+      (note) => note.path === note_path,
+    );
+    if (loaded) return loaded;
+    const vault_id = this.get_active_vault_id();
+    if (!vault_id) return null;
+    try {
+      return (await this.notes_port.read_note(vault_id, note_path)).meta;
+    } catch (error) {
+      if (!this.is_not_found_error(error)) {
+        log.warn("Note lookup failed", {
+          note_path,
+          error: error_message(error),
+        });
+      }
+      return null;
+    }
   }
 
   async read_note(vault_id: VaultId, note_id: NoteId): Promise<NoteDoc> {
@@ -376,12 +425,18 @@ export class NoteService {
     }
   }
 
-  create_new_note(open_titles: string[], template?: string, folder?: string) {
+  create_new_note(
+    open_titles: string[],
+    template?: string,
+    folder?: string,
+    title?: string,
+  ) {
     const open_note = create_untitled_open_note({
       open_titles,
       now_ms: this.now_ms(),
       ...(template && { template }),
       ...(folder !== undefined && { folder }),
+      ...(title !== undefined && { title }),
     });
 
     this.editor_store.set_open_note(open_note);
@@ -395,6 +450,10 @@ export class NoteService {
     const vault_id = this.get_active_vault_id();
     if (!vault_id) {
       return { status: "skipped" };
+    }
+
+    if (options?.force_reload) {
+      return this.reload_note(vault_id, as_note_path(note_path), options);
     }
 
     this.open_abort?.abort();
@@ -413,7 +472,7 @@ export class NoteService {
     try {
       resolved_path = this.resolve_open_note_path(note_path, create_if_missing);
 
-      if (this.should_keep_current_open_note(resolved_path, options)) {
+      if (this.editor_store.open_note?.meta.id === resolved_path) {
         this.add_open_note_to_recent();
         this.succeed_operation(op_key);
         return this.open_note_result(resolved_path);
@@ -429,16 +488,7 @@ export class NoteService {
         return { status: "skipped" };
       }
 
-      this.apply_opened_note(doc, options);
-      if (options?.force_reload) {
-        const opened_path = resolved_path;
-        if (!opened_path) {
-          throw new Error("resolved note path missing after open");
-        }
-        await this.run_index_update(() =>
-          this.index_port.upsert_note(vault_id, opened_path),
-        );
-      }
+      this.apply_opened_note(doc);
       this.succeed_operation(op_key);
       return this.open_note_result(resolved_path);
     } catch (error) {
@@ -459,6 +509,81 @@ export class NoteService {
       const message = this.fail_operation(op_key, "Open note failed", error);
       return { status: "failed", error: message };
     }
+  }
+
+  // A reload shows new text of the note in the editor. It does not stop the open
+  // of a different note, and it puts no other note in the editor.
+  private async reload_note(
+    vault_id: VaultId,
+    note_path: NotePath,
+    options: OpenNoteOptions,
+  ): Promise<NoteOpenResult> {
+    const reload = Symbol(note_path);
+    this.latest_reloads.set(note_path, reload);
+    const is_stale = () =>
+      this.latest_reloads.get(note_path) !== reload ||
+      this.get_active_vault_id() !== vault_id;
+    const op_key = `note.open:${note_path}`;
+    this.start_operation(op_key);
+    const was_unsaved = this.is_unsaved_open_note(note_path);
+    const had_tab = Boolean(this.tab_store?.active_tab_id);
+
+    try {
+      const doc = await this.notes_port.read_note(vault_id, note_path);
+      if (is_stale()) return { status: "skipped" };
+      const has_new_text = !was_unsaved && this.is_unsaved_open_note(note_path);
+      const is_shown =
+        !has_new_text && this.is_reload_shown(note_path, had_tab);
+      if (has_new_text) this.tab_store?.mark_conflict(note_path);
+      if (is_shown) {
+        this.apply_opened_note(
+          doc,
+          `${doc.meta.id}:reload:${String(this.now_ms())}`,
+        );
+      }
+      await this.run_index_update(() =>
+        this.index_port.upsert_note(vault_id, note_path),
+      );
+      this.succeed_operation(op_key);
+      return is_shown
+        ? this.open_note_result(note_path)
+        : { status: "skipped" };
+    } catch (error) {
+      if (is_stale()) return { status: "skipped" };
+      if (options.cleanup_if_missing && this.is_not_found_error(error)) {
+        await this.cleanup_missing_open_note(vault_id, note_path);
+        this.succeed_operation(op_key);
+        return { status: "not_found" };
+      }
+      const message = this.fail_operation(op_key, "Reload note failed", error);
+      return { status: "failed", error: message };
+    } finally {
+      if (this.latest_reloads.get(note_path) === reload) {
+        this.latest_reloads.delete(note_path);
+      }
+    }
+  }
+
+  private is_open_path(note_path: NotePath): boolean {
+    const open_path = this.editor_store.open_note?.meta.path;
+    return Boolean(open_path && paths_equal_ignore_case(open_path, note_path));
+  }
+
+  private is_unsaved_open_note(note_path: NotePath): boolean {
+    return (
+      this.is_open_path(note_path) &&
+      this.editor_store.open_note?.is_dirty === true
+    );
+  }
+
+  private is_reload_shown(note_path: NotePath, had_tab: boolean): boolean {
+    if (this.is_open_path(note_path)) return true;
+    const active_tab = this.tab_store?.active_tab;
+    if (!active_tab) return !had_tab;
+    return (
+      active_tab.kind === "note" &&
+      paths_equal_ignore_case(active_tab.note_path, note_path)
+    );
   }
 
   async open_wiki_link(note_path: string): Promise<NoteOpenResult> {
@@ -598,7 +723,11 @@ export class NoteService {
     throw new Error("No available duplicate filename");
   }
 
-  async rename_file(from: string, to: string): Promise<void> {
+  async rename_file(
+    from: string,
+    to: string,
+    show_new_path: () => void = () => undefined,
+  ): Promise<void> {
     const vault_id = this.get_active_vault_id();
     if (!vault_id) return;
     if (/\.md$/i.test(from))
@@ -607,12 +736,15 @@ export class NoteService {
       throw new Error("Use Save As to create a Markdown copy");
     this.on_file_written?.(from, { kind: "removal" });
     this.on_file_written?.(to);
-    await this.notes_port.rename_note(
-      vault_id,
-      as_note_path(from),
-      as_note_path(to),
-    );
-    await this.run_index_update(() =>
+    await this.during_move([from], async () => {
+      await this.notes_port.rename_note(
+        vault_id,
+        as_note_path(from),
+        as_note_path(to),
+      );
+      show_new_path();
+    });
+    await this.update_index_after_rename(as_note_path(to), () =>
       this.index_port.rename_note_path(
         vault_id,
         as_note_path(from),
@@ -632,6 +764,28 @@ export class NoteService {
       this.index_port.remove_note(vault_id, as_note_path(path)),
     );
     this.notes_store.remove_recent_note(as_note_path(path));
+  }
+
+  async trash_file(path: string): Promise<TrashDeleteResult> {
+    const vault_id = this.get_active_vault_id();
+    if (!vault_id) return { status: "skipped" };
+    const file_path = as_note_path(path);
+    try {
+      const removed = this.notes_store.capture_subtree(path);
+      this.on_file_written?.(path, { kind: "removal" });
+      const { trash_id } = await this.notes_port.delete_note(
+        vault_id,
+        file_path,
+      );
+      this.run_index_update_in_background(`Index removal for ${path}`, () =>
+        this.index_port.remove_note(vault_id, file_path),
+      );
+      this.notes_store.remove_recent_note(file_path);
+      this.notes_store.forget_indexed_path(path);
+      return { status: "deleted", trash_id, removed };
+    } catch (error) {
+      return { status: "failed", error: error_message(error) };
+    }
   }
 
   async delete_note(note: NoteMeta): Promise<TrashDeleteResult> {
@@ -712,6 +866,46 @@ export class NoteService {
     }
   }
 
+  async load_trash(): Promise<void> {
+    const vault_id = this.get_active_vault_id();
+    if (!vault_id) return;
+
+    this.start_operation("note.trash_list");
+    try {
+      const entries = await this.notes_port.list_trash(vault_id);
+      if (this.get_active_vault_id() === vault_id) {
+        this.notes_store.set_trashed_entries(entries);
+      }
+      this.succeed_operation("note.trash_list");
+    } catch (error) {
+      this.fail_operation("note.trash_list", "List trash failed", error);
+    }
+  }
+
+  async delete_trashed_entries(
+    trash_ids: string[],
+  ): Promise<TrashedEntriesDeleteResult> {
+    const vault_id = this.get_active_vault_id();
+    if (!vault_id) return { status: "skipped" };
+
+    this.start_operation("note.trash_delete");
+    try {
+      await this.notes_port.delete_trashed_entries(vault_id, trash_ids);
+      for (const trash_id of trash_ids) {
+        this.notes_store.take_deleted_item(trash_id);
+      }
+      this.succeed_operation("note.trash_delete");
+      return { status: "deleted" };
+    } catch (error) {
+      const message = this.fail_operation(
+        "note.trash_delete",
+        "Delete from trash failed",
+        error,
+      );
+      return { status: "failed", error: message };
+    }
+  }
+
   async purge_expired_trash(): Promise<void> {
     const vault_id = this.get_active_vault_id();
     if (!vault_id) return;
@@ -722,6 +916,72 @@ export class NoteService {
       }
     } catch (error) {
       log.warn("Trash purge failed", { error: error_message(error) });
+    }
+  }
+
+  private async track<T>(
+    works: Set<PathWork>,
+    paths: string[],
+    running: Promise<T>,
+  ): Promise<T> {
+    const settled = () => undefined;
+    const work = { paths, finished: running.then(settled, settled) };
+    works.add(work);
+    try {
+      return await running;
+    } finally {
+      works.delete(work);
+    }
+  }
+
+  // The file has its new path before the open note has it. A save in that time
+  // would go to the old path, so it waits until the move ends. A write that runs
+  // already ends first. The move must not wait for the index: that can take
+  // minutes, and the save waits with it.
+  async during_move<T>(paths: string[], move: () => Promise<T>): Promise<T> {
+    const writes = [...this.writes].filter((write) =>
+      paths.some((moved) => write.paths.some((path) => is_under(path, moved))),
+    );
+    const running =
+      writes.length > 0
+        ? Promise.all(writes.map(({ finished }) => finished)).then(move)
+        : move();
+    return this.track(this.moves, paths, running);
+  }
+
+  // For a file that is not a note. After a wait the caller has an old path, so
+  // nothing is written and the result is false.
+  async write_outside_move(
+    path: string,
+    write: () => Promise<void>,
+  ): Promise<boolean> {
+    const move = this.find_move_of(path);
+    if (move) {
+      await move.finished;
+      return false;
+    }
+    await this.track(this.writes, [path], write());
+    return true;
+  }
+
+  private find_move_of(path: string | undefined) {
+    if (!path) return undefined;
+    return [...this.moves].find(({ paths }) =>
+      paths.some((moved) => is_under(path, moved)),
+    );
+  }
+
+  private async wait_for_move(target: SaveSession["target"]): Promise<void> {
+    const shown_note = () =>
+      this.resolve_save_session(target)?.editor_store.open_note;
+    const buffer_id = shown_note()?.buffer_id;
+    let move = this.find_move_of(shown_note()?.meta.path);
+    while (move) {
+      await move.finished;
+      if (shown_note()?.buffer_id !== buffer_id) {
+        throw new Error("The note left the editor before it was saved");
+      }
+      move = this.find_move_of(shown_note()?.meta.path);
     }
   }
 
@@ -747,30 +1007,33 @@ export class NoteService {
     this.start_operation("note.rename");
 
     try {
-      await this.rename_note_with_overwrite_if_needed(
-        vault_id,
-        note.path,
-        new_path,
-        overwrite,
-      );
-      await this.run_index_update(() =>
+      let target_removal = Promise.resolve();
+      await this.during_move([note.path], async () => {
+        this.on_file_written?.(note.path, { kind: "move_start" });
+        try {
+          await this.rename_note_with_overwrite_if_needed(
+            vault_id,
+            note.path,
+            new_path,
+            overwrite,
+            () => {
+              target_removal = this.update_index_after_rename(new_path, () =>
+                this.index_port.remove_note(vault_id, new_path),
+              );
+            },
+          );
+        } finally {
+          this.on_file_written?.(note.path, { kind: "move_end" });
+        }
+        this.show_new_note_path(note, new_path);
+      });
+
+      await target_removal;
+      await this.update_index_after_rename(new_path, () =>
         this.index_port.rename_note_path(vault_id, note.id, new_path),
       );
-
       const path_map = new Map([[note.id as string, new_path as string]]);
       await this.run_link_repair(vault_id, path_map);
-
-      this.notes_store.rename_note(note.path, new_path);
-      const updated_note = this.notes_store.notes.find(
-        (entry) => entry.id === new_path,
-      );
-      if (updated_note) {
-        this.notes_store.rename_recent_note(note.id, updated_note);
-      } else {
-        this.notes_store.remove_recent_note(note.id);
-      }
-
-      this.repath_open_notes({ old_path: note.path, new_path });
 
       this.succeed_operation("note.rename");
       return { status: "renamed" };
@@ -787,6 +1050,31 @@ export class NoteService {
         status: "failed",
         error: message,
       };
+    }
+  }
+
+  private show_new_note_path(note: NoteMeta, new_path: NotePath): void {
+    this.notes_store.rename_note(note.path, new_path);
+    this.notes_store.repath_recent_note(note.path, new_path);
+    this.repath_open_notes({ old_path: note.path, new_path });
+    this.tab_store?.update_tab_path(note.path, new_path, undefined, (path) =>
+      this.notes_store.holds_path(path),
+    );
+  }
+
+  // The file has its new name already, so an index error is no failure of the
+  // rename.
+  private async update_index_after_rename(
+    path: NotePath,
+    update: () => Promise<void>,
+  ): Promise<void> {
+    try {
+      await this.run_index_update(update);
+    } catch (error) {
+      log.error("Index update after rename failed", {
+        path: String(path),
+        error: error_message(error),
+      });
     }
   }
 
@@ -820,7 +1108,18 @@ export class NoteService {
     target: SaveTarget = "active",
     options: SaveNoteOptions = {},
   ): Promise<NoteSaveResult> {
-    const save_context = this.resolve_save_context(target);
+    // The focus can go to the other pane during a wait.
+    const pane = this.resolve_save_session(target)?.target;
+    if (!pane) return { status: "skipped" };
+    if (this.moves.size > 0) {
+      try {
+        await this.wait_for_move(pane);
+      } catch (error) {
+        return { status: "failed", error: error_message(error) };
+      }
+    }
+
+    const save_context = this.resolve_save_context(pane);
     if (!save_context) {
       return { status: "skipped" };
     }
@@ -846,6 +1145,7 @@ export class NoteService {
     this.begin_save_operation();
 
     try {
+      this.name_untitled_note(save_context.session, plan_decision.plan);
       if (!options.raw) {
         await this.apply_format_on_save(
           save_context.session,
@@ -876,7 +1176,7 @@ export class NoteService {
         saved_path,
       };
     } catch (error) {
-      if (this.is_mtime_conflict_error(error)) {
+      if (this.is_disk_conflict_error(error)) {
         this.finish_save_operation(null);
         return { status: "conflict" };
       }
@@ -887,10 +1187,8 @@ export class NoteService {
         this.finish_save_operation(null);
         return { status: "conflict" };
       }
-      const message = this.is_file_missing_error(error)
-        ? "The file was moved or no longer exists"
-        : error_message(error);
-      log.error("Save note failed", { error: error_message(error) });
+      const message = error_message(error);
+      log.error("Save note failed", { error: message });
       this.finish_save_operation(message);
       return {
         status: "failed",
@@ -910,6 +1208,7 @@ export class NoteService {
     const tab =
       note_path && this.tab_store?.find_tab_in_pane("primary", note_path);
     if (!tab) return;
+    this.keep_shown_position(tab.id);
     this.editor_service.flush();
     const latest_note = this.editor_store.open_note;
     if (!latest_note?.is_dirty) {
@@ -918,6 +1217,13 @@ export class NoteService {
     }
     this.tab_store?.set_cached_note(tab.id, latest_note);
     this.tab_store?.set_dirty(tab.id, true);
+  }
+
+  // Behind a tab of a different kind the editor is gone and has no position.
+  private keep_shown_position(tab_id: string) {
+    if (this.tab_store?.active_tab_id !== tab_id) return;
+    if (!this.editor_service.is_mounted()) return;
+    this.tab_store.set_snapshot(tab_id, this.editor_service.get_position());
   }
 
   // The editor holds the newest text while it shows the note. After the user left
@@ -935,6 +1241,10 @@ export class NoteService {
     this.secondary_editor_manager?.get_editor()?.flush();
   }
 
+  scroll_secondary_to_place(note_path: NotePath, place: NotePlace) {
+    this.secondary_editor_manager?.scroll_to_place(note_path, place);
+  }
+
   private resolve_open_note_path(
     note_path: string,
     create_if_missing: boolean,
@@ -943,17 +1253,6 @@ export class NoteService {
       ? resolve_existing_note_path(this.notes_store.notes, note_path)
       : null;
     return as_note_path(resolved_existing ?? note_path);
-  }
-
-  private should_keep_current_open_note(
-    resolved_path: NotePath,
-    options?: OpenNoteOptions,
-  ): boolean {
-    if (options?.force_reload) {
-      return false;
-    }
-    const current_open_id = this.editor_store.open_note?.meta.id;
-    return current_open_id === resolved_path;
   }
 
   private add_open_note_to_recent() {
@@ -975,7 +1274,7 @@ export class NoteService {
     return await this.notes_port.read_note(vault_id, resolved_path);
   }
 
-  private apply_opened_note(doc: NoteDoc, options?: OpenNoteOptions) {
+  private apply_opened_note(doc: NoteDoc, buffer_id?: string) {
     this.notes_store.add_note(doc.meta);
     if (!is_draft_note_path(doc.meta.path)) {
       this.notes_store.add_recent_note(doc.meta);
@@ -985,14 +1284,8 @@ export class NoteService {
       this.keep_unsaved_open_note();
     }
 
-    const forced_buffer_id = options?.force_reload
-      ? `${doc.meta.id}:reload:${String(this.now_ms())}`
-      : undefined;
     this.editor_store.set_open_note(
-      to_open_note_state(
-        doc,
-        forced_buffer_id ? { buffer_id: forced_buffer_id } : undefined,
-      ),
+      to_open_note_state(doc, buffer_id ? { buffer_id } : undefined),
     );
   }
 
@@ -1037,7 +1330,21 @@ export class NoteService {
       return null;
     }
 
-    this.sync_flushed_markdown(session, open_note.meta.id);
+    const flushed = session.editor_service.flush();
+    const pane_note =
+      flushed && flushed.note_id !== open_note.meta.id
+        ? flushed.note_id
+        : this.find_other_tab_note(session, open_note);
+    if (pane_note) {
+      const message = `Save refused: the pane shows ${pane_note}, but the save would write ${open_note.meta.path}`;
+      log.error(message);
+      this.op_store.fail("note.save", message);
+      return null;
+    }
+
+    if (flushed) {
+      session.editor_store.set_markdown(flushed.note_id, flushed.markdown);
+    }
     const latest_open_note = session.editor_store.open_note;
     if (!latest_open_note) {
       return null;
@@ -1049,12 +1356,43 @@ export class NoteService {
     };
   }
 
+  // During a rename or the open of a note, the open note has no tab yet. Only a
+  // note that has its own, inactive tab is in the wrong pane.
+  private find_other_tab_note(
+    session: SaveSession,
+    open_note: OpenEditorNote,
+  ): NotePath | null {
+    const tabs = this.tab_store;
+    const shown =
+      session.target === "primary" ? tabs?.active_tab : tabs?.secondary_tab;
+    if (shown?.kind !== "note") return null;
+    const own = tabs?.find_tab_in_pane(session.target, open_note.meta.path);
+    return own && own.id !== shown.id ? shown.note_path : null;
+  }
+
   private sync_flushed_markdown(session: SaveSession, note_id: NotePath) {
     const flushed = session.editor_service.flush();
     if (!flushed || flushed.note_id !== note_id) {
       return;
     }
     session.editor_store.set_markdown(flushed.note_id, flushed.markdown);
+  }
+
+  private name_untitled_note(
+    { editor_store, editor_service }: SaveSession,
+    plan: SavePlan,
+  ) {
+    if (plan.kind !== "save_untitled") return;
+    const { meta, markdown } = plan.open_note;
+    const name = note_name_from_path(plan.target_path);
+    const refused_name = this.names_of_drafts.get(meta.path);
+    const named = replace_untitled_title(markdown, name, refused_name);
+    if (named === markdown) return;
+    this.names_of_drafts.set(meta.path, name);
+    const named_markdown = as_markdown_text(named);
+    editor_store.set_markdown(meta.id, named_markdown);
+    editor_service.sync_visual_from_markdown_undoable(named_markdown);
+    plan.open_note = { ...plan.open_note, markdown: named_markdown };
   }
 
   // Runs the formatter on the snapshot about to be written and pushes the
@@ -1108,7 +1446,7 @@ export class NoteService {
     }
 
     session.editor_store.set_markdown(open_note.meta.id, formatted);
-    session.editor_service.sync_visual_from_markdown(formatted);
+    session.editor_service.sync_visual_from_markdown_undoable(formatted);
     this.format_on_save.on_applied?.(path, formatted);
   }
 
@@ -1172,6 +1510,7 @@ export class NoteService {
     await this.enqueue_write(
       `note.save:${plan.open_note.meta.id}`,
       async () => {
+        if (this.moves.size > 0) await this.wait_for_move(session.target);
         const refreshed_plan = this.refresh_save_plan(session, plan);
         written.markdown = refreshed_plan.open_note.markdown;
         if (refreshed_plan.kind === "save_untitled") {
@@ -1184,11 +1523,15 @@ export class NoteService {
           );
           return;
         }
-        await this.write_existing_note(
-          vault_id,
-          session,
-          refreshed_plan.open_note,
-          options,
+        await this.track(
+          this.writes,
+          [refreshed_plan.open_note.meta.path],
+          this.write_existing_note(
+            vault_id,
+            session,
+            refreshed_plan.open_note,
+            options,
+          ),
         );
       },
     );
@@ -1201,10 +1544,10 @@ export class NoteService {
       return plan;
     }
 
-    if (
-      plan.kind === "save_existing" &&
-      current_open_note.meta.id === plan.open_note.meta.id
-    ) {
+    const is_same_note =
+      current_open_note.meta.id === plan.open_note.meta.id ||
+      current_open_note.buffer_id === plan.open_note.buffer_id;
+    if (plan.kind === "save_existing" && is_same_note) {
       return {
         ...plan,
         open_note: current_open_note,
@@ -1418,6 +1761,7 @@ export class NoteService {
     from_path: NotePath,
     to_path: NotePath,
     overwrite: boolean,
+    on_target_deleted: () => void,
   ) {
     // A rename is a removal at one path and a creation at the other, and both
     // sides reach the watcher as self-writes that nothing armed before now.
@@ -1442,9 +1786,7 @@ export class NoteService {
 
     this.on_file_written?.(to_path, { kind: "removal" });
     await this.notes_port.delete_note(vault_id, to_path);
-    await this.run_index_update(() =>
-      this.index_port.remove_note(vault_id, to_path),
-    );
+    on_target_deleted();
     this.notes_store.remove_note(to_path);
     this.notes_store.remove_recent_note(to_path);
     await this.notes_port.rename_note(vault_id, from_path, to_path);
@@ -1460,12 +1802,8 @@ export class NoteService {
     );
   }
 
-  private is_file_missing_error(error: unknown): boolean {
-    return error_message(error).startsWith("conflict:file_missing");
-  }
-
-  private is_mtime_conflict_error(error: unknown): boolean {
-    return error_message(error).startsWith("conflict:mtime_mismatch");
+  private is_disk_conflict_error(error: unknown): boolean {
+    return error_message(error).startsWith("conflict:");
   }
 
   private is_note_exists_error(error: unknown): boolean {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import ListKeyHints from "$lib/components/ui/list_key_hints.svelte";
   import type { Vault } from "$lib/shared/types/vault";
   import type { VaultId } from "$lib/shared/types/ids";
@@ -12,6 +13,7 @@
     clamp_vault_selection,
     duplicate_vault_names,
     format_vault_path,
+    initial_vault_selection,
     move_vault_selection,
   } from "$lib/features/vault/domain/vault_switcher";
   import {
@@ -98,14 +100,16 @@
   $effect(() => {
     if (open) {
       vault_query = "";
-      selected_vault_index = 0;
+      selected_vault_index = untrack(() =>
+        initial_vault_selection(filtered_vaults, current_vault_id),
+      );
       on_dropdown_opened();
       setTimeout(() => search_input_ref?.focus(), 0);
     }
   });
 
   function handle_select(vault: Vault) {
-    if (vault.id === current_vault_id || vault.is_available === false) return;
+    if (vault.id === current_vault_id) return;
     on_select_vault(vault.id);
     open = false;
   }
@@ -183,7 +187,10 @@
         value={vault_query}
         oninput={(event: Event & { currentTarget: HTMLInputElement }) => {
           vault_query = event.currentTarget.value;
-          selected_vault_index = 0;
+          selected_vault_index = initial_vault_selection(
+            filtered_vaults,
+            current_vault_id,
+          );
         }}
         onkeydown={handle_keydown}
         placeholder="Search vaults..."
@@ -280,7 +287,7 @@
         class:VaultSwitcher__item--active={is_active}
         class:VaultSwitcher__item--highlighted={idx === selected_vault_index}
         class:VaultSwitcher__item--unavailable={is_unavailable}
-        disabled={is_active || is_unavailable}
+        disabled={is_active}
         onclick={() => handle_select(vault)}
         onmouseenter={() => {
           selected_vault_index = idx;
@@ -473,7 +480,6 @@
 
   .VaultSwitcher__item--unavailable {
     opacity: 0.5;
-    cursor: not-allowed;
   }
 
   .VaultSwitcher__item:disabled {

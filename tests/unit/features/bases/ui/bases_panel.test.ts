@@ -13,6 +13,7 @@ import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { register_bases_actions } from "$lib/features/bases/application/bases_actions";
 import type { BasesService } from "$lib/features/bases/application/bases_service";
+import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import type { AppContext } from "$lib/app/di/create_app_context";
 import type { UIStore } from "$lib/app/orchestration/ui_store.svelte";
 import type { TabStore } from "$lib/features/tab/state/tab_store.svelte";
@@ -78,7 +79,7 @@ function render(options: {
       set_sidebar_view: vi.fn(),
     } as unknown as UIStore,
     { open_bases_tab: vi.fn() } as unknown as TabStore,
-    { keep_unsaved_open_note: vi.fn() },
+    {} as ActionRegistrationInput,
   );
 
   const view = render_with_app_context(BasesPanel, {

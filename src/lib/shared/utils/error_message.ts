@@ -1,3 +1,13 @@
+/** The message is for the user. The command name is only for the details. */
+export class InvokeError extends Error {
+  constructor(
+    readonly command: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 export function error_message(err: unknown): string {
   if (err instanceof Error) return err.message;
   if (typeof err === "string") return err;
@@ -37,6 +47,8 @@ const ERROR_HINTS: { pattern: RegExp; hint: string }[] = [
 ];
 
 function raw_error_text(err: unknown): string {
+  if (err instanceof InvokeError)
+    return `tauri invoke failed: ${err.command}: ${err.message}`;
   if (err instanceof Error || typeof err === "string")
     return error_message(err);
   try {

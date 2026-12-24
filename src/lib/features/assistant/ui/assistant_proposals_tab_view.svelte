@@ -63,6 +63,19 @@
   // Ordering lives in the domain: hydration makes the store's insertion
   // order an artifact of file order.
   const day_groups = $derived(group_proposals_by_day(proposals, now()));
+  const pending = $derived(
+    proposals.filter((proposal) => proposal.status === "pending"),
+  );
+  const acceptable = $derived(
+    pending.filter((proposal) => proposal.hunks.some((hunk) => hunk.selected)),
+  );
+  const accept_pending_label = $derived.by(() => {
+    const hunks = pending.flatMap((proposal) => proposal.hunks);
+    const selected = hunks.filter((hunk) => hunk.selected).length;
+    return selected === 0 || selected === hunks.length
+      ? "Accept all pending"
+      : `Accept ${String(selected)} of ${String(hunks.length)} pending hunks`;
+  });
   const unattended_summary_by_run = $derived(
     new Map((unattended_summaries ?? []).map((s) => [s.run_id, s])),
   );
@@ -71,17 +84,16 @@
 <div class="flex flex-col gap-4 p-4" data-testid="assistant-proposals-tab">
   <div class="flex items-center justify-between">
     <h1 class="text-sm font-semibold">Proposals</h1>
-    {#if proposals.some((proposal) => proposal.status === "pending")}
+    {#if pending.length > 0}
       <Button
         variant="outline"
         size="xs"
         data-testid="assistant-proposals-accept-all-pending"
+        disabled={acceptable.length === 0}
         onclick={() =>
-          on_accept_all_pending(
-            proposals.filter((p) => p.status === "pending").map((p) => p.id),
-          )}
+          on_accept_all_pending(acceptable.map((proposal) => proposal.id))}
       >
-        Accept all pending
+        {accept_pending_label}
       </Button>
     {/if}
   </div>

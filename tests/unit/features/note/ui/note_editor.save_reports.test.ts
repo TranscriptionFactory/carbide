@@ -54,18 +54,19 @@ type LinkRepairer = { run_link_repair: () => Promise<void> };
 
 function hold_link_repair(ws: NoteWorkspace) {
   const { release, released } = deferred();
-  const repair = vi
-    .spyOn(ws.app.services.note as unknown as LinkRepairer, "run_link_repair")
-    .mockImplementation(() => released);
-  const folder_repair = vi
-    .spyOn(ws.app.services.folder as unknown as LinkRepairer, "run_link_repair")
-    .mockImplementation(() => released);
+  const { note, folder } = ws.app.services;
+  const repairs = [note, folder].map((service) =>
+    vi
+      .spyOn(service as unknown as LinkRepairer, "run_link_repair")
+      .mockImplementation(() => released),
+  );
   return {
     release,
     started: () =>
       vi.waitFor(() => {
-        const calls = [...repair.mock.calls, ...folder_repair.mock.calls];
-        if (calls.length === 0) throw new Error("no link repair");
+        if (repairs.every((repair) => repair.mock.calls.length === 0)) {
+          throw new Error("no link repair");
+        }
       }),
   };
 }
@@ -112,7 +113,7 @@ const MOVES: [
 
 describe("Ctrl+S while the open note moves", () => {
   it.each(MOVES)(
-    "tells the user, and the next save writes to the new path: %s",
+    "writes the text to the new path: %s",
     async (_name, old_path, new_path, move) => {
       const { ws, disk } = await workspace_on(old_path);
       const repair = hold_link_repair(ws);
@@ -121,31 +122,19 @@ describe("Ctrl+S while the open note moves", () => {
       await repair.started();
       ws.type_in_visual_pane("two ");
 
-      await press_save(ws);
-
-      expect(disk.text(new_path)).not.toContain("two ");
-      expect(ws.stores.editor.open_note?.is_dirty).toBe(true);
-      expect(toast.error).toHaveBeenCalledTimes(1);
-      expect(toast.error).toHaveBeenCalledWith(
-        expect.stringMatching(/^Couldn't save /),
-        expect.objectContaining({
-          description: "The file was moved or no longer exists",
-        }),
-      );
-
-      repair.release();
-      await moved;
+      const saved = press_save(ws);
       await ws.settle();
-      await press_save(ws);
+      repair.release();
+      await Promise.all([moved, saved]);
 
       expect(disk.text(new_path)).toContain("two one ");
       expect(disk.text(old_path)).toBeNull();
       expect(ws.stores.editor.open_note?.is_dirty).toBe(false);
-      expect(toast.error).toHaveBeenCalledTimes(1);
+      expect(toast.error).not.toHaveBeenCalled();
     },
   );
 
-  it("saves a note while a different note moves", async () => {
+  it("does not wait for the move of a different note", async () => {
     const { ws, disk } = await workspace_on("docs/b.md");
     const repair = hold_link_repair(ws);
     const moved = MOVES[0]?.[3](ws);
@@ -158,36 +147,66 @@ describe("Ctrl+S while the open note moves", () => {
     repair.release();
     await moved;
   });
+
+  it("writes no other note when the moved note leaves the editor", async () => {
+    const { ws, disk } = await workspace_on("a.md");
+    await ws.open("docs/b.md");
+    ws.type_in_visual_pane("not saved ");
+    await ws.open("a.md");
+    const rename_file = ws.ports.notes.rename_note.bind(ws.ports.notes);
+    const { release, released } = deferred();
+    const rename = vi.fn<typeof rename_file>(async (...args) => {
+      await rename_file(...args);
+      await released;
+    });
+    ws.ports.notes.rename_note = rename;
+    const moved = MOVES[0]?.[3](ws);
+    await vi.waitFor(() => {
+      expect(rename).toHaveBeenCalled();
+    });
+    ws.type_in_visual_pane("two ");
+    const saved = press_save(ws);
+    await ws.open("docs/b.md");
+
+    release();
+    await Promise.all([moved, saved]);
+
+    expect(disk.text("docs/b.md")).toBe("b text\n");
+    expect(toast.error).toHaveBeenCalledWith(
+      "Couldn't save a",
+      expect.anything(),
+    );
+  });
 });
 
 describe("Ctrl+S that writes nothing tells the user", () => {
-  it("the file changed", async () => {
+  it.each([
+    [
+      "the file changed",
+      (disk: ReturnType<typeof guard_note_disk>) =>
+        disk.write_from_outside("a.md", "other\n"),
+    ],
+    [
+      "the file is gone",
+      (disk: ReturnType<typeof guard_note_disk>) =>
+        disk.remove_from_outside("a.md"),
+    ],
+  ])("%s", async (_name, change) => {
     const { ws, disk } = await workspace_on("a.md");
     ws.type_in_visual_pane("mine ");
-    disk.write_from_outside("a.md", "other\n");
+    change(disk);
+    const text = disk.text("a.md");
 
     await press_save(ws);
     await ws.settle();
 
-    expect(disk.text("a.md")).toBe("other\n");
+    expect(disk.text("a.md")).toBe(text);
     expect(ws.stores.tab.has_conflict(as_note_path("a.md"))).toBe(true);
     expect(ws.stores.editor.open_note?.is_dirty).toBe(true);
     expect(toast.warning).toHaveBeenCalledTimes(1);
     expect(toast.error).not.toHaveBeenCalled();
 
     await press_save(ws);
-    expect(toast.error).toHaveBeenCalledTimes(1);
-  });
-
-  it("the file is gone", async () => {
-    const { ws, disk } = await workspace_on("a.md");
-    ws.type_in_visual_pane("mine ");
-    disk.remove_from_outside("a.md");
-
-    await press_save(ws);
-
-    expect(disk.text("a.md")).toBeNull();
-    expect(ws.stores.editor.open_note?.is_dirty).toBe(true);
     expect(toast.error).toHaveBeenCalledTimes(1);
   });
 
@@ -204,6 +223,21 @@ describe("Ctrl+S that writes nothing tells the user", () => {
       expect.objectContaining({ description: "No space left on device" }),
     );
     expect(ws.stores.editor.open_note?.is_dirty).toBe(true);
+  });
+
+  it("the pane shows a different note than the tab", async () => {
+    const { ws } = await workspace_on("docs/b.md");
+    await ws.open("a.md");
+    ws.type_in_visual_pane("mine ");
+    const other = ws.stores.tab.find_tab_in_pane(
+      "primary",
+      as_note_path("docs/b.md"),
+    );
+    ws.stores.tab.activate_tab(other?.id ?? "");
+
+    await press_save(ws);
+
+    expect(toast.error).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -242,7 +276,7 @@ describe("Ctrl+S directly after a key", () => {
 
   it("writes the text typed while a save runs at the next Ctrl+S", async () => {
     const { ws, disk } = await workspace_on("a.md");
-    const write = ws.ports.notes.write_and_index_note.bind(ws.ports.notes);
+    const write = ws.ports.notes.write_and_index_note;
     const { release, released } = deferred();
     ws.ports.notes.write_and_index_note = async (...args) => {
       await released;
@@ -257,5 +291,21 @@ describe("Ctrl+S directly after a key", () => {
     await Promise.all([first, second]);
 
     expect(disk.text("a.md")).toBe("two one a text\n");
+  });
+
+  it("writes the side note when the side pane has the focus and a document is in the main pane", async () => {
+    const { ws, disk } = await workspace_on("a.md");
+    await ws.show_side_pane();
+    await ws.run(ACTION_IDS.tab_open_to_side, "docs/b.md");
+    await ws.settle();
+    const view = await ws.side_view();
+    await ws.run(ACTION_IDS.document_open, { file_path: "data.txt" });
+    await ws.settle();
+    ws.stores.tab.set_active_pane("secondary");
+    view.dispatch(view.state.tr.insertText("side ", 1));
+
+    await press_save(ws);
+
+    expect(disk.text("docs/b.md")).toBe("side b text\n");
   });
 });

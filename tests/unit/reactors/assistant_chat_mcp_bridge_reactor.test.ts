@@ -9,6 +9,7 @@ vi.mock("$lib/shared/adapters/tauri_invoke", () => ({
 }));
 
 import { listen } from "@tauri-apps/api/event";
+import { tauri_invoke } from "$lib/shared/adapters/tauri_invoke";
 import { create_assistant_chat_mcp_bridge_reactor } from "$lib/reactors/assistant_chat_mcp_bridge.reactor.svelte";
 import { resolve_assistant_provider } from "$lib/features/assistant";
 import { UIStore } from "$lib/app/orchestration/ui_store.svelte";
@@ -45,10 +46,10 @@ function make_kernel(providers: AiProviderConfig[]) {
 }
 
 function setup(providers: AiProviderConfig[]) {
-  let handler: ((event: { payload: unknown }) => void) | undefined;
+  const handlers = new Map<string, (event: { payload: unknown }) => void>();
   const unlisten = vi.fn();
-  mock_listen.mockImplementation((_name, fn) => {
-    handler = fn as (event: { payload: unknown }) => void;
+  mock_listen.mockImplementation((name, fn) => {
+    handlers.set(name, fn as (event: { payload: unknown }) => void);
     return Promise.resolve(unlisten);
   });
 
@@ -72,7 +73,10 @@ function setup(providers: AiProviderConfig[]) {
   );
 
   return {
-    emit: (payload: unknown) => handler?.({ payload }),
+    emit: (payload: unknown) => handlers.get("rag://mcp-query")?.({ payload }),
+    cancel: (id: number) =>
+      handlers.get("rag://mcp-query-cancel")?.({ payload: id }),
+    unlisten,
     assistant_kernel,
     chat_service,
     ui_store,
@@ -148,5 +152,100 @@ describe("rag mcp bridge reactor", () => {
     await flush();
 
     expect(assistant_kernel.resolve_provider).not.toHaveBeenCalled();
+  });
+
+  it("removes both listeners on cleanup", async () => {
+    const { unlisten, cleanup } = setup([present_cli]);
+    await flush();
+
+    cleanup();
+
+    expect(unlisten).toHaveBeenCalledTimes(2);
+  });
+
+  describe("a cancel from the server", () => {
+    type StartedRun = { on_run_started?: (handle: unknown) => void };
+
+    function setup_open_runs(retrieval: Promise<unknown> = Promise.resolve()) {
+      const bridge = setup([present_cli]);
+      const stops: ReturnType<typeof vi.fn>[] = [];
+      bridge.chat_service.query.mockImplementation(((input: StartedRun) =>
+        (async function* () {
+          await retrieval;
+          let finish = () => {};
+          const stopped = new Promise<void>((resolve) => (finish = resolve));
+          const stop = vi.fn(finish);
+          stops.push(stop);
+          input.on_run_started?.({ id: "run", stop });
+          await stopped;
+          yield* [];
+        })()) as never);
+      return { ...bridge, stops };
+    }
+
+    beforeEach(() => {
+      vi.mocked(tauri_invoke).mockClear();
+    });
+
+    it("stops the run of that query only and sends no answer", async () => {
+      const { emit, cancel, stops, cleanup } = setup_open_runs();
+      await flush();
+      emit(query_event);
+      emit({ ...query_event, id: 2 });
+      await flush();
+      await flush();
+      expect(stops).toHaveLength(2);
+
+      cancel(1);
+      await flush();
+
+      expect(stops[0]).toHaveBeenCalledOnce();
+      expect(stops[1]).not.toHaveBeenCalled();
+      expect(tauri_invoke).not.toHaveBeenCalled();
+      cleanup();
+    });
+
+    it("stops a run that starts after the cancel", async () => {
+      let end_retrieval = () => {};
+      const retrieval = new Promise<void>((resolve) => {
+        end_retrieval = resolve;
+      });
+      const { emit, cancel, chat_service, stops, cleanup } =
+        setup_open_runs(retrieval);
+      await flush();
+      emit(query_event);
+      await flush();
+      expect(chat_service.query).toHaveBeenCalledOnce();
+      expect(stops).toHaveLength(0);
+
+      cancel(1);
+      end_retrieval();
+      await flush();
+
+      expect(stops[0]).toHaveBeenCalledOnce();
+      cleanup();
+    });
+
+    it("starts no query when it comes before the provider is known", async () => {
+      const { emit, cancel, chat_service, cleanup } = setup([present_cli]);
+      await flush();
+      emit(query_event);
+      cancel(1);
+      await flush();
+
+      expect(chat_service.query).not.toHaveBeenCalled();
+      cleanup();
+    });
+
+    it("ignores the id of a query that has its answer", async () => {
+      const { emit, cancel, cleanup } = setup([present_cli]);
+      await flush();
+      emit(query_event);
+      await flush();
+      expect(tauri_invoke).toHaveBeenCalledOnce();
+
+      expect(() => cancel(1)).not.toThrow();
+      cleanup();
+    });
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
-import { chat_op_key } from "$lib/features/assistant/application/chat_actions";
+import { chat_op_key } from "$lib/features/assistant/domain/chat_op_key";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import {
   ATTACHMENT_MAX_CHARS,
@@ -92,6 +92,9 @@ function create_harness(options: HarnessOptions = {}) {
       Promise.resolve(
         options.provider === undefined ? provider : options.provider,
       ),
+    ),
+    check_provider: vi.fn(() =>
+      Promise.resolve({ status: "missing", reason: "No provider" }),
     ),
   } as unknown as AssistantKernelService;
 
@@ -311,6 +314,17 @@ describe("assistant.edit_open_tab", () => {
 
     expect(h.assistant_proposals.proposals).toEqual([]);
     expect(h.chat_store.error).toBeNull();
+  });
+
+  it("shows the detail of an errored run", async () => {
+    const h = create_harness({
+      open_document: DOCUMENT,
+      edit_result: { status: "error", message: "failed", detail: "HTTP 500" },
+    });
+
+    await h.registry.execute(ACTION_IDS.assistant_edit_open_tab, "modernize");
+
+    expect(h.chat_store.error_detail).toBe("HTTP 500");
   });
 
   it("an errored run produces NO proposal and surfaces the error", async () => {

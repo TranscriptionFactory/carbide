@@ -1,0 +1,546 @@
+{
+  "version": 1,
+  "saved_at": 1766000001000,
+  "proposals": [
+    {
+      "id": "run-1:1766000000003:native:3:crlf.md",
+      "target": {
+        "kind": "note",
+        "note_path": "crlf.md"
+      },
+      "base_content": "---\r\ntitle: Plan\r\ntags: [a, b]\r\n---\r\n\r\nBody\r\n",
+      "base_revision": "d9de4114c4bb0530",
+      "operations": [
+        {
+          "kind": "set_frontmatter",
+          "key": "status",
+          "value": "done",
+          "base_revision": "d9de4114c4bb0530",
+          "hunk_id": "h1"
+        },
+        {
+          "kind": "set_frontmatter",
+          "key": "title",
+          "value": "New plan",
+          "base_revision": "d9de4114c4bb0530",
+          "hunk_id": "h2"
+        }
+      ],
+      "conversion": "native",
+      "hunks": [
+        {
+          "id": "h1",
+          "header": "@@ -1,4 +1,5 @@",
+          "selected": true,
+          "lines": [
+            {
+              "kind": "del",
+              "content": "---\r",
+              "old_line": 1,
+              "new_line": null
+            },
+            {
+              "kind": "del",
+              "content": "title: Plan\r",
+              "old_line": 2,
+              "new_line": null
+            },
+            {
+              "kind": "del",
+              "content": "tags: [a, b]\r",
+              "old_line": 3,
+              "new_line": null
+            },
+            {
+              "kind": "del",
+              "content": "---\r",
+              "old_line": 4,
+              "new_line": null
+            },
+            {
+              "kind": "add",
+              "content": "---",
+              "old_line": null,
+              "new_line": 1
+            },
+            {
+              "kind": "add",
+              "content": "title: Plan",
+              "old_line": null,
+              "new_line": 2
+            },
+            {
+              "kind": "add",
+              "content": "tags: [ a, b ]",
+              "old_line": null,
+              "new_line": 3
+            },
+            {
+              "kind": "add",
+              "content": "status: done",
+              "old_line": null,
+              "new_line": 4
+            },
+            {
+              "kind": "add",
+              "content": "---",
+              "old_line": null,
+              "new_line": 5
+            }
+          ]
+        },
+        {
+          "id": "h2",
+          "header": "@@ -1,4 +1,4 @@",
+          "selected": false,
+          "lines": [
+            {
+              "kind": "del",
+              "content": "---\r",
+              "old_line": 1,
+              "new_line": null
+            },
+            {
+              "kind": "del",
+              "content": "title: Plan\r",
+              "old_line": 2,
+              "new_line": null
+            },
+            {
+              "kind": "del",
+              "content": "tags: [a, b]\r",
+              "old_line": 3,
+              "new_line": null
+            },
+            {
+              "kind": "del",
+              "content": "---\r",
+              "old_line": 4,
+              "new_line": null
+            },
+            {
+              "kind": "add",
+              "content": "---",
+              "old_line": null,
+              "new_line": 1
+            },
+            {
+              "kind": "add",
+              "content": "title: New plan",
+              "old_line": null,
+              "new_line": 2
+            },
+            {
+              "kind": "add",
+              "content": "tags: [ a, b ]",
+              "old_line": null,
+              "new_line": 3
+            },
+            {
+              "kind": "add",
+              "content": "---",
+              "old_line": null,
+              "new_line": 4
+            }
+          ]
+        }
+      ],
+      "origin": {
+        "session_id": "session-1",
+        "run_id": "run-1"
+      },
+      "status": "pending",
+      "created_at": 1766000000003
+    },
+    {
+      "id": "run-1:1766000000002:native:2:folded-line.md",
+      "target": {
+        "kind": "note",
+        "note_path": "folded-line.md"
+      },
+      "base_content": "---\ntitle: Plan\nsummary: >-\n  first part of the text\n  second part of the text\nquote: 'x'\n---\n\nBody\n",
+      "base_revision": "ce95244b56fc6127",
+      "operations": [
+        {
+          "kind": "set_frontmatter",
+          "key": "status",
+          "value": "done",
+          "base_revision": "ce95244b56fc6127",
+          "hunk_id": "h1"
+        },
+        {
+          "kind": "set_frontmatter",
+          "key": "title",
+          "value": "New plan",
+          "base_revision": "ce95244b56fc6127",
+          "hunk_id": "h2"
+        }
+      ],
+      "conversion": "native",
+      "hunks": [
+        {
+          "id": "h1",
+          "header": "@@ -3,4 +3,4 @@",
+          "selected": true,
+          "lines": [
+            {
+              "kind": "del",
+              "content": "summary: >-",
+              "old_line": 3,
+              "new_line": null
+            },
+            {
+              "kind": "del",
+              "content": "  first part of the text",
+              "old_line": 4,
+              "new_line": null
+            },
+            {
+              "kind": "del",
+              "content": "  second part of the text",
+              "old_line": 5,
+              "new_line": null
+            },
+            {
+              "kind": "del",
+              "content": "quote: 'x'",
+              "old_line": 6,
+              "new_line": null
+            },
+            {
+              "kind": "add",
+              "content": "summary: >-",
+              "old_line": null,
+              "new_line": 3
+            },
+            {
+              "kind": "add",
+              "content": "  first part of the text second part of the text",
+              "old_line": null,
+              "new_line": 4
+            },
+            {
+              "kind": "add",
+              "content": "quote: 'x'",
+              "old_line": null,
+              "new_line": 5
+            },
+            {
+              "kind": "add",
+              "content": "status: done",
+              "old_line": null,
+              "new_line": 6
+            }
+          ]
+        },
+        {
+          "id": "h2",
+          "header": "@@ -1,5 +1,4 @@",
+          "selected": false,
+          "lines": [
+            {
+              "kind": "del",
+              "content": "---",
+              "old_line": 1,
+              "new_line": null
+            },
+            {
+              "kind": "del",
+              "content": "title: Plan",
+              "old_line": 2,
+              "new_line": null
+            },
+            {
+              "kind": "del",
+              "content": "summary: >-",
+              "old_line": 3,
+              "new_line": null
+            },
+            {
+              "kind": "del",
+              "content": "  first part of the text",
+              "old_line": 4,
+              "new_line": null
+            },
+            {
+              "kind": "del",
+              "content": "  second part of the text",
+              "old_line": 5,
+              "new_line": null
+            },
+            {
+              "kind": "add",
+              "content": "---",
+              "old_line": null,
+              "new_line": 1
+            },
+            {
+              "kind": "add",
+              "content": "title: New plan",
+              "old_line": null,
+              "new_line": 2
+            },
+            {
+              "kind": "add",
+              "content": "summary: >-",
+              "old_line": null,
+              "new_line": 3
+            },
+            {
+              "kind": "add",
+              "content": "  first part of the text second part of the text",
+              "old_line": null,
+              "new_line": 4
+            }
+          ]
+        }
+      ],
+      "origin": {
+        "session_id": "session-1",
+        "run_id": "run-1"
+      },
+      "status": "pending",
+      "created_at": 1766000000002
+    },
+    {
+      "id": "run-1:1766000000001:native:1:long-line.md",
+      "target": {
+        "kind": "note",
+        "note_path": "long-line.md"
+      },
+      "base_content": "---\ntitle: Plan\nsummary: A summary that is much longer than eighty characters, so that the yaml library folds it over two or more lines in its output.\n---\n\nBody\n",
+      "base_revision": "d919a245c8513769",
+      "operations": [
+        {
+          "kind": "set_frontmatter",
+          "key": "status",
+          "value": "done",
+          "base_revision": "d919a245c8513769",
+          "hunk_id": "h1"
+        },
+        {
+          "kind": "set_frontmatter",
+          "key": "title",
+          "value": "New plan",
+          "base_revision": "d919a245c8513769",
+          "hunk_id": "h2"
+        }
+      ],
+      "conversion": "native",
+      "hunks": [
+        {
+          "id": "h1",
+          "header": "@@ -2,2 +2,4 @@",
+          "selected": true,
+          "lines": [
+            {
+              "kind": "del",
+              "content": "title: Plan",
+              "old_line": 2,
+              "new_line": null
+            },
+            {
+              "kind": "del",
+              "content": "summary: A summary that is much longer than eighty characters, so that the yaml library folds it over two or more lines in its output.",
+              "old_line": 3,
+              "new_line": null
+            },
+            {
+              "kind": "add",
+              "content": "title: Plan",
+              "old_line": null,
+              "new_line": 2
+            },
+            {
+              "kind": "add",
+              "content": "summary: A summary that is much longer than eighty characters, so that the yaml",
+              "old_line": null,
+              "new_line": 3
+            },
+            {
+              "kind": "add",
+              "content": "  library folds it over two or more lines in its output.",
+              "old_line": null,
+              "new_line": 4
+            },
+            {
+              "kind": "add",
+              "content": "status: done",
+              "old_line": null,
+              "new_line": 5
+            }
+          ]
+        },
+        {
+          "id": "h2",
+          "header": "@@ -1,3 +1,4 @@",
+          "selected": false,
+          "lines": [
+            {
+              "kind": "del",
+              "content": "---",
+              "old_line": 1,
+              "new_line": null
+            },
+            {
+              "kind": "del",
+              "content": "title: Plan",
+              "old_line": 2,
+              "new_line": null
+            },
+            {
+              "kind": "del",
+              "content": "summary: A summary that is much longer than eighty characters, so that the yaml library folds it over two or more lines in its output.",
+              "old_line": 3,
+              "new_line": null
+            },
+            {
+              "kind": "add",
+              "content": "---",
+              "old_line": null,
+              "new_line": 1
+            },
+            {
+              "kind": "add",
+              "content": "title: New plan",
+              "old_line": null,
+              "new_line": 2
+            },
+            {
+              "kind": "add",
+              "content": "summary: A summary that is much longer than eighty characters, so that the yaml",
+              "old_line": null,
+              "new_line": 3
+            },
+            {
+              "kind": "add",
+              "content": "  library folds it over two or more lines in its output.",
+              "old_line": null,
+              "new_line": 4
+            }
+          ]
+        }
+      ],
+      "origin": {
+        "session_id": "session-1",
+        "run_id": "run-1"
+      },
+      "status": "pending",
+      "created_at": 1766000000001
+    },
+    {
+      "id": "run-1:1766000000000:native:0:inline-list.md",
+      "target": {
+        "kind": "note",
+        "note_path": "inline-list.md"
+      },
+      "base_content": "---\ntitle: Plan\ntags: [a, b]\n---\n\nBody\n",
+      "base_revision": "2ae21770b772a87c",
+      "operations": [
+        {
+          "kind": "set_frontmatter",
+          "key": "status",
+          "value": "done",
+          "base_revision": "2ae21770b772a87c",
+          "hunk_id": "h1"
+        },
+        {
+          "kind": "set_frontmatter",
+          "key": "title",
+          "value": "New plan",
+          "base_revision": "2ae21770b772a87c",
+          "hunk_id": "h2"
+        }
+      ],
+      "conversion": "native",
+      "hunks": [
+        {
+          "id": "h1",
+          "header": "@@ -2,2 +2,3 @@",
+          "selected": true,
+          "lines": [
+            {
+              "kind": "del",
+              "content": "title: Plan",
+              "old_line": 2,
+              "new_line": null
+            },
+            {
+              "kind": "del",
+              "content": "tags: [a, b]",
+              "old_line": 3,
+              "new_line": null
+            },
+            {
+              "kind": "add",
+              "content": "title: Plan",
+              "old_line": null,
+              "new_line": 2
+            },
+            {
+              "kind": "add",
+              "content": "tags: [ a, b ]",
+              "old_line": null,
+              "new_line": 3
+            },
+            {
+              "kind": "add",
+              "content": "status: done",
+              "old_line": null,
+              "new_line": 4
+            }
+          ]
+        },
+        {
+          "id": "h2",
+          "header": "@@ -1,3 +1,3 @@",
+          "selected": false,
+          "lines": [
+            {
+              "kind": "del",
+              "content": "---",
+              "old_line": 1,
+              "new_line": null
+            },
+            {
+              "kind": "del",
+              "content": "title: Plan",
+              "old_line": 2,
+              "new_line": null
+            },
+            {
+              "kind": "del",
+              "content": "tags: [a, b]",
+              "old_line": 3,
+              "new_line": null
+            },
+            {
+              "kind": "add",
+              "content": "---",
+              "old_line": null,
+              "new_line": 1
+            },
+            {
+              "kind": "add",
+              "content": "title: New plan",
+              "old_line": null,
+              "new_line": 2
+            },
+            {
+              "kind": "add",
+              "content": "tags: [ a, b ]",
+              "old_line": null,
+              "new_line": 3
+            }
+          ]
+        }
+      ],
+      "origin": {
+        "session_id": "session-1",
+        "run_id": "run-1"
+      },
+      "status": "pending",
+      "created_at": 1766000000000
+    }
+  ]
+}

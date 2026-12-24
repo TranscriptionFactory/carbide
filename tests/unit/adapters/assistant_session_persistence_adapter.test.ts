@@ -45,7 +45,10 @@ function fake_vault_reuse(files: WrittenFiles): void {
     const path = args.relativePath as string;
     if (cmd === "read_vault_file") {
       const content = files.get(path);
-      if (content === undefined) return Promise.reject(new Error("not found"));
+      if (content === undefined)
+        return Promise.reject(
+          new Error("No such file or directory (os error 2)"),
+        );
       return Promise.resolve(content);
     }
     if (cmd === "write_vault_file") {
@@ -170,7 +173,9 @@ describe("assistant_session_persistence_tauri_adapter", () => {
           new Error("cannot write to .carbide/ in browse mode"),
         );
       }
-      return Promise.reject(new Error("not found"));
+      return Promise.reject(
+        new Error("No such file or directory (os error 2)"),
+      );
     });
     const adapter = create_assistant_session_persistence_tauri_adapter();
 

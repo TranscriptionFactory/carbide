@@ -1,6 +1,7 @@
 import type {
   NativeEditOperation,
   NativeProposal,
+  RunStopReason,
 } from "$lib/generated/bindings";
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
 import type { AiMessage, ToolSelector } from "$lib/features/ai";
@@ -59,6 +60,8 @@ export type RunStats = {
   // The run exhausted its iteration budget rather than finishing. Not an
   // error: whatever it produced still stands, but the surface says so.
   stopped_at_cap?: boolean;
+  // Why an agent ended the turn before the work was finished.
+  stop_reason?: RunStopReason | null;
 };
 
 export type RunEvent =
@@ -129,7 +132,7 @@ export type RunRequest =
       messages: AiMessage[];
       model?: string;
       // A CLI provider that declares no streaming args runs one-shot instead;
-      // note_path is that call's working file. Every channel honours
+      // note_path is that call's working file. Every text channel honours
       // timeout_seconds — the run is killed when it elapses. Left unset, the
       // kernel fills in the user's Execution Timeout.
       note_path?: string;
@@ -147,6 +150,10 @@ export type RunRequest =
       // `unattended_policy.resolve_max_iterations` before it reaches the
       // transport, and clamped again by the backend.
       max_iterations?: number;
+      // How long one model call of a native run may give no part of an answer.
+      // The kernel fills in the user's Execution Timeout. An ACP agent calls
+      // its model itself, so an ACP run has no value here.
+      timeout_seconds?: number | null;
     };
 
 export type RunOrigin = {

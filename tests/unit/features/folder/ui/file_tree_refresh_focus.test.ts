@@ -4,6 +4,8 @@ vi.mock(
   "$lib/app/context/app_context.svelte",
   async () => import("../../../helpers/mock_app_context"),
 );
+import { PAGE_SIZE } from "$lib/shared/constants/pagination";
+import { clear_folder_filetree_state } from "$lib/features/folder/application/filetree_action_helpers";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { create_test_vault } from "../../../helpers/test_fixtures";
 import { as_vault_id } from "$lib/shared/types/ids";
@@ -302,5 +304,48 @@ describe("content of the file tree over a refresh", () => {
 
     expect(tree.list_folder_contents).toHaveBeenCalledTimes(1);
     expect(tree.visible_paths()).toEqual([]);
+  });
+});
+
+describe("a refresh after a folder was removed outside the app", () => {
+  const requested = () =>
+    tree.list_folder_contents.mock.calls.map((call) => call[1]);
+
+  it("does not read the open folder or the open folder in it", async () => {
+    await tree.expand("docs/sub");
+    await tree.expand("zoo");
+    tree.disk.remove("docs");
+    tree.list_folder_contents.mockClear();
+
+    await tree.refresh();
+
+    expect(requested()).toEqual(["", "zoo"]);
+    expect(tree.visible_paths()).toEqual(["zoo", "zoo/z.md", "readme.md"]);
+    expect([...tree.stores.ui.filetree.error_messages]).toEqual([]);
+  });
+
+  it("reads an open folder whose parent has a changed list", async () => {
+    await tree.expand("docs/sub");
+    clear_folder_filetree_state({ stores: tree.stores } as never, "docs");
+    tree.list_folder_contents.mockClear();
+
+    await tree.refresh();
+
+    expect(requested()).toContain("docs/sub");
+  });
+
+  it("reads an open folder that is after the first page of its parent", async () => {
+    for (let i = 0; i < PAGE_SIZE; i += 1) {
+      tree.disk.paths.add(`docs/n-${String(i).padStart(4, "0")}.md`);
+    }
+    tree.disk.paths.add("docs/z-late");
+    await tree.refresh();
+    tree.stores.notes.add_folder_path("docs/z-late");
+    await tree.expand("docs/z-late");
+    tree.list_folder_contents.mockClear();
+
+    await tree.refresh();
+
+    expect(requested()).toContain("docs/z-late");
   });
 });

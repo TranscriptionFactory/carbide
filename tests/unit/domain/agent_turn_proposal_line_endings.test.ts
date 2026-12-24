@@ -174,6 +174,24 @@ describe("line endings of an accepted agent edit", () => {
     });
   });
 
+  it("removes the last line end of a CRLF note when the agent removed it", () => {
+    const hunk: GitDiffHunk = {
+      file_path: "note.md",
+      header: "@@ -1,2 +1,2 @@",
+      lines: [
+        line("context", "one\r\n", 1, 1),
+        line("deletion", "two\r\n", 2, null),
+        line("addition", "two", null, 2),
+        NO_NEWLINE,
+      ],
+    };
+
+    expect(accept("one\r\ntwo\r\n", [hunk])).toEqual({
+      typed: "one\r\ntwo",
+      untyped: "one\r\ntwo",
+    });
+  });
+
   it("proposes nothing when the agent changed only the line endings", () => {
     const only_endings = (text: string, at: number): GitDiffHunk => ({
       file_path: "note.md",

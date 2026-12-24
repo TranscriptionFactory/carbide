@@ -8,6 +8,7 @@ import {
   type AppContext,
 } from "$lib/app/di/create_app_context";
 import type { PersistedTabState } from "$lib/features/tab";
+import type { Vault } from "$lib/shared/types/vault";
 import {
   as_markdown_text,
   as_note_path,
@@ -15,6 +16,7 @@ import {
 } from "$lib/shared/types/ids";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { create_test_ports } from "../../../adapters/test_ports";
+import { create_open_note_state } from "../../helpers/test_fixtures";
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -48,7 +50,7 @@ function persisted(paths: string[]): PersistedTabState {
   };
 }
 
-async function open_app() {
+async function open_app(options: { mode?: Vault["mode"] } = {}) {
   vi.useFakeTimers();
   vi.stubGlobal("matchMedia", () => ({
     matches: false,
@@ -71,7 +73,7 @@ async function open_app() {
   const open_by_id = ports.vault.open_vault_by_id.bind(ports.vault);
   ports.vault.open_vault_by_id = async (id) => ({
     ...(await open_by_id(id)),
-    mode: "vault",
+    mode: options.mode ?? "vault",
   });
 
   const context = create_app_context({
@@ -243,5 +245,112 @@ describe("the saved tabs of each vault after a vault change", () => {
     await ws.run(ACTION_IDS.vault_select, A);
 
     expect(ws.open_paths()).toEqual(["one.md", "sub/deep.md"]);
+  });
+});
+
+describe("the open tabs after a promotion to a vault", () => {
+  async function browse_app(...paths: string[]): Promise<OpenApp> {
+    const ws = await open_app({ mode: "browse" });
+    await ws.run(ACTION_IDS.vault_select, A);
+    for (const path of paths) await ws.run(ACTION_IDS.note_open, path);
+    return ws;
+  }
+
+  it("keeps each tab, the active note and the second pane", async () => {
+    const ws = await browse_app("one.md", "sub/deep.md", "two.md");
+    await ws.run(ACTION_IDS.tab_open_to_side, "one.md");
+    const before = ws.stores.tab.tabs.map((tab) => tab.id);
+    const active = ws.stores.tab.active_tab_id;
+    const secondary = ws.stores.tab.secondary_active_tab_id;
+
+    await ws.run(ACTION_IDS.vault_promote);
+
+    expect(ws.stores.vault.is_vault_mode).toBe(true);
+    expect(ws.stores.tab.tabs.map((tab) => tab.id)).toEqual(before);
+    expect(ws.stores.tab.active_tab_id).toBe(active);
+    expect(ws.stores.tab.secondary_active_tab_id).toBe(secondary);
+    expect(ws.stores.editor.open_note?.meta.path).toBe("two.md");
+    await ws.pass(SAVE_DELAY_MS);
+    expect(await ws.saved(A)).toHaveLength(before.length);
+  });
+
+  it("keeps the open tabs and not older saved tabs of the folder", async () => {
+    const ws = await browse_app("one.md");
+    await ws.ports.vault_settings.set_local_setting(
+      A,
+      "open_tabs",
+      persisted(["two.md"]),
+    );
+
+    await ws.run(ACTION_IDS.vault_promote);
+
+    expect(ws.open_paths()).toEqual(["one.md"]);
+  });
+
+  it("opens no older saved tabs when no tab is open", async () => {
+    const ws = await browse_app();
+    await ws.ports.vault_settings.set_local_setting(
+      A,
+      "open_tabs",
+      persisted(["two.md"]),
+    );
+
+    await ws.run(ACTION_IDS.vault_promote);
+
+    expect(ws.open_paths()).toEqual([]);
+  });
+
+  function type_unsaved(ws: OpenApp, text: string) {
+    const note = ws.stores.editor.open_note;
+    if (!note) throw new Error("no open note");
+    ws.stores.editor.set_open_note({
+      ...create_open_note_state(note.meta, text),
+      is_dirty: true,
+    });
+    const tab = ws.stores.tab.active_tab;
+    if (tab) ws.stores.tab.set_dirty(tab.id, true);
+  }
+
+  it("shows the text on disk after Discard", async () => {
+    const ws = await browse_app("one.md");
+    type_unsaved(ws, "unsaved\n");
+    await ws.run(ACTION_IDS.vault_promote);
+    expect(ws.stores.vault.is_vault_mode).toBe(false);
+
+    await ws.run(ACTION_IDS.vault_confirm_discard_change);
+
+    expect(ws.stores.vault.is_vault_mode).toBe(true);
+    expect(ws.open_paths()).toEqual(["one.md"]);
+    expect(ws.stores.editor.open_note?.markdown).toBe("text of one.md\n");
+    expect(ws.stores.tab.get_dirty_tabs()).toEqual([]);
+  });
+
+  it("keeps the tab, its text and Browse mode when the save fails", async () => {
+    const ws = await browse_app("one.md");
+    type_unsaved(ws, "unsaved\n");
+    await ws.run(ACTION_IDS.vault_promote);
+    vi.spyOn(ws.context.services.note, "save_note").mockResolvedValue({
+      status: "failed",
+      error: "disk full",
+    });
+
+    await ws.run(ACTION_IDS.vault_confirm_save_change);
+
+    expect(ws.stores.vault.is_vault_mode).toBe(false);
+    expect(ws.open_paths()).toEqual(["one.md"]);
+    expect(ws.stores.editor.open_note?.markdown).toBe("unsaved\n");
+    expect(ws.stores.ui.change_vault.error).toBe("disk full");
+  });
+
+  it("keeps the tabs when the promotion fails", async () => {
+    const ws = await browse_app("one.md", "two.md");
+    ws.ports.vault.promote_to_vault = () =>
+      Promise.reject(new Error("read-only disk"));
+
+    await ws.run(ACTION_IDS.vault_promote);
+
+    expect(ws.stores.vault.is_vault_mode).toBe(false);
+    expect(ws.open_paths()).toEqual(["one.md", "two.md"]);
+    expect(ws.stores.editor.open_note?.meta.path).toBe("two.md");
   });
 });

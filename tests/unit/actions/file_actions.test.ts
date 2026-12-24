@@ -1,3 +1,4 @@
+import { make_proposal } from "../helpers/assistant_proposal_fixtures";
 import { describe, expect, it, vi } from "vitest";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
@@ -31,7 +32,12 @@ function harness() {
   const note = {
     save_file_as: vi.fn().mockResolvedValue(undefined),
     duplicate_file: vi.fn().mockResolvedValue(undefined),
-    rename_file: vi.fn().mockResolvedValue(undefined),
+    rename_file: vi.fn(
+      (_from: string, _to: string, show_new_path: () => void) => {
+        show_new_path();
+        return Promise.resolve();
+      },
+    ),
     delete_file: vi.fn().mockResolvedValue(undefined),
     keep_unsaved_open_note: vi.fn(),
   };
@@ -46,13 +52,27 @@ function harness() {
   };
   const document = new DocumentService(port, stores.vault, stores.document);
   const reconcile = vi.fn().mockResolvedValue(undefined);
+  const on_paths_moved = vi.fn();
+  const repair_boards_after_moves = vi.fn();
   register_file_actions({
     registry,
     stores,
+    on_paths_moved,
+    repair_boards_after_moves,
     services: { note, document },
     workspace_reconcile: reconcile,
   } as unknown as ActionRegistrationInput);
-  return { stores, registry, note, document, port, copy_markdown, reconcile };
+  return {
+    stores,
+    registry,
+    note,
+    document,
+    port,
+    copy_markdown,
+    reconcile,
+    on_paths_moved,
+    repair_boards_after_moves,
+  };
 }
 
 describe("file actions", () => {
@@ -74,7 +94,11 @@ describe("file actions", () => {
     expect(stores.ui.file_dialog.new_name).toBe("a.csv");
     await registry.execute(ACTION_IDS.file_update_name, "b.tsv");
     await registry.execute(ACTION_IDS.file_confirm);
-    expect(note.rename_file).toHaveBeenCalledExactlyOnceWith("a.csv", "b.tsv");
+    expect(note.rename_file).toHaveBeenCalledExactlyOnceWith(
+      "a.csv",
+      "b.tsv",
+      expect.any(Function),
+    );
     expect(stores.tab.active_tab).toMatchObject({
       id: "b.tsv",
       kind: "document",
@@ -231,5 +255,50 @@ describe("full filenames", () => {
     expect(build_note_path_from_name("docs", "note.txt")).toBe(
       "docs/note.txt.md",
     );
+  });
+});
+
+describe("a pending proposal of a renamed file", () => {
+  it("follows the file", async () => {
+    const { stores, registry, document } = harness();
+    stores.tab.open_document_tab("a.csv", "a.csv", "csv");
+    await document.open_document("a.csv", "a.csv", "csv");
+    stores.assistant_proposals.add(
+      make_proposal({ target: { kind: "document", file_path: "a.csv" } }),
+    );
+
+    await registry.execute(ACTION_IDS.file_request_rename);
+    await registry.execute(ACTION_IDS.file_update_name, "b.csv");
+    await registry.execute(ACTION_IDS.file_confirm);
+
+    expect(stores.assistant_proposals.proposals[0]?.target).toEqual({
+      kind: "document",
+      file_path: "b.csv",
+    });
+  });
+
+  it("gives the chat scopes the new path", async () => {
+    const { stores, registry, on_paths_moved } = harness();
+    stores.tab.open_document_tab("a.csv", "a.csv", "csv");
+
+    await registry.execute(ACTION_IDS.file_request_rename);
+    await registry.execute(ACTION_IDS.file_update_name, "b.csv");
+    await registry.execute(ACTION_IDS.file_confirm);
+
+    expect(on_paths_moved.mock.calls).toEqual([
+      [[{ from: "a.csv", to: "b.csv" }], undefined],
+    ]);
+  });
+
+  it("gives the boards the new path of an image", async () => {
+    const { registry, repair_boards_after_moves } = harness();
+
+    await registry.execute(ACTION_IDS.file_request_rename, "img/a.png");
+    await registry.execute(ACTION_IDS.file_update_name, "b.png");
+    await registry.execute(ACTION_IDS.file_confirm);
+
+    expect(repair_boards_after_moves.mock.calls).toEqual([
+      [[{ from: "img/a.png", to: "img/b.png" }]],
+    ]);
   });
 });

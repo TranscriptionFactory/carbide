@@ -1,6 +1,7 @@
+import { UNCHANGED_LINKS } from "../helpers/test_agent_proposals";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
-import { chat_op_key } from "$lib/features/assistant/application/chat_actions";
+import { chat_op_key } from "$lib/features/assistant/domain/chat_op_key";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { register_chat_actions } from "$lib/features/assistant";
 import {
@@ -48,6 +49,7 @@ function create_harness(
 ) {
   const registry = new ActionRegistry();
   const assistant_sessions = new AssistantSessionStore();
+  assistant_sessions.hydrate_summaries([], "v1");
   const chat_store = new AssistantChatStore(assistant_sessions);
   const stores = {
     ui: new UIStore(),
@@ -59,6 +61,7 @@ function create_harness(
     editor: { open_note: workspace.open_note ?? null },
     tab: {
       active_tab_id: "active-tab",
+      conflicted_note_paths: new Map(),
       find_tab_by_path: vi.fn(() => workspace.background_tab ?? null),
       invalidate_cache_by_path: vi.fn(),
     },
@@ -117,6 +120,7 @@ function create_harness(
   };
 
   register_chat_actions({
+    note_links: UNCHANGED_LINKS,
     registry,
     stores: stores as never,
     services: {
@@ -319,6 +323,49 @@ describe("rag agent actions", () => {
       "success",
     );
   });
+
+  it.each([
+    ["Stop", ACTION_IDS.rag_stop, 2],
+    ["the end of its chat", ACTION_IDS.rag_delete_session, 1],
+  ])(
+    "ask in agent mode: %s ends a run that waits for another chat",
+    async (_case, action_id, chats_left) => {
+      const { registry, chat_store, assistant_kernel, git_service, stores } =
+        create_harness();
+      let finish_checkpoint = () => {};
+      git_service.create_checkpoint.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish_checkpoint = () => {
+            resolve({ status: "created" });
+          };
+        }),
+      );
+      chat_store.set_mode("agent");
+      const first = registry.execute(ACTION_IDS.rag_ask, "first");
+      await vi.waitFor(() => {
+        expect(git_service.create_checkpoint).toHaveBeenCalledTimes(1);
+      });
+      chat_store.start_new_session();
+      chat_store.set_mode("agent");
+      const second = registry.execute(ACTION_IDS.rag_ask, "second");
+      await vi.waitFor(() => {
+        expect(chat_store.loading_stage).toBe("waiting");
+      });
+      const waiting_id = chat_store.active_id;
+
+      await registry.execute(action_id, waiting_id);
+      await second;
+
+      expect(chat_store.is_loading).toBe(false);
+      expect(stores.op.is_pending(chat_op_key(waiting_id))).toBe(false);
+      expect(chat_store.sessions).toHaveLength(chats_left);
+
+      finish_checkpoint();
+      await first;
+      expect(assistant_kernel.specs).toHaveLength(1);
+      expect(agent_spec(assistant_kernel.specs).prompt).toBe("first");
+    },
+  );
 
   it("ask in agent mode: routes the claude provider to the acp backend", async () => {
     const { registry, chat_store, assistant_kernel } = create_harness();

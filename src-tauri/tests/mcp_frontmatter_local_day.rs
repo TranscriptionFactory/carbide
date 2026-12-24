@@ -4,7 +4,7 @@ use std::fs::File;
 use std::process::Command;
 use std::time::{Duration, UNIX_EPOCH};
 
-use crate::features::mcp::shared_ops::ensure_frontmatter_at;
+use crate::features::mcp::shared_ops::NoteChanges;
 
 const EXPECTED_DAY: &str = "CARBIDE_TEST_EXPECTED_DAY";
 const TEST_NAME: &str =
@@ -23,7 +23,12 @@ fn assert_day_in_this_time_zone(expected: &str) {
         .set_modified(UNIX_EPOCH + MODIFIED)
         .unwrap();
 
-    ensure_frontmatter_at(&path).unwrap();
+    let changes = NoteChanges {
+        root: dir.path().to_path_buf(),
+        trash_root: dir.path().join(".carbide/trash"),
+        index: |_: &str| {},
+    };
+    changes.ensure_frontmatter("note.md").unwrap();
 
     let content = std::fs::read_to_string(&path).unwrap();
     assert!(content.contains(&format!("date_created: {expected}\n")), "{content}");

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
-use std::sync::mpsc::Receiver;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -13,6 +14,8 @@ use crate::features::mcp::types::{InputSchema, ToolDefinition, ToolResult};
 use crate::features::search::service as search_service;
 
 const RAG_QUERY_EVENT: &str = "rag://mcp-query";
+const RAG_CANCEL_EVENT: &str = "rag://mcp-query-cancel";
+const STOP_CHECK: Duration = Duration::from_millis(100);
 pub const DEFAULT_ANSWER_LIMIT: Duration = Duration::from_secs(180);
 
 pub fn tool_definitions() -> Vec<ToolDefinition> {
@@ -24,9 +27,10 @@ pub fn dispatch(
     name: &str,
     arguments: Option<&Value>,
     answer_limit: Duration,
+    run_ended: &AtomicBool,
 ) -> Option<ToolResult> {
     match name {
-        "rag_query" => Some(handle_rag_query(app, arguments, answer_limit)),
+        "rag_query" => Some(handle_rag_query(app, arguments, answer_limit, run_ended)),
         "rag_status" => Some(handle_rag_status(app, arguments)),
         _ => None,
     }
@@ -120,6 +124,7 @@ fn handle_rag_query(
     app: &AppHandle,
     arguments: Option<&Value>,
     answer_limit: Duration,
+    run_ended: &AtomicBool,
 ) -> ToolResult {
     let args: RagQueryArgs = match parse_args(arguments) {
         Ok(a) => a,
@@ -159,7 +164,25 @@ fn handle_rag_query(
         return ToolResult::error("Failed to dispatch the RAG query to the app.".into());
     }
 
-    await_answer(&bridge, id, &rx, answer_limit)
+    await_answer(&bridge, id, &rx, answer_limit, run_ended, || {
+        let _ = app.emit(RAG_CANCEL_EVENT, id);
+    })
+}
+
+fn recv_while_running(
+    rx: &Receiver<RagQueryResponse>,
+    limit: Duration,
+    run_ended: &AtomicBool,
+) -> Result<RagQueryResponse, RecvTimeoutError> {
+    let deadline = Instant::now() + limit;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match rx.recv_timeout(left.min(STOP_CHECK)) {
+            Err(RecvTimeoutError::Timeout)
+                if !left.is_zero() && !run_ended.load(Ordering::Relaxed) => {}
+            received => return received,
+        }
+    }
 }
 
 fn await_answer(
@@ -167,14 +190,17 @@ fn await_answer(
     id: u64,
     rx: &Receiver<RagQueryResponse>,
     answer_limit: Duration,
+    run_ended: &AtomicBool,
+    stop_answer: impl FnOnce(),
 ) -> ToolResult {
-    match rx.recv_timeout(answer_limit) {
+    match recv_while_running(rx, answer_limit, run_ended) {
         Ok(response) => match response.error {
             Some(err) => ToolResult::error(format!("RAG query failed: {err}")),
             None => ToolResult::text(format_rag_response(&response)),
         },
         Err(_) => {
             bridge.cancel(id);
+            stop_answer();
             ToolResult::error(format!(
                 "The RAG query gave no answer within {} s. Ask a narrower question, or set folder or tag.",
                 answer_limit.as_secs()
@@ -218,13 +244,48 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_in_time_stops_nothing() {
+        let bridge = RagBridgeState::default();
+        let (id, rx) = bridge.register();
+        bridge.resolve(id, RagQueryResponse::default());
+
+        let result = await_answer(&bridge, id, &rx, Duration::from_secs(5), &AtomicBool::new(false), || {
+            panic!("the answer is complete")
+        });
+
+        assert!(!result.is_error);
+    }
+
+    #[test]
+    fn the_end_of_the_run_stops_the_answer_long_before_the_limit() {
+        let bridge = RagBridgeState::default();
+        let (id, rx) = bridge.register();
+        let run_ended = AtomicBool::new(false);
+        let mut is_stopped = false;
+        let started = Instant::now();
+
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                run_ended.store(true, Ordering::Relaxed);
+            });
+            await_answer(&bridge, id, &rx, Duration::from_secs(3), &run_ended, || is_stopped = true);
+        });
+
+        assert!(is_stopped);
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    }
+
+    #[test]
     fn a_question_with_no_answer_ends_at_the_limit_with_an_error() {
         let bridge = RagBridgeState::default();
         let (id, rx) = bridge.register();
 
-        let result = await_answer(&bridge, id, &rx, Duration::from_millis(10));
+        let mut is_stopped = false;
+        let result = await_answer(&bridge, id, &rx, Duration::from_millis(10), &AtomicBool::new(false), || is_stopped = true);
 
         assert!(result.is_error);
+        assert!(is_stopped, "the app must not complete an answer that nobody waits for");
         bridge.resolve(id, RagQueryResponse::default());
         assert!(rx.try_recv().is_err(), "a late answer must find no waiting call");
     }

@@ -1,5 +1,6 @@
 use crate::features::canvas::watched_board::{parse_board, WatchedBoard};
 use crate::features::notes::service::safe_vault_abs;
+use crate::shared::note_lock::lock_note;
 use git2::{
     build::CheckoutBuilder, Delta, DiffFindOptions, DiffFormat, DiffLineType, DiffOptions,
     IndexAddOption, ObjectType, Repository, RepositoryState, Signature, Sort, StatusOptions,
@@ -927,19 +928,21 @@ fn collect_diff_hunks(diff: &git2::Diff<'_>) -> Result<Vec<GitDiffHunk>, String>
             return true;
         }
 
-        if let Some(hunk_header) = hunk {
-            let header = String::from_utf8_lossy(hunk_header.header()).to_string();
-            let starts_new_hunk = hunks
-                .last()
-                .map(|h| h.file_path != file_path || h.header != header)
-                .unwrap_or(true);
-            if starts_new_hunk {
-                hunks.push(GitDiffHunk {
-                    file_path,
-                    header,
-                    lines: Vec::new(),
-                });
-            }
+        // The header lines of a file come before its first hunk.
+        let Some(hunk_header) = hunk else {
+            return true;
+        };
+        let header = String::from_utf8_lossy(hunk_header.header()).to_string();
+        let starts_new_hunk = hunks
+            .last()
+            .map(|h| h.file_path != file_path || h.header != header)
+            .unwrap_or(true);
+        if starts_new_hunk {
+            hunks.push(GitDiffHunk {
+                file_path,
+                header,
+                lines: Vec::new(),
+            });
         }
 
         if let Some(current_hunk) = hunks.last_mut() {
@@ -1140,6 +1143,7 @@ pub fn git_restore_file_inner(
     let abs = safe_vault_abs(Path::new(&vault_path), &file_path)?;
     let repo = open_repo_with_visible_edits(&vault_path)?;
     ensure_no_unfinished_pull(&repo)?;
+    let lock = lock_note(&abs);
     ensure_matches_head(&repo, &vault_path, &file_path)?;
     let content = read_blob_at_ref(&repo, &file_path, &commit_hash)?;
     if abs.extension().is_some_and(|ext| ext == "canvas") {
@@ -1156,6 +1160,7 @@ pub fn git_restore_file_inner(
     }
 
     std::fs::write(&abs, &content).map_err(|e| format!("failed to write file: {}", e))?;
+    drop(lock);
 
     let short_hash = abbreviated_hash(&commit_hash);
     let title = Path::new(&file_path)
@@ -1811,14 +1816,21 @@ fn staged_edits(
         .collect())
 }
 
+fn unstage_edits(vault_path: &str, step: &git2::Tree<'_>, edits: &[String]) -> Result<(), String> {
+    let source = format!("--source={}", step.id());
+    run_git_on_paths(vault_path, &["restore", "--staged", &source], edits)
+}
+
 fn commits_to_replay(repo: &Repository) -> Result<Vec<String>, String> {
+    let apply_dir = repo.path().join("rebase-apply");
+    if apply_dir.exists() {
+        return commits_in_patches(&apply_dir);
+    }
     let todo = repo.path().join("rebase-merge/git-rebase-todo");
     if !todo.exists() {
         return Ok(Vec::new());
     }
-    let steps = std::fs::read_to_string(&todo)
-        .map_err(|e| format!("failed to read {}: {}", todo.display(), e))?;
-    Ok(steps
+    Ok(read_rebase_file(&todo)?
         .lines()
         .filter_map(|line| {
             let mut words = line.split_whitespace();
@@ -1826,6 +1838,35 @@ fn commits_to_replay(repo: &Repository) -> Result<Vec<String>, String> {
         })
         .map(str::to_string)
         .collect())
+}
+
+// The apply backend keeps one numbered patch for each commit. `next` is the
+// stopped one, and the first line of a patch is `From <commit> <date>`.
+fn commits_in_patches(apply_dir: &Path) -> Result<Vec<String>, String> {
+    let patch_number = |name: &str| -> Result<usize, String> {
+        let file = apply_dir.join(name);
+        read_rebase_file(&file)?
+            .trim()
+            .parse()
+            .map_err(|e| format!("{}: not a patch number: {}", file.display(), e))
+    };
+    let (stopped, last) = (patch_number("next")?, patch_number("last")?);
+    (stopped + 1..=last)
+        .map(|number| {
+            let patch = apply_dir.join(format!("{:04}", number));
+            read_rebase_file(&patch)?
+                .strip_prefix("From ")
+                .and_then(|rest| rest.split_whitespace().next())
+                .map(str::to_string)
+                .ok_or_else(|| format!("{}: the patch names no commit", patch.display()))
+        })
+        .collect()
+}
+
+fn read_rebase_file(file: &Path) -> Result<String, String> {
+    std::fs::read(file)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .map_err(|e| format!("failed to read {}: {}", file.display(), e))
 }
 
 fn paths_to_replay(repo: &Repository, vault_path: &str) -> Result<BTreeSet<String>, String> {
@@ -1846,7 +1887,7 @@ fn paths_to_replay(repo: &Repository, vault_path: &str) -> Result<BTreeSet<Strin
 fn ensure_replay_keeps_edits(
     repo: &Repository,
     vault_path: &str,
-    edits: &[String],
+    edits: &BTreeSet<String>,
 ) -> Result<(), String> {
     if edits.is_empty() {
         return Ok(());
@@ -1943,12 +1984,20 @@ fn release_held_edits(repo: &Repository, vault_path: &str) -> Result<(), String>
 // other edit stays on disk, outside the replayed commit.
 fn continue_rebase(repo: &Repository, vault_path: &str) -> Result<(), String> {
     let resolved = resolved_paths(vault_path)?;
-    let (resolutions, edits): (Vec<String>, Vec<String>) =
-        unstaged_edits(repo)?.into_iter().partition(|path| resolved.contains(path));
+    let step = tree_of_the_stopped_pull(repo, GitPullKind::Rebase)?;
+    let staged = staged_edits(repo, &step, &resolved)?;
+    let is_resolution = |path: &String| resolved.contains(path);
+    let (resolutions, unstaged): (Vec<String>, Vec<String>) =
+        unstaged_edits(repo)?.into_iter().partition(is_resolution);
+    let edits: BTreeSet<String> = unstaged.into_iter().chain(staged.iter().cloned()).collect();
     ensure_replay_keeps_edits(repo, vault_path, &edits)?;
     for path in &resolutions {
         ensure_no_markers(vault_path, path)?;
     }
+    unstage_edits(vault_path, &step, &staged)?;
+    // A new note has no index entry now, and git cannot hold a path without one.
+    let edits: Vec<String> =
+        unstaged_edits(repo)?.into_iter().filter(|path| !is_resolution(path)).collect();
     run_git_on_paths(vault_path, &["add", "--update"], &resolutions)?;
     let outcome = hold_edits(repo, vault_path, &edits)
         .and_then(|()| run_git_step(vault_path, &["rebase", "--continue"]));

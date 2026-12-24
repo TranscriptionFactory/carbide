@@ -447,7 +447,7 @@ export function register_app_actions(input: ActionRegistrationInput) {
         services.editor.flush();
         const open_note = editor_store.open_note;
         if (open_note) {
-          services.editor.sync_visual_from_markdown(open_note.markdown);
+          services.editor.take_source_edit(open_note.markdown);
           services.editor.set_editable(true);
           if (block_anchor) {
             services.editor.set_cursor_from_block_anchor(block_anchor);
@@ -485,7 +485,7 @@ export function register_app_actions(input: ActionRegistrationInput) {
         services.editor.flush();
         const open_note = editor_store.open_note;
         if (open_note && editor_store.editor_mode === "source") {
-          services.editor.sync_visual_from_markdown(open_note.markdown);
+          services.editor.take_source_edit(open_note.markdown);
           services.editor.set_editable(true);
           if (!open_note.is_dirty) {
             services.editor.mark_clean_from_editor();
@@ -514,7 +514,7 @@ export function register_app_actions(input: ActionRegistrationInput) {
           services.editor.flush();
           const open_note = editor_store.open_note;
           if (open_note) {
-            services.editor.sync_visual_from_markdown(open_note.markdown);
+            services.editor.take_source_edit(open_note.markdown);
             if (!open_note.is_dirty) {
               services.editor.mark_clean_from_editor();
             }
@@ -690,7 +690,10 @@ export function register_app_actions(input: ActionRegistrationInput) {
           : file_path.substring(file_path.lastIndexOf("/") + 1);
 
         if (!current_vault_id) {
-          await services.vault.change_folder_by_path(as_vault_path(vault_path));
+          const opened = await services.vault.change_folder_by_path(
+            as_vault_path(vault_path),
+          );
+          if (opened.status === "cancelled") return;
           await registry.execute(ACTION_IDS.note_open, {
             note_path: as_note_path(relative_path),
             cleanup_if_missing: false,

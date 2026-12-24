@@ -1,5 +1,6 @@
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
 import type {
+  IweConfigReview,
   IweConfigStatus,
   LspProviderConfigStatus,
   MarkdownLspCodeAction,
@@ -116,6 +117,9 @@ export interface MarkdownLspPort {
     vault_id: string,
     provider_config: AiProviderConfig,
   ): Promise<void>;
+
+  iwe_config_review(vault_id: string): Promise<IweConfigReview>;
+  iwe_config_approve(vault_id: string, content_hash: string): Promise<void>;
 
   lsp_config_status(
     vault_id: string,

@@ -17,6 +17,21 @@ ask() {
   printf '{"jsonrpc":"2.0","id":"%s","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"%s","title":"Edit note","kind":"edit"},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"}]}}\n' "$1" "$1"
 }
 
+# Carbide's own tool, in a call that states an input before the request does.
+call_note() {
+  update "{\"sessionUpdate\":\"$1\",\"toolCallId\":\"n1\",\"title\":\"mcp__carbide__update_note\",\"kind\":\"other\",\"status\":\"pending\"$2}"
+}
+ask_note() {
+  printf '{"jsonrpc":"2.0","id":"n1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"n1","title":"mcp__carbide__update_note","kind":"other"%s},"options":[{"optionId":"yes","name":"Allow","kind":"allow_once"}]}}\n' "$1"
+}
+NOTE_A=',"rawInput":{"path":"a.md","content":"x"}'
+NOTE_B=',"rawInput":{"path":"b.md","content":"x"}'
+
+# The request of claude-agent-acp for its ExitPlanMode tool.
+ask_plan() {
+  printf '{"jsonrpc":"2.0","id":"plan-1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"plan-1","title":"Ready to code?","kind":"switch_mode","rawInput":{"plan":"1. Tidy"},"content":[{"type":"content","content":{"type":"text","text":"1. Tidy"}}]},"options":[{"optionId":"auto","name":"Yes, and use \\"auto\\" mode","kind":"allow_always"},{"optionId":"acceptEdits","name":"Yes, and auto-accept edits","kind":"allow_always"},{"optionId":"default","name":"Yes, and manually approve edits","kind":"allow_once"},{"optionId":"plan","name":"No, keep planning","kind":"reject_once"}]}}\n'
+}
+
 explode() {
   echo "adapter exploded" >&2
   exit 3
@@ -29,6 +44,7 @@ on_initialize() {
     exit 3
     ;;
   mute_at_start) ;;
+  speaks_version_*) result "$1" "{\"protocolVersion\":${mode#speaks_version_},\"agentCapabilities\":{}}" ;;
   resume | resume_*) result "$1" '{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}}}}' ;;
   load) result "$1" '{"protocolVersion":1,"agentCapabilities":{"loadSession":true}}' ;;
   *) result "$1" '{"protocolVersion":1,"agentCapabilities":{}}' ;;
@@ -81,6 +97,37 @@ on_prompt() {
       result "$prompt" '{"stopReason":"end_turn"}'
     fi
     ;;
+  stops_with_*)
+    say hello
+    result "$prompt" "{\"stopReason\":\"${mode#stops_with_}\"}"
+    ;;
+  plan) ask_plan ;;
+  note_ask_states_nothing)
+    call_note tool_call "$NOTE_A"
+    ask_note ''
+    ;;
+  note_ask_states_null)
+    call_note tool_call "$NOTE_A"
+    ask_note ',"rawInput":null'
+    ;;
+  note_ask_states_empty)
+    call_note tool_call "$NOTE_A"
+    ask_note ',"rawInput":{}'
+    ;;
+  note_update_states_input)
+    call_note tool_call ',"rawInput":{}'
+    call_note tool_call_update "$NOTE_A"
+    call_note tool_call_update ',"rawInput":{}'
+    ask_note ''
+    ;;
+  note_ask_states_other)
+    call_note tool_call "$NOTE_B"
+    ask_note "$NOTE_A"
+    ;;
+  note_input_is_never_stated)
+    call_note tool_call ''
+    ask_note ''
+    ;;
   finish | load | resume | resume_*)
     say hello
     result "$prompt" '{"stopReason":"end_turn"}'
@@ -119,6 +166,7 @@ on_permission_answer() {
   answers=$((answers + 1))
   case $mode in
   ask_after_cancel) result "$prompt" '{"stopReason":"cancelled"}' ;;
+  plan | note_*) result "$prompt" '{"stopReason":"end_turn"}' ;;
   two_asks) [ $answers -eq 2 ] && result "$prompt" '{"stopReason":"cancelled"}' ;;
   esac
 }

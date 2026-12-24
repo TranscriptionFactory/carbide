@@ -6,6 +6,7 @@ use tauri::Manager;
 
 use crate::features::mcp::auth;
 use crate::features::mcp::http::{HttpServerState, DEFAULT_PORT};
+use crate::shared::io_utils::{atomic_write_with_mode, current_mode};
 use crate::shared::storage;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -45,11 +46,6 @@ fn home_dir() -> PathBuf {
         .or_else(|_| std::env::var("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("."))
-}
-
-#[cfg(target_os = "windows")]
-fn local_app_data_dir() -> PathBuf {
-    local_app_data_dir_in(&home_dir())
 }
 
 #[cfg(target_os = "windows")]
@@ -121,7 +117,53 @@ fn cli_installed() -> bool {
 }
 
 fn cli_installed_in(home: &Path) -> bool {
-    carbide_cli_path_in(home).symlink_metadata().is_ok()
+    carbide_cli_path_in(home).exists()
+}
+
+/// The file that a write to `path` changes. A link stays a link, also when its target
+/// does not exist yet.
+fn config_target(path: &Path) -> Result<PathBuf, String> {
+    if let Ok(target) = std::fs::canonicalize(path) {
+        return Ok(target);
+    }
+    if !path.is_symlink() {
+        return Ok(path.to_path_buf());
+    }
+    missing_link_target(path).ok_or_else(|| dead_link_error(path))
+}
+
+/// `None` if the folder of the target does not exist, or if the links make a loop.
+fn missing_link_target(link: &Path) -> Option<PathBuf> {
+    const MAX_LINKS: usize = 40;
+    let mut target = link.to_path_buf();
+    for _ in 0..MAX_LINKS {
+        let Ok(next) = std::fs::read_link(&target) else {
+            let folder = std::fs::canonicalize(target.parent()?).ok()?;
+            return Some(folder.join(target.file_name()?));
+        };
+        target = target.parent()?.join(next);
+    }
+    None
+}
+
+/// A vault can bring a link, so Carbide creates no file at the target of its link.
+fn refuse_dead_vault_link(path: &Path) -> Result<(), String> {
+    if path.is_symlink() && !path.exists() {
+        return Err(dead_link_error(path));
+    }
+    Ok(())
+}
+
+fn dead_link_error(path: &Path) -> String {
+    format!("{} is a link with no target. Repair or remove the link.", path.display())
+}
+
+/// The rename of an atomic write replaces a link, so the write goes to the file
+/// behind the link.
+fn write_config(path: &Path, content: &str, mode: Option<u32>) -> Result<(), String> {
+    let target = config_target(path)?;
+    atomic_write_with_mode(&target, content.as_bytes(), mode)
+        .map_err(|e| format!("Failed to write {}: {}", path.display(), e))
 }
 
 pub fn write_claude_desktop_config(token: &str) -> Result<SetupResult, String> {
@@ -130,11 +172,6 @@ pub fn write_claude_desktop_config(token: &str) -> Result<SetupResult, String> {
 
 fn write_claude_desktop_config_in(home: &Path, token: &str) -> Result<SetupResult, String> {
     let path = claude_desktop_config_path_in(home);
-
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create Claude config directory: {}", e))?;
-    }
 
     let mut config: serde_json::Value = if path.exists() {
         let content = std::fs::read_to_string(&path)
@@ -166,7 +203,7 @@ fn write_claude_desktop_config_in(home: &Path, token: &str) -> Result<SetupResul
     let output = serde_json::to_string_pretty(&config)
         .map_err(|e| format!("Failed to serialize config: {}", e))?;
 
-    std::fs::write(&path, output).map_err(|e| format!("Failed to write config: {}", e))?;
+    write_config(&path, &output, Some(auth::OWNER_ONLY))?;
 
     let transport = if cli_installed_in(home) { "stdio" } else { "http" };
     Ok(SetupResult {
@@ -185,6 +222,7 @@ pub fn write_claude_code_config(vault_path: &str) -> Result<SetupResult, String>
 fn write_claude_code_config_in(home: &Path, vault_path: &str) -> Result<SetupResult, String> {
     let vault_dir = PathBuf::from(vault_path);
     let mcp_json_path = vault_dir.join(".mcp.json");
+    refuse_dead_vault_link(&mcp_json_path)?;
 
     let mut config: serde_json::Value = if mcp_json_path.exists() {
         let content = std::fs::read_to_string(&mcp_json_path)
@@ -217,8 +255,7 @@ fn write_claude_code_config_in(home: &Path, vault_path: &str) -> Result<SetupRes
     let output = serde_json::to_string_pretty(&config)
         .map_err(|e| format!("Failed to serialize .mcp.json: {}", e))?;
 
-    std::fs::write(&mcp_json_path, output)
-        .map_err(|e| format!("Failed to write .mcp.json: {}", e))?;
+    write_config(&mcp_json_path, &output, current_mode(&mcp_json_path))?;
 
     let message = if uses_stdio {
         "Claude Code configured with Carbide MCP server (stdio transport)".to_string()
@@ -236,14 +273,15 @@ fn write_claude_code_config_in(home: &Path, vault_path: &str) -> Result<SetupRes
 }
 
 pub fn write_agent_mcp_config(port: u16, token: &str) -> Result<PathBuf, String> {
-    let path = auth::token_path()
-        .parent()
-        .map(|dir| dir.join("agent-mcp-config.json"))
-        .ok_or("Invalid MCP token path")?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create config directory: {}", e))?;
-    }
+    write_agent_mcp_config_in(&auth::dirs_config_path(), port, token)
+}
+
+fn write_agent_mcp_config_in(
+    config_dir: &Path,
+    port: u16,
+    token: &str,
+) -> Result<PathBuf, String> {
+    let path = config_dir.join("agent-mcp-config.json");
     let config = serde_json::json!({
         "mcpServers": {
             "carbide": {
@@ -257,8 +295,7 @@ pub fn write_agent_mcp_config(port: u16, token: &str) -> Result<PathBuf, String>
     });
     let output = serde_json::to_string_pretty(&config)
         .map_err(|e| format!("Failed to serialize agent MCP config: {}", e))?;
-    std::fs::write(&path, output)
-        .map_err(|e| format!("Failed to write agent MCP config: {}", e))?;
+    write_config(&path, &output, Some(auth::OWNER_ONLY))?;
     Ok(path)
 }
 
@@ -284,7 +321,8 @@ pub fn check_claude_code_configured(vault_path: &str) -> bool {
 }
 
 /// A stdio entry reads the token file when it starts, so only an HTTP entry can
-/// hold a wrong credential.
+/// hold a wrong credential. Setup writes the full path of the CLI. A command with no
+/// folder is the user's own, and the client finds it.
 fn carbide_entry_connects(config_path: &Path, authorization: &str) -> bool {
     let Ok(content) = std::fs::read_to_string(config_path) else {
         return false;
@@ -293,7 +331,10 @@ fn carbide_entry_connects(config_path: &Path, authorization: &str) -> bool {
         return false;
     };
     let entry = &config["mcpServers"]["carbide"];
-    entry["command"].is_string() || entry["headers"]["Authorization"] == authorization
+    match entry["command"].as_str() {
+        Some(command) => !Path::new(command).is_absolute() || Path::new(command).exists(),
+        None => entry["headers"]["Authorization"] == authorization,
+    }
 }
 
 fn token_exists() -> bool {
@@ -350,22 +391,29 @@ pub async fn mcp_regenerate_token(
     server.regenerate_global_token()
 }
 
-fn install_dir() -> PathBuf {
-    #[cfg(target_os = "windows")]
-    {
-        local_app_data_dir().join("Programs/Carbide/bin")
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        home_dir().join(".local/bin")
-    }
+fn is_carbide_binary(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let name = name.strip_suffix(".exe").unwrap_or(name);
+    matches!(name, "carbide" | "carbide-cli") || name.starts_with("carbide-cli-")
 }
 
-fn is_carbide_binary(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|n| n.to_str())
-        .map(|n| n.starts_with("carbide"))
-        .unwrap_or(false)
+/// Windows installs a copy and not a link, so a file at the install path cannot be
+/// told apart from another program there.
+fn refuse_foreign_file(link: &Path) -> Result<(), String> {
+    match std::fs::read_link(link) {
+        Ok(target) if !is_carbide_binary(&target) => Err(format!(
+            "{} points to {}, which Carbide did not install. Move it, then try again.",
+            link.display(),
+            target.display()
+        )),
+        Err(_) if cfg!(unix) && link.symlink_metadata().is_ok() => Err(format!(
+            "{} is a file that Carbide did not install. Move it, then try again.",
+            link.display()
+        )),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(unix)]
@@ -392,6 +440,23 @@ fn create_symlink(original: &Path, link: &Path) -> Result<(), String> {
 
 fn remove_symlink(link: &Path) -> Result<(), String> {
     std::fs::remove_file(link).map_err(|e| format!("failed to remove {}: {e}", link.display()))
+}
+
+fn install_cli_link(sidecar: &Path, link: &Path) -> Result<(), String> {
+    refuse_foreign_file(link)?;
+    if let Some(dir) = link.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
+    }
+    if link.symlink_metadata().is_ok() {
+        remove_symlink(link)?;
+    }
+    create_symlink(sidecar, link)
+}
+
+fn uninstall_cli_link(link: &Path) -> Result<(), String> {
+    refuse_foreign_file(link)?;
+    remove_symlink(link)
 }
 
 fn resolve_cli_sidecar(app: &AppHandle) -> Result<PathBuf, String> {
@@ -481,19 +546,8 @@ pub async fn mcp_install_cli(app: AppHandle) -> Result<SetupResult, String> {
         ));
     }
 
-    let dir = install_dir();
     let link = carbide_cli_path();
-
-    if !dir.exists() {
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("failed to create {}: {e}", dir.display()))?;
-    }
-
-    if link.exists() || link.symlink_metadata().is_ok() {
-        remove_symlink(&link)?;
-    }
-
-    create_symlink(&sidecar, &link)?;
+    install_cli_link(&sidecar, &link)?;
 
     Ok(SetupResult {
         success: true,
@@ -515,17 +569,7 @@ pub async fn mcp_uninstall_cli() -> Result<SetupResult, String> {
         });
     }
 
-    if let Ok(target) = std::fs::read_link(&link) {
-        if !is_carbide_binary(&target) {
-            return Err(format!(
-                "{} points to {}, which doesn't look like a Carbide binary. Refusing to remove.",
-                link.display(),
-                target.display()
-            ));
-        }
-    }
-
-    remove_symlink(&link)?;
+    uninstall_cli_link(&link)?;
 
     Ok(SetupResult {
         success: true,
@@ -812,5 +856,242 @@ mod tests {
         let json = serde_json::to_value(&result).unwrap();
         assert_eq!(json["success"], true);
         assert_eq!(json["path"], "/tmp/test");
+    }
+
+    #[cfg(unix)]
+    fn linked(dir: &Path, target: &str) -> PathBuf {
+        let link = dir.join("carbide");
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        link
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_and_uninstall_keep_a_file_that_carbide_did_not_make() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("carbide");
+        std::fs::write(&link, "my own script").unwrap();
+
+        let error = install_cli_link(Path::new("/opt/carbide-cli"), &link).unwrap_err();
+        assert!(error.contains(&link.display().to_string()), "{error}");
+        assert!(uninstall_cli_link(&link).is_err());
+
+        assert_eq!(std::fs::read_to_string(&link).unwrap(), "my own script");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_and_uninstall_keep_a_link_to_another_program() {
+        for target in ["/usr/bin/python3", "/opt/carbide-lang/bin/carbide-lang"] {
+            let dir = tempfile::tempdir().unwrap();
+            let link = linked(dir.path(), target);
+
+            assert!(install_cli_link(Path::new("/opt/carbide-cli"), &link).is_err());
+            assert!(uninstall_cli_link(&link).is_err());
+
+            assert_eq!(std::fs::read_link(&link).unwrap(), Path::new(target));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_replaces_a_dead_link_to_an_old_carbide() {
+        for target in ["/gone/carbide-cli", "/gone/carbide-cli-x86_64-unknown-linux-gnu"] {
+            let dir = tempfile::tempdir().unwrap();
+            let link = linked(dir.path(), target);
+
+            install_cli_link(Path::new("/opt/carbide-cli"), &link).unwrap();
+            assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("/opt/carbide-cli"));
+
+            uninstall_cli_link(&link).unwrap();
+            assert!(link.symlink_metadata().is_err());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_creates_the_folder_of_the_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("bin/carbide");
+
+        install_cli_link(Path::new("/opt/carbide-cli"), &link).unwrap();
+
+        assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("/opt/carbide-cli"));
+    }
+
+    #[cfg(unix)]
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    fn inode_of(path: &Path) -> u64 {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).unwrap().ino()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn files_that_hold_the_token_are_readable_by_the_owner_only() {
+        let home = tempfile::tempdir().unwrap();
+        let desktop = claude_desktop_config_path_in(home.path());
+        std::fs::create_dir_all(desktop.parent().unwrap()).unwrap();
+        std::fs::write(&desktop, "{}").unwrap();
+        set_mode(&desktop, 0o644);
+        std::fs::write(home.path().join("agent-mcp-config.json"), "{}").unwrap();
+
+        write_claude_desktop_config_in(home.path(), "secret").unwrap();
+        let agent = write_agent_mcp_config_in(home.path(), 3457, "secret").unwrap();
+
+        assert_eq!(mode_of(&desktop), 0o600);
+        assert_eq!(mode_of(&agent), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn each_config_is_replaced_in_one_step() {
+        let home = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        let desktop = claude_desktop_config_path_in(home.path());
+        std::fs::create_dir_all(desktop.parent().unwrap()).unwrap();
+        let agent = home.path().join("agent-mcp-config.json");
+        let code = vault.path().join(".mcp.json");
+        let paths = [&desktop, &agent, &code];
+        for path in paths {
+            std::fs::write(path, "{}").unwrap();
+            std::fs::hard_link(path, path.with_extension("old")).unwrap();
+        }
+
+        write_claude_desktop_config_in(home.path(), "secret").unwrap();
+        write_agent_mcp_config_in(home.path(), 3457, "secret").unwrap();
+        write_claude_code_config_in(home.path(), vault.path().to_str().unwrap()).unwrap();
+
+        for path in paths {
+            let old = path.with_extension("old");
+            assert_ne!(inode_of(path), inode_of(&old), "{}", path.display());
+            assert_eq!(std::fs::read_to_string(&old).unwrap(), "{}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_config_stays_a_link_and_the_vault_file_keeps_its_mode() {
+        let home = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        let real = home.path().join("dotfiles.json");
+        std::fs::write(&real, "{}").unwrap();
+        set_mode(&real, 0o640);
+        let link = vault.path().join(".mcp.json");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        write_claude_code_config_in(home.path(), vault.path().to_str().unwrap()).unwrap();
+
+        assert_eq!(std::fs::read_link(&link).unwrap(), real);
+        assert!(std::fs::read_to_string(&real).unwrap().contains("carbide"));
+        assert_eq!(mode_of(&real), 0o640);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_home_config_link_with_no_target_creates_the_target() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("dotfiles")).unwrap();
+        let link = dir.path().join("agent-mcp-config.json");
+        std::os::unix::fs::symlink("second.json", &link).unwrap();
+        std::os::unix::fs::symlink("dotfiles/real.json", dir.path().join("second.json")).unwrap();
+
+        write_agent_mcp_config_in(dir.path(), 1, "token").unwrap();
+
+        assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("second.json"));
+        assert!(std::fs::read_to_string(dir.path().join("dotfiles/real.json")).unwrap().contains("carbide"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_home_config_link_into_a_missing_folder_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        for target in ["gone/real.json", "agent-mcp-config.json"] {
+            let link = dir.path().join("agent-mcp-config.json");
+            std::os::unix::fs::symlink(target, &link).unwrap();
+
+            let error = write_agent_mcp_config_in(dir.path(), 1, "token").unwrap_err();
+
+            assert!(error.contains(&link.display().to_string()), "{error}");
+            assert_eq!(std::fs::read_link(&link).unwrap(), Path::new(target));
+            assert!(!dir.path().join("gone").exists());
+            std::fs::remove_file(&link).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_vault_config_link_with_no_target_is_refused() {
+        let home = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        let target = home.path().join("new.json");
+        let link = vault.path().join(".mcp.json");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let error = write_claude_code_config_in(home.path(), vault.path().to_str().unwrap()).unwrap_err();
+
+        assert!(error.contains(&link.display().to_string()), "{error}");
+        assert_eq!(std::fs::read_link(&link).unwrap(), target);
+        assert!(!target.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stdio_setup_needs_an_installed_cli() {
+        let home = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        let vault_path = vault.path().to_str().unwrap();
+        save_token(home.path(), "token");
+        let cli = carbide_cli_path_in(home.path());
+        let binary = home.path().join("carbide-cli");
+        std::fs::write(&binary, "").unwrap();
+        install_cli_link(&binary, &cli).unwrap();
+        write_claude_code_config_in(home.path(), vault_path).unwrap();
+        write_claude_desktop_config_in(home.path(), "token").unwrap();
+        assert!(check_claude_code_configured(vault_path));
+        assert!(check_claude_desktop_configured_in(home.path()));
+
+        std::fs::remove_file(&binary).unwrap();
+        assert!(!check_claude_code_configured(vault_path), "dead link");
+
+        uninstall_cli_link(&cli).unwrap();
+        assert!(!check_claude_code_configured(vault_path), "no link");
+        assert!(!check_claude_desktop_configured_in(home.path()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dead_cli_link_gives_an_http_setup() {
+        let home = tempfile::tempdir().unwrap();
+        let vault = tempfile::tempdir().unwrap();
+        let vault_path = vault.path().to_str().unwrap();
+        install_cli_link(Path::new("/gone/carbide-cli"), &carbide_cli_path_in(home.path())).unwrap();
+
+        write_claude_code_config_in(home.path(), vault_path).unwrap();
+
+        assert_eq!(vault_mcp_json(vault.path()).1["mcpServers"]["carbide"]["type"], "http");
+        assert!(check_claude_code_configured(vault_path));
+    }
+
+    #[test]
+    fn a_command_that_the_shell_finds_counts_as_configured() {
+        let vault = tempfile::tempdir().unwrap();
+        std::fs::write(
+            vault.path().join(".mcp.json"),
+            r#"{"mcpServers":{"carbide":{"command":"carbide","args":["mcp"]}}}"#,
+        )
+        .unwrap();
+        assert!(check_claude_code_configured(vault.path().to_str().unwrap()));
     }
 }

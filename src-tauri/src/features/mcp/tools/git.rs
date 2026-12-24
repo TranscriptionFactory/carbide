@@ -5,9 +5,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::AppHandle;
 
+use crate::features::ai::native_agent::READ_NOTE_MAX_CHARS;
 use crate::features::git::service as git_service;
 use crate::features::mcp::shared_ops::{self, OpError, VAULT_ID_OPTIONAL_DESC};
-use crate::features::mcp::tools::{op_err_to_tool_result, parse_args, prop};
+use crate::features::mcp::tools::notes::note_page_result;
+use crate::features::mcp::tools::{
+    add_page_properties, list_page, op_err_to_tool_result, parse_args, prop,
+};
 use crate::features::mcp::types::{InputSchema, PropertySchema, ToolDefinition, ToolResult};
 use crate::shared::storage;
 
@@ -82,6 +86,14 @@ fn read_note_version_def() -> ToolDefinition {
             "Commit to read from: a hash from get_note_history, a tag, or a revision like 'HEAD~2'",
         ),
     );
+    properties.insert(
+        "offset".into(),
+        prop("integer", "Optional. Number of characters to skip (default: 0). A cut result gives the next offset."),
+    );
+    properties.insert(
+        "limit".into(),
+        prop("integer", &format!("Optional. Maximum number of characters to return (default for an agent: {READ_NOTE_MAX_CHARS}). A cut result ends with the offset for the next call.")),
+    );
 
     ToolDefinition {
         name: "read_note_version".into(),
@@ -120,7 +132,8 @@ fn create_checkpoint_def() -> ToolDefinition {
 
 fn git_status_def() -> ToolDefinition {
     let mut properties = HashMap::new();
-    properties.insert("vault_id".into(), prop("string", "Vault identifier (use list_vaults to discover IDs)"));
+    properties.insert("vault_id".into(), prop("string", VAULT_ID_OPTIONAL_DESC));
+    add_page_properties(&mut properties);
 
     ToolDefinition {
         name: "git_status".into(),
@@ -131,14 +144,14 @@ fn git_status_def() -> ToolDefinition {
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
-            required: vec!["vault_id".into()],
+            required: vec![],
         },
     }
 }
 
 fn git_log_def() -> ToolDefinition {
     let mut properties = HashMap::new();
-    properties.insert("vault_id".into(), prop("string", "Vault identifier (use list_vaults to discover IDs)"));
+    properties.insert("vault_id".into(), prop("string", VAULT_ID_OPTIONAL_DESC));
     properties.insert(
         "limit".into(),
         PropertySchema {
@@ -157,7 +170,7 @@ fn git_log_def() -> ToolDefinition {
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
-            required: vec!["vault_id".into()],
+            required: vec![],
         },
     }
 }
@@ -183,7 +196,7 @@ fn rename_note_def() -> ToolDefinition {
     ToolDefinition {
         name: "rename_note".into(),
         mutating: true,
-        description: "Rename or move a note within the vault. **Automatically updates all wikilinks** (`[[...]]`) in other notes that reference the old path. Returns the old and new paths plus a count of updated backlinks.".into(),
+        description: "Rename or move a note within the vault. **Automatically updates the wikilinks** (`[[...]]`) **and the Markdown links** to the note in other notes. Returns the old and new paths, the count of updated notes, and each note that could not be updated.".into(),
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
@@ -195,6 +208,10 @@ fn rename_note_def() -> ToolDefinition {
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct VaultArgs {
     pub vault_id: String,
+    #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -228,6 +245,10 @@ pub(crate) struct NoteVersionArgs {
     pub path: String,
     #[serde(rename = "ref")]
     pub commit_ref: String,
+    #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -321,7 +342,7 @@ fn handle_get_note_history(app: &AppHandle, arguments: Option<&Value>) -> ToolRe
         .unwrap_or(NOTE_HISTORY_DEFAULT_LIMIT)
         .clamp(1, NOTE_HISTORY_MAX_LIMIT);
 
-    match git_service::collect_file_history(&vault_path, &args.path, limit) {
+    match note_history(&vault_path, &args.path, limit) {
         Ok(commits) if commits.is_empty() => {
             ToolResult::text(format!("No commits found for {}.", args.path))
         }
@@ -329,8 +350,17 @@ fn handle_get_note_history(app: &AppHandle, arguments: Option<&Value>) -> ToolRe
             let lines: Vec<String> = commits.iter().map(history_line).collect();
             ToolResult::text(lines.join("\n"))
         }
-        Err(e) => ToolResult::error(e),
+        Err(e) => op_err_to_tool_result(e),
     }
+}
+
+pub(crate) fn note_history(
+    vault_path: &str,
+    path: &str,
+    limit: usize,
+) -> Result<Vec<git_service::GitCommit>, OpError> {
+    shared_ops::resolve_note_abs(Path::new(vault_path), path)?;
+    git_service::collect_file_history(vault_path, path, limit).map_err(OpError::Internal)
 }
 
 fn handle_read_note_version(app: &AppHandle, arguments: Option<&Value>) -> ToolResult {
@@ -344,7 +374,12 @@ fn handle_read_note_version(app: &AppHandle, arguments: Option<&Value>) -> ToolR
     };
 
     match note_version(&vault_path, &args.path, &args.commit_ref) {
-        Ok(content) => ToolResult::text(content),
+        Ok(content) => note_page_result(
+            "read_note_version",
+            &content,
+            args.offset.unwrap_or(0),
+            args.limit,
+        ),
         Err(e) => op_err_to_tool_result(e),
     }
 }
@@ -403,8 +438,13 @@ fn handle_git_status(app: &AppHandle, arguments: Option<&Value>) -> ToolResult {
                     lines.push(format!("Behind: {}", status.behind));
                 }
             }
-            for f in &status.files {
-                lines.push(format!("  {} {}", f.status, f.path));
+            if !status.files.is_empty() {
+                let files: Vec<String> = status
+                    .files
+                    .iter()
+                    .map(|f| format!("  {} {}", f.status, f.path))
+                    .collect();
+                lines.push(list_page("git_status", &files, args.offset, args.limit));
             }
             ToolResult::text(lines.join("\n"))
         }
@@ -440,6 +480,18 @@ fn handle_git_log(app: &AppHandle, arguments: Option<&Value>) -> ToolResult {
     }
 }
 
+pub(crate) fn rename_reply(renamed: &str, repair: &shared_ops::LinkRepair) -> String {
+    let mut reply = format!("Renamed: {renamed}. Updated links in {} note(s).", repair.updated);
+    if !repair.problems.is_empty() {
+        reply.push_str(&format!(
+            "\nLinks to the old path can remain. {} problem(s):\n- {}",
+            repair.problems.len(),
+            repair.problems.join("\n- ")
+        ));
+    }
+    reply
+}
+
 fn handle_rename_note(app: &AppHandle, arguments: Option<&Value>) -> ToolResult {
     let args: RenameNoteArgs = match parse_args(arguments) {
         Ok(a) => a,
@@ -457,16 +509,7 @@ fn handle_rename_note(app: &AppHandle, arguments: Option<&Value>) -> ToolResult 
         &args.old_path,
         &args.new_path,
     ) {
-        Ok((renamed, updated_count)) => {
-            if updated_count > 0 {
-                ToolResult::text(format!(
-                    "Renamed: {}. Updated wikilinks in {} note(s).",
-                    renamed, updated_count
-                ))
-            } else {
-                ToolResult::text(format!("Renamed: {}", renamed))
-            }
-        }
+        Ok((renamed, repair)) => ToolResult::text(rename_reply(&renamed, &repair)),
         Err(e) => op_err_to_tool_result(e),
     }
 }

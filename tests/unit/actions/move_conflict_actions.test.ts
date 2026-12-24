@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { register_note_actions } from "$lib/features/note/application/note_actions";
@@ -63,6 +64,7 @@ function setup(paths: string[], folders: string[]) {
     op: new OpStore(),
     search: new SearchStore(),
     tab: new TabStore(),
+    assistant_proposals: new AssistantProposalStore(),
     git: new GitStore(),
     outline: new OutlineStore(),
   };
@@ -85,6 +87,7 @@ function setup(paths: string[], folders: string[]) {
     services: {
       note: services.note_service,
       folder: services.folder_service,
+      editor: { is_mounted: () => true },
       tab: { clear_conflict: vi.fn(), mark_conflict: vi.fn() },
     } as never,
     default_mount_config: {

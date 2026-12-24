@@ -79,6 +79,7 @@ function create_harness(options: HarnessOptions = {}) {
         }
       : null,
     mark_clean: vi.fn(),
+    update_mtime: vi.fn(),
   };
   const vault = { active_vault_id: "v1" };
   const services = {
@@ -126,6 +127,7 @@ function create_harness(options: HarnessOptions = {}) {
     runs,
     services,
     editor,
+    vault,
   };
 }
 
@@ -585,6 +587,68 @@ describe("register_assistant_actions — accept surfaces its outcome", () => {
 
     expect(toast.warning).not.toHaveBeenCalled();
     expect(toast.error).not.toHaveBeenCalled();
+  });
+});
+
+describe("register_assistant_actions — accept with no undo", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function applied_with(
+    outcome: "created" | "skipped" | "unavailable",
+    written_note_paths = ["note.md"],
+  ) {
+    return make_outcome({
+      applied: ["p1"],
+      written_note_paths,
+      checkpoint: { description: "before applying 1 proposal", outcome },
+    });
+  }
+
+  it("says one time for each vault that an accept has no undo", async () => {
+    const { registry, vault } = create_harness({
+      outcome: applied_with("unavailable"),
+    });
+
+    await registry.execute(ACTION_IDS.assistant_accept_proposal, "p1");
+    await registry.execute(ACTION_IDS.assistant_accept_proposals, ["p1"]);
+    expect(toast.warning).toHaveBeenCalledExactlyOnceWith(
+      "Accepted edits have no undo in this vault",
+      expect.anything(),
+    );
+
+    vault.active_vault_id = "v2";
+    await registry.execute(ACTION_IDS.assistant_accept_proposals, ["p1"]);
+    expect(toast.warning).toHaveBeenCalledTimes(2);
+
+    vault.active_vault_id = "v1";
+    await registry.execute(ACTION_IDS.assistant_accept_proposal, "p1");
+    expect(toast.warning).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["created", "skipped"] as const)(
+    "says nothing when the checkpoint is %s",
+    async (outcome) => {
+      const { registry } = create_harness({ outcome: applied_with(outcome) });
+
+      await registry.execute(ACTION_IDS.assistant_accept_proposal, "p1");
+
+      expect(toast.warning).not.toHaveBeenCalled();
+    },
+  );
+
+  it("says nothing until an accept writes a note", async () => {
+    const { registry, proposal_apply } = create_harness({
+      outcome: applied_with("unavailable", []),
+    });
+
+    await registry.execute(ACTION_IDS.assistant_accept_proposal, "p1");
+    expect(toast.warning).not.toHaveBeenCalled();
+
+    proposal_apply.apply_batch.mockResolvedValue(applied_with("unavailable"));
+    await registry.execute(ACTION_IDS.assistant_accept_proposal, "p1");
+    expect(toast.warning).toHaveBeenCalledTimes(1);
   });
 });
 

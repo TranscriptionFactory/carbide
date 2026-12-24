@@ -5,6 +5,7 @@ import {
   to_assistant_session_summary,
   type AssistantChatMode,
   type AssistantMessage,
+  type AssistantModelChoice,
   type AssistantScope,
   type AssistantSession,
   type AssistantSessionKind,
@@ -20,6 +21,8 @@ export type AssistantSessionCreate = {
   scope?: AssistantScope;
   mode?: AssistantChatMode;
   auto_approve?: boolean;
+  model_choice?: AssistantModelChoice | undefined;
+  omit_open_note?: boolean | undefined;
 };
 
 // Title changes go through rename() so title_source stays honest; everything
@@ -33,9 +36,12 @@ export type AssistantSessionPatch = Partial<
     | "mode"
     | "auto_approve"
     | "changed_files"
-    | "agent_session_id"
+    | "omit_open_note"
   >
->;
+> & {
+  agent_session_id?: string | undefined;
+  model_choice?: AssistantModelChoice | undefined;
+};
 
 // I4: the one session store. RagStore's session ownership migrates here
 // (AU-010); surfaces keep their own view state but never their own copy of a
@@ -90,6 +96,8 @@ export class AssistantSessionStore {
       mode: input.mode ?? "ask",
       auto_approve: input.auto_approve ?? false,
       changed_files: [],
+      ...(input.model_choice ? { model_choice: input.model_choice } : {}),
+      ...(input.omit_open_note ? { omit_open_note: true } : {}),
     };
     this.sessions = [session, ...this.sessions];
     this.loaded_ids.add(session.id);
@@ -147,7 +155,10 @@ export class AssistantSessionStore {
 
   patch_session(id: string, changes: AssistantSessionPatch): void {
     if (Object.keys(changes).length === 0) return;
-    this.patch(id, (session) => ({ ...session, ...changes }));
+    this.patch(
+      id,
+      (session) => ({ ...session, ...changes }) as AssistantSession,
+    );
   }
 
   rename(
@@ -162,6 +173,13 @@ export class AssistantSessionStore {
       title: next,
       title_source: source,
     }));
+  }
+
+  // Puts a deleted session back, with its body and its time of last use.
+  restore(session: AssistantSession): void {
+    if (this.get(session.id)) return;
+    this.sessions = [session, ...this.sessions];
+    this.loaded_ids.add(session.id);
   }
 
   delete_session(id: string): void {

@@ -54,6 +54,7 @@ export type ScopeFilter = { paths: string[]; prefixes: string[] };
 export type NoteSearchHit = {
   note: NoteMeta;
   score: number;
+  line?: number | undefined;
   snippet?: string | undefined;
   snippet_page?: number | undefined;
 };
@@ -128,6 +129,7 @@ export type HitSource = "fts" | "vector" | "both";
 export type HybridSearchHit = {
   note: NoteMeta;
   score: number;
+  line?: number | undefined;
   snippet?: string | undefined;
   snippet_page?: number | undefined;
   source: HitSource;
@@ -151,6 +153,9 @@ export type BlockSectionHit = {
   heading: string;
   start_line: number;
   end_line: number;
+  // The part of the section that is nearest the query. Absent when the section
+  // was embedded as one part, or its text changed after that.
+  matched_lines?: { start_line: number; end_line: number } | undefined;
   distance: number;
 };
 
@@ -219,6 +224,8 @@ export type OmnibarItem =
       score: number;
       snippet?: string | undefined;
       snippet_page?: number | undefined;
+      // The zero-based line of the match, as `note_open` takes it.
+      line?: number | undefined;
       source?: HitSource | undefined;
     }
   | {
@@ -232,6 +239,8 @@ export type OmnibarItem =
       score: number;
       snippet?: string | undefined;
       snippet_page?: number | undefined;
+      // The zero-based line of the match, as `note_open` takes it.
+      line?: number | undefined;
     }
   | {
       kind: "planned_note";
@@ -243,6 +252,7 @@ export type OmnibarItem =
   | { kind: "setting"; setting: SearchSettingDefinition; score: number }
   | { kind: "recent_note"; note: NoteMeta }
   | { kind: "folder"; path: string }
+  | { kind: "create_note"; title: string }
   | { kind: "heading"; heading_id: string; text: string; level: number }
   | { kind: "tag"; tag: string; count: number }
   | { kind: "line"; line: number }

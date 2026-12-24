@@ -42,6 +42,10 @@ fn handle_file_open(app: &tauri::AppHandle, path: String) {
 }
 
 async fn shutdown_managed_processes(app: &tauri::AppHandle) {
+    features::pipeline::probe_process::APP_PROBES.shutdown();
+    let ai_streams = app.state::<features::ai::stream::AiStreamState>();
+    let ai_runs = app.state::<features::ai::service::AiExecState>();
+    tokio::join!(ai_streams.shutdown(), ai_runs.shutdown());
     app.state::<features::ai::acp::AcpSessionManager>()
         .shutdown_all();
     app.state::<features::mcp::http::HttpServerState>()
@@ -224,11 +228,12 @@ pub fn run() {
             features::ai::permissions::agent_permission_grants,
             features::ai::permissions::agent_permission_revoke,
             features::ai::agent_handoff::open_vault_in_agent,
-            features::ai::secrets::ai_set_api_key,
-            features::ai::secrets::ai_delete_api_key,
-            features::ai::secrets::ai_has_api_key,
+            features::ai::key_store::ai_set_api_key,
+            features::ai::key_store::ai_delete_api_key,
+            features::ai::key_store::ai_has_api_key,
             features::pipeline::service::pipeline_execute,
             features::vault::service::open_vault,
+            features::vault::service::approve_vault_links,
             features::vault::service::open_vault_by_id,
             features::vault::service::open_folder,
             features::vault::service::is_vault_folder,
@@ -283,6 +288,7 @@ pub fn run() {
             features::search::service::resolve_note_link,
             features::search::service::resolve_wiki_link,
             features::search::service::rewrite_note_links,
+            features::search::service::find_link_sources,
             features::search::service::index_note_links_snapshot,
             features::bases::service::bases_list_properties,
             features::bases::service::bases_query,
@@ -315,6 +321,9 @@ pub fn run() {
             features::notes::service::move_items,
             features::notes::service::delete_folder,
             features::notes::service::restore_trashed_entry,
+            features::notes::service::list_trash,
+            features::notes::service::delete_trashed_entries,
+            features::notes::service::trash_vault_file,
             features::notes::service::purge_expired_trash,
             features::notes::service::list_folder_contents,
             features::notes::proposal_mutations::prepare_proposal_rename,
@@ -325,6 +334,7 @@ pub fn run() {
             features::notes::service::read_vault_file,
             features::notes::service::read_absolute_text_file,
             features::notes::service::write_vault_file,
+            features::notes::service::copy_vault_file_aside,
             features::notes::service::write_bytes_to_path,
             features::notes::service::delete_vault_file,
             features::notes::service::list_vault_files_by_extension,
@@ -393,7 +403,7 @@ pub fn run() {
             features::canvas::extract_canvas_links,
             features::canvas::extract_canvas_text,
             features::canvas::rewrite_canvas_file_refs,
-            features::canvas::rewrite_canvas_refs_for_rename,
+            features::canvas::rewrite_canvas_refs_for_moves,
             features::canvas::watched_board::watched_board_status,
             features::canvas::watched_board::watched_board_issue,
             features::canvas::watched_board::watched_board_revoke,
@@ -438,6 +448,8 @@ pub fn run() {
             features::markdown_lsp::service::iwe_config_status,
             features::markdown_lsp::service::iwe_config_reset,
             features::markdown_lsp::service::iwe_config_rewrite_provider,
+            features::markdown_lsp::service::iwe_config_review,
+            features::markdown_lsp::service::iwe_config_approve,
             features::markdown_lsp::service::markdown_lsp_config_status,
             features::markdown_lsp::service::markdown_lsp_config_reset,
             features::search::service::tags_list_all,

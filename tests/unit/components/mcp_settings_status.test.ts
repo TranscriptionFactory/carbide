@@ -17,16 +17,24 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-function render_status(mcp_enabled: boolean, info: McpStatusInfo) {
+function render_status(
+  saved_enabled: boolean,
+  info: McpStatusInfo,
+  draft_enabled = saved_enabled,
+) {
   const mcp = new McpStore();
   mcp.set_status(info);
   context.current = {
-    stores: { mcp, vault: { vault: null } },
+    stores: {
+      mcp,
+      vault: { vault: null },
+      ui: { editor_settings: { mcp_enabled: saved_enabled } },
+    },
     services: { mcp: { refresh_setup_status: () => Promise.resolve() } },
   };
   component = mount(McpSettings, {
     target: document.body,
-    props: { mcp_enabled, on_toggle_mcp: () => {} },
+    props: { mcp_enabled: draft_enabled, on_toggle_mcp: () => {} },
   });
   flushSync();
   const badge = document.querySelector(".McpSettings__status-badge");
@@ -48,6 +56,14 @@ it("shows off while the setting is off, also when the listener runs", () => {
   const { badge, text } = render_status(false, running);
   expect(badge).toBe("off");
   expect(text).toContain("External AI clients are refused");
+});
+
+it("keeps the status of the saved setting until a change is saved", () => {
+  expect(render_status(true, running, false).badge).toBe("running");
+});
+
+it("keeps off until a switch to on is saved", () => {
+  expect(render_status(false, running, true).badge).toBe("off");
 });
 
 it("shows the cause of a failed start", () => {

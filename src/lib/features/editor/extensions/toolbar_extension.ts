@@ -1,6 +1,7 @@
 import type { EditorState } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import { mount, unmount } from "svelte";
+import { createSubscriber } from "svelte/reactivity";
 import FormattingToolbar from "../ui/formatting_toolbar.svelte";
 import LinkPopover from "../ui/link_popover.svelte";
 import {
@@ -30,14 +31,18 @@ export function create_toolbar_extension(
   let toolbar_view: EditorView | null = null;
   let svelte_app: { toggle_link_popover: () => void } | undefined;
   let link_popover: Record<string, unknown> | undefined;
-  let state_version = 0;
+  let notify_state_change: (() => void) | null = null;
+
+  const track_editor_state = createSubscriber((update) => {
+    notify_state_change = update;
+    return () => {
+      notify_state_change = null;
+    };
+  });
 
   function get_view(): EditorView | null {
+    track_editor_state();
     return toolbar_view;
-  }
-
-  function get_state_version(): number {
-    return state_version;
   }
 
   function ensure_container(): HTMLElement {
@@ -55,7 +60,6 @@ export function create_toolbar_extension(
       target: container,
       props: {
         get_view,
-        get_state_version,
         get_hotkey_label: get_hotkey_label ?? (() => null),
         on_command: (command: FormattingCommand) => {
           const view = get_view();
@@ -159,8 +163,8 @@ export function create_toolbar_extension(
     return {
       update(view: EditorView, prev_state: EditorState) {
         toolbar_view = view;
-        state_version++;
         original_update?.(view, prev_state);
+        notify_state_change?.();
       },
       destroy() {
         close_link_popover();

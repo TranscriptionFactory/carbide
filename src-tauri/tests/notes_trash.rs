@@ -1,5 +1,7 @@
+use crate::features::notes::service::trash_file;
 use crate::features::notes::trash::{
-    move_to_trash, purge_expired, restore_from_trash, trash_root, TRASH_GRACE_MS,
+    copy_to_trash, delete_entries, list_trash, move_to_trash, purge_expired, restore_from_trash,
+    trash_root, TRASH_GRACE_MS,
 };
 use crate::shared::storage::VaultMode;
 use std::fs;
@@ -223,7 +225,7 @@ fn purge_removes_only_entries_past_the_grace_period() {
     )
     .expect("fresh");
 
-    let purged = purge_expired(&trash_root, NOW_MS + TRASH_GRACE_MS + 1).expect("purge");
+    let purged = purge_expired(&trash_root, &root, NOW_MS + TRASH_GRACE_MS + 1).expect("purge");
 
     assert_eq!(purged, 1);
     assert_eq!(entry_count(&trash_root), 2);
@@ -234,9 +236,9 @@ fn purge_removes_only_entries_past_the_grace_period() {
 
 #[test]
 fn purge_of_a_missing_trash_is_a_no_op() {
-    let (_dir, _root, trash_root) = vault();
+    let (_dir, root, trash_root) = vault();
 
-    assert_eq!(purge_expired(&trash_root, NOW_MS).expect("purge"), 0);
+    assert_eq!(purge_expired(&trash_root, &root, NOW_MS).expect("purge"), 0);
 }
 
 #[test]
@@ -266,4 +268,144 @@ fn restored_folder_lists_no_notes_from_app_state_dirs() {
 
     assert_eq!(restored.note_paths, vec!["proj/one.md".to_string()]);
     assert!(root.join("proj/.git/notes.md").is_file());
+}
+
+#[test]
+fn the_list_names_each_entry_with_the_newest_first() {
+    let (_dir, root, trash_root) = vault();
+    write(&root, "docs/alpha.md", "old");
+    write(&root, "proj/one.md", "one");
+    let copy = copy_to_trash(&trash_root, &root.join("docs/alpha.md"), "docs/alpha.md", NOW_MS)
+        .expect("copy");
+    let note = move_to_trash(
+        &trash_root,
+        &root.join("docs/alpha.md"),
+        "docs/alpha.md",
+        NOW_MS + 1,
+    )
+    .expect("trash note");
+    let folder =
+        move_to_trash(&trash_root, &root.join("proj"), "proj", NOW_MS + 2).expect("trash folder");
+
+    let listed = list_trash(&trash_root).expect("list");
+
+    let rows: Vec<_> = listed
+        .iter()
+        .map(|entry| {
+            (
+                entry.trash_id.as_str(),
+                entry.original_path.as_str(),
+                entry.is_dir,
+                entry.is_copy,
+                entry.deleted_at_ms - NOW_MS,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (folder.trash_id.as_str(), "proj", true, false, 2),
+            (note.trash_id.as_str(), "docs/alpha.md", false, false, 1),
+            (copy.trash_id.as_str(), "docs/alpha.md", false, true, 0),
+        ]
+    );
+    assert_eq!(listed[0].expires_at_ms, NOW_MS + 2 + TRASH_GRACE_MS);
+}
+
+#[test]
+fn the_list_leaves_out_what_a_restore_cannot_use() {
+    let (_dir, root, trash_root) = vault();
+    assert!(list_trash(&trash_root).expect("no trash yet").is_empty());
+
+    write(&root, "a.md", "a");
+    write(&root, "b.md", "b");
+    let kept = move_to_trash(&trash_root, &root.join("a.md"), "a.md", NOW_MS).expect("trash a");
+    let emptied = move_to_trash(&trash_root, &root.join("b.md"), "b.md", NOW_MS).expect("trash b");
+    fs::remove_file(trash_root.join(&emptied.trash_id).join("payload")).expect("drop payload");
+    fs::create_dir(trash_root.join("no-meta")).expect("entry with no meta");
+
+    let listed = list_trash(&trash_root).expect("list");
+
+    let ids: Vec<_> = listed.iter().map(|entry| &entry.trash_id).collect();
+    assert_eq!(ids, vec![&kept.trash_id]);
+}
+
+#[test]
+fn a_restored_copy_never_replaces_the_present_note() {
+    let (_dir, root, trash_root) = vault();
+    write(&root, "alpha.md", "old");
+    let copy = copy_to_trash(&trash_root, &root.join("alpha.md"), "alpha.md", NOW_MS).expect("copy");
+    write(&root, "alpha.md", "present");
+
+    let restored = restore_from_trash(&trash_root, &root, &copy.trash_id).expect("restore");
+
+    assert_eq!(restored.path, "alpha-2.md");
+    assert_eq!(fs::read_to_string(root.join("alpha.md")).expect("present"), "present");
+    assert_eq!(fs::read_to_string(root.join("alpha-2.md")).expect("old"), "old");
+}
+
+#[test]
+fn a_delete_for_good_takes_only_the_named_entries() {
+    let (_dir, root, trash_root) = vault();
+    let ids: Vec<String> = ["a.md", "b.md", "c.md"]
+        .iter()
+        .map(|rel| {
+            write(&root, rel, rel);
+            move_to_trash(&trash_root, &root.join(rel), rel, NOW_MS).expect("trash").trash_id
+        })
+        .collect();
+
+    delete_entries(&trash_root, &ids[..2]).expect("delete");
+    delete_entries(&trash_root, &ids[..2]).expect("an entry that is gone is no error");
+
+    let listed = list_trash(&trash_root).expect("list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].trash_id, ids[2]);
+}
+
+#[test]
+fn a_delete_for_good_refuses_an_id_that_leaves_the_trash_and_deletes_nothing() {
+    let (_dir, root, trash_root) = vault();
+    write(&root, "a.md", "a");
+    write(&root, "docs/b.md", "b");
+    let kept = move_to_trash(&trash_root, &root.join("a.md"), "a.md", NOW_MS)
+        .expect("trash")
+        .trash_id;
+    let absolute = root.join("docs").to_string_lossy().into_owned();
+
+    for bad in ["", ".", "..", "../../docs", absolute.as_str()] {
+        let ids = [kept.clone(), bad.to_string()];
+        assert!(delete_entries(&trash_root, &ids).is_err(), "{bad:?} was accepted");
+    }
+
+    assert_eq!(entry_count(&trash_root), 1);
+    assert!(root.join("docs/b.md").is_file());
+}
+
+#[test]
+fn a_saved_query_goes_to_the_trash_and_comes_back() {
+    let (_dir, root, trash_root) = vault();
+    write(&root, "urgent.query", "notes with #urgent");
+
+    let trashed = trash_file(&root, &trash_root, "urgent.query").expect("trash query");
+    assert!(!root.join("urgent.query").exists());
+    let restored = restore_from_trash(&trash_root, &root, &trashed.trash_id).expect("restore");
+
+    assert_eq!(restored.path, "urgent.query");
+    assert!(restored.note_paths.is_empty());
+    assert_eq!(
+        fs::read_to_string(root.join("urgent.query")).expect("read"),
+        "notes with #urgent"
+    );
+}
+
+#[test]
+fn a_file_move_to_the_trash_refuses_a_folder_and_a_missing_file() {
+    let (_dir, root, trash_root) = vault();
+    write(&root, "docs/a.md", "a");
+
+    for rel in ["docs", "gone.query", "../out.query"] {
+        assert!(trash_file(&root, &trash_root, rel).is_err(), "{rel} was accepted");
+    }
+    assert!(root.join("docs/a.md").is_file());
 }

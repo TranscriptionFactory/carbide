@@ -3,6 +3,7 @@ import { type Node as ProseNode, type Schema } from "prosemirror-model";
 import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
 import { InputRule, inputRules } from "prosemirror-inputrules";
 import { mount, unmount } from "svelte";
+import { inline_text } from "./inline_text";
 import katex from "katex";
 import MathBlockEditor from "../ui/math_block_editor.svelte";
 
@@ -162,12 +163,7 @@ export function create_math_inline_input_prose_plugin(): Plugin {
       if (!parent.isTextblock) return null;
       if (parent.type.name === "code_block") return null;
 
-      let combined = "";
-      parent.forEach((child) => {
-        if (child.isText && child.text) combined += child.text;
-      });
-
-      const text_before = combined.slice(0, $from.parentOffset);
+      const text_before = inline_text(parent, $from.parentOffset);
       const result = find_inline_math_in_text(text_before);
       if (!result) return null;
 

@@ -35,6 +35,8 @@ function ask_view(): OmnibarAskView {
     on_promote: vi.fn(),
     on_stop: vi.fn(),
     on_dismiss: vi.fn(),
+    on_open_path: vi.fn(),
+    on_open_url: vi.fn(),
   };
 }
 
@@ -44,6 +46,7 @@ function render_omnibar(overrides: Partial<OmnibarProps> = {}) {
     query: "",
     selected_index: 0,
     is_searching: false,
+    search_failed: false,
     scope: "current_vault",
     file_type_filters: [],
     kind_filters: [],

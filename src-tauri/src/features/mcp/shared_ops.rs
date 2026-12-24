@@ -21,24 +21,33 @@
 //! rather than blocking on a full reindex.
 
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use walkdir::WalkDir;
 
+use crate::features::canvas::board_links::{is_board, rewrite_vault_boards};
+use crate::features::canvas::watched_board::WatchedBoard;
+use crate::features::notes::edit_operation::{replacement_operations, NativeEditOperation};
 use crate::features::notes::service::{
     self as notes_service, safe_vault_abs, MoveItem, MoveItemsArgs,
     NoteCreateArgs, NoteDeleteArgs, NoteMeta, NoteRenameArgs,
 };
-use crate::features::search::db as search_db;
-use crate::features::search::model::SearchScope;
+use crate::features::notes::trash;
+use crate::features::search::db::{self as search_db, CachedNoteMeta};
+use crate::features::search::hybrid;
+use crate::features::search::link_rewrite::{self, LinkMoves};
+use crate::features::search::model::{HybridSearchHit, SearchScope};
 use crate::features::search::service as search_service;
 use crate::features::search::service::SearchQueryInput;
 use crate::features::search::text_extractor::{classify_file, FileCategory};
 use crate::features::vault::service as vault_service;
+use crate::features::watcher::service::{self as watcher_service, VaultFsEvent};
+use crate::shared::note_lock::{lock_every_note, lock_note};
+use crate::shared::vault_ignore::{load_vault_ignore_matcher, VaultIgnoreMatcher};
 use crate::shared::{io_utils, storage};
 
 #[derive(Debug)]
@@ -53,7 +62,10 @@ pub enum OpError {
 /// the active vault when omitted. Kept as a single constant so every tool that
 /// promises the fallback uses identical wording (asserted by the schema
 /// consistency test).
-pub const VAULT_ID_OPTIONAL_DESC: &str = "Vault identifier (optional if an active vault is set)";
+pub const VAULT_ID_OPTIONAL_DESC: &str = "Optional. Vault identifier. Omit it to use the vault of this session, or the vault that is open in the app. list_vaults gives the identifiers.";
+
+pub(crate) const NO_VAULT: &str =
+    "No vault_id provided and no active vault is set; pass vault_id or open a vault first.";
 
 /// Resolve an optional `vault_id` argument to a concrete vault id, falling back
 /// to the active vault when the argument is absent or empty. Errors with a
@@ -61,12 +73,9 @@ pub const VAULT_ID_OPTIONAL_DESC: &str = "Vault identifier (optional if an activ
 pub fn resolve_vault_id(app: &AppHandle, vault_id: Option<String>) -> Result<String, OpError> {
     match vault_id.filter(|v| !v.trim().is_empty()) {
         Some(id) => Ok(id),
-        None => get_active_vault_id(app)?.ok_or_else(|| {
-            OpError::BadRequest(
-                "No vault_id provided and no active vault is set; pass vault_id or open a vault first."
-                    .into(),
-            )
-        }),
+        None => {
+            get_active_vault_id(app)?.ok_or_else(|| OpError::BadRequest(NO_VAULT.into()))
+        }
     }
 }
 
@@ -95,16 +104,74 @@ pub(crate) fn ensure_note_path(path: &str) -> Result<(), OpError> {
 
 pub(crate) fn resolve_note_abs(root: &Path, path: &str) -> Result<PathBuf, OpError> {
     ensure_note_path(path)?;
-    safe_vault_abs(root, path).map_err(OpError::BadRequest)
+    resolve_visible_abs(root, path)
 }
 
-pub(crate) fn ensure_move_paths(path: &str, to: &str, is_folder: bool) -> Result<(), OpError> {
-    ensure_visible_path(to)?;
-    if is_folder {
-        ensure_visible_path(path)
-    } else {
-        ensure_note_path(path)
+fn resolve_visible_abs(root: &Path, path: &str) -> Result<PathBuf, OpError> {
+    ensure_visible_path(path)?;
+    let abs = safe_vault_abs(root, path).map_err(OpError::BadRequest)?;
+    let root = notes_service::canonical_vault_root(root).map_err(OpError::BadRequest)?;
+    match hidden_target_segment(&root, &abs) {
+        Ok(None) => Ok(abs),
+        Ok(Some(segment)) => Err(OpError::BadRequest(format!(
+            "cannot use \"{path}\": it goes through a link to \"{segment}\", which starts with a dot. Note tools do not open hidden files or folders."
+        ))),
+        Err(BrokenLink) => Err(OpError::BadRequest(format!(
+            "cannot use \"{path}\": it goes through a link to a file or folder that does not exist."
+        ))),
     }
+}
+
+struct BrokenLink;
+
+/// The hidden segment that `abs` leads to when each link in it is followed. The
+/// folders that the vault and the target share do not count, because the vault
+/// itself can be below a hidden folder.
+fn hidden_target_segment(canonical_root: &Path, abs: &Path) -> Result<Option<String>, BrokenLink> {
+    let target = nearest_real_path(abs)?;
+    let shared = canonical_root
+        .components()
+        .zip(target.components())
+        .take_while(|(a, b)| a == b)
+        .count();
+    Ok(target
+        .components()
+        .skip(shared)
+        .map(|segment| segment.as_os_str().to_string_lossy())
+        .find(|segment| segment.starts_with('.'))
+        .map(|segment| segment.into_owned()))
+}
+
+/// The path of a new note does not exist yet, so its nearest folder counts.
+fn nearest_real_path(abs: &Path) -> Result<PathBuf, BrokenLink> {
+    for path in abs.ancestors() {
+        if let Ok(real) = path.canonicalize() {
+            return Ok(real);
+        }
+        if path.symlink_metadata().is_ok() {
+            return Err(BrokenLink);
+        }
+    }
+    Ok(abs.to_path_buf())
+}
+
+fn leads_to_visible(canonical_root: &Path, abs: &Path) -> bool {
+    matches!(hidden_target_segment(canonical_root, abs), Ok(None))
+}
+
+pub(crate) fn ensure_move_paths(
+    root: &Path,
+    path: &str,
+    to: &str,
+    is_folder: bool,
+) -> Result<(), OpError> {
+    resolve_visible_abs(root, to)?;
+    if is_folder {
+        resolve_visible_abs(root, path)?;
+    } else {
+        resolve_note_abs(root, path)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn note_meta_in(root: &Path, path: &str) -> Result<NoteMeta, OpError> {
@@ -115,42 +182,6 @@ pub(crate) fn note_meta_in(root: &Path, path: &str) -> Result<NoteMeta, OpError>
 fn resolve_note_path(app: &AppHandle, vault_id: &str, path: &str) -> Result<PathBuf, OpError> {
     let root = storage::vault_path(app, vault_id).map_err(OpError::Internal)?;
     resolve_note_abs(&root, path)
-}
-
-// --- Note locks ---
-
-const NOTE_LOCK_STRIPES: usize = 64;
-
-// Tool calls run in parallel, and a change of a note is a read and then a
-// write. The lock covers both, so that no other change falls between them.
-// Take a note lock before any other lock, and never two with `lock_note`: two
-// notes can share a stripe.
-static NOTE_LOCKS: LazyLock<[Mutex<()>; NOTE_LOCK_STRIPES]> =
-    LazyLock::new(|| std::array::from_fn(|_| Mutex::new(())));
-
-pub(crate) fn lock_note(abs: &Path) -> MutexGuard<'static, ()> {
-    let mut hasher = DefaultHasher::new();
-    lock_key(abs).hash(&mut hasher);
-    lock_stripe(&NOTE_LOCKS[(hasher.finish() as usize) % NOTE_LOCK_STRIPES])
-}
-
-/// For a rename or a move, which also changes the notes that link to it.
-pub(crate) fn lock_every_note() -> Vec<MutexGuard<'static, ()>> {
-    NOTE_LOCKS.iter().map(lock_stripe).collect()
-}
-
-fn lock_stripe(stripe: &'static Mutex<()>) -> MutexGuard<'static, ()> {
-    stripe.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// One file has one key, also when a path goes through a symbolic link.
-fn lock_key(abs: &Path) -> PathBuf {
-    abs.canonicalize()
-        .or_else(|_| {
-            let parent = abs.parent().unwrap_or(abs).canonicalize()?;
-            Ok::<_, std::io::Error>(parent.join(abs.file_name().unwrap_or_default()))
-        })
-        .unwrap_or_else(|_| abs.to_path_buf())
 }
 
 // --- Shared arg structs ---
@@ -203,6 +234,8 @@ pub struct CreateNoteArgs {
     pub content: String,
     #[serde(default)]
     pub overwrite: bool,
+    #[serde(default)]
+    pub expected_mtime: Option<i64>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -210,6 +243,8 @@ pub struct WriteNoteArgs {
     pub vault_id: String,
     pub path: String,
     pub content: String,
+    #[serde(default)]
+    pub expected_mtime: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -234,46 +269,28 @@ pub struct NotesForTagArgs {
 
 // --- Service wrappers ---
 
-pub fn read_note(app: &AppHandle, vault_id: &str, path: &str) -> Result<(String, String), OpError> {
-    let abs = resolve_note_path(app, vault_id, path)?;
-    Ok((path.to_string(), read_existing(&abs)?))
+pub struct NoteText {
+    pub content: String,
+    pub mtime_ms: i64,
 }
 
-pub fn write_note(
-    app: &AppHandle,
-    vault_id: &str,
-    path: &str,
-    content: &str,
-) -> Result<String, OpError> {
-    let abs = resolve_note_path(app, vault_id, path)?;
-    let _lock = lock_note(&abs);
-    if !abs.exists() {
-        return Err(OpError::NotFound("note not found".into()));
-    }
-    io_utils::atomic_write(&abs, content.as_bytes()).map_err(OpError::Internal)?;
-    Ok(path.to_string())
+pub fn read_note(app: &AppHandle, vault_id: &str, path: &str) -> Result<NoteText, OpError> {
+    read_note_at(&resolve_note_path(app, vault_id, path)?)
 }
 
-/// Replaces a note only when `check` accepts its current text.
-pub fn replace_note(
-    app: &AppHandle,
-    vault_id: &str,
-    path: &str,
-    content: &str,
-    check: impl FnOnce(&str) -> Result<(), OpError>,
-) -> Result<String, OpError> {
-    replace_note_at(&resolve_note_path(app, vault_id, path)?, content, check)?;
-    Ok(path.to_string())
-}
-
-pub(crate) fn replace_note_at(
-    abs: &Path,
-    content: &str,
-    check: impl FnOnce(&str) -> Result<(), OpError>,
-) -> Result<(), OpError> {
+/// Takes the time before the text: if a different program writes the note
+/// between the two, the time is too old and the next change is refused.
+pub(crate) fn read_note_at(abs: &Path) -> Result<NoteText, OpError> {
     let _lock = lock_note(abs);
-    check(&read_existing(abs)?)?;
-    io_utils::atomic_write(abs, content.as_bytes()).map_err(OpError::Internal)
+    let mtime_ms = note_mtime(abs)?;
+    let content = read_existing(abs)?;
+    Ok(NoteText { content, mtime_ms })
+}
+
+fn note_mtime(abs: &Path) -> Result<i64, OpError> {
+    notes_service::file_meta(abs)
+        .map(|(mtime_ms, _, _)| mtime_ms)
+        .map_err(|e| OpError::NotFound(format!("Failed to read note: {e}")))
 }
 
 fn read_existing(abs: &Path) -> Result<String, OpError> {
@@ -281,25 +298,254 @@ fn read_existing(abs: &Path) -> Result<String, OpError> {
         .map_err(|e| OpError::NotFound(format!("Failed to read note: {}", e)))
 }
 
+pub(crate) fn ensure_unchanged(
+    path: &str,
+    expected_mtime: Option<i64>,
+    current_mtime: i64,
+) -> Result<(), OpError> {
+    match expected_mtime {
+        Some(expected) if expected != current_mtime => Err(OpError::Conflict(format!(
+            "cannot change \"{path}\": the note changed after you read it (expected_mtime {expected}, current mtime {current_mtime}). Nothing was written. Call read_note to get the current text, then make the change again."
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// The changes that the note tools make in one vault. Each change goes through
+/// `change`, which holds the note lock over the check, the read and the write,
+/// and calls `index` when the lock is free.
+pub(crate) struct NoteChanges<Index: Fn(&str)> {
+    pub root: PathBuf,
+    pub trash_root: PathBuf,
+    pub index: Index,
+}
+
+fn note_changes<'a>(
+    app: &'a AppHandle,
+    vault_id: &'a str,
+) -> Result<NoteChanges<impl Fn(&str) + 'a>, OpError> {
+    let (root, trash_root) =
+        notes_service::vault_and_trash_roots(app, vault_id).map_err(OpError::Internal)?;
+    Ok(NoteChanges {
+        root,
+        trash_root,
+        index: move |path: &str| index_note(app, vault_id, path),
+    })
+}
+
+pub(crate) fn index_note(app: &AppHandle, vault_id: &str, path: &str) {
+    let (app, vault_id, note) = (app.clone(), vault_id.to_string(), path.to_string());
+    index_in_time(path, move || search_service::index_upsert_note_inner(app, vault_id, note));
+}
+
+/// The writer thread of the index does nothing else while it loads a model, and
+/// a first download takes minutes.
+const INDEX_WAIT: Duration = Duration::from_secs(2);
+
+/// The write is complete at this point, so the tool answers also when the index
+/// is late or fails. A late update continues after the wait. An update reads the
+/// note when it runs, and one thread runs them all, so the last update of a note
+/// gives its present text in whatever order the updates arrive. The next sync of
+/// the vault repairs a failed update.
+pub(crate) fn index_in_time(
+    path: &str,
+    index: impl FnOnce() -> Result<(), String> + Send + 'static,
+) {
+    if let Err(error) = search_service::run_with_deadline(INDEX_WAIT, index) {
+        log::warn!("{path} is written, but its index update is late or failed: {error}");
+    }
+}
+
+/// Updates the notes one after the other, and waits while they go on. When one
+/// update is late, the others continue after the wait. The moved notes do not
+/// need the index for their repair, but a queued update of a different note can
+/// hold a link that the index does not show yet.
+pub(crate) fn index_each_in_time(
+    paths: Vec<String>,
+    index: impl Fn(&str) -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
+    let count = paths.len();
+    let (done, on_done) = mpsc::channel();
+    std::thread::spawn(move || {
+        for path in paths {
+            if let Err(error) = index(&path) {
+                log::warn!("{path} is moved, but its index update failed: {error}");
+            }
+            let _ = done.send(());
+        }
+    });
+    for _ in 0..count {
+        on_done.recv_timeout(INDEX_WAIT).map_err(|_| {
+            "the search index is late: a note that changed a short time before the move can keep its old link. Search for the old name to find it.".to_string()
+        })?;
+    }
+    Ok(())
+}
+
+impl<Index: Fn(&str)> NoteChanges<Index> {
+    pub(crate) fn change<T>(
+        &self,
+        path: &str,
+        expected_mtime: Option<i64>,
+        apply: impl FnOnce(&Path) -> Result<T, OpError>,
+    ) -> Result<T, OpError> {
+        let abs = resolve_note_abs(&self.root, path)?;
+        let lock = lock_note(&abs);
+        if expected_mtime.is_some() {
+            ensure_unchanged(path, expected_mtime, note_mtime(&abs)?)?;
+        }
+        let result = apply(&abs)?;
+        drop(lock);
+        (self.index)(path);
+        Ok(result)
+    }
+
+    pub(crate) fn replace(
+        &self,
+        path: &str,
+        content: &str,
+        expected_mtime: Option<i64>,
+    ) -> Result<i64, OpError> {
+        self.change(path, expected_mtime, |abs| {
+            if !abs.exists() {
+                return Err(OpError::NotFound("note not found".into()));
+            }
+            self.write_over(abs, path, content)
+        })
+    }
+
+    /// Replaces a note only when `check` accepts its current text.
+    pub(crate) fn replace_checked(
+        &self,
+        path: &str,
+        content: &str,
+        check: impl FnOnce(&str) -> Result<(), OpError>,
+    ) -> Result<i64, OpError> {
+        self.change(path, None, |abs| {
+            check(&read_existing(abs)?)?;
+            self.write_over(abs, path, content)
+        })
+    }
+
+    pub(crate) fn create_or_overwrite(
+        &self,
+        args: &CreateNoteArgs,
+        create: impl FnOnce() -> Result<NoteMeta, OpError>,
+    ) -> Result<CreateResult, OpError> {
+        self.change(&args.path, args.expected_mtime, |abs| {
+            if !abs.exists() {
+                return create().map(CreateResult::Created);
+            }
+            if !args.overwrite {
+                return Err(OpError::Conflict("note already exists".into()));
+            }
+            Ok(CreateResult::Overwritten {
+                path: args.path.clone(),
+                mtime_ms: self.write_over(abs, &args.path, &args.content)?,
+            })
+        })
+    }
+
+    pub(crate) fn append(
+        &self,
+        path: &str,
+        content: &str,
+        expected_mtime: Option<i64>,
+    ) -> Result<i64, OpError> {
+        self.change(path, expected_mtime, |abs| {
+            let mut new_content = read_existing(abs)?;
+            if !new_content.ends_with('\n') && !new_content.is_empty() {
+                new_content.push('\n');
+            }
+            new_content.push_str(content);
+            write_text(abs, &new_content)
+        })
+    }
+
+    pub(crate) fn prepend(
+        &self,
+        path: &str,
+        content: &str,
+        expected_mtime: Option<i64>,
+    ) -> Result<i64, OpError> {
+        self.change(path, expected_mtime, |abs| {
+            write_text(abs, &prepend_after_frontmatter(&read_existing(abs)?, content))
+        })
+    }
+
+    pub(crate) fn edit(&self, args: &NoteEdit) -> Result<AppliedEdit, OpError> {
+        let NoteEdit { path, old_string, new_string, replace_all, expected_mtime } = *args;
+        self.change(path, expected_mtime, |abs| {
+            let existing = read_existing(abs)?;
+            let replacements = if replace_all {
+                existing.matches(old_string).count().max(1)
+            } else {
+                1
+            };
+            let updated = apply_edit(&existing, old_string, new_string, replace_all)?;
+            let operations =
+                replacement_operations(path, &existing, old_string, new_string, replace_all)
+                    .map_err(OpError::BadRequest)?;
+            let mtime_ms = self.write_over(abs, path, &updated)?;
+            Ok(AppliedEdit { replacements, operations, mtime_ms })
+        })
+    }
+
+    pub(crate) fn ensure_frontmatter(&self, path: &str) -> Result<(), OpError> {
+        self.change(path, None, add_missing_frontmatter)
+    }
+
+    /// Writes text that removes old text. The old text goes to the trash first,
+    /// so that the user can get it back.
+    fn write_over(&self, abs: &Path, path: &str, content: &str) -> Result<i64, OpError> {
+        let current = std::fs::read(abs).map_err(|e| {
+            OpError::Internal(format!("cannot change {path}: cannot read the current text: {e}"))
+        })?;
+        if current != content.as_bytes() {
+            trash::copy_to_trash(&self.trash_root, abs, path, storage::now_ms())
+                .map_err(OpError::Internal)?;
+        }
+        write_text(abs, content)
+    }
+}
+
+fn write_text(abs: &Path, content: &str) -> Result<i64, OpError> {
+    io_utils::atomic_write(abs, content.as_bytes()).map_err(OpError::Internal)?;
+    note_mtime(abs)
+}
+
+pub fn write_note(app: &AppHandle, args: &WriteNoteArgs) -> Result<i64, OpError> {
+    note_changes(app, &args.vault_id)?.replace(&args.path, &args.content, args.expected_mtime)
+}
+
+pub fn replace_note(
+    app: &AppHandle,
+    vault_id: &str,
+    path: &str,
+    content: &str,
+    check: impl FnOnce(&str) -> Result<(), OpError>,
+) -> Result<i64, OpError> {
+    note_changes(app, vault_id)?.replace_checked(path, content, check)
+}
+
 pub fn append_to_note(
     app: &AppHandle,
     vault_id: &str,
     path: &str,
     content: &str,
-) -> Result<String, OpError> {
-    append_at(&resolve_note_path(app, vault_id, path)?, content)?;
-    Ok(path.to_string())
+    expected_mtime: Option<i64>,
+) -> Result<i64, OpError> {
+    note_changes(app, vault_id)?.append(path, content, expected_mtime)
 }
 
-pub(crate) fn append_at(abs: &Path, content: &str) -> Result<(), OpError> {
-    let _lock = lock_note(abs);
-    let mut new_content = read_existing(abs)?;
-    if !new_content.ends_with('\n') && !new_content.is_empty() {
-        new_content.push('\n');
-    }
-    new_content.push_str(content);
-
-    io_utils::atomic_write(abs, new_content.as_bytes()).map_err(OpError::Internal)
+pub fn prepend_to_note(
+    app: &AppHandle,
+    vault_id: &str,
+    path: &str,
+    content: &str,
+    expected_mtime: Option<i64>,
+) -> Result<i64, OpError> {
+    note_changes(app, vault_id)?.prepend(path, content, expected_mtime)
 }
 
 pub(crate) fn prepend_after_frontmatter(existing: &str, content: &str) -> String {
@@ -317,50 +563,24 @@ pub(crate) fn prepend_after_frontmatter(existing: &str, content: &str) -> String
     result
 }
 
-pub fn prepend_to_note(
-    app: &AppHandle,
-    vault_id: &str,
-    path: &str,
-    content: &str,
-) -> Result<String, OpError> {
-    prepend_at(&resolve_note_path(app, vault_id, path)?, content)?;
-    Ok(path.to_string())
-}
-
-pub(crate) fn prepend_at(abs: &Path, content: &str) -> Result<(), OpError> {
-    let _lock = lock_note(abs);
-    let new_content = prepend_after_frontmatter(&read_existing(abs)?, content);
-    io_utils::atomic_write(abs, new_content.as_bytes()).map_err(OpError::Internal)
-}
-
 pub enum CreateResult {
     Created(NoteMeta),
-    Overwritten(String),
+    Overwritten { path: String, mtime_ms: i64 },
 }
 
 pub fn create_note(app: &AppHandle, args: &CreateNoteArgs) -> Result<CreateResult, OpError> {
-    let abs = resolve_note_path(app, &args.vault_id, &args.path)?;
-    let _lock = lock_note(&abs);
-
-    if abs.exists() && !args.overwrite {
-        return Err(OpError::Conflict("note already exists".into()));
-    }
-
-    if args.overwrite && abs.exists() {
-        io_utils::atomic_write(&abs, args.content.as_bytes()).map_err(OpError::Internal)?;
-        return Ok(CreateResult::Overwritten(args.path.clone()));
-    }
-
-    notes_service::create_note_inner(
-        NoteCreateArgs {
-            vault_id: args.vault_id.clone(),
-            note_path: args.path.clone(),
-            initial_markdown: args.content.clone(),
-        },
-        app.clone(),
-    )
-    .map(CreateResult::Created)
-    .map_err(OpError::Internal)
+    let create = || {
+        notes_service::create_note_inner(
+            NoteCreateArgs {
+                vault_id: args.vault_id.clone(),
+                note_path: args.path.clone(),
+                initial_markdown: args.content.clone(),
+            },
+            app.clone(),
+        )
+        .map_err(OpError::Internal)
+    };
+    note_changes(app, &args.vault_id)?.create_or_overwrite(args, create)
 }
 
 /// Apply a unique-match string edit, mirroring the standard Edit contract:
@@ -616,39 +836,23 @@ fn describe_match_lines(content: &str, needle: &str) -> String {
     }
 }
 
-pub fn edit_note(
-    app: &AppHandle,
-    vault_id: &str,
-    path: &str,
-    old_string: &str,
-    new_string: &str,
-    replace_all: bool,
-) -> Result<(String, usize, Vec<crate::features::notes::edit_operation::NativeEditOperation>), OpError> {
-    let abs = resolve_note_path(app, vault_id, path)?;
-    let (replacements, operations) = edit_at(&abs, path, old_string, new_string, replace_all)?;
-    Ok((path.to_string(), replacements, operations))
+pub struct NoteEdit<'a> {
+    pub path: &'a str,
+    pub old_string: &'a str,
+    pub new_string: &'a str,
+    pub replace_all: bool,
+    pub expected_mtime: Option<i64>,
 }
 
-pub(crate) fn edit_at(
-    abs: &Path,
-    path: &str,
-    old_string: &str,
-    new_string: &str,
-    replace_all: bool,
-) -> Result<(usize, Vec<crate::features::notes::edit_operation::NativeEditOperation>), OpError> {
-    let _lock = lock_note(abs);
-    let existing = read_existing(abs)?;
+#[derive(Debug)]
+pub struct AppliedEdit {
+    pub replacements: usize,
+    pub operations: Vec<NativeEditOperation>,
+    pub mtime_ms: i64,
+}
 
-    let replacements = if replace_all {
-        existing.matches(old_string).count().max(1)
-    } else {
-        1
-    };
-    let updated = apply_edit(&existing, old_string, new_string, replace_all)?;
-
-    let operations = crate::features::notes::edit_operation::replacement_operations(path, &existing, old_string, new_string, replace_all).map_err(OpError::BadRequest)?;
-    io_utils::atomic_write(abs, updated.as_bytes()).map_err(OpError::Internal)?;
-    Ok((replacements, operations))
+pub fn edit_note(app: &AppHandle, vault_id: &str, edit: &NoteEdit) -> Result<AppliedEdit, OpError> {
+    note_changes(app, vault_id)?.edit(edit)
 }
 
 pub fn move_note(
@@ -656,57 +860,80 @@ pub fn move_note(
     vault_id: &str,
     path: &str,
     to: &str,
-) -> Result<(String, usize), OpError> {
+) -> Result<(String, LinkRepair), OpError> {
     let root = storage::vault_path(app, vault_id).map_err(OpError::Internal)?;
+    let path = path.trim_end_matches('/');
     let source_abs = safe_vault_abs(&root, path).map_err(OpError::BadRequest)?;
     let is_folder = source_abs
         .metadata()
         .map_err(|e| OpError::NotFound(format!("source not found: {}", e)))?
         .is_dir();
-    ensure_move_paths(path, to, is_folder)?;
+    ensure_move_paths(&root, path, to, is_folder)?;
 
-    let locks = lock_every_note();
-    let results = notes_service::move_items_inner(
-        MoveItemsArgs {
-            vault_id: vault_id.to_string(),
-            items: vec![MoveItem {
-                path: path.to_string(),
-                is_folder,
-            }],
-            target_folder: to.to_string(),
-            on_conflict: notes_service::MoveConflictPolicy::Fail,
-        },
-        app.clone(),
-    )
-    .map_err(OpError::Internal)?;
-    drop(locks);
-
-    let result = results
+    let announce = |event| watcher_service::emit(app, event);
+    let new_path = with_announced_move(announce, vault_id, path, is_folder, || {
+        let _locks = lock_every_note();
+        let result = notes_service::move_items_inner(
+            MoveItemsArgs {
+                vault_id: vault_id.to_string(),
+                items: vec![MoveItem {
+                    path: path.to_string(),
+                    is_folder,
+                }],
+                target_folder: to.to_string(),
+                on_conflict: notes_service::MoveConflictPolicy::Fail,
+            },
+            app.clone(),
+        )
+        .map_err(OpError::Internal)?
         .into_iter()
         .next()
         .ok_or_else(|| OpError::Internal("no move result".into()))?;
 
-    if !result.success {
-        return Err(OpError::Internal(
-            result.error.unwrap_or_else(|| "move failed".into()),
-        ));
-    }
+        if !result.success {
+            return Err(OpError::Internal(
+                result.error.unwrap_or_else(|| "move failed".into()),
+            ));
+        }
+        Ok(result.new_path)
+    })?;
 
     let path_map = if is_folder {
-        build_folder_move_path_map(&root, &result.path, &result.new_path)
+        build_folder_move_path_map(&root, path, &new_path)
     } else {
-        let mut m = HashMap::new();
-        m.insert(result.path.clone(), result.new_path.clone());
-        m
+        HashMap::from([(path.to_string(), new_path.clone())])
     };
 
-    let updated = repair_links_for(app, vault_id, &path_map).unwrap_or(0);
-    Ok((result.new_path, updated))
+    let repair = repair_links_for(app, vault_id, &path_map);
+    Ok((new_path, repair))
+}
+
+/// `run` gives the new path. The window must know about the move before the
+/// watcher reports that the old path is gone, or it closes the tab of the note.
+pub(crate) fn with_announced_move(
+    announce: impl Fn(VaultFsEvent),
+    vault_id: &str,
+    path: &str,
+    is_folder: bool,
+    run: impl FnOnce() -> Result<String, OpError>,
+) -> Result<String, OpError> {
+    announce(VaultFsEvent::MoveStarted {
+        vault_id: vault_id.to_string(),
+        path: path.to_string(),
+    });
+    let moved = run();
+    announce(VaultFsEvent::MoveEnded {
+        vault_id: vault_id.to_string(),
+        path: path.to_string(),
+        new_path: moved.as_ref().ok().cloned(),
+        is_folder,
+    });
+    moved
 }
 
 /// After a folder move from `old_root` → `new_root`, walk the new location
-/// and build the `old_subpath → new_subpath` map for every `.md` descendant.
-/// Backlinks point at specific note paths, so every child needs its own entry.
+/// and build the `old_subpath → new_subpath` map for every note and board.
+/// Backlinks point at specific paths, so every child needs its own entry.
 fn build_folder_move_path_map(
     vault_root: &Path,
     old_root: &str,
@@ -727,7 +954,7 @@ fn build_folder_move_path_map(
             Err(_) => continue,
         };
         let rel_str = rel.to_string_lossy().replace('\\', "/");
-        if !rel_str.ends_with(".md") {
+        if !rel_str.ends_with(".md") && !is_board(entry.path()) {
             continue;
         }
         let suffix = match rel_str.strip_prefix(&format!("{}/", new_root)) {
@@ -742,33 +969,63 @@ fn build_folder_move_path_map(
 }
 
 pub fn delete_note(app: &AppHandle, vault_id: &str, path: &str) -> Result<(), OpError> {
-    let _lock = lock_note(&resolve_note_path(app, vault_id, path)?);
-    notes_service::delete_note_inner(
-        NoteDeleteArgs {
-            vault_id: vault_id.to_string(),
-            note_id: path.to_string(),
-        },
-        app.clone(),
-    )
-    .map(|_| ())
-    .map_err(OpError::Internal)
+    note_changes(app, vault_id)?.change(path, None, |_| {
+        notes_service::delete_note_inner(
+            NoteDeleteArgs {
+                vault_id: vault_id.to_string(),
+                note_id: path.to_string(),
+            },
+            app.clone(),
+        )
+        .map(|_| ())
+        .map_err(OpError::Internal)
+    })
 }
 
+/// The paths that the note tools accept. A blank folder, "/" and "." are the
+/// root of the vault.
 pub(crate) fn listable_notes(
-    mut notes: Vec<NoteMeta>,
+    root: &Path,
+    ignore_matcher: &VaultIgnoreMatcher,
     folder: Option<&str>,
-) -> Result<Vec<NoteMeta>, OpError> {
-    notes.retain(|n| ensure_note_path(&n.path).is_ok());
-    if let Some(folder) = folder {
-        ensure_visible_path(folder)?;
-        let prefix = if folder.ends_with('/') {
-            folder.to_string()
-        } else {
-            format!("{}/", folder)
-        };
-        notes.retain(|n| n.path.starts_with(&prefix));
+) -> Result<Vec<String>, OpError> {
+    let folder = folder.map(|folder| folder.trim().trim_matches('/')).unwrap_or_default();
+    let folder = folder.strip_prefix("./").unwrap_or(folder);
+    let is_root = folder.is_empty() || folder == ".";
+    if !is_root {
+        resolve_visible_abs(root, folder)?;
     }
-    Ok(notes)
+    let canonical_root = notes_service::canonical_vault_root(root).map_err(OpError::Internal)?;
+    let mut paths = notes_service::list_note_paths(root, ignore_matcher, |link| {
+        leads_to_visible(&canonical_root, link)
+    })
+    .map_err(OpError::Internal)?;
+    let prefix = format!("{folder}/");
+    paths.retain(|path| {
+        (is_root || path.starts_with(&prefix)) && ensure_note_path(path).is_ok()
+    });
+    Ok(paths)
+}
+
+/// The metadata of one page of notes. It comes from the index and never from the
+/// note text: a read of an online-only file waits for the sync program.
+pub(crate) fn note_page(
+    root: &Path,
+    paths: Vec<String>,
+    limit: usize,
+    offset: usize,
+    cached_meta: impl FnOnce(&[String]) -> Option<HashMap<String, CachedNoteMeta>>,
+) -> Result<PaginatedResponse<NoteMeta>, OpError> {
+    let canonical_root = notes_service::canonical_vault_root(root).map_err(OpError::Internal)?;
+    let total = paths.len();
+    let page: Vec<String> = paths.into_iter().skip(offset).take(limit).collect();
+    let cached = cached_meta(&page);
+    let items = page
+        .iter()
+        .map(|path| notes_service::note_meta_from_index(&canonical_root, path, cached.as_ref()))
+        .collect::<Result<_, _>>()
+        .map_err(OpError::Internal)?;
+    Ok(PaginatedResponse { items, total, limit, offset })
 }
 
 pub fn list_notes(
@@ -778,18 +1035,16 @@ pub fn list_notes(
     limit: usize,
     offset: usize,
 ) -> Result<PaginatedResponse<NoteMeta>, OpError> {
-    let notes =
-        notes_service::list_notes_inner(app.clone(), vault_id.to_string()).map_err(OpError::Internal)?;
-    let notes = listable_notes(notes, folder)?;
-
-    let total = notes.len();
-    let items: Vec<NoteMeta> = notes.into_iter().skip(offset).take(limit).collect();
-
-    Ok(PaginatedResponse {
-        items,
-        total,
-        limit,
-        offset,
+    let root = storage::vault_path(app, vault_id).map_err(OpError::Internal)?;
+    let ignore_matcher =
+        load_vault_ignore_matcher(app, vault_id, &root).map_err(OpError::Internal)?;
+    let paths = listable_notes(&root, &ignore_matcher, folder)?;
+    note_page(&root, paths, limit, offset, |page| {
+        search_service::with_read_conn(app, vault_id, |conn| {
+            search_db::get_cached_note_meta(conn, page)
+        })
+        .inspect_err(|error| log::warn!("list_notes gives file names as titles: {error}"))
+        .ok()
     })
 }
 
@@ -805,69 +1060,41 @@ pub fn search_notes_db(
     .map_err(OpError::Internal)
 }
 
-pub fn search_notes_index(
+/// The search for an agent that asks for keywords, or that has no query vector.
+pub fn search_notes_by_keywords(
     app: &AppHandle,
     vault_id: &str,
     query: &str,
     limit: usize,
-) -> Result<Vec<crate::features::search::model::SearchHit>, OpError> {
-    let query_input = SearchQueryInput {
+) -> Result<Vec<HybridSearchHit>, OpError> {
+    let query = SearchQueryInput {
         raw: query.to_string(),
         text: query.to_string(),
         scope: SearchScope::All,
         path_filter: None,
     };
-
-    search_service::index_search_inner(
-        app.clone(),
-        vault_id.to_string(),
-        query_input,
-        Some(limit),
-        Some(true),
-    )
-        .map(|hits| {
-            hits.into_iter()
-                .take(limit)
-                .map(|mut h| {
-                    // BM25 is negative (more negative = better); negate so all
-                    // MCP-exposed scores are positive higher-is-better.
-                    h.score = -h.score;
-                    h
-                })
-                .collect()
-        })
-        .map_err(OpError::Internal)
+    search_service::with_read_conn(app, vault_id, |conn| {
+        hybrid::context_keyword_search(conn, &query, limit, true)
+    })
+    .map_err(OpError::Internal)
 }
 
-/// On semantic failure falls back to FTS; the second tuple element carries the
-/// fallback reason so callers can surface the degradation.
+/// On semantic failure falls back to keywords; the second tuple element carries
+/// the fallback reason so callers can surface the degradation.
 pub fn search_notes_hybrid(
     app: &AppHandle,
     vault_id: &str,
     query: &str,
     limit: usize,
-) -> Result<(Vec<crate::features::search::model::HybridSearchHit>, Option<String>), OpError> {
+) -> Result<(Vec<HybridSearchHit>, Option<String>), OpError> {
     match search_service::context_search_sync(app, vault_id, query, limit) {
         Ok(response) => Ok((
             response.hits,
             response.keyword_only.map(|reason| reason.to_string()),
         )),
         Err(err) => {
-            log::warn!("semantic search unavailable, falling back to FTS: {err}");
-            search_notes_index(app, vault_id, query, limit).map(|hits| {
-                let hits = hits
-                    .into_iter()
-                    .map(|h| crate::features::search::model::HybridSearchHit {
-                        note: h.note,
-                        score: h.score,
-                        snippet: h.snippet,
-                        snippet_page: None,
-                        source: crate::features::search::model::HitSource::Fts,
-                        matched_section: None,
-                    })
-                    .collect();
-                (hits, Some(err))
-            })
+            log::warn!("semantic search unavailable, falling back to keywords: {err}");
+            search_notes_by_keywords(app, vault_id, query, limit).map(|hits| (hits, Some(err)))
         }
     }
 }
@@ -987,17 +1214,11 @@ pub(crate) fn render_frontmatter(title: &str, date: &str) -> String {
     format!("---\ntitle: {}\ndate_created: {}\n---\n\n", yaml_quote(title), date)
 }
 
-pub fn ensure_frontmatter(
-    app: &AppHandle,
-    vault_id: &str,
-    path: &str,
-) -> Result<String, OpError> {
-    ensure_frontmatter_at(&resolve_note_path(app, vault_id, path)?)?;
-    Ok(path.to_string())
+pub fn ensure_frontmatter(app: &AppHandle, vault_id: &str, path: &str) -> Result<(), OpError> {
+    note_changes(app, vault_id)?.ensure_frontmatter(path)
 }
 
-pub(crate) fn ensure_frontmatter_at(abs: &Path) -> Result<(), OpError> {
-    let _lock = lock_note(abs);
+fn add_missing_frontmatter(abs: &Path) -> Result<(), OpError> {
     let existing = read_existing(abs)?;
 
     if find_frontmatter_end(&existing).is_some() {
@@ -1024,110 +1245,152 @@ pub fn rename_note_and_update_links(
     vault_id: &str,
     old_path: &str,
     new_path: &str,
-) -> Result<(String, usize), OpError> {
-    ensure_note_path(old_path)?;
-    ensure_note_path(new_path)?;
-    let locks = lock_every_note();
-    notes_service::rename_note_inner(
-        NoteRenameArgs {
-            vault_id: vault_id.to_string(),
-            from: old_path.to_string(),
-            to: new_path.to_string(),
-        },
-        app.clone(),
-    )
-    .map_err(OpError::Internal)?;
-    drop(locks);
+) -> Result<(String, LinkRepair), OpError> {
+    resolve_note_path(app, vault_id, old_path)?;
+    resolve_note_path(app, vault_id, new_path)?;
+    let announce = |event| watcher_service::emit(app, event);
+    with_announced_move(announce, vault_id, old_path, false, || {
+        let _locks = lock_every_note();
+        notes_service::rename_note_inner(
+            NoteRenameArgs {
+                vault_id: vault_id.to_string(),
+                from: old_path.to_string(),
+                to: new_path.to_string(),
+            },
+            app.clone(),
+        )
+        .map_err(OpError::Internal)?;
+        Ok(new_path.to_string())
+    })?;
 
     let mut path_map = HashMap::new();
     path_map.insert(old_path.to_string(), new_path.to_string());
-    let updated_count = repair_links_for(app, vault_id, &path_map).unwrap_or(0);
+    let repair = repair_links_for(app, vault_id, &path_map);
 
-    Ok((format!("{} → {}", old_path, new_path), updated_count))
+    Ok((format!("{} → {}", old_path, new_path), repair))
 }
 
-/// Rewrite backlinks for every `(old_path → new_path)` entry in `path_map`.
+/// The result of a link repair. A problem names the note, or the step, that
+/// kept an old link.
+#[derive(Debug, Default)]
+pub struct LinkRepair {
+    pub updated: usize,
+    pub problems: Vec<String>,
+}
+
+impl LinkRepair {
+    fn record(&mut self, path: &str, result: Result<bool, String>) {
+        match result {
+            Ok(changed) => self.updated += usize::from(changed),
+            Err(error) => self.record_problem(format!("{path}: {error}")),
+        }
+    }
+
+    fn record_problem(&mut self, problem: String) {
+        log::warn!("Link repair is not complete: {problem}");
+        self.problems.push(problem);
+    }
+}
+
+/// Rewrite the links for every `(old_path → new_path)` entry in `path_map`.
 ///
-/// Best-effort: a stale index, a missing file, or a failed write counts as a
-/// skip and is reflected in the returned count, not as an error. The caller
-/// has already committed the filesystem mutation by the time we get here
-/// (writes-complete-first), so partial rewrites are recoverable by rerunning.
+/// The caller has already committed the filesystem mutation by the time we get
+/// here (writes-complete-first), so a problem is reported in the result and
+/// does not stop the repair of the other notes.
 ///
 /// To avoid silently missing sources when the index lags the write, we
-/// `index_upsert_note` each *new* path before querying backlinks. This makes
+/// `index_upsert_note` each *new* path before querying link sources. This makes
 /// the new note discoverable by downstream readers even if the indexer
-/// thread hasn't observed the rename yet. See the module docs.
+/// thread hasn't observed the rename yet. The wait has a limit, see
+/// `index_each_in_time`. See the module docs.
 pub fn repair_links_for(
     app: &AppHandle,
     vault_id: &str,
     path_map: &HashMap<String, String>,
-) -> Result<usize, OpError> {
+) -> LinkRepair {
+    let mut repair = LinkRepair::default();
     if path_map.is_empty() {
-        return Ok(0);
+        return repair;
     }
 
-    let vault_root = storage::vault_path(app, vault_id).map_err(OpError::Internal)?;
-
-    for new_path in path_map.values() {
-        let _ = search_service::index_upsert_note_inner(
-            app.clone(),
-            vault_id.to_string(),
-            new_path.clone(),
-        );
+    let (index_app, index_vault) = (app.clone(), vault_id.to_string());
+    let indexed = index_each_in_time(path_map.values().cloned().collect(), move |path| {
+        search_service::index_upsert_note_inner(
+            index_app.clone(),
+            index_vault.clone(),
+            path.to_string(),
+        )
+    });
+    if let Err(late) = indexed {
+        repair.record_problem(late);
     }
 
-    let mut updated_count = 0usize;
-    let mut visited: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-    for old_path in path_map.keys() {
-        let backlink_notes = match search_service::with_read_conn(app, vault_id, |conn| {
-            search_db::get_backlinks(conn, old_path)
-        }) {
-            Ok(notes) => notes,
-            Err(_) => continue,
-        };
-
-        for note in backlink_notes {
-            if path_map.contains_key(&note.path) {
-                continue;
-            }
-            if !visited.insert(note.path.clone()) {
-                continue;
-            }
-
-            if rewrite_links_at(&vault_root.join(&note.path), &note.path, &note.path, path_map) {
-                updated_count += 1;
-            }
+    let lookup = storage::vault_path(app, vault_id).and_then(|vault_root| {
+        search_service::with_read_conn(app, vault_id, |conn| {
+            Ok((
+                vault_root,
+                link_rewrite::list_note_paths(conn)?,
+                link_rewrite::find_link_sources(conn, path_map)?,
+            ))
+        })
+    });
+    match lookup {
+        Ok((vault_root, note_paths, sources)) => {
+            let links = LinkMoves::new(note_paths, path_map);
+            let board_guard = app.state::<WatchedBoard>();
+            repair_vault_links(&vault_root, &board_guard, &sources, path_map, &links, &mut repair);
         }
+        Err(error) => repair.record_problem(format!("link lookup: {error}")),
     }
-
-    for (old_path, new_path) in path_map {
-        if rewrite_links_at(&vault_root.join(new_path), old_path, new_path, path_map) {
-            updated_count += 1;
-        }
-    }
-
-    Ok(updated_count)
+    repair
 }
 
-/// `true` when the note had links to change and the write succeeded.
+pub(crate) fn repair_vault_links(
+    vault_root: &Path,
+    board_guard: &WatchedBoard,
+    sources: &[String],
+    path_map: &HashMap<String, String>,
+    links: &LinkMoves,
+    repair: &mut LinkRepair,
+) {
+    repair_links_in(vault_root, sources, path_map, links, repair);
+    let boards = rewrite_vault_boards(vault_root, board_guard, links);
+    repair.updated += boards.updated;
+    for problem in boards.failed.into_iter().chain(boards.skipped) {
+        repair.record_problem(problem);
+    }
+}
+
+pub(crate) fn repair_links_in(
+    vault_root: &Path,
+    sources: &[String],
+    path_map: &HashMap<String, String>,
+    links: &LinkMoves,
+    repair: &mut LinkRepair,
+) {
+    let linking = sources.iter().map(|path| (path, path));
+    for (old_path, new_path) in linking.chain(path_map) {
+        if new_path.ends_with(".md") {
+            let result = rewrite_links_at(&vault_root.join(new_path), old_path, new_path, links);
+            repair.record(new_path, result);
+        }
+    }
+}
+
+/// `true` when the note had links to change.
 pub(crate) fn rewrite_links_at(
     abs: &Path,
     old_path: &str,
     new_path: &str,
-    path_map: &HashMap<String, String>,
-) -> bool {
+    links: &LinkMoves,
+) -> Result<bool, String> {
     let _lock = lock_note(abs);
-    let Ok(content) = std::fs::read_to_string(abs) else {
-        return false;
-    };
-    let result = search_service::rewrite_note_links(
-        content,
-        old_path.to_string(),
-        new_path.to_string(),
-        path_map.clone(),
-    );
-    result.changed && io_utils::atomic_write(abs, result.markdown.as_bytes()).is_ok()
+    let content = std::fs::read_to_string(abs).map_err(|e| e.to_string())?;
+    let result = link_rewrite::rewrite_links(content, old_path, new_path, links);
+    if result.changed {
+        io_utils::atomic_write(abs, result.markdown.as_bytes())?;
+    }
+    Ok(result.changed)
 }
 
 #[cfg(test)]
@@ -1344,6 +1607,7 @@ mod tests {
         std::fs::write(new_root.join("b.md"), "b").expect("b.md");
         std::fs::write(new_root.join("sub/c.md"), "c").expect("sub/c.md");
         std::fs::write(new_root.join("readme.txt"), "readme").expect("readme.txt");
+        std::fs::write(new_root.join("plan.canvas"), "{}").expect("plan.canvas");
 
         let map = build_folder_move_path_map(root, "old_folder", "new_folder");
 
@@ -1359,7 +1623,11 @@ mod tests {
             map.get("old_folder/sub/c.md").map(String::as_str),
             Some("new_folder/sub/c.md")
         );
-        assert_eq!(map.len(), 3, "non-md files should be excluded");
+        assert_eq!(
+            map.get("old_folder/plan.canvas").map(String::as_str),
+            Some("new_folder/plan.canvas")
+        );
+        assert_eq!(map.len(), 4, "only notes and boards have links");
     }
 
     #[test]

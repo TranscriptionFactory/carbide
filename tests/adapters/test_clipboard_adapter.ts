@@ -17,6 +17,9 @@ export function create_test_clipboard_adapter(): ClipboardPort & {
       calls.write_text.push(text);
       return Promise.resolve();
     },
+    read_rich() {
+      return Promise.resolve({ html: "", text: "" });
+    },
     write_rich(payload) {
       calls.write_rich.push(payload);
       return Promise.resolve();

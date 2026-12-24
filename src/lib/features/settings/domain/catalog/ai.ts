@@ -109,7 +109,8 @@ export const AI_SETTINGS: SettingEntry[] = [
   select("ai_execution_timeout_seconds", {
     section: "Providers",
     label: "Execution Timeout",
-    description: "Maximum time an AI text run may take before it is stopped",
+    description:
+      "Maximum time for an AI text run. An agent run on an API provider stops when the model sends no output for this time. Agent runs of CLI agents have no limit.",
     keywords: ["ai", "timeout", "seconds", "duration", "cli"],
     options: AI_TIMEOUT_OPTIONS,
     width: "w-28",

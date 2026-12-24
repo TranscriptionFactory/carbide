@@ -1,5 +1,5 @@
 import type { NoteId, NotePath } from "$lib/shared/types/ids";
-import type { NoteMeta } from "$lib/shared/types/note";
+import { is_linked_note_path, type NoteMeta } from "$lib/shared/types/note";
 import type {
   FileMeta,
   FolderContents,
@@ -7,8 +7,11 @@ import type {
 } from "$lib/shared/types/filetree";
 import {
   is_path_same_or_descendant,
+  note_name_from_path,
   paths_equal_ignore_case,
+  rebase_path,
 } from "$lib/shared/utils/path";
+import type { TrashListEntry } from "$lib/features/note/types/trash";
 import type { ClosedTabsSnapshot } from "$lib/features/tab";
 
 function normalized_note_path(path: NotePath): NotePath {
@@ -61,7 +64,13 @@ export type DeletedItem = {
   label: string;
   removed: RemovedSubtree;
   closed_tabs: ClosedTabsSnapshot | null;
+  proposal_ids?: string[];
+  chat_ids?: string[];
+  // Items that one command deleted. One Undo restores them together.
+  batch_id?: string;
 };
+
+const batch_key = (item: DeletedItem) => item.batch_id ?? item.trash_id;
 
 function merge_by_path<T extends { path: string }>(
   current: T[],
@@ -77,10 +86,13 @@ function merge_by_path<T extends { path: string }>(
 export class NotesStore {
   notes = $state<NoteMeta[]>([]);
   deleted_items = $state.raw<DeletedItem[]>([]);
+  trashed_entries = $state.raw<TrashListEntry[]>([]);
   folder_paths = $state<string[]>([]);
   files = $state<FileMeta[]>([]);
   recent_notes = $state<NoteMeta[]>([]);
   starred_paths = $state<string[]>([]);
+  // The files that the index lists, also those in folders that are not loaded.
+  indexed_paths = $state.raw<string[]>([]);
   note_access_history = $state<Map<string, number[]>>(new Map());
   dashboard_stats = $state<{
     status: "idle" | "loading" | "ready" | "error";
@@ -104,13 +116,32 @@ export class NotesStore {
     );
   }
 
+  set_indexed_paths(paths: string[]) {
+    this.indexed_paths = paths;
+  }
+
+  forget_indexed_path(path: string) {
+    this.indexed_paths = this.indexed_paths.filter(
+      (indexed) => !is_path_same_or_descendant(indexed, path),
+    );
+  }
+
+  private rename_indexed_path(old_path: string, new_path: string) {
+    this.indexed_paths = this.indexed_paths.map((path) =>
+      rebase_path(path, old_path, new_path),
+    );
+  }
+
   remove_note(note_id: NoteId) {
+    this.forget_indexed_path(note_id);
     this.notes = this.notes.filter((note) => note.id !== note_id);
     this.remove_starred_path(note_id);
   }
 
   rename_note(old_path: NotePath, new_path: NotePath) {
-    const normalized_new = normalized_note_path(new_path);
+    const normalized_new = old_path.endsWith(".md")
+      ? normalized_note_path(new_path)
+      : new_path;
     const parts = normalized_new.split("/");
     const leaf = parts[parts.length - 1] ?? "";
     const name = leaf.slice(0, -3);
@@ -130,6 +161,7 @@ export class NotesStore {
       .sort((a, b) => a.path.localeCompare(b.path));
 
     this.rename_starred_path(old_path, normalized_new);
+    this.rename_indexed_path(old_path, normalized_new);
   }
 
   update_note_blurb(note_id: NoteId, blurb: string) {
@@ -218,6 +250,19 @@ export class NotesStore {
     this.recent_notes = normalize_recent_notes(filtered);
   }
 
+  repath_recent_note(old_path: NotePath, new_path: NotePath) {
+    const next_note =
+      this.notes.find((note) => note.path === new_path) ??
+      this.recent_notes.find((note) => note.path === old_path);
+    if (!next_note) return;
+    this.rename_recent_note(old_path, {
+      ...next_note,
+      id: new_path,
+      path: new_path,
+      name: note_name_from_path(new_path),
+    });
+  }
+
   update_recent_note_path_prefix(old_prefix: string, new_prefix: string) {
     const updated = this.recent_notes.map((note) => {
       if (!note.path.startsWith(old_prefix)) {
@@ -235,7 +280,26 @@ export class NotesStore {
   }
 
   set_folder_paths(folder_paths: string[]) {
-    this.folder_paths = [...folder_paths].sort((a, b) => a.localeCompare(b));
+    // The disk does not list the linked sources, and the tree shows them.
+    const linked_paths = this.folder_paths.filter(is_linked_note_path);
+    this.folder_paths = [...new Set([...folder_paths, ...linked_paths])].sort(
+      (a, b) => a.localeCompare(b),
+    );
+  }
+
+  get vault_folder_paths(): string[] {
+    return this.folder_paths.filter((path) => !is_linked_note_path(path));
+  }
+
+  holds_path(path: string): boolean {
+    return (
+      this.folder_paths.includes(path) ||
+      this.notes.some((note) => note.path === path) ||
+      this.files.some((file) => file.path === path) ||
+      this.indexed_paths.some((indexed) =>
+        is_path_same_or_descendant(indexed, path),
+      )
+    );
   }
 
   set_starred_paths(paths: string[]) {
@@ -308,6 +372,7 @@ export class NotesStore {
       (folder_path) => folder_path !== path && !folder_path.startsWith(prefix),
     );
     this.remove_starred_paths_by_prefix(path);
+    this.forget_indexed_path(path);
   }
 
   capture_subtree(path: string): RemovedSubtree {
@@ -337,18 +402,40 @@ export class NotesStore {
   }
 
   push_deleted_item(item: DeletedItem) {
-    this.deleted_items = [...this.deleted_items, item].slice(
-      -DELETED_ITEMS_LIMIT,
+    const items = [...this.deleted_items, item];
+    const kept_batches = new Set(
+      [...new Set(items.map(batch_key))].slice(-DELETED_ITEMS_LIMIT),
+    );
+    this.deleted_items = items.filter((entry) =>
+      kept_batches.has(batch_key(entry)),
     );
   }
 
-  take_deleted_item(trash_id?: string): DeletedItem | null {
+  take_deleted_batch(trash_id?: string): DeletedItem[] {
     const item = trash_id
       ? this.deleted_items.find((entry) => entry.trash_id === trash_id)
       : this.deleted_items.at(-1);
+    if (!item) return [];
+    const is_in_batch = (entry: DeletedItem) =>
+      batch_key(entry) === batch_key(item);
+    const batch = this.deleted_items.filter(is_in_batch);
+    this.deleted_items = this.deleted_items.filter(
+      (entry) => !is_in_batch(entry),
+    );
+    return batch;
+  }
+
+  take_deleted_item(trash_id: string): DeletedItem | null {
+    const item = this.deleted_items.find(
+      (entry) => entry.trash_id === trash_id,
+    );
     if (!item) return null;
     this.deleted_items = this.deleted_items.filter((entry) => entry !== item);
     return item;
+  }
+
+  set_trashed_entries(entries: TrashListEntry[]) {
+    this.trashed_entries = entries;
   }
 
   rename_folder(old_path: string, new_path: string) {
@@ -384,6 +471,7 @@ export class NotesStore {
     });
 
     this.rename_starred_paths_by_prefix(old_path, new_path);
+    this.rename_indexed_path(old_path, new_path);
   }
 
   merge_folder_contents(folder_path: string, contents: FolderContents) {
@@ -525,8 +613,10 @@ export class NotesStore {
     this.files = [];
     this.recent_notes = [];
     this.starred_paths = [];
+    this.indexed_paths = [];
     this.note_access_history = new Map();
     this.deleted_items = [];
+    this.trashed_entries = [];
     this.clear_dashboard_stats();
   }
 }

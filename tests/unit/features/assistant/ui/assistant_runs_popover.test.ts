@@ -131,6 +131,17 @@ describe("assistant_runs_popover.svelte", () => {
     view.cleanup();
   });
 
+  it("states the wait one time, so the name of the run keeps its width", () => {
+    const view = render_popover({
+      runs: [make_run_record({ id: "waits", status: "awaiting_permission" })],
+    });
+
+    const row = get_row("waits");
+    expect(text_of(row, "assistant-stop-waits").trim()).toBe("Stop");
+    expect(row.textContent.match(/waiting for approval/gi)).toHaveLength(1);
+    view.cleanup();
+  });
+
   it("shows kind glyph, label and elapsed time derived from started_at", () => {
     const view = render_popover({
       runs: [

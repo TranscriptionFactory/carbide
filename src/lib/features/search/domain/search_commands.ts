@@ -581,11 +581,26 @@ const BASE_COMMANDS: CommandDefinition[] = [
     when: (ctx) => ctx.has_open_note,
   },
   {
+    id: "move_to_folder",
+    label: "Move to Folder…",
+    description: "Move the open file to another folder",
+    keywords: ["move", "folder", "organize", "relocate", "note", "file"],
+    icon: "folder-open",
+    when: (ctx) => ctx.has_open_note || ctx.has_open_document === true,
+  },
+  {
     id: "undo_delete",
     label: "Undo Delete",
     description: "Restore the most recently deleted note or folder",
     keywords: ["undo", "restore", "delete", "trash", "note", "folder"],
     icon: "rotate-ccw",
+  },
+  {
+    id: "recently_deleted",
+    label: "Recently Deleted",
+    description: "Restore or delete for good what is in the trash",
+    keywords: ["trash", "bin", "restore", "deleted", "recover", "version"],
+    icon: "trash",
   },
   {
     id: "duplicate_note",

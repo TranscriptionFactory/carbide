@@ -167,6 +167,9 @@ mod specta_export {
                 crate::features::notes::service::move_items,
                 crate::features::notes::service::delete_folder,
                 crate::features::notes::service::restore_trashed_entry,
+                crate::features::notes::service::list_trash,
+                crate::features::notes::service::delete_trashed_entries,
+                crate::features::notes::service::trash_vault_file,
                 crate::features::notes::service::purge_expired_trash,
                 crate::features::notes::service::list_folder_contents,
                 crate::features::notes::proposal_mutations::prepare_proposal_rename,
@@ -176,6 +179,7 @@ mod specta_export {
                 crate::features::notes::service::get_folder_stats,
                 crate::features::notes::service::read_vault_file,
                 crate::features::notes::service::write_vault_file,
+                crate::features::notes::service::copy_vault_file_aside,
                 // Search commands (26)
                 crate::features::search::service::index_build,
                 crate::features::search::service::index_sync_paths,
@@ -239,6 +243,7 @@ mod specta_export {
                 crate::features::git::service::git_push_with_upstream,
                 // Vault commands (10)
                 crate::features::vault::service::open_vault,
+                crate::features::vault::service::approve_vault_links,
                 crate::features::vault::service::open_vault_by_id,
                 crate::features::vault::service::open_folder,
                 crate::features::vault::service::is_vault_folder,
@@ -274,14 +279,14 @@ mod specta_export {
                 crate::features::ai::permissions::agent_permission_grants,
                 crate::features::ai::permissions::agent_permission_revoke,
                 crate::features::ai::agent_handoff::open_vault_in_agent,
-                crate::features::ai::secrets::ai_set_api_key,
-                crate::features::ai::secrets::ai_delete_api_key,
-                crate::features::ai::secrets::ai_has_api_key,
+                crate::features::ai::key_store::ai_set_api_key,
+                crate::features::ai::key_store::ai_delete_api_key,
+                crate::features::ai::key_store::ai_has_api_key,
                 // Canvas commands (4)
                 crate::features::canvas::extract_canvas_links,
                 crate::features::canvas::extract_canvas_text,
                 crate::features::canvas::rewrite_canvas_file_refs,
-                crate::features::canvas::rewrite_canvas_refs_for_rename,
+                crate::features::canvas::rewrite_canvas_refs_for_moves,
                 crate::features::canvas::watched_board::watched_board_status,
                 crate::features::canvas::watched_board::watched_board_issue,
                 crate::features::canvas::watched_board::watched_board_revoke,
@@ -328,6 +333,8 @@ mod specta_export {
                 crate::features::markdown_lsp::service::iwe_config_status,
                 crate::features::markdown_lsp::service::iwe_config_reset,
                 crate::features::markdown_lsp::service::iwe_config_rewrite_provider,
+                crate::features::markdown_lsp::service::iwe_config_review,
+                crate::features::markdown_lsp::service::iwe_config_approve,
                 crate::features::markdown_lsp::service::markdown_lsp_config_status,
                 crate::features::markdown_lsp::service::markdown_lsp_config_reset,
                 crate::features::search::service::tags_list_all,
@@ -484,8 +491,47 @@ mod menu_recording_accelerators;
 #[path = "../../tests/note_text_guard.rs"]
 mod note_text_guard;
 
-#[path = "../../tests/trash_links.rs"]
-mod trash_links;
+#[path = "../../tests/mcp_note_stale_writes.rs"]
+mod mcp_note_stale_writes;
+
+#[path = "../../tests/mcp_note_old_text.rs"]
+mod mcp_note_old_text;
+
+#[path = "../../tests/mcp_note_index_after_write.rs"]
+mod mcp_note_index_after_write;
+
+#[path = "../../tests/note_lock_app_writes.rs"]
+mod note_lock_app_writes;
+
+#[path = "../../tests/cli_run_io.rs"]
+mod cli_run_io;
+
+#[path = "../../tests/git_diff_many_files.rs"]
+mod git_diff_many_files;
+
+#[path = "../../tests/vault_file_copy_aside.rs"]
+mod vault_file_copy_aside;
+
+#[path = "../../tests/iwe_config_provider_change.rs"]
+mod iwe_config_provider_change;
+
+#[path = "../../tests/iwe_config_approval.rs"]
+mod iwe_config_approval;
+
+#[path = "../../tests/link_rename_forms.rs"]
+mod link_rename_forms;
+
+#[path = "../../tests/link_rename_sources.rs"]
+mod link_rename_sources;
+
+#[path = "../../tests/mcp_note_index_wait.rs"]
+mod mcp_note_index_wait;
+
+#[path = "../../tests/mcp_note_paged_reads.rs"]
+mod mcp_note_paged_reads;
+
+#[path = "../../tests/iwe_vault_writes.rs"]
+mod iwe_vault_writes;
 
 #[path = "../../tests/atomic_write_staging.rs"]
 mod atomic_write_staging;
@@ -494,8 +540,86 @@ mod atomic_write_staging;
 #[path = "../../tests/vault_config_links.rs"]
 mod vault_config_links;
 
-#[path = "../../tests/iwe_vault_writes.rs"]
-mod iwe_vault_writes;
+#[path = "../../tests/link_repair_boards.rs"]
+mod link_repair_boards;
+
+#[path = "../../tests/index_rename_after_upsert.rs"]
+mod index_rename_after_upsert;
+
+#[path = "../../tests/edit_note_heading.rs"]
+mod edit_note_heading;
+
+#[path = "../../tests/native_agent_run_limits.rs"]
+mod native_agent_run_limits;
+
+#[path = "../../tests/context_search_errors.rs"]
+mod context_search_errors;
+
+#[path = "../../tests/blank_properties.rs"]
+mod blank_properties;
+
+#[path = "../../tests/cjk_search.rs"]
+mod cjk_search;
+
+#[path = "../../tests/cli_run_lifecycle.rs"]
+mod cli_run_lifecycle;
+
+#[path = "../../tests/ai_provider_test_request.rs"]
+mod ai_provider_test_request;
+
+#[path = "../../tests/toolchain_install_binary.rs"]
+mod toolchain_install_binary;
+
+#[path = "../../tests/link_index_targets.rs"]
+mod link_index_targets;
+
+#[path = "../../tests/search_hit_line.rs"]
+mod search_hit_line;
+
+#[path = "../../tests/model_load_reason.rs"]
+mod model_load_reason;
+
+#[path = "../../tests/mcp_hidden_link_targets.rs"]
+mod mcp_hidden_link_targets;
+
+#[path = "../../tests/mcp_note_lists.rs"]
+mod mcp_note_lists;
+
+#[path = "../../tests/mcp_tool_texts.rs"]
+mod mcp_tool_texts;
+
+#[path = "../../tests/mcp_move_events.rs"]
+mod mcp_move_events;
+
+#[path = "../../tests/fake_key_store.rs"]
+pub(crate) mod fake_key_store;
+
+#[path = "../../tests/key_store_failures.rs"]
+mod key_store_failures;
+
+#[path = "../../tests/search_index_repair.rs"]
+mod search_index_repair;
+
+#[path = "../../tests/block_search_window.rs"]
+mod block_search_window;
+
+#[path = "../../tests/trash_links.rs"]
+mod trash_links;
+
+#[path = "../../tests/tag_prefix_scope.rs"]
+mod tag_prefix_scope;
 
 #[path = "../../tests/trash_partial_delete.rs"]
 mod trash_partial_delete;
+
+#[path = "../../tests/cli_probe_processes.rs"]
+mod cli_probe_processes;
+
+#[path = "../../tests/vault_link_approval.rs"]
+mod vault_link_approval;
+
+#[path = "../../tests/section_vectors.rs"]
+mod section_vectors;
+
+#[path = "../../tests/search_embed_pass_writes.rs"]
+mod search_embed_pass_writes;

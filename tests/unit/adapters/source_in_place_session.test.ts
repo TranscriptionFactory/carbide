@@ -113,7 +113,9 @@ describe("source-in-place inside an editor session", () => {
       if (command === "batch_turn_into")
         session.batch_turn_into?.("code_block", undefined, new Set([0]));
       expect(view.state.doc.child(0).type.name).toBe("code_block");
-      expect(view.state.doc.child(0).textContent).toBe("a bold b and em c");
+      expect(view.state.doc.child(0).textContent).toBe(
+        "a **bold** b and *em* c",
+      );
       session.destroy();
     },
   );

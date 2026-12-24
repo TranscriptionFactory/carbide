@@ -3,8 +3,8 @@
  */
 import { afterEach, expect, it, vi } from "vitest";
 import { flushSync, mount, unmount } from "../helpers/svelte_client_runtime";
-import BoardConnectDialog from "$lib/features/canvas/ui/board_connect_dialog.svelte";
-import { board_connect_steps } from "$lib/features/canvas/domain/board_connect_steps";
+import AgentConnectDialog from "$lib/features/mcp/ui/agent_connect_dialog.svelte";
+import { agent_connect_steps } from "$lib/features/mcp/domain/agent_connect_steps";
 
 let cleanup: (() => void) | null = null;
 
@@ -15,7 +15,7 @@ afterEach(() => {
 });
 
 async function render(
-  props: { server_running?: boolean; port?: number | null } = {},
+  props: { server_state?: "running" | "stopped"; port?: number | null } = {},
 ) {
   const callbacks = {
     on_copy_credential: vi.fn(),
@@ -25,12 +25,12 @@ async function render(
   };
   const target = document.createElement("div");
   document.body.appendChild(target);
-  const app = mount(BoardConnectDialog, {
+  const app = mount(AgentConnectDialog, {
     target,
     props: {
       open: true,
-      board_path: "Projects/Plan.canvas",
-      server_running: true,
+      target: { kind: "board", path: "Projects/Plan.canvas" },
+      server_state: "running",
       port: 4000,
       ...props,
       ...callbacks,
@@ -66,7 +66,7 @@ function commands(): string[] {
 
 it("shows the local Codex steps for the shared board by default", async () => {
   const callbacks = await render();
-  const local = board_connect_steps(4000, "local", "codex");
+  const local = agent_connect_steps("board", 4000, "local", "codex");
   expect(document.body.textContent).toContain("Plan.canvas is shared");
   expect(document.body.textContent).toContain(
     "MCP server running on port 4000.",
@@ -82,7 +82,7 @@ it("adds the tunnel step and Claude Code commands for an SSH agent", async () =>
   const callbacks = await render();
   click("SSH host");
   click("Claude Code");
-  const remote = board_connect_steps(4000, "ssh", "claude");
+  const remote = agent_connect_steps("board", 4000, "ssh", "claude");
   expect(button("SSH host").getAttribute("aria-pressed")).toBe("true");
   expect(commands()).toEqual([
     remote.tunnel,
@@ -94,7 +94,7 @@ it("adds the tunnel step and Claude Code commands for an SSH agent", async () =>
 });
 
 it("offers to start a stopped server and hides steps without a port", async () => {
-  const callbacks = await render({ server_running: false, port: null });
+  const callbacks = await render({ server_state: "stopped", port: null });
   expect(document.querySelector('[role="alert"]')?.textContent).toContain(
     "The MCP server is off",
   );

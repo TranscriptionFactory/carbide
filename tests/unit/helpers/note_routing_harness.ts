@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { register_note_actions } from "$lib/features/note/application/note_actions";
@@ -60,6 +61,7 @@ export function create_note_routing_harness() {
     outline: new OutlineStore(),
     parsed_note_cache: new ParsedNoteCache(),
     reference: new ReferenceStore(),
+    assistant_proposals: new AssistantProposalStore(),
   };
 
   stores.ui.set_editor_settings({ ...DEFAULT_EDITOR_SETTINGS });
@@ -114,8 +116,12 @@ export function create_note_routing_harness() {
       is_mounted: vi.fn().mockReturnValue(true),
       open_buffer: vi.fn(),
       close_buffer: vi.fn(),
-      get_scroll_fraction: vi.fn().mockReturnValue(0),
-      get_cursor_markdown_offset: vi.fn().mockReturnValue(0),
+      get_position: vi.fn().mockReturnValue({
+        scroll_fraction: 0,
+        cursor: null,
+        cursor_offset: 0,
+        markdown_cursor_offset: 0,
+      }),
     },
     clipboard: {},
     shell: {

@@ -12,6 +12,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{oneshot, Mutex};
 
 use super::harness::McpEndpoint;
+use super::native_agent::NoteReadRecords;
 use super::permissions::SessionPolicy;
 use super::service::{AiProviderConfig, AiTransport};
 use super::stream::AiMessage;
@@ -54,6 +55,10 @@ pub struct AgentRunSpec {
     /// clamps to `MAX_ITERATIONS_HARD_CAP` regardless.
     #[serde(default)]
     pub max_iterations: Option<u32>,
+    /// How long a native model call may give no part of an answer. `None` or 0
+    /// is no limit. An ACP agent calls its model itself, so it is not used there.
+    #[serde(default)]
+    pub timeout_seconds: Option<u32>,
     /// A run nobody is watching. Raises the default iteration budget and puts
     /// the run behind the proposal-only gate, so it can never write to disk.
     #[serde(default)]
@@ -69,6 +74,17 @@ pub struct AgentRunStats {
     /// because the model was finished.
     #[serde(default)]
     pub stopped_at_cap: bool,
+    /// Why the agent ended the turn early. `None` when it finished.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<RunStopReason>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum RunStopReason {
+    MaxTokens,
+    MaxTurnRequests,
+    Refusal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -259,6 +275,7 @@ pub struct AgentRunState {
     /// long as the turn. An ACP session's cell hangs off its `ManagedSession`
     /// instead, where the session's own lifetime already governs it.
     native_policies: SyncMutex<HashMap<String, Arc<SessionPolicy>>>,
+    note_reads: SyncMutex<NoteReadRecords>,
 }
 
 impl AgentRunState {
@@ -276,6 +293,10 @@ impl AgentRunState {
 
     pub(crate) fn native_policy(&self, session_key: &str) -> Option<Arc<SessionPolicy>> {
         self.lock_policies().get(session_key).cloned()
+    }
+
+    pub(crate) fn note_reads(&self) -> std::sync::MutexGuard<'_, NoteReadRecords> {
+        self.note_reads.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Recovered rather than propagated: a panic while holding this would
@@ -467,7 +488,6 @@ async fn acquire_acp_session(
         earlier: super::acp::EarlierContext::new(
             spec.resume_session_id.as_deref(),
             &agent_id,
-            spec.history.clone(),
         ),
         launch,
         cwd: spec.vault_path.clone(),
@@ -518,7 +538,12 @@ async fn start_acp_turn(
     policy.set_auto_approve(spec.auto_approve);
 
     let sink = acp_event_sink(app, event_name, request_id);
-    if let Err(message) = handle.prompt(request_id.to_string(), spec.prompt.clone(), sink) {
+    if let Err(message) = handle.prompt(
+        request_id.to_string(),
+        spec.prompt.clone(),
+        spec.history.clone(),
+        sink,
+    ) {
         app.state::<super::acp::AcpSessionManager>()
             .remove(&session_key);
         return Err(message);
@@ -641,9 +666,9 @@ pub async fn agent_run_abort(
 /// the frontend holds, so a session with nothing in flight is simply unknown
 /// here — the store is authoritative and the next run carries the value in.
 ///
-/// Switching on decides whatever this session left parked: the flip IS the
-/// answer to a prompt the user is looking at, and leaving it standing would
-/// make the toggle a promise the run does not keep.
+/// Switching on decides whatever this session left parked, except a plan: the
+/// flip IS the answer to a prompt the user is looking at, and leaving it
+/// standing would make the toggle a promise the run does not keep.
 #[tauri::command]
 #[specta::specta]
 pub async fn agent_run_set_auto_approve(
@@ -664,11 +689,7 @@ pub async fn agent_run_set_auto_approve(
         return Ok(true);
     }
 
-    for request_id in policy.take_parked() {
-        if let Some(spec) = engine.resolve_auto(&request_id) {
-            policy.grant_for(&spec);
-        }
-    }
+    engine.resolve_parked(&policy);
     Ok(true)
 }
 

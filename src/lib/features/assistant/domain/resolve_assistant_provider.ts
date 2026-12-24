@@ -16,7 +16,8 @@ export type ProviderResolution =
 
 // I3: the single place that answers "which provider runs this?". `auto` must
 // never select a provider a probe reports as missing — the pre-kernel callsites
-// each had their own answer and one of them just took providers[0].
+// each had their own answer and one of them just took providers[0]. A named
+// provider that is gone is never replaced: the user chose who reads the notes.
 export async function resolve_assistant_provider(
   input: ProviderResolutionInput,
 ): Promise<ProviderResolution> {
@@ -27,11 +28,15 @@ export async function resolve_assistant_provider(
     };
   }
 
-  if (input.requested_id !== "auto") {
+  if (input.requested_id !== "" && input.requested_id !== "auto") {
     const requested = input.providers.find((p) => p.id === input.requested_id);
     if (requested) {
       return { status: "resolved", provider: requested, was_auto: false };
     }
+    return {
+      status: "unavailable",
+      reason: `The AI provider "${input.requested_id}" is no longer in Settings. Choose another provider.`,
+    };
   }
 
   const provider = await resolve_auto_ai_backend({

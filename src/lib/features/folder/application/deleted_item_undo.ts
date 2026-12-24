@@ -1,7 +1,17 @@
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import { clear_folder_filetree_state } from "$lib/features/folder/application/filetree_action_helpers";
-import type { DeletedItem, TrashDeleteResult } from "$lib/features/note";
+import {
+  follow_moved_paths,
+  live_proposals_under,
+  lose_deleted_notes,
+} from "$lib/features/assistant";
+import type {
+  DeletedItem,
+  FileTrashResult,
+  TrashDeleteResult,
+  TrashListEntry,
+} from "$lib/features/note";
 import {
   open_active_tab_note,
   save_dirty_tab,
@@ -17,14 +27,20 @@ import {
   normalize_path_key,
   note_name_from_path,
   parent_folder_path,
-  rebase_path,
 } from "$lib/shared/utils/path";
 
 const UNDO_TOAST_DURATION_MS = 10_000;
+const SAVED_VIEWS_FOLDER = ".carbide/bases/";
+const SAVED_QUERY_EXTENSION = ".query";
 
 type DeleteTarget = {
   path: string;
   label: string;
+};
+
+type Deletion = {
+  target: DeleteTarget;
+  run_delete: () => Promise<TrashDeleteResult>;
 };
 
 function announce_deleted_item(
@@ -33,6 +49,14 @@ function announce_deleted_item(
   message: string,
 ) {
   input.stores.notes.push_deleted_item(item);
+  offer_undo(input, item, message);
+}
+
+function offer_undo(
+  input: ActionRegistrationInput,
+  item: DeletedItem,
+  message: string,
+) {
   toast(message, {
     duration: UNDO_TOAST_DURATION_MS,
     action: {
@@ -125,7 +149,7 @@ export async function flush_dirty_buffers_under(
     const failure = await write();
     if (failure) return failure;
   }
-  return null;
+  return (await input.save_boards_under?.(path)) ?? null;
 }
 
 export async function delete_with_undo(
@@ -133,16 +157,60 @@ export async function delete_with_undo(
   target: DeleteTarget,
   run_delete: () => Promise<TrashDeleteResult>,
 ): Promise<boolean> {
+  const item = await move_to_trash(input, { target, run_delete });
+  if (!item) return false;
+  announce_deleted_item(input, item, `Deleted ${target.label}`);
+  return true;
+}
+
+// An item that cannot be deleted shows its own message and stays. The others go
+// to the trash, with one Undo for all of them.
+export async function delete_batch_with_undo(
+  input: ActionRegistrationInput,
+  deletions: Deletion[],
+): Promise<void> {
+  const { notes, vault } = input.stores;
+  const vault_id = vault.vault?.id;
+  const batch_id = crypto.randomUUID();
+  const items: DeletedItem[] = [];
+  for (const deletion of deletions) {
+    if (vault.vault?.id !== vault_id) return;
+    const item = await move_to_trash(input, deletion);
+    if (vault.vault?.id !== vault_id) return;
+    if (!item) continue;
+    items.push(item);
+    notes.push_deleted_item({ ...item, batch_id });
+  }
+  const last = items.at(-1);
+  if (!last) return;
+  offer_undo(
+    input,
+    last,
+    items.length === 1
+      ? `Deleted ${last.label}`
+      : `Deleted ${String(items.length)} items`,
+  );
+}
+
+async function move_to_trash(
+  input: ActionRegistrationInput,
+  { target, run_delete }: Deletion,
+): Promise<DeletedItem | null> {
   const { stores } = input;
   const flush_failure = await flush_dirty_buffers_under(input, target.path);
   if (flush_failure) {
     toast_error(`Couldn't delete ${target.label}`, flush_failure, {
       description:
-        "Its unsaved changes could not be saved. Nothing was deleted.",
+        "Its unsaved changes could not be saved. It was not deleted.",
     });
-    return false;
+    return null;
   }
   const closed_tabs = stores.tab.close_tabs_under_path(target.path);
+  const proposal_ids = live_proposals_under(
+    stores.assistant_proposals,
+    target.path,
+  );
+  const chat_ids = input.chats_scoped_to?.(target.path) ?? [];
 
   const result = await run_delete();
   if (result.status !== "deleted") {
@@ -152,24 +220,36 @@ export async function delete_with_undo(
     if (result.status === "failed") {
       toast_error(`Couldn't delete ${target.label}`, result.error);
     }
-    return false;
+    return null;
   }
 
+  lose_deleted_notes(stores.assistant_proposals, proposal_ids);
   clear_folder_filetree_state(input, parent_folder_path(target.path));
   if (closed_tabs) {
     await open_active_tab_note(input);
   }
-  announce_deleted_item(
-    input,
-    {
-      ...target,
-      trash_id: result.trash_id,
-      removed: result.removed,
-      closed_tabs,
-    },
-    `Deleted ${target.label}`,
-  );
-  return true;
+  return {
+    ...target,
+    trash_id: result.trash_id,
+    removed: result.removed,
+    closed_tabs,
+    proposal_ids,
+    chat_ids,
+  };
+}
+
+// A saved view or a saved query: a file with its own list, not a row of the
+// notes store.
+export async function delete_saved_file_with_undo(
+  input: ActionRegistrationInput,
+  target: DeleteTarget,
+  run_delete: () => Promise<FileTrashResult>,
+): Promise<boolean> {
+  const removed = input.stores.notes.capture_subtree(target.path);
+  return delete_with_undo(input, target, async () => {
+    const result = await run_delete();
+    return result.status === "deleted" ? { ...result, removed } : result;
+  });
 }
 
 type ReplaceTarget = Omit<DeletedItem, "trash_id">;
@@ -185,6 +265,8 @@ export async function close_replace_targets(
     label: note_name_from_path(path),
     removed: input.stores.notes.capture_subtree(path),
     closed_tabs: input.stores.tab.close_tabs_under_path(path),
+    proposal_ids: live_proposals_under(input.stores.assistant_proposals, path),
+    chat_ids: input.chats_scoped_to?.(path) ?? [],
   }));
   if (targets.some((target) => target.closed_tabs)) {
     await open_active_tab_note(input);
@@ -225,13 +307,11 @@ function repath_tabs(
   for (const tab of tabs) {
     const path = tab_file_path(tab);
     if (!path) continue;
-    const move = moves.find((entry) =>
-      is_path_same_or_descendant(path, entry.path),
-    );
+    const move = moves.find((entry) => is_under(path, entry.path));
     if (!move) continue;
     input.stores.tab.update_tab_path(
       as_note_path(path),
-      as_note_path(rebase_path(path, move.path, move.new_path)),
+      as_note_path(`${move.new_path}${path.slice(move.path.length)}`),
     );
   }
 }
@@ -295,21 +375,60 @@ export async function undo_deleted_item(
   input: ActionRegistrationInput,
   trash_id?: string,
 ) {
-  const { stores, services } = input;
-  const item = stores.notes.take_deleted_item(trash_id);
-  if (!item) {
+  const { notes, vault } = input.stores;
+  const vault_id = vault.vault?.id;
+  const batch = notes.take_deleted_batch(trash_id);
+  const [only] = batch;
+  if (only && batch.length === 1) {
+    await restore_and_announce(input, only);
     return;
   }
 
+  let restored = 0;
+  let renamed = 0;
+  // A snapshot of closed tabs fits only the tabs that its own delete left.
+  for (const item of batch.toReversed()) {
+    if (vault.vault?.id !== vault_id) return;
+    const restored_path = await restore_item(input, item);
+    if (restored_path === null) continue;
+    restored += 1;
+    if (restored_path !== item.path) renamed += 1;
+  }
+  if (restored === 0) return;
+  toast.success(
+    renamed === 0
+      ? `Restored ${String(restored)} items`
+      : `Restored ${String(restored)} items, ${String(renamed)} with a new name`,
+  );
+}
+
+async function restore_and_announce(
+  input: ActionRegistrationInput,
+  item: DeletedItem,
+): Promise<void> {
+  const restored_path = await restore_item(input, item);
+  if (restored_path !== null) announce_restored_item(item, restored_path);
+}
+
+async function restore_item(
+  input: ActionRegistrationInput,
+  item: DeletedItem,
+): Promise<string | null> {
+  const { stores, services } = input;
+  const vault_id = stores.vault.vault?.id;
   const result = await services.note.restore_deleted_item(item);
   if (result.status === "skipped") {
-    return;
+    return null;
   }
   if (result.status === "failed") {
     toast_error(`Couldn't restore ${item.label}`, result.error);
-    return;
+    return null;
   }
 
+  follow_moved_paths(input, vault_id, [{ from: item.path, to: result.path }], {
+    proposal_ids: item.proposal_ids ?? [],
+    chat_ids: item.chat_ids ?? [],
+  });
   clear_folder_filetree_state(input, parent_folder_path(result.path));
   if (item.closed_tabs && stores.tab.restore_closed_tabs(item.closed_tabs)) {
     repath_tabs(input, item.closed_tabs.tabs, [
@@ -317,5 +436,34 @@ export async function undo_deleted_item(
     ]);
     await open_active_tab_note(input);
   }
-  announce_restored_item(item, result.path);
+  await list_saved_files_again(input, result.path);
+  return result.path;
+}
+
+async function list_saved_files_again(
+  { registry }: ActionRegistrationInput,
+  restored_path: string,
+) {
+  if (restored_path.startsWith(SAVED_VIEWS_FOLDER)) {
+    await registry.execute(ACTION_IDS.bases_list_views);
+  } else if (restored_path.endsWith(SAVED_QUERY_EXTENSION)) {
+    await registry.execute(ACTION_IDS.query_list_saved);
+  }
+}
+
+// The Undo entries end with the session, the trash on disk does not. An entry
+// that Undo still knows also brings back its tabs and its star.
+export async function restore_trashed_entry(
+  input: ActionRegistrationInput,
+  entry: TrashListEntry,
+) {
+  const path = entry.original_path;
+  const item = input.stores.notes.take_deleted_item(entry.trash_id) ?? {
+    trash_id: entry.trash_id,
+    path,
+    label: note_name_from_path(path),
+    removed: { notes: [], files: [], folder_paths: [], starred_paths: [] },
+    closed_tabs: null,
+  };
+  await restore_and_announce(input, item);
 }

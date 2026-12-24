@@ -54,14 +54,18 @@ export function create_suggest_extension(
     on_cite_query: ctx.events.on_at_palette_cite_query,
     on_cite_accept: ctx.events.on_cite_accept,
     on_command_execute: ctx.events.on_at_palette_command_execute,
-    get_commands: (): AtPaletteCommandItem[] =>
-      COMMANDS_REGISTRY.map((cmd) => ({
+    get_commands: (): AtPaletteCommandItem[] => {
+      const available = ctx.events.get_available_command_ids?.();
+      return COMMANDS_REGISTRY.filter(
+        ({ id }) => !available || available.has(id),
+      ).map((cmd) => ({
         category: "commands" as const,
         id: cmd.id,
         label: cmd.label,
         description: cmd.description,
         icon: cmd.icon,
-      })),
+      }));
+    },
   };
   plugins.push(create_at_palette_prose_plugin(at_palette_config) as Plugin);
 

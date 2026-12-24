@@ -45,14 +45,6 @@ export type AiCliCheckRequest = {
   command: string;
 };
 
-export type AiPortExecuteRequest = {
-  provider_config: AiProviderConfig;
-  vault_path: string;
-  note_path: NotePath;
-  prompt: string;
-  timeout_seconds?: number | null;
-};
-
 export function find_provider(
   providers: AiProviderConfig[],
   id: string,

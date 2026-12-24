@@ -1,4 +1,5 @@
 import { SvelteMap } from "svelte/reactivity";
+import type { Grant } from "$lib/generated/bindings";
 import { derive_session_title } from "$lib/features/assistant/types/assistant_session_model";
 import {
   to_assistant_session_summary,
@@ -6,6 +7,7 @@ import {
   type AssistantCitation,
   type AssistantContextStats,
   type AssistantMessage,
+  type AssistantModelChoice,
   type AssistantRole,
   type AssistantScope,
   type AssistantSession,
@@ -22,9 +24,24 @@ import type { RetrievalReadiness } from "$lib/features/assistant/types/retrieval
 import type { ProviderCheck, RunId } from "$lib/features/assistant/types/run";
 import type { DocumentAttachment } from "$lib/features/assistant/types/attachment";
 import { dismiss_open_permissions } from "$lib/features/assistant/types/tool_event_fold";
+import {
+  is_path_same_or_descendant,
+  normalize_path_key,
+  type PathMove,
+} from "$lib/shared/utils/path";
 
 const CHAT_KIND = "chat";
 const NO_VAULT_DRAFT_KEY = "new:";
+
+export type ChatLoadingStage = "searching" | "waiting" | "generating";
+
+// A prompt that waits for the turn before it.
+export type QueuedPrompt = {
+  id: string;
+  text: string;
+  // The note that an agent turn names: the one that was open at the submit.
+  open_note: string | null;
+};
 
 type TurnView = {
   // Set from the start of a turn until its caller ends it, which is later than
@@ -36,15 +53,14 @@ type TurnView = {
   // and because the backend confirms the end later.
   is_stopping: boolean;
   is_loading: boolean;
-  loading_stage: "searching" | "generating";
+  loading_stage: ChatLoadingStage;
+  started_at: number | null;
   streaming_id: string | null;
   error: string | null;
   error_detail: string | null;
   pending_sources: AssistantChatSourceInfo[] | null;
-  // A submission made while a turn is in flight waits in this single slot.
-  queued_prompt: { text: string } | null;
-  // One-shot channel back to the composer: a stopped or failed turn hands the
-  // queued text back as editable input instead of sending or dropping it.
+  // One-shot channel back to the composer: a prompt that could not start, or
+  // that the user edits, comes back as editable input.
   composer_restore: string | null;
 };
 
@@ -54,16 +70,69 @@ const IDLE_TURN: TurnView = {
   is_stopping: false,
   is_loading: false,
   loading_stage: "searching",
+  started_at: null,
   streaming_id: null,
   error: null,
   error_detail: null,
   pending_sources: null,
-  queued_prompt: null,
   composer_restore: null,
 };
 
 function join_prompts(waiting: string | null, text: string): string {
   return waiting === null ? text : `${waiting}\n${text}`;
+}
+
+// What a delete took away, so that Undo can give it back.
+export type DeletedChat = {
+  session: AssistantSession;
+  was_open: boolean;
+  // Changes when the user opens another conversation after the delete.
+  revision: number;
+  draft: string | null;
+  queue: QueuedPrompt[];
+  // The new chat of the vault, whose draft took the unsent text.
+  heir: { key: string; before: string | undefined; after: string | undefined };
+};
+
+function is_at_or_under(path: string, parent: string): boolean {
+  return is_path_same_or_descendant(
+    normalize_path_key(path),
+    normalize_path_key(parent),
+  );
+}
+
+// The moves happened together, so each path takes one move.
+function paths_after_moves(
+  paths: string[],
+  moves: readonly PathMove[],
+): string[] {
+  const moved = paths.map((path) => {
+    const move = moves.find(({ from }) => is_at_or_under(path, from));
+    return move ? `${move.to}${path.slice(move.from.length)}` : path;
+  });
+  return moved.some((path, index) => path !== paths[index])
+    ? [...new Set(moved)]
+    : paths;
+}
+
+function scope_after_moves(
+  scope: AssistantScope,
+  moves: readonly PathMove[],
+): AssistantScope {
+  const notes = scope.notes && paths_after_moves(scope.notes, moves);
+  const folders = scope.folders && paths_after_moves(scope.folders, moves);
+  if (notes === scope.notes && folders === scope.folders) return scope;
+  return {
+    ...scope,
+    ...(notes ? { notes } : {}),
+    ...(folders ? { folders } : {}),
+  };
+}
+
+function scope_names(scope: AssistantScope, path: string): boolean {
+  return [...(scope.notes ?? []), ...(scope.folders ?? [])].some((named) =>
+    is_at_or_under(named, path),
+  );
 }
 
 function new_message(
@@ -72,6 +141,14 @@ function new_message(
   citations: AssistantCitation[] = [],
 ): AssistantMessage {
   return { id: crypto.randomUUID(), role, content, citations };
+}
+
+export function is_same_permission(a: Grant, b: Grant): boolean {
+  return (
+    a.agent_id === b.agent_id &&
+    a.vault_path === b.vault_path &&
+    a.description === b.description
+  );
 }
 
 // I4: sessions live in the assistant store, which is the single source for
@@ -89,16 +166,26 @@ export class AssistantChatStore {
   scope = $state<AssistantScope>({});
   mode = $state<AssistantChatMode>("ask");
   auto_approve = $state(false);
+  model_choice = $state<AssistantModelChoice | null>(null);
+  omit_open_note = $state(false);
   // Changes only when the open conversation changes.
   revision = $state(0);
   readiness = $state<RetrievalReadiness>({ state: "checking" });
   // Composer state (pin 5): never enters the persisted session format.
   attached_document = $state<DocumentAttachment | null>(null);
   provider_check = $state<ProviderCheck | null>(null);
+  // The standing permission that an answer of this app session left, by request.
+  readonly standing_grants = new SvelteMap<string, Grant>();
+  // Opens each note that the agent changes. Off until the user turns it on.
+  follow_edits = $state(false);
   private drafts = new SvelteMap<string, string>();
+  // Kept by chat like the drafts, so a queue outlives the turn views of its vault.
+  private queues = new SvelteMap<string, QueuedPrompt[]>();
   // The null key is the chat that has no session yet.
   private turns = new SvelteMap<string | null, TurnView>();
   private last_turn_id = 0;
+  // What each session was called in a list of chats before it had an id.
+  private unsaved_names = new Map<string, string>();
 
   constructor(readonly store: AssistantSessionStore) {}
 
@@ -116,7 +203,7 @@ export class AssistantChatStore {
     return this.turn_view().is_loading;
   }
 
-  get loading_stage(): "searching" | "generating" {
+  get loading_stage(): ChatLoadingStage {
     return this.turn_view().loading_stage;
   }
 
@@ -140,8 +227,8 @@ export class AssistantChatStore {
     return this.turn_view().pending_sources;
   }
 
-  get queued_prompt(): { text: string } | null {
-    return this.turn_view().queued_prompt;
+  get queued_prompts(): QueuedPrompt[] {
+    return this.queues.get(this.draft_key()) ?? [];
   }
 
   get composer_restore(): string | null {
@@ -194,6 +281,49 @@ export class AssistantChatStore {
     this.patch_active({ scope });
   }
 
+  // The revision changes with the open conversation, so it tells one chat with no
+  // session from the next.
+  private get unsaved_name(): string {
+    return `unsaved:${String(this.revision)}`;
+  }
+
+  // A scope names its notes and folders by path.
+  chats_scoped_to(path: string): string[] {
+    const ids = this.sessions
+      .filter(({ scope }) => scope_names(scope, path))
+      .map(({ id }) => id);
+    const is_unsaved = this.active_id === null && scope_names(this.scope, path);
+    return is_unsaved ? [...ids, this.unsaved_name] : ids;
+  }
+
+  // Returns the sessions that changed.
+  move_scope_paths(
+    moves: readonly PathMove[],
+    only_ids?: readonly string[],
+  ): string[] {
+    const can_move = (id: string | null) => {
+      if (!only_ids) return true;
+      if (id === null) return only_ids.includes(this.unsaved_name);
+      const unsaved_name = this.unsaved_names.get(id);
+      return (
+        only_ids.includes(id) ||
+        (unsaved_name !== undefined && only_ids.includes(unsaved_name))
+      );
+    };
+    if (can_move(this.active_id)) {
+      this.scope = scope_after_moves(this.scope, moves);
+    }
+    const changed: string[] = [];
+    for (const { id, scope } of this.sessions) {
+      if (!can_move(id)) continue;
+      const moved = scope_after_moves(scope, moves);
+      if (moved === scope) continue;
+      this.store.patch_session(id, { scope: moved });
+      changed.push(id);
+    }
+    return changed;
+  }
+
   set_readiness(readiness: RetrievalReadiness) {
     this.readiness = readiness;
   }
@@ -218,6 +348,16 @@ export class AssistantChatStore {
   set_mode(mode: AssistantChatMode) {
     this.mode = mode;
     this.patch_active({ mode });
+  }
+
+  set_model(choice: AssistantModelChoice | null) {
+    this.model_choice = choice;
+    this.patch_active({ model_choice: choice ?? undefined });
+  }
+
+  set_omit_open_note(omit_open_note: boolean) {
+    this.omit_open_note = omit_open_note;
+    this.patch_active({ omit_open_note });
   }
 
   set_auto_approve(auto_approve: boolean) {
@@ -253,7 +393,7 @@ export class AssistantChatStore {
     content: string,
     citations: AssistantCitation[],
     session_id: string | null = this.active_id,
-    extra: Pick<AssistantMessage, "notice"> = {},
+    extra: Pick<AssistantMessage, "notice" | "run_id" | "duration_ms"> = {},
   ): AssistantMessage {
     const message = {
       ...new_message("assistant", content, citations),
@@ -323,9 +463,19 @@ export class AssistantChatStore {
     );
   }
 
+  // Cards of the same permission can hold different grant ids.
+  forget_standing_grants(revoked: Grant) {
+    for (const [request_id, grant] of this.standing_grants) {
+      if (is_same_permission(grant, revoked)) {
+        this.standing_grants.delete(request_id);
+      }
+    }
+  }
+
   finish_streaming(session_id: string | null = this.active_id) {
     this.update_streaming(session_id, (m) => ({
       tool_events: dismiss_open_permissions(m.tool_events ?? []),
+      ...this.turn_duration(session_id),
     }));
     this.patch_turn(session_id, {
       streaming_id: null,
@@ -346,6 +496,7 @@ export class AssistantChatStore {
       this.store.close_partial_message(session_id, streaming_id, {
         error,
         ...(detail ? { error_detail: detail } : {}),
+        ...this.turn_duration(session_id),
       });
     }
     this.patch_turn(session_id, { streaming_id: null, pending_sources: null });
@@ -365,6 +516,7 @@ export class AssistantChatStore {
   // Closes every turn in flight, whatever chat it is in, and returns the
   // sessions that held one.
   stop_turns(): string[] {
+    this.move_waiting_text_to_drafts();
     const stopped: string[] = [];
     for (const [session_id, view] of [...this.turns]) {
       if (session_id === null || view.turn_id === null) continue;
@@ -379,16 +531,31 @@ export class AssistantChatStore {
     this.patch_turn(session_id, {
       is_loading: true,
       loading_stage: "searching",
+      started_at: this.store.now(),
       error: null,
       error_detail: null,
     });
   }
 
+  turn_duration(
+    session_id: string | null = this.active_id,
+  ): Pick<AssistantMessage, "duration_ms"> {
+    const { started_at } = this.turn_view(session_id);
+    return started_at === null
+      ? {}
+      : { duration_ms: this.store.now() - started_at };
+  }
+
   set_loading_stage(
-    stage: "searching" | "generating",
+    stage: ChatLoadingStage,
     session_id: string | null = this.active_id,
   ) {
-    this.patch_turn(session_id, { loading_stage: stage });
+    // The wait for the agent of another chat is not a part of this turn.
+    const has_waited = this.turn_view(session_id).loading_stage === "waiting";
+    this.patch_turn(session_id, {
+      loading_stage: stage,
+      ...(has_waited ? { started_at: this.store.now() } : {}),
+    });
   }
 
   set_error(
@@ -408,8 +575,7 @@ export class AssistantChatStore {
   // gets it, not just the new-chat action.
   start_new_session() {
     this.show_session(null);
-    this.mode = "ask";
-    this.auto_approve = false;
+    this.start_with_defaults();
   }
 
   switch_session(id: string) {
@@ -420,6 +586,8 @@ export class AssistantChatStore {
     this.scope = session.scope;
     this.mode = session.mode;
     this.auto_approve = session.auto_approve;
+    this.model_choice = session.model_choice ?? null;
+    this.omit_open_note = session.omit_open_note ?? false;
   }
 
   rename_session(
@@ -430,6 +598,9 @@ export class AssistantChatStore {
     this.store.rename(id, title, source);
   }
 
+  // A fork is a new conversation with the kept turns as its history. The
+  // provider session of the original also holds the turns that the fork left
+  // out, and consent is given to one conversation.
   fork_session(message_id: string): string | null {
     const session = this.active;
     if (!session) return null;
@@ -443,7 +614,8 @@ export class AssistantChatStore {
       origin: session.origin,
       scope: session.scope,
       mode: session.mode,
-      auto_approve: session.auto_approve,
+      model_choice: session.model_choice,
+      omit_open_note: session.omit_open_note,
     });
     // A fork of a chat the user named is still named, not up for autotitling.
     this.store.rename(fork.id, fork.title, session.title_source);
@@ -453,14 +625,9 @@ export class AssistantChatStore {
         JSON.stringify(session.messages.slice(0, idx + 1)),
       ) as AssistantMessage[],
     );
-    this.store.patch_session(fork.id, {
-      changed_files: session.changed_files,
-      ...(session.agent_session_id
-        ? { agent_session_id: session.agent_session_id }
-        : {}),
-    });
 
     this.show_session(fork.id);
+    this.auto_approve = false;
     return fork.id;
   }
 
@@ -473,11 +640,13 @@ export class AssistantChatStore {
     while (user_idx >= 0 && session.messages[user_idx]?.role !== "user") {
       user_idx -= 1;
     }
-    if (user_idx < 0) return;
+    if (user_idx < 0 || user_idx === session.messages.length - 1) return;
     this.store.replace_messages(
       session.id,
       session.messages.slice(0, user_idx + 1),
     );
+    // The provider session still holds the messages that are gone here.
+    this.store.patch_session(session.id, { agent_session_id: undefined });
   }
 
   // Clears the way for the last question to run again. A reply that ran tools
@@ -487,13 +656,62 @@ export class AssistantChatStore {
     if (asked && !this.last_turn_ran_tools) this.truncate_after(asked.id);
   }
 
-  delete_session(id: string) {
+  // What the user typed into the chat and did not send moves to the new chat.
+  delete_session(id: string): DeletedChat | null {
+    const session = this.store.get_loaded(id);
+    const was_open = this.active_id === id;
+    const heir_key = this.draft_key(null);
+    const before = this.drafts.get(heir_key);
+    const queue = this.queues.get(id) ?? [];
+    const { composer_restore } = this.turn_view(id);
+    const typed = this.drafts.get(id);
+    const draft =
+      composer_restore !== null && typed !== undefined
+        ? join_prompts(composer_restore, typed)
+        : (composer_restore ?? typed ?? null);
+
+    this.move_queue_to_draft(id);
+    this.move_to_draft(id);
+    const unsent = this.drafts.get(id);
     this.store.delete_session(id);
     this.turns.delete(id);
     this.drafts.delete(id);
-    if (this.active_id !== id) return;
-    this.active_id = null;
-    this.revision += 1;
+    if (unsent !== undefined) this.add_to_draft(heir_key, unsent);
+    if (was_open) {
+      this.active_id = null;
+      this.start_with_defaults();
+      this.revision += 1;
+    }
+    if (!session) return null;
+    const after = this.drafts.get(heir_key);
+    return {
+      session,
+      was_open,
+      revision: this.revision,
+      draft,
+      queue,
+      heir: { key: heir_key, before, after },
+    };
+  }
+
+  // The unsent text comes back only while the new chat still holds it as the
+  // delete left it: after an edit or a send there, it has one owner already.
+  restore_deleted(deleted: DeletedChat, is_in_vault: boolean) {
+    const { session, heir, draft, queue } = deleted;
+    if (is_in_vault) this.store.restore(session);
+    if (
+      heir.before !== heir.after &&
+      this.drafts.get(heir.key) === heir.after
+    ) {
+      if (heir.before === undefined) this.drafts.delete(heir.key);
+      else this.drafts.set(heir.key, heir.before);
+      if (draft !== null) this.drafts.set(session.id, draft);
+      if (queue.length > 0) this.queues.set(session.id, queue);
+    }
+    if (!is_in_vault || !deleted.was_open) return;
+    if (this.revision === deleted.revision && this.active_id === null) {
+      this.switch_session(session.id);
+    }
   }
 
   // Sessions arrive through the assistant store's own hydrate on a vault
@@ -501,9 +719,12 @@ export class AssistantChatStore {
   // old vault's sessions.
   reset_view_state() {
     this.active_id = null;
+    this.scope = {};
+    this.start_with_defaults();
     this.attached_document = null;
     this.turns.clear();
     this.adopt_early_draft();
+    this.move_queue(NO_VAULT_DRAFT_KEY, this.draft_key());
     this.revision += 1;
   }
 
@@ -514,6 +735,13 @@ export class AssistantChatStore {
     if (early === undefined || this.store.vault_id === null) return;
     this.drafts.delete(NO_VAULT_DRAFT_KEY);
     this.set_draft(join_prompts(this.draft || null, early));
+  }
+
+  private start_with_defaults() {
+    this.mode = "ask";
+    this.auto_approve = false;
+    this.model_choice = null;
+    this.omit_open_note = false;
   }
 
   begin_turn(session_id: string | null = this.active_id): number {
@@ -557,25 +785,29 @@ export class AssistantChatStore {
     this.patch_turn(session_id, { run_id });
   }
 
-  queue_prompt(text: string) {
-    const waiting = this.turn_view().queued_prompt?.text ?? null;
-    this.patch_turn(this.active_id, {
-      queued_prompt: { text: join_prompts(waiting, text) },
-    });
+  queue_prompt(text: string, open_note: string | null = null) {
+    this.set_queue([
+      ...this.queued_prompts,
+      { id: crypto.randomUUID(), text, open_note },
+    ]);
   }
 
-  take_queued_prompt(
-    session_id: string | null = this.active_id,
-  ): string | null {
-    const { queued_prompt } = this.turn_view(session_id);
-    if (!queued_prompt) return null;
-    this.patch_turn(session_id, { queued_prompt: null });
-    return queued_prompt.text;
+  remove_queued_prompt(id: string) {
+    this.set_queue(this.queued_prompts.filter((prompt) => prompt.id !== id));
   }
 
-  restore_queued_prompt(session_id: string | null = this.active_id) {
-    const text = this.take_queued_prompt(session_id);
-    if (text !== null) this.restore_to_composer(text, session_id);
+  edit_queued_prompt(id: string) {
+    const prompt = this.queued_prompts.find((queued) => queued.id === id);
+    if (!prompt) return;
+    this.remove_queued_prompt(id);
+    this.restore_to_composer(prompt.text);
+  }
+
+  take_queued_prompt(): QueuedPrompt | null {
+    const [next, ...rest] = this.queued_prompts;
+    if (!next) return null;
+    this.set_queue(rest);
+    return next;
   }
 
   restore_to_composer(
@@ -588,15 +820,75 @@ export class AssistantChatStore {
     });
   }
 
+  // Gives back the prompt of a turn that never started. By then its chat can be
+  // deleted or its vault left, and no composer shows it: the text waits in a
+  // draft.
+  return_prompt(
+    text: string,
+    asked_in: { session_id: string | null; vault_id: string | null },
+  ) {
+    const { session_id, vault_id } = asked_in;
+    if (vault_id !== this.store.vault_id) {
+      this.add_to_draft(this.draft_key(session_id, vault_id), text);
+    } else if (session_id !== null && !this.store.get(session_id)) {
+      this.add_to_draft(this.draft_key(null), text);
+    } else {
+      this.restore_to_composer(text, session_id);
+    }
+  }
+
+  // Call before the sessions of another vault replace these. The turn views go
+  // with the sessions, and the drafts stay.
+  move_waiting_text_to_drafts() {
+    for (const session_id of [...this.turns.keys()]) {
+      this.move_to_draft(session_id);
+    }
+  }
+
+  private move_to_draft(session_id: string | null) {
+    const { composer_restore } = this.turn_view(session_id);
+    if (composer_restore === null) return;
+    this.add_to_draft(this.draft_key(session_id), composer_restore);
+    this.patch_turn(session_id, { composer_restore: null });
+  }
+
+  private move_queue_to_draft(session_id: string) {
+    const prompts = this.queues.get(session_id);
+    if (!prompts) return;
+    this.queues.delete(session_id);
+    this.add_to_draft(
+      session_id,
+      prompts.map((prompt) => prompt.text).join("\n"),
+    );
+  }
+
+  private move_queue(from: string, to: string) {
+    const moved = this.queues.get(from);
+    if (!moved || from === to) return;
+    this.queues.delete(from);
+    this.queues.set(to, [...(this.queues.get(to) ?? []), ...moved]);
+  }
+
+  private set_queue(prompts: QueuedPrompt[]) {
+    if (prompts.length === 0) this.queues.delete(this.draft_key());
+    else this.queues.set(this.draft_key(), prompts);
+  }
+
+  private add_to_draft(key: string, text: string) {
+    const draft = this.drafts.get(key);
+    this.drafts.set(key, draft ? join_prompts(text, draft) : text);
+  }
+
   clear_composer_restore() {
     this.patch_turn(this.active_id, { composer_restore: null });
   }
 
   // A chat with no session has no id, and each vault has its own.
-  private draft_key(): string {
-    return (
-      this.active_id ?? `${NO_VAULT_DRAFT_KEY}${this.store.vault_id ?? ""}`
-    );
+  private draft_key(
+    session_id: string | null = this.active_id,
+    vault_id: string | null = this.store.vault_id,
+  ): string {
+    return session_id ?? `${NO_VAULT_DRAFT_KEY}${vault_id ?? ""}`;
   }
 
   private turn_view(session_id: string | null = this.active_id): TurnView {
@@ -615,7 +907,9 @@ export class AssistantChatStore {
     const { turn_id, composer_restore } = this.turn_view();
     if (turn_id === null) {
       this.turns.delete(this.active_id);
-      if (composer_restore !== null) this.restore_to_composer(composer_restore);
+      if (composer_restore !== null) {
+        this.patch_turn(this.active_id, { composer_restore });
+      }
     }
     this.active_id = id;
     this.revision += 1;
@@ -629,9 +923,13 @@ export class AssistantChatStore {
       scope: this.scope,
       mode: this.mode,
       auto_approve: this.auto_approve,
+      model_choice: this.model_choice ?? undefined,
+      omit_open_note: this.omit_open_note,
     });
+    this.unsaved_names.set(session.id, this.unsaved_name);
     this.turns.set(session.id, this.turn_view(null));
     this.turns.delete(null);
+    this.move_queue(this.draft_key(null), session.id);
     const { draft } = this;
     this.set_draft("");
     this.active_id = session.id;

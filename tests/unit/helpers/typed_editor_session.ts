@@ -32,24 +32,28 @@ function type_char(view: EditorView, char: string): void {
 export async function start_typed_session(
   markdown: string,
   events: Partial<EditorEventHandlers> = {},
+  port_args?: Parameters<typeof create_prosemirror_editor_port>[0],
+  syntax_reveal_enabled = true,
 ) {
   stub_layout();
   const root = document.createElement("div");
   document.body.appendChild(root);
-  const session = await create_prosemirror_editor_port().start_session({
-    root,
-    initial_markdown: markdown,
-    note_path: "note.md",
-    vault_id: null,
-    syntax_reveal_enabled: true,
-    events: {
-      on_markdown_change: vi.fn(),
-      on_dirty_state_change: vi.fn(),
-      on_cursor_change: vi.fn(),
-      on_selection_change: vi.fn(),
-      ...events,
+  const session = await create_prosemirror_editor_port(port_args).start_session(
+    {
+      root,
+      initial_markdown: markdown,
+      note_path: "note.md",
+      vault_id: null,
+      syntax_reveal_enabled,
+      events: {
+        on_markdown_change: vi.fn(),
+        on_dirty_state_change: vi.fn(),
+        on_cursor_change: vi.fn(),
+        on_selection_change: vi.fn(),
+        ...events,
+      },
     },
-  });
+  );
   const view = session.get_view?.();
   if (!view) throw new Error("note.md: the session has no editor view");
 

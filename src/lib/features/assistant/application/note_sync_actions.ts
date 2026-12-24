@@ -1,5 +1,9 @@
 import type { ActionRegistrationInput } from "$lib/app";
-import { resolve_agent_note_sync } from "$lib/features/assistant/domain/agent_note_sync";
+import {
+  resolve_agent_note_sync,
+  type RestoredNote,
+} from "$lib/features/assistant/domain/agent_note_sync";
+import { close_removed_note } from "$lib/features/tab";
 import { as_note_path, type NotePath } from "$lib/shared/types/ids";
 import { paths_equal_ignore_case } from "$lib/shared/utils/path";
 
@@ -21,20 +25,34 @@ async function reload_open_note(input: NoteSyncInput, note_path: NotePath) {
     cleanup_if_missing: true,
   });
   if (result.status === "not_found") {
-    services.note.clear_open_note();
-    services.tab.remove_tab(note_path);
+    await close_removed_note(input, note_path);
   }
 }
 
 function find_background_tab(input: NoteSyncInput, note_path: NotePath) {
   const tab = input.stores.tab.find_tab_by_path(note_path);
   if (!tab || tab.id === input.stores.tab.active_tab_id) return null;
-  return { is_dirty: tab.is_dirty };
+  return { id: tab.id, is_dirty: tab.is_dirty };
+}
+
+// The second pane edits a buffer of its own, and the cached copy of its tab is
+// older than that.
+function cached_unsaved_note(
+  { stores, services }: NoteSyncInput,
+  note_path: NotePath,
+  tab: { id: string; is_dirty: boolean } | null,
+) {
+  if (!tab?.is_dirty) return null;
+  const secondary = services.note.secondary_open_note();
+  if (secondary && paths_equal_ignore_case(secondary.meta.path, note_path)) {
+    return null;
+  }
+  return stores.tab.get_cached_note(tab.id);
 }
 
 // The written bytes are not threaded through this call, so disk is asked
-// directly. Only for the note that is actually open: that is the one case
-// where the answer changes the decision, and the read costs one IPC round
+// directly, and only for a note whose decision the answer changes: the open one,
+// and one with unsaved text that the turn put back. The read costs one IPC round
 // trip against a conflict card the user would have to dismiss by hand.
 async function read_disk_state(
   input: NoteSyncInput,
@@ -61,6 +79,7 @@ async function read_disk_state(
 export async function sync_changed_notes(
   input: NoteSyncInput,
   paths: string[],
+  restored_notes: readonly RestoredNote[] = [],
 ): Promise<void> {
   const { stores, services } = input;
   for (const path of new Set(paths)) {
@@ -69,7 +88,18 @@ export async function sync_changed_notes(
     const is_open =
       open_note !== null &&
       paths_equal_ignore_case(path, String(open_note.meta.path));
-    const disk = is_open ? await read_disk_state(input, note_path) : null;
+    const restored = restored_notes.find((note) =>
+      paths_equal_ignore_case(note.note_path, path),
+    );
+    const tab = find_background_tab(input, note_path);
+    const cached =
+      restored && !is_open ? cached_unsaved_note(input, note_path, tab) : null;
+    const disk =
+      is_open || cached ? await read_disk_state(input, note_path) : null;
+    const started_from_disk = (loaded_ms: number) =>
+      restored !== undefined &&
+      disk?.markdown === restored.content &&
+      loaded_ms < restored.first_write_ms;
 
     const decision = resolve_agent_note_sync(
       path,
@@ -77,8 +107,13 @@ export async function sync_changed_notes(
         path: open_note.meta.path,
         is_dirty: open_note.is_dirty,
         matches_disk: disk !== null && disk.markdown === open_note.markdown,
+        started_from_disk: started_from_disk(open_note.meta.mtime_ms),
       },
-      find_background_tab(input, note_path),
+      tab && {
+        is_dirty: tab.is_dirty,
+        started_from_disk:
+          cached !== null && started_from_disk(cached.meta.mtime_ms),
+      },
     );
 
     switch (decision) {
@@ -96,10 +131,26 @@ export async function sync_changed_notes(
       case "mark_conflict":
         services.tab.mark_conflict(note_path);
         break;
+      case "keep_unsaved_text": {
+        const mtime_ms = disk?.mtime_ms ?? 0;
+        if (is_open) {
+          stores.editor.update_mtime(open_note.meta.id, mtime_ms);
+        } else if (tab && cached) {
+          stores.tab.set_cached_note(tab.id, {
+            ...cached,
+            meta: { ...cached.meta, mtime_ms },
+          });
+        }
+        services.tab.clear_conflict(note_path);
+        break;
+      }
       case "invalidate_tab_cache":
         services.tab.invalidate_cache(note_path);
         break;
       case "ignore":
+        if (is_open && disk?.mtime_ms) {
+          stores.editor.update_mtime(open_note.meta.id, disk.mtime_ms);
+        }
         break;
     }
   }

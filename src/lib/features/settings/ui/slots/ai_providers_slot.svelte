@@ -6,7 +6,9 @@
   import LoaderCircleIcon from "@lucide/svelte/icons/loader-circle";
   import CircleCheckIcon from "@lucide/svelte/icons/circle-check";
   import CircleXIcon from "@lucide/svelte/icons/circle-x";
+  import { untrack } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
+  import { error_message } from "$lib/shared/utils/error_message";
   import type { EditorSettings } from "$lib/shared/types/editor_settings";
   import type { SettingEntry } from "$lib/features/settings/domain/settings_schema";
   import {
@@ -186,14 +188,35 @@
       );
   }
 
-  const ai_key_hints = new SvelteMap<string, string | null>();
+  type AiKeyState = { hint: string | null; failure: string | null };
+
+  const ai_keys = new SvelteMap<string, AiKeyState>();
   const ai_key_inputs = new SvelteMap<string, string>();
 
   function load_ai_key_hint(provider_id: string) {
+    ai_keys.set(provider_id, { hint: null, failure: null });
     on_ai_key_hint(provider_id)
-      .then((hint) => ai_key_hints.set(provider_id, hint))
-      .catch(() => ai_key_hints.set(provider_id, null));
+      .then((hint) => ai_keys.set(provider_id, { hint, failure: null }))
+      .catch((e) =>
+        ai_keys.set(provider_id, { hint: null, failure: error_message(e) }),
+      );
   }
+
+  const api_provider_ids = $derived(
+    editor_settings.ai_providers
+      .filter((provider) => provider.transport.kind === "api")
+      .map((provider) => provider.id),
+  );
+  let shown_key_ids: string[] = [];
+
+  $effect(() => {
+    const ids = api_provider_ids;
+    untrack(() => {
+      const added = ids.filter((id) => !shown_key_ids.includes(id));
+      shown_key_ids = ids;
+      added.forEach(load_ai_key_hint);
+    });
+  });
 
   function save_ai_key(provider_id: string) {
     const key = (ai_key_inputs.get(provider_id) ?? "").trim();
@@ -201,14 +224,14 @@
     on_ai_key_set(provider_id, key)
       .then(() => {
         ai_key_inputs.delete(provider_id);
-        ai_key_hints.set(provider_id, key.slice(-4));
+        load_ai_key_hint(provider_id);
       })
       .catch((e) => toast_error("Could not store the API key", e));
   }
 
   function clear_ai_key(provider_id: string) {
     on_ai_key_clear(provider_id)
-      .then(() => ai_key_hints.set(provider_id, null))
+      .then(() => ai_keys.set(provider_id, { hint: null, failure: null }))
       .catch((e) => toast_error("Could not clear the API key", e));
   }
 
@@ -217,7 +240,6 @@
     ai_probes_started = true;
     for (const provider of editor_settings.ai_providers) {
       probe_ai_provider(provider);
-      if (provider.transport.kind === "api") load_ai_key_hint(provider.id);
     }
   });
 
@@ -581,6 +603,7 @@
                 }}
               />
             </div>
+            {@const ai_key = ai_keys.get(provider.id)}
             <div class="flex items-center gap-2">
               <span class="w-20 text-xs text-muted-foreground">API Key</span>
               <Input
@@ -588,9 +611,11 @@
                 value={ai_key_inputs.get(provider.id) ?? ""}
                 class="flex-1"
                 autocomplete="off"
-                placeholder={ai_key_hints.get(provider.id)
-                  ? `••••${ai_key_hints.get(provider.id)} (stored in keychain)`
-                  : "Stored in OS keychain; env var is fallback"}
+                placeholder={ai_key?.failure
+                  ? "Keychain unavailable"
+                  : ai_key?.hint
+                    ? `${ai_key.hint} (stored in keychain)`
+                    : "Stored in OS keychain; env var is fallback"}
                 disabled={ai_settings_disabled}
                 oninput={(e: Event & { currentTarget: HTMLInputElement }) =>
                   ai_key_inputs.set(provider.id, e.currentTarget.value)}
@@ -602,9 +627,9 @@
                 disabled={ai_settings_disabled ||
                   !(ai_key_inputs.get(provider.id) ?? "").trim()}
               >
-                {ai_key_hints.get(provider.id) ? "Replace" : "Set"}
+                {ai_key?.hint ? "Replace" : "Set"}
               </Button>
-              {#if ai_key_hints.get(provider.id)}
+              {#if ai_key?.hint}
                 <Button
                   variant="ghost"
                   size="sm"
@@ -615,6 +640,11 @@
                 </Button>
               {/if}
             </div>
+            {#if ai_key?.failure}
+              <p role="alert" class="text-xs text-destructive">
+                {ai_key.failure}
+              </p>
+            {/if}
           {/if}
           <div class="flex items-center gap-2">
             <span class="w-20 text-xs text-muted-foreground">Model</span>
@@ -649,6 +679,13 @@
             />
             <span class="text-xs text-muted-foreground">tokens</span>
           </div>
+          {#if provider.context_window_tokens === undefined}
+            <p class="pl-22 text-xs text-muted-foreground">
+              Enter the size of the model's context window. Without it, Ask uses
+              a fixed budget for note text, which can be too large for a small
+              local model.
+            </p>
+          {/if}
           <div class="flex items-center gap-2">
             <span class="w-20 text-xs text-muted-foreground">Install URL</span>
             <Input

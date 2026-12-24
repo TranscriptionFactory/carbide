@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use serde_json::{json, Value};
 use tauri::State;
 use tokio::sync::oneshot;
 
@@ -12,12 +13,12 @@ use crate::features::ai::agent_stream::{
     AgentEvent, PermissionOptionKind, PermissionOptionSpec, ToolKind,
 };
 
-use super::harness::MCP_TOOL_PREFIX;
+use super::harness::{strip_mcp_prefix, MCP_TOOL_PREFIX};
 use super::native_agent::NATIVE_AGENT_ID;
 use super::permission_store::{
     default_store_dir, random_hex_id, Grant, GrantScope, GrantStore, GrantTool,
 };
-use super::tool_paths::{ToolTarget, VaultRoot};
+use super::tool_paths::{has_wildcard, is_absolute, ToolTarget, VaultRoot};
 
 /// How long a parked request may wait for the user before the engine gives up
 /// on it and answers Timeout.
@@ -37,9 +38,9 @@ pub struct SessionPolicy {
     /// ACP and then calls over HTTP — two gates on one intention — and the
     /// ticket is what carries the first gate's answer to the second, so the
     /// user is never asked twice and never approves a call that is then
-    /// refused. Keyed by bare tool name: the window between the two is one
-    /// round trip, and a name is the most the HTTP layer can match on.
-    tickets: Mutex<VecDeque<String>>,
+    /// refused. It holds the arguments of the approved call, so it does not
+    /// pay for the same tool on a different note.
+    tickets: Mutex<VecDeque<Ticket>>,
     /// Request ids this session has parked, so turning auto-approve on answers
     /// exactly its own prompts and no other session's.
     parked: Mutex<Vec<String>>,
@@ -64,31 +65,47 @@ impl SessionPolicy {
     }
 
     /// Records that an approval was produced for `spec`, so the HTTP dispatch
-    /// layer can spend it instead of asking again. Only Carbide's own mutating
-    /// MCP tools are asked for over one channel and called over another, so
-    /// they are the only ones that need a ticket — and with consent already
+    /// layer can spend it instead of asking again. With consent already
     /// granted the HTTP gate short-circuits ahead of the ticket check, so a
     /// ticket minted then could never be read.
     pub fn grant_for(&self, spec: &PermissionRequestSpec) {
-        if !spec.mutating || self.auto_approve() {
+        if self.auto_approve() {
             return;
         }
-        if let Some(name) = spec.name.strip_prefix(MCP_TOOL_PREFIX) {
-            self.grant_ticket(name);
+        if let Some(name) = spec.ticket_tool() {
+            self.grant_ticket(name, spec.arguments.as_ref());
         }
     }
 
-    pub fn grant_ticket(&self, name: &str) {
+    pub fn grant_ticket(&self, name: &str, arguments: Option<&Value>) {
         let mut tickets = self.lock_tickets();
         if tickets.len() == MAX_TICKETS {
             tickets.pop_front();
         }
-        tickets.push_back(name.to_string());
+        tickets.push_back(Ticket {
+            name: name.to_string(),
+            arguments: arguments.cloned(),
+        });
     }
 
-    pub fn consume_ticket(&self, name: &str) -> bool {
+    /// `leaves_vault` is true for a call that names another vault. Only a ticket
+    /// that states the arguments pays for it, because the user saw the vault.
+    pub fn consume_ticket(
+        &self,
+        name: &str,
+        arguments: Option<&Value>,
+        leaves_vault: bool,
+    ) -> bool {
+        let no_arguments = json!({});
+        let arguments = arguments.filter(|a| !a.is_null()).unwrap_or(&no_arguments);
         let mut tickets = self.lock_tickets();
-        match tickets.iter().position(|t| t == name) {
+        let find = |stated: Option<&Value>| {
+            tickets
+                .iter()
+                .position(|ticket| ticket.name == name && ticket.arguments.as_ref() == stated)
+        };
+        let paid = find(Some(arguments)).or_else(|| find(None).filter(|_| !leaves_vault));
+        match paid {
             Some(index) => {
                 tickets.remove(index);
                 true
@@ -111,13 +128,24 @@ impl SessionPolicy {
         self.lock_parked().drain(..).collect()
     }
 
-    fn lock_tickets(&self) -> MutexGuard<'_, VecDeque<String>> {
+    fn parked(&self) -> Vec<String> {
+        self.lock_parked().clone()
+    }
+
+    fn lock_tickets(&self) -> MutexGuard<'_, VecDeque<Ticket>> {
         self.tickets.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn lock_parked(&self) -> MutexGuard<'_, Vec<String>> {
         self.parked.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+struct Ticket {
+    name: String,
+    /// `None` when the agent asked and did not state the input. The ticket then
+    /// pays for one call with any arguments, or the approved call is refused.
+    arguments: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -127,6 +155,8 @@ pub struct PermissionRequestSpec {
     pub name: String,
     pub kind: ToolKind,
     pub input_summary: String,
+    /// The full input of the call, when the agent states it.
+    pub arguments: Option<Value>,
     pub paths: Vec<String>,
     pub target: ToolTarget,
     pub vault: VaultRoot,
@@ -154,7 +184,7 @@ impl PermissionRequestSpec {
     /// The options with "always" stating what it stores. It is withheld when
     /// there is no scope to state.
     fn offered_options(&self) -> Vec<PermissionOptionSpec> {
-        if self.kind == ToolKind::SwitchMode {
+        if self.is_plan() {
             return self.options.clone();
         }
         let label = if self.only_yes_is_always() {
@@ -205,7 +235,7 @@ impl PermissionRequestSpec {
     /// The narrowest standing grant that would answer this call, or `None`
     /// when nothing Carbide can see bounds it.
     pub fn grant_scope(&self) -> Option<GrantScope> {
-        if self.names_another_vault() {
+        if self.names_another_vault() || self.reads_beyond_its_paths() {
             return None;
         }
         match self.kind {
@@ -266,6 +296,12 @@ impl PermissionRequestSpec {
         let mut common: Option<PathBuf> = None;
         for path in &self.paths {
             let resolved = self.vault.resolve(path)?;
+            let is_ambiguous = self
+                .below_start_dirs(path)
+                .any(|other| self.vault.resolve(&other).as_ref() != Some(&resolved));
+            if is_ambiguous {
+                return None;
+            }
             let folder = resolved.parent()?;
             common = Some(match common {
                 None => folder.to_path_buf(),
@@ -284,23 +320,124 @@ impl PermissionRequestSpec {
     }
 
     fn stays_in_vault(&self) -> bool {
-        if self.names_another_vault() {
+        if self.names_another_vault() || self.reads_beyond_its_paths() {
             return false;
         }
         if self.paths.is_empty() {
-            return self.kind == ToolKind::Search || self.is_carbide_tool();
+            // Without a pattern, nothing shows that the search is for files.
+            return self.is_carbide_tool()
+                || (self.kind == ToolKind::Search && self.target.pattern.is_some());
         }
         self.paths.iter().all(|path| self.vault.contains(path))
     }
 
-    /// Carbide's tools take a vault id, so a session can reach another vault.
-    fn names_another_vault(&self) -> bool {
-        self.is_carbide_tool()
+    /// Whether a read or a search has an input that can reach further than the
+    /// paths of the call show. No folder that Carbide could state bounds it.
+    fn reads_beyond_its_paths(&self) -> bool {
+        matches!(self.kind, ToolKind::Read | ToolKind::Search)
+            && (self.pattern_leaves_its_folder()
+                || (!self.is_carbide_tool()
+                    && (self.exceeds_its_label() || self.names_a_place_outside())))
+    }
+
+    fn exceeds_its_label(&self) -> bool {
+        match self.kind {
+            ToolKind::Read => self.target.exceeds_read,
+            ToolKind::Search => self.target.exceeds_search,
+            ToolKind::Think => self.target.exceeds_think,
+            _ => false,
+        }
+    }
+
+    /// The text that a text search or a web search looks for is not a path.
+    fn names_a_place_outside(&self) -> bool {
+        let query = self
+            .target
+            .query
+            .as_ref()
+            .filter(|_| !self.reaches_web() && !is_text_search(&self.name));
+        self.target
+            .texts
+            .iter()
+            .chain(query)
+            .chain(&self.paths)
+            .any(|text| {
+                let is_path = self.paths.contains(text);
+                if has_wildcard(text) && !is_path {
+                    return !self.bounds_pattern(text);
+                }
+                (!is_path && !self.vault.contains(text))
+                    || self
+                        .below_start_dirs(text)
+                        .any(|path| !self.vault.contains(&path))
+            })
+    }
+
+    /// The places that a relative path names if the tool starts in a folder of
+    /// the call and not in the vault.
+    fn below_start_dirs<'a>(&'a self, path: &'a str) -> impl Iterator<Item = String> + 'a {
+        self.target
+            .start_dirs
+            .iter()
+            .filter(move |dir| !is_absolute(path) && *dir != path)
+            .map(move |dir| Path::new(dir).join(path).to_string_lossy().into_owned())
+    }
+
+    /// A file pattern can name a place of its own, such as `/etc/*`, whatever
+    /// path stands next to it. The pattern of a text search is not a path.
+    fn pattern_leaves_its_folder(&self) -> bool {
+        !is_text_search(&self.name)
             && self
                 .target
-                .vault_id
-                .as_deref()
-                .is_some_and(|id| id != self.vault.id())
+                .pattern
+                .as_ref()
+                .is_some_and(|pattern| !self.bounds_pattern(pattern))
+    }
+
+    /// A relative pattern starts in the folder of the call, which can stand in
+    /// any input.
+    fn bounds_pattern(&self, pattern: &str) -> bool {
+        let folders = self
+            .target
+            .texts
+            .iter()
+            .filter(|text| !is_absolute(pattern) && !has_wildcard(text));
+        (!self.paths.is_empty() || self.vault.bounds_pattern(None, pattern))
+            && self.paths.iter().chain(folders).all(|dir| {
+                self.vault.bounds_pattern(Some(dir), pattern)
+                    && self
+                        .below_start_dirs(dir)
+                        .all(|dir| self.vault.bounds_pattern(Some(&dir), pattern))
+            })
+    }
+
+    /// An agent asks to leave its plan mode with a mode switch.
+    fn is_plan(&self) -> bool {
+        self.kind == ToolKind::SwitchMode
+    }
+
+    /// Carbide's tools take a vault id, so a session can reach another vault.
+    fn names_another_vault(&self) -> bool {
+        self.is_carbide_tool() && self.has_other_vault_id()
+    }
+
+    fn has_other_vault_id(&self) -> bool {
+        self.target
+            .vault_id
+            .as_deref()
+            .is_some_and(|id| id != self.vault.id())
+    }
+
+    /// The Carbide tool that the HTTP gate stops until it finds a ticket: one
+    /// that changes notes, or a call to another vault. Some agents state a read
+    /// tool by its bare name.
+    fn ticket_tool(&self) -> Option<&str> {
+        if self.has_other_vault_id() {
+            return Some(strip_mcp_prefix(&self.name));
+        }
+        self.name
+            .strip_prefix(MCP_TOOL_PREFIX)
+            .filter(|_| self.mutating)
     }
 
     fn is_carbide_tool(&self) -> bool {
@@ -366,6 +503,11 @@ impl PermissionEngine {
     pub fn evaluate(&self, policy: &SessionPolicy, spec: &PermissionRequestSpec) -> Evaluation {
         if spec.pre_authorized {
             return Evaluation::Allow;
+        }
+
+        // A plan is a decision about the work, not a permission for one call.
+        if spec.is_plan() {
+            return Evaluation::Prompt;
         }
 
         // Above the grant store deliberately: a standing grant can only widen
@@ -471,9 +613,16 @@ impl PermissionEngine {
     /// and persisting it as a standing grant would outlive the session.
     ///
     /// Returns the spec so the caller can settle its own bookkeeping (an ACP
-    /// session mints a ticket for a Carbide MCP call here).
+    /// session mints a ticket for a Carbide MCP call here). A plan stays
+    /// parked: only the user answers it.
     pub fn resolve_auto(&self, request_id: &str) -> Option<PermissionRequestSpec> {
-        let pending = self.pending().remove(request_id)?;
+        let pending = {
+            let mut pending = self.pending();
+            if pending.get(request_id)?.spec.is_plan() {
+                return None;
+            }
+            pending.remove(request_id)?
+        };
         // No allow on offer is the same dead end `auto_answer` hits: there is
         // nothing to say yes with, so the call is cancelled rather than
         // silently left parked.
@@ -487,6 +636,17 @@ impl PermissionEngine {
         };
         pending.responder.send(decision).ok()?;
         Some(pending.spec)
+    }
+
+    /// Answers the prompts that a session left parked when its auto-approve is
+    /// switched on. A plan stays listed, so a stopped turn can still cancel it.
+    pub fn resolve_parked(&self, policy: &SessionPolicy) {
+        for request_id in policy.parked() {
+            if let Some(spec) = self.resolve_auto(&request_id) {
+                policy.unpark(&request_id);
+                policy.grant_for(&spec);
+            }
+        }
     }
 
     /// Unblocks one parked prompt as Cancelled — the session that owns the
@@ -567,7 +727,7 @@ impl Drop for PendingGuard {
     }
 }
 
-/// Auto-approve covers every kind, `Delete` and `Execute` included. Carving
+/// Auto-approve covers every tool call, `Delete` and `Execute` included. Carving
 /// those out would not be a safety floor — an approved `Execute` can delete
 /// anything — and a switch labelled "auto-approve" that still interrupts is
 /// the mislabelling this control exists to remove.
@@ -582,11 +742,11 @@ fn preset_decision(policy: &SessionPolicy, spec: &PermissionRequestSpec) -> Eval
         return Evaluation::Prompt;
     }
     match spec.kind {
-        ToolKind::Think => Evaluation::Allow,
+        ToolKind::Think if !spec.exceeds_its_label() => Evaluation::Allow,
+        ToolKind::Think => Evaluation::Prompt,
         ToolKind::Read | ToolKind::Search if spec.stays_in_vault() => Evaluation::Allow,
         // A fetch can carry vault text out in its address.
         ToolKind::Read | ToolKind::Search | ToolKind::Fetch => Evaluation::Prompt,
-        ToolKind::SwitchMode if !spec.mutating => Evaluation::Allow,
         ToolKind::Edit | ToolKind::Move | ToolKind::SwitchMode => Evaluation::Prompt,
         ToolKind::Delete | ToolKind::Execute | ToolKind::Other => Evaluation::Prompt,
     }
@@ -624,6 +784,16 @@ fn is_tool_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn is_text_search(name: &str) -> bool {
+    let tool = name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    ["grep", "rg", "ripgrep"]
+        .iter()
+        .any(|known| tool.eq_ignore_ascii_case(known))
 }
 
 fn web_host(url: &str) -> Option<String> {

@@ -1,8 +1,10 @@
+import type { VaultId } from "$lib/shared/types/ids";
 import type { NoteMeta } from "$lib/shared/types/note";
 import type { OrphanLink } from "$lib/shared/types/search";
 import type {
   AttachmentLink,
   ExternalLink,
+  LocalOutlink,
 } from "$lib/features/links/types/link";
 import type { SmartLinkRuleMatch } from "$lib/features/smart_links";
 
@@ -25,15 +27,21 @@ type LinksSnapshot = {
 };
 
 type LocalLinksSnapshot = {
-  outlink_paths: string[];
+  outlinks: LocalOutlink[];
   attachment_paths: string[];
   external_links: ExternalLink[];
+};
+
+type FolderNotes = {
+  vault_id: VaultId;
+  folder: string;
+  paths: string[];
 };
 
 export type LinksGlobalStatus = "idle" | "loading" | "ready" | "error";
 
 export class LinksStore {
-  local_outlink_paths = $state<string[]>([]);
+  local_outlinks = $state<LocalOutlink[]>([]);
   local_attachment_paths = $state<string[]>([]);
   external_links = $state<ExternalLink[]>([]);
 
@@ -54,9 +62,21 @@ export class LinksStore {
   related_loading = $state(false);
   related_note_path = $state<string | null>(null);
 
+  private folder_notes = $state.raw<FolderNotes | null>(null);
+
+  set_folder_notes(folder_notes: FolderNotes) {
+    this.folder_notes = folder_notes;
+  }
+
+  folder_note_paths(vault_id: VaultId | null, folder: string): string[] {
+    const listed = this.folder_notes;
+    if (listed?.vault_id !== vault_id || listed.folder !== folder) return [];
+    return listed.paths;
+  }
+
   set_local_snapshot(note_path: string, snapshot: LocalLinksSnapshot) {
     this.active_note_path = note_path;
-    this.local_outlink_paths = snapshot.outlink_paths;
+    this.local_outlinks = snapshot.outlinks;
     this.local_attachment_paths = snapshot.attachment_paths;
     this.external_links = snapshot.external_links;
   }
@@ -145,7 +165,7 @@ export class LinksStore {
 
   clear() {
     this.active_note_path = null;
-    this.local_outlink_paths = [];
+    this.local_outlinks = [];
     this.local_attachment_paths = [];
     this.external_links = [];
     this.backlinks = [];

@@ -17,6 +17,14 @@ export function resolve_iwe_ai_provider(
   return providers.find((p) => p.id === effective_id) ?? null;
 }
 
+export function iwe_transforms_off_notice(
+  settings: EditorSettings,
+): string | null {
+  const provider = resolve_iwe_ai_provider(settings);
+  if (provider?.transport.kind !== "api") return null;
+  return `IWE transforms are off: ${provider.name} is an API provider. Select a CLI provider here to turn them on.`;
+}
+
 export function is_output_file_provider(config: AiProviderConfig): boolean {
   return (
     config.transport.kind === "cli" &&

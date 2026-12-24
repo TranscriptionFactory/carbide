@@ -57,6 +57,7 @@ export type {
   AiCliProbeStatus,
 } from "$lib/features/ai/domain/ai_types";
 export {
+  describe_model_stall,
   describe_run_timeout,
   humanize_ai_error,
   TIMED_OUT_ERROR,
@@ -72,7 +73,6 @@ export {
   type AiMode,
   type AiDialogNoteContext,
   type AiExecutionResult,
-  type AiPortExecuteRequest,
   type AiProviderConfig,
   type AiProviderId,
   type AiVaultContext,

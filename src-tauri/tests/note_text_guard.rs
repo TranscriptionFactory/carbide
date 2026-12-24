@@ -1,6 +1,11 @@
+use crate::features::bases::service::write_note_property;
 use crate::features::notes::service::{read_absolute_text_file_inner, read_vault_text};
-use crate::shared::buffer::{read_note_text, BufferManager};
-use std::path::PathBuf;
+use crate::features::tasks::service::{
+    add_task_to_file, update_task_due_date_in_file, update_task_state_in_file,
+};
+use crate::features::tasks::types::TaskStatus;
+use crate::shared::buffer::{open_note, read_note_text};
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 const ZIP_BYTES: &[u8] = b"PK\x03\x04\x14\x00\x06\x00\x08\x00\x00\x00!\x00\xdf\xa4\xd2lZ\x01\x81\x8d";
@@ -45,15 +50,13 @@ fn a_binary_file_is_refused_and_keeps_its_bytes() {
 }
 
 #[test]
-fn a_refused_file_gets_no_note_buffer() {
-    let (vault, _path) = vault_file("report.docx", ZIP_BYTES);
-    let manager = BufferManager::new();
+fn a_binary_file_does_not_open_as_a_note() {
+    let (vault, path) = vault_file("report.docx", ZIP_BYTES);
 
-    manager
-        .open_note(vault.path(), "vault", "report.docx")
-        .expect_err("a binary file is not a note");
+    let error = open_note(vault.path(), "report.docx").expect_err("a binary file is not a note");
 
-    assert!(manager.get_buffer("note:vault:report.docx").is_none());
+    assert!(error.contains("not text"), "{error}");
+    assert_eq!(std::fs::read(path).expect("read"), ZIP_BYTES);
 }
 
 #[test]
@@ -103,4 +106,24 @@ fn a_document_read_opens_a_text_file_in_an_old_encoding() {
         read_absolute_text_file_inner(path.display().to_string(), None).as_deref(),
         Ok("Le café est très bon")
     );
+}
+
+#[test]
+fn a_task_or_a_property_change_refuses_a_binary_file_and_names_it() {
+    type Change = fn(&Path, &Path) -> Result<(), String>;
+    let changes: [(&str, Change); 4] = [
+        ("new task", |_, path| add_task_to_file(path, "task")),
+        ("state", |_, path| update_task_state_in_file(path, 1, TaskStatus::Done)),
+        ("due date", |_, path| update_task_due_date_in_file(path, 1, None)),
+        ("property", |root, _| write_note_property(root, "note.md", "color", "blue", |_| ())),
+    ];
+    let bytes = [b"- [ ] task\n".as_slice(), ZIP_BYTES].concat();
+    for (name, change) in changes {
+        let (vault, path) = vault_file("note.md", &bytes);
+
+        let error = change(vault.path(), &path).expect_err(name);
+
+        assert!(error.contains("note.md") && error.contains("not text"), "{name}: {error}");
+        assert_eq!(std::fs::read(&path).expect("read"), bytes, "{name}");
+    }
 }
