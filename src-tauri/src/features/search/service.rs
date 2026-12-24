@@ -1519,13 +1519,7 @@ fn handle_upsert(
     notes_cache.insert(meta.path.clone(), meta);
 
     embed_note_on_save(
-        conn,
-        note_id,
-        &title,
-        &markdown,
-        note_index,
-        block_index,
-        app_handle,
+        conn, vault_id, note_id, &title, &markdown, note_index, block_index, app_handle,
     );
 
     Ok(())
@@ -1558,27 +1552,24 @@ fn handle_upsert_with_content(
     let title = meta.title.clone();
     notes_cache.insert(meta.path.clone(), meta);
 
-    let embedding = embed_note_on_save(
-        conn, note_id, &title, markdown, note_index, block_index, app_handle,
+    embed_note_on_save(
+        conn, vault_id, note_id, &title, markdown, note_index, block_index, app_handle,
     );
-    if embedding == SaveEmbedding::Deferred {
-        if let Err(e) = embed_sync_inner(app_handle.clone(), vault_id.to_string()) {
-            log::warn!("embed_on_save: no background pass for {note_id}: {e}");
-        }
-    }
 
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn embed_note_on_save(
     conn: &Connection,
+    vault_id: &str,
     note_id: &str,
     title: &str,
     markdown: &str,
     note_index: &dyn ResidentGraph,
     block_index: &dyn ResidentGraph,
     app_handle: &AppHandle,
-) -> SaveEmbedding {
+) {
     // Flags gate before get_or_init so a disabled setting never loads (or
     // downloads) the model on the save path.
     let (note_embed_enabled, block_embed_enabled) = resolve_embedding_flags(app_handle);
@@ -1599,7 +1590,7 @@ fn embed_note_on_save(
     } else {
         None
     };
-    apply_note_embedding_on_save(
+    let embedding = apply_note_embedding_on_save(
         conn,
         note_id,
         title,
@@ -1609,7 +1600,12 @@ fn embed_note_on_save(
         note_embed_enabled,
         block_embed_enabled,
         model.as_deref().map(|m| m as &dyn SaveEncoder),
-    )
+    );
+    if embedding == SaveEmbedding::Deferred {
+        if let Err(e) = embed_sync_inner(app_handle.clone(), vault_id.to_string()) {
+            log::warn!("embed_on_save: no background pass for {note_id}: {e}");
+        }
+    }
 }
 
 /// The most windows that one save encodes, about one second of work. The save runs on
