@@ -140,7 +140,6 @@ function create_harness() {
   };
   const ai_service = {
     detect: vi.fn().mockResolvedValue(probe("present")),
-    execute: vi.fn(),
     execute_streaming: vi.fn(),
     stream_inline: vi.fn(),
     build_execution_prompt: vi
@@ -1044,6 +1043,171 @@ describe("register_ai_actions", () => {
           first_vault.id,
           expect.objectContaining({ kind: "inline" }),
         );
+      });
+
+      describe("when the session list is replaced before the run ends", () => {
+        async function run_across(input: {
+          list_vault: string | null;
+          leave: (harness: ReturnType<typeof setup_inline>) => void;
+          source_mode?: boolean;
+          fails?: boolean;
+          keep_menu_open?: boolean;
+        }) {
+          const harness = setup_inline();
+          harness.stores.vault.set_vault(create_test_vault());
+          harness.assistant_sessions.hydrate_summaries([], input.list_vault);
+          if (input.source_mode) {
+            harness.stores.editor.set_editor_mode("source");
+            harness.stores.editor.set_source_view_getter(
+              () =>
+                ({
+                  state: { selection: { main: { head: 0 } } },
+                  coordsAtPos: () => ({ left: 1, right: 1, top: 1, bottom: 1 }),
+                }) as never,
+            );
+          }
+          let release!: () => void;
+          const gate = new Promise<void>((resolve) => (release = resolve));
+          harness.ai_service.stream_inline = vi.fn(async function* () {
+            yield { type: "text", text: "partial" };
+            await gate;
+            if (input.fails) yield { type: "error", error: "boom" };
+          });
+          await harness.registry.execute(ACTION_IDS.ai_open_inline_menu);
+          const exec = harness.registry.execute(ACTION_IDS.ai_execute_inline, {
+            prompt: "go",
+          });
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          if (!input.keep_menu_open) {
+            await harness.registry.execute(ACTION_IDS.ai_close_inline_menu);
+          }
+          input.leave(harness);
+          release();
+          await exec;
+          return harness;
+        }
+
+        function open_vault_b(harness: ReturnType<typeof setup_inline>) {
+          harness.stores.vault.set_vault(
+            create_test_vault({ id: as_vault_id("vault-b") }),
+          );
+          harness.assistant_sessions.hydrate_summaries([], "vault-b");
+        }
+
+        const saved_exchange = (reply: Record<string, unknown>): unknown =>
+          expect.objectContaining({
+            kind: "inline",
+            title: "go",
+            messages: [
+              expect.objectContaining({ role: "user", content: "go" }),
+              expect.objectContaining({ role: "assistant", ...reply }),
+            ],
+          });
+
+        it.each([false, true])(
+          "saves the exchange in its vault (source mode: %s)",
+          async (source_mode) => {
+            const harness = await run_across({
+              list_vault: "vault-1",
+              leave: open_vault_b,
+              source_mode,
+            });
+
+            expect(
+              harness.rag_service.save_session,
+            ).toHaveBeenCalledExactlyOnceWith(
+              "vault-1",
+              saved_exchange({ content: "partial", stopped: true }),
+            );
+            expect(harness.assistant_sessions.sessions).toEqual([]);
+          },
+        );
+
+        it("saves the cause of a failed run", async () => {
+          const harness = await run_across({
+            list_vault: "vault-1",
+            leave: open_vault_b,
+            fails: true,
+            keep_menu_open: true,
+          });
+
+          expect(
+            harness.rag_service.save_session,
+          ).toHaveBeenCalledExactlyOnceWith(
+            "vault-1",
+            saved_exchange({ content: "partial", error: "boom" }),
+          );
+        });
+
+        it("saves the exchange when the vault closes and none opens", async () => {
+          const harness = await run_across({
+            list_vault: "vault-1",
+            leave: (left) => {
+              left.stores.vault.clear();
+              left.assistant_sessions.hydrate_summaries([]);
+            },
+          });
+
+          expect(
+            harness.rag_service.save_session,
+          ).toHaveBeenCalledExactlyOnceWith(
+            "vault-1",
+            saved_exchange({ content: "partial" }),
+          );
+        });
+
+        it("saves a run that started before the first list of its vault loaded", async () => {
+          const harness = await run_across({
+            list_vault: null,
+            leave: (left) => {
+              left.assistant_sessions.hydrate_summaries([], "vault-1");
+            },
+          });
+
+          expect(
+            harness.rag_service.save_session,
+          ).toHaveBeenCalledExactlyOnceWith(
+            "vault-1",
+            saved_exchange({ content: "partial" }),
+          );
+        });
+
+        it("settles a run whose editor is destroyed with its menu open", async () => {
+          vi.mocked(toast.error).mockClear();
+          const harness = await run_across({
+            list_vault: "vault-1",
+            keep_menu_open: true,
+            leave: (left) => {
+              Object.assign(left.view, {
+                isDestroyed: true,
+                dispatch: () => {
+                  throw new TypeError("docView is null");
+                },
+              });
+              open_vault_b(left);
+            },
+          });
+
+          expect(
+            harness.rag_service.save_session,
+          ).toHaveBeenCalledExactlyOnceWith(
+            "vault-1",
+            saved_exchange({ content: "partial", stopped: true }),
+          );
+          expect(toast.error).not.toHaveBeenCalled();
+        });
+
+        it("does not bring back a session that the user deleted", async () => {
+          const harness = await run_across({
+            list_vault: "vault-1",
+            leave: (left) => {
+              const [session] = left.assistant_sessions.sessions;
+              left.assistant_sessions.delete_session(session?.id ?? "");
+            },
+          });
+
+          expect(harness.rag_service.save_session).not.toHaveBeenCalled();
+        });
       });
 
       it("holds the request with an empty reply while the run is still live", async () => {

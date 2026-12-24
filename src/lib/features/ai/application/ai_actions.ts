@@ -39,7 +39,9 @@ import {
   type EditorSettings,
 } from "$lib/shared/types/editor_settings";
 import type {
+  AssistantMessage,
   AssistantProposalStore,
+  AssistantSession,
   AssistantSessionService,
   AssistantSessionStore,
   RunHandle,
@@ -148,13 +150,22 @@ type InlineRun = {
   // surface closed is still addressable. `session_settled` records that the
   // reply has been written: the first terminal state wins, and a detached
   // stream arriving afterwards must not overwrite it.
-  session_id: string | null;
+  session: AssistantSession | null;
   // The vault that owns the session. The run can end after another one opens.
   vault_id: string | null;
+  // The vault whose list the session store held when the run started. A
+  // different one at the end means that a new list replaced the session.
+  list_vault_id: string | null;
   session_settled: boolean;
   before_markdown: string | null;
   prompts: { system_prompt: string; user_prompt: string } | null;
 };
+
+// The menu goes away when it closes, and also when its editor is destroyed. A
+// destroyed editor keeps its last state and throws on each dispatch.
+function is_detached(view: EditorView): boolean {
+  return view.isDestroyed || !get_ai_menu_state(view.state).open;
+}
 
 type InlineOutcome = { stopped: true } | { error: string };
 
@@ -284,8 +295,8 @@ export function register_ai_actions(
   ) {
     finish_inline_session(run, streamed, { error: error_message(error) });
     toast_error("Couldn't run inline AI", error);
+    if (is_detached(view)) return;
     const state = get_ai_menu_state(view.state);
-    if (!state.open) return;
     if (state.ai_range_to > state.ai_range_from) {
       dispatch_ai_menu(view, { action: "stream_done" });
     } else {
@@ -460,7 +471,7 @@ export function register_ai_actions(
       collect_open_note_image_parts(input),
       pending ? fetch_inline_vault_context() : undefined,
     ]);
-    if (!get_ai_menu_state(view.state).open) return;
+    if (is_detached(view)) return;
     let prompts = run.prompts;
     if (pending) {
       prompts = finish_inline_prompt(pending, vault_context);
@@ -480,7 +491,7 @@ export function register_ai_actions(
       })) {
         // I2: closing the menu detaches this surface. The run keeps going and
         // stays stoppable from the assistant popover.
-        if (!get_ai_menu_state(view.state).open) {
+        if (is_detached(view)) {
           finish_inline_session(run, output, { stopped: true });
           return;
         }
@@ -497,13 +508,13 @@ export function register_ai_actions(
       const message = error_message(err);
       finish_inline_session(run, output, { error: message });
       toast_ai_error("Couldn't run inline AI", err, config);
-      dispatch_ai_menu(view, { action: "close" });
+      if (!is_detached(view)) dispatch_ai_menu(view, { action: "close" });
       return;
     }
     // Detached after the last chunk: no further chunk will arrive to hit the
     // in-loop guard, and source mode has no accept or reject to settle it
     // later, so this is the run's only chance to record what it produced.
-    if (!get_ai_menu_state(view.state).open) {
+    if (is_detached(view)) {
       finish_inline_session(run, output, { stopped: true });
       return;
     }
@@ -596,8 +607,9 @@ export function register_ai_actions(
         // retried run on the one session it opened.
         inline_run = {
           request,
-          session_id: open_inline_session(request),
+          session: open_inline_session(request),
           vault_id: input.stores.vault.active_vault_id,
+          list_vault_id: assistant_sessions.vault_id,
           session_settled: false,
           before_markdown: await read_note_from_disk(),
           prompts: null,
@@ -649,7 +661,7 @@ export function register_ai_actions(
         collect_open_note_image_parts(input),
         pending ? fetch_inline_vault_context() : undefined,
       ]);
-      if (!get_ai_menu_state(view.state).open) return;
+      if (is_detached(view)) return;
       if (pending) {
         prompts = finish_inline_prompt(pending, vault_context);
         run.prompts = prompts;
@@ -666,10 +678,9 @@ export function register_ai_actions(
           origin: inline_run_origin(run),
         })) {
           if (chunk.type === "text") {
-            const current_state = get_ai_menu_state(view.state);
             // I2: the menu going away detaches this surface, it does not
             // cancel the run — the popover still owns Stop.
-            if (!current_state.open) {
+            if (is_detached(view)) {
               finish_inline_session(run, streamed, { stopped: true });
               return;
             }
@@ -680,7 +691,7 @@ export function register_ai_actions(
             // normal editor save/autosave flow picks it up. The persisted
             // write is ai_accept_inline's proposal accept, which is
             // checkpointed; this is the preview that write is taken from.
-            const insert_pos = current_state.ai_range_to;
+            const insert_pos = get_ai_menu_state(view.state).ai_range_to;
             const tr = view.state.tr.insertText(chunk.text, insert_pos);
             tr.setMeta("addToHistory", false);
             tr.setMeta(ai_menu_plugin_key, {
@@ -697,7 +708,7 @@ export function register_ai_actions(
         // Detached on the final chunk: nothing after this reaches the in-loop
         // guard, and the rewrite and stream_done below both no-op on a closed
         // menu, so the session would never settle.
-        if (!get_ai_menu_state(view.state).open) {
+        if (is_detached(view)) {
           finish_inline_session(run, streamed, { stopped: true });
           return;
         }
@@ -716,7 +727,9 @@ export function register_ai_actions(
   // find. It holds the request and an empty reply until the run settles.
   // Vault-gated because only a vault has a place to persist it — an unwritable
   // session is the half-session this used to avoid by logging nothing.
-  function open_inline_session(request: InlineRun["request"]): string | null {
+  function open_inline_session(
+    request: InlineRun["request"],
+  ): AssistantSession | null {
     if (!input.stores.vault.active_vault_id) return null;
 
     const created = assistant_sessions.create({
@@ -731,7 +744,20 @@ export function register_ai_actions(
       created.id,
       build_inline_messages(request.prompt, ""),
     );
-    return created.id;
+    return created;
+  }
+
+  // The store loses the session when the list of a vault replaces it, and the
+  // run then keeps the only copy. A session that is gone from the same list was
+  // deleted by the user and stays deleted.
+  function settled_session(
+    run: InlineRun,
+    session: AssistantSession,
+    messages: AssistantMessage[],
+  ): AssistantSession | null {
+    const held = assistant_sessions.get_loaded(session.id);
+    if (held || assistant_sessions.vault_id === run.list_vault_id) return held;
+    return { ...session, messages, updated_at: assistant_sessions.now() };
   }
 
   // Every terminal state routes here, so the transcript records what happened
@@ -743,31 +769,31 @@ export function register_ai_actions(
     result: string,
     outcome?: InlineOutcome,
   ): string | null {
-    if (!run.session_id || !run.vault_id) return null;
+    const { session, vault_id } = run;
+    if (!session || !vault_id) return null;
     // "Already written" and "has no session" are different answers. Returning
     // null for both let a second terminal state — accept after a failed stream
     // leaves the menu open — read as "no session" and skip the proposal
     // entirely, losing the staleness check and the review-centre record.
-    if (run.session_settled) return run.session_id;
+    if (run.session_settled) return session.id;
 
     run.session_settled = true;
-    assistant_sessions.replace_messages(
-      run.session_id,
-      build_inline_messages(run.request.prompt, result).map((message) =>
+    const messages = build_inline_messages(run.request.prompt, result).map(
+      (message) =>
         message.role === "assistant" ? { ...message, ...outcome } : message,
-      ),
     );
+    assistant_sessions.replace_messages(session.id, messages);
 
-    const stored = assistant_sessions.get_loaded(run.session_id);
-    if (stored)
-      void assistant_sessions_service.save_session(run.vault_id, stored);
-    return run.session_id;
+    const settled = settled_session(run, session, messages);
+    if (settled)
+      void assistant_sessions_service.save_session(vault_id, settled);
+    return session.id;
   }
 
   function inline_run_origin(run: InlineRun) {
     return {
       ...(run.request.note_path ? { note_path: run.request.note_path } : {}),
-      ...(run.session_id ? { session_id: run.session_id } : {}),
+      ...(run.session ? { session_id: run.session.id } : {}),
     };
   }
 
