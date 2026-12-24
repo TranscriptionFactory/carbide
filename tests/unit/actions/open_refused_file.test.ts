@@ -13,8 +13,8 @@ vi.mock("svelte-sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() },
 }));
 
-const BINARY = "docs/BINFILE";
-const CAUSE = 'cannot read "/v/docs/BINFILE" as text: the file is not text';
+const BINARY = "docs/BINFILE.md";
+const CAUSE = 'cannot read "/v/docs/BINFILE.md" as text: the file is not text';
 
 function refusing_harness() {
   const harness = create_note_open_harness();

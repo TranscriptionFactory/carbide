@@ -1,6 +1,8 @@
 export {
   type DocumentFileType,
   detect_file_type,
+  detect_openable_type,
+  is_note_file,
 } from "$lib/features/document/domain/document_types";
 export {
   is_editable_type,

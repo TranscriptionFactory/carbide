@@ -18,7 +18,11 @@ import {
   remap_focused_path,
   undo_deleted_item,
 } from "$lib/features/folder";
-import { detect_file_type } from "$lib/features/document";
+import {
+  detect_file_type,
+  detect_openable_type,
+  is_note_file,
+} from "$lib/features/document";
 import {
   build_default_attachment_name,
   build_full_path,
@@ -671,11 +675,12 @@ export function register_note_actions(input: ActionRegistrationInput) {
         }
 
         const filename = filename_from_path(note_path);
-        const document_type = detect_file_type(filename);
-        if (document_type) {
+        const document_type = detect_openable_type(filename);
+        if (!is_note_file(filename) && !is_draft_note_path(note_path)) {
           await registry.execute(ACTION_IDS.document_open, {
             file_path: note_path,
           });
+          if (!document_type) return;
           const meta = stores.notes.notes.find(
             (note) => note.path === note_path,
           );

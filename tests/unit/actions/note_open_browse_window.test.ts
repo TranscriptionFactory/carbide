@@ -270,17 +270,18 @@ describe("note_open extension routing", () => {
     expect(stores.tab.tabs[0]?.kind).toBe("note");
   });
 
-  it("opens an extensionless path as a note, not a document", async () => {
+  it("opens an extensionless path as a text document, not a note", async () => {
     const { registry, stores, services } = create_note_open_harness();
     stores.vault.set_vault(make_vault());
 
     await registry.execute(ACTION_IDS.note_open, "Some Note");
 
-    expect(services.document.open_document).not.toHaveBeenCalled();
-    expect(services.note.open_note).toHaveBeenCalledWith("Some Note", false, {
-      cleanup_if_missing: false,
+    expect(services.document.open_document).toHaveBeenCalled();
+    expect(services.note.open_note).not.toHaveBeenCalled();
+    expect(stores.tab.tabs[0]).toMatchObject({
+      kind: "document",
+      file_type: "text",
     });
-    expect(stores.tab.tabs[0]?.kind).toBe("note");
   });
 
   it.each(["docs/report.pdf", "page/index.html", "books/novel.epub"])(

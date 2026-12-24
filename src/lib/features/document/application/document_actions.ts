@@ -3,7 +3,10 @@ import type { ActionRegistrationInput } from "$lib/app/action_registry/action_re
 import type { DocumentService } from "$lib/features/document/application/document_service";
 import type { DocumentStore } from "$lib/features/document/state/document_store.svelte";
 import type { CanvasStore } from "$lib/features/canvas";
-import { detect_file_type } from "$lib/features/document/domain/document_types";
+import {
+  detect_openable_type,
+  is_note_file,
+} from "$lib/features/document/domain/document_types";
 import {
   supports_source_view,
   type DocumentFileType,
@@ -155,8 +158,13 @@ export function register_document_actions(
       const last_slash = file_path.lastIndexOf("/");
       const filename =
         last_slash >= 0 ? file_path.slice(last_slash + 1) : file_path;
-      const file_type = detect_file_type(filename);
-      if (!file_type) return;
+      const file_type = detect_openable_type(filename);
+      if (!file_type) {
+        if (!is_note_file(filename)) {
+          toast_error(`Couldn't open ${filename}`, "It is not a text file");
+        }
+        return;
+      }
 
       if (file_type === "canvas" || file_type === "excalidraw") {
         await registry.execute(ACTION_IDS.canvas_open, file_path);
