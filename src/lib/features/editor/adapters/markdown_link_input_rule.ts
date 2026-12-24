@@ -23,7 +23,13 @@ function is_convertible(
     const has_code_syntax =
       !is_in_link_text &&
       node.marks.some(({ type }) => type.name === "code_inline");
-    if (!node.isText || link_type.isInSet(node.marks) || has_code_syntax)
+    const is_source = node.marks.some(({ type }) => type.name === "md_source");
+    if (
+      !node.isText ||
+      link_type.isInSet(node.marks) ||
+      has_code_syntax ||
+      is_source
+    )
       result = false;
     return false;
   });
@@ -95,33 +101,37 @@ export function create_markdown_link_input_rule_prose_plugin(input: {
       const anchor = from.parentOffset;
       const window_start = Math.max(0, anchor - window_before);
 
-      const link = find_typed_link(
+      const typed_link = find_typed_link(
         text_block,
         combined,
         window_start,
         anchor,
         input.link_type,
       );
-      if (!link) return null;
+      if (!typed_link) return null;
       const { full_match, link_text, normalized_href, match_start_index } =
-        link;
+        typed_link;
 
       const start = from.start() + match_start_index;
 
-      const tr = newState.tr;
-      tr.replaceWith(start, start + full_match.length, [
-        newState.schema.text(link_text, [
-          input.link_type.create({
-            href: normalized_href,
-            link_source: "markdown",
-          }),
-        ]),
-        newState.schema.text(ZERO_WIDTH_SPACE),
-      ]);
+      const text_start = start + 1;
+      const text_end = text_start + link_text.length;
+      const link = input.link_type.create({
+        href: normalized_href,
+        link_source: "markdown",
+      });
+      const outer_marks = newState.doc.nodeAt(start)?.marks;
+      const tr = newState.tr
+        .replaceWith(
+          text_end,
+          start + full_match.length,
+          newState.schema.text(ZERO_WIDTH_SPACE, outer_marks),
+        )
+        .addMark(text_start, text_end, link)
+        .delete(start, text_start);
       tr.setSelection(
         TextSelection.create(tr.doc, start + link_text.length + 1),
       );
-      tr.setStoredMarks([]);
 
       return tr;
     },
