@@ -406,6 +406,29 @@ mod process_tree {
         stopped.expect("stop must finish within 5 s").expect("stop");
     }
 
+    /// The runtime of the test has one thread, so each timer that fires wakes it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_idle_server_wakes_the_app_only_a_few_times() {
+        fn wakeups() -> u64 {
+            let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+            let count = status
+                .lines()
+                .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
+                .expect("the count of context switches");
+            count.trim().parse().unwrap()
+        }
+        let state = ExternalMcpState::default();
+        state.start("idle".into(), mock_mcp_config()).await.expect("start");
+        let before = wakeups();
+
+        tokio::time::sleep(Duration::from_secs(4)).await;
+
+        let count = wakeups() - before;
+        state.stop("idle").await.expect("stop");
+        assert!(count < 30, "{count} wakeups in 4 s");
+    }
+
     #[tokio::test]
     async fn a_failed_start_ends_the_server_behind_a_wrapper() {
         let dir = tempfile::tempdir().unwrap();
