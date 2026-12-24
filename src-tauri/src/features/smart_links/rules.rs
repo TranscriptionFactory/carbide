@@ -156,7 +156,7 @@ fn query_shared_property(conn: &Connection, note_path: &str) -> Result<Vec<RuleH
         SELECT n.path, n.title, COUNT(DISTINCT p1.key || '=' || p1.value) as shared_count,
                (SELECT COUNT(*) FROM note_properties WHERE path = ?1) as source_count
         FROM note_properties p1
-        JOIN note_properties p2 ON p1.key = p2.key AND p1.value = p2.value AND p2.path != ?1
+        JOIN note_properties p2 ON p1.key = p2.key AND p1.value = p2.value AND p1.value != '' AND p2.path != ?1
         JOIN notes n ON n.path = p2.path
         WHERE p1.path = ?1
         GROUP BY n.path

@@ -302,7 +302,7 @@ pub(crate) fn extract_frontmatter_properties(markdown: &str) -> Vec<(String, Str
     let mut current_key: Option<String> = None;
     let mut array_values: Vec<String> = Vec::new();
 
-    let flush_array =
+    let flush_key =
         |key: &str, arr: &mut Vec<String>, out: &mut Vec<(String, String, String)>| {
             if !arr.is_empty() {
                 let json = format!(
@@ -314,18 +314,20 @@ pub(crate) fn extract_frontmatter_properties(markdown: &str) -> Vec<(String, Str
                 );
                 out.push((key.to_string(), json, "array".to_string()));
                 arr.clear();
+            } else {
+                out.push((key.to_string(), String::new(), "string".to_string()));
             }
         };
 
     for line in lines {
         if line.trim() == "---" {
             if let Some(ref key) = current_key.take() {
-                flush_array(key, &mut array_values, &mut props);
+                flush_key(key, &mut array_values, &mut props);
             }
             break;
         }
 
-        if line.starts_with("  - ") || line.starts_with("\t- ") {
+        if line.starts_with("- ") || line.starts_with("  - ") || line.starts_with("\t- ") {
             let item = line
                 .trim_start_matches(|c: char| c == ' ' || c == '\t')
                 .trim_start_matches("- ")
@@ -337,7 +339,7 @@ pub(crate) fn extract_frontmatter_properties(markdown: &str) -> Vec<(String, Str
         }
 
         if let Some(ref key) = current_key.take() {
-            flush_array(key, &mut array_values, &mut props);
+            flush_key(key, &mut array_values, &mut props);
         }
 
         if let Some(colon_pos) = line.find(':') {
@@ -1092,7 +1094,10 @@ fn tags_schema_needs_migration(conn: &Connection) -> bool {
 /// while the pragma is behind, so the bump is what makes an addition run once per
 /// database instead of once per connection open. The `*_schema_needs_migration`
 /// content repairs are probed before that guard and need no bump. (ref: R5)
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
+
+/// The first schema revision whose property index holds the keys with no value.
+const BLANK_PROPERTIES_VERSION: i32 = 3;
 
 fn schema_version(conn: &Connection) -> i32 {
     conn.pragma_query_value(None, "user_version", |row| row.get(0))
@@ -1307,9 +1312,39 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
 
     migrate_linked_paths(conn);
 
+    if schema_version(conn) < BLANK_PROPERTIES_VERSION {
+        add_missing_properties(conn)?;
+    }
+
     let _ = conn.pragma_update(None, "user_version", SCHEMA_VERSION);
 
     Ok(())
+}
+
+/// Reads the frontmatter again from the indexed text. A scan visits only changed
+/// files, so it would leave the keys out of the notes that nobody edits.
+fn add_missing_properties(conn: &Connection) -> Result<(), String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let notes: Vec<(String, String)> = tx
+        .prepare(
+            "SELECT path, body FROM notes_fts
+             WHERE path LIKE '%.md' AND path NOT LIKE '@linked/%' AND body LIKE '---%'",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
+        })
+        .map_err(|e| e.to_string())?;
+    for (path, body) in notes {
+        for (key, value, typ) in extract_frontmatter_properties(&body) {
+            tx.execute(
+                "INSERT INTO note_properties (path, key, value, type) SELECT ?1, ?2, ?3, ?4
+                 WHERE NOT EXISTS (SELECT 1 FROM note_properties WHERE path = ?1 AND key = ?2)",
+                params![path, key, value, typ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())
 }
 
 pub fn open_search_db(app: &AppHandle, vault_id: &str) -> Result<Connection, String> {
@@ -2169,7 +2204,7 @@ pub fn get_cached_note_meta(
 
     let prop_sql = format!(
         "SELECT path, key, value FROM note_properties \
-         WHERE path IN ({}) AND key IN ('color','icon','type')",
+         WHERE path IN ({}) AND key IN ('color','icon','type') AND value != ''",
         placeholders
     );
     let mut prop_stmt = conn.prepare(&prop_sql).map_err(|e| e.to_string())?;
@@ -7217,8 +7252,8 @@ pub fn rebuild_property_registry(conn: &Connection) -> Result<(), String> {
     conn.execute(
         "INSERT INTO property_registry (key, inferred_type, note_count)
          SELECT key,
-                (SELECT type FROM note_properties np2 WHERE np2.key = np.key
-                 GROUP BY type ORDER BY COUNT(*) DESC LIMIT 1) AS inferred_type,
+                COALESCE((SELECT type FROM note_properties np2 WHERE np2.key = np.key AND np2.value != ''
+                 GROUP BY type ORDER BY COUNT(*) DESC LIMIT 1), 'string') AS inferred_type,
                 COUNT(DISTINCT path) AS note_count
          FROM note_properties np
          GROUP BY key",
@@ -7393,39 +7428,44 @@ pub fn list_all_properties(
 ) -> Result<Vec<crate::features::search::model::PropertyInfo>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT key, type, COUNT(*)
+            "SELECT key, type, value = '' AS blank, COUNT(*)
              FROM note_properties
-             GROUP BY key, type
-             ORDER BY key ASC",
+             GROUP BY key, blank, type
+             ORDER BY key ASC, blank ASC, type ASC",
         )
         .map_err(|e| e.to_string())?;
+    let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
 
-    let rows = stmt
-        .query_map([], |row| {
-            Ok(crate::features::search::model::PropertyInfo {
-                name: row.get(0)?,
-                property_type: row.get(1)?,
-                count: row.get(2)?,
+    // A key with no value has no type of its own, so it counts under a type
+    // that the values of the same key have.
+    let mut props: Vec<crate::features::search::model::PropertyInfo> = Vec::new();
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let read = || -> rusqlite::Result<(String, String, bool, usize)> {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        };
+        let (name, property_type, blank, count) = read().map_err(|e| e.to_string())?;
+        match props.last_mut().filter(|last| blank && last.name == name) {
+            Some(last) => last.count += count,
+            None => props.push(crate::features::search::model::PropertyInfo {
+                name,
+                property_type,
+                count,
                 unique_values: None,
-            })
-        })
-        .map_err(|e| e.to_string())?;
-
-    let mut props: Vec<_> = rows
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+            }),
+        }
+    }
 
     let mut uv_stmt = conn
         .prepare(
             "SELECT value FROM (
                  SELECT value, ROW_NUMBER() OVER (ORDER BY value) AS rn
-                 FROM (SELECT DISTINCT value FROM note_properties WHERE key = ?1)
+                 FROM (SELECT DISTINCT value FROM note_properties WHERE key = ?1 AND value != '')
              ) WHERE rn <= 20",
         )
         .map_err(|e| e.to_string())?;
 
     let mut count_stmt = conn
-        .prepare("SELECT COUNT(DISTINCT value) FROM note_properties WHERE key = ?1")
+        .prepare("SELECT COUNT(DISTINCT value) FROM note_properties WHERE key = ?1 AND value != ''")
         .map_err(|e| e.to_string())?;
 
     for prop in props.iter_mut() {
@@ -7451,7 +7491,7 @@ pub fn list_types(conn: &Connection) -> Result<Vec<TypeCount>, String> {
         .prepare(
             "SELECT value AS name, COUNT(*) AS count
              FROM note_properties
-             WHERE key = 'type'
+             WHERE key = 'type' AND value != ''
              GROUP BY value
              ORDER BY name ASC",
         )
@@ -7558,7 +7598,7 @@ pub fn query_bases(
             )
         } else {
             format!(
-                "ORDER BY (SELECT value FROM note_properties WHERE path = notes.path AND key = ?{}) {} NULLS LAST",
+                "ORDER BY (SELECT NULLIF(value, '') FROM note_properties WHERE path = notes.path AND key = ?{}) {} NULLS LAST",
                 params.len() + 1,
                 if sort.descending { "DESC" } else { "ASC" }
             )
@@ -7850,7 +7890,7 @@ fn build_bases_where(
             let numeric_ops = matches!(filter.operator.as_str(), "gt" | "lt" | "gte" | "lte");
             if numeric_ops {
                 where_clauses.push(format!(
-                    "notes.path IN (SELECT path FROM note_properties WHERE key = ?{} AND CAST(value AS REAL) {} CAST(?{} AS REAL))",
+                    "notes.path IN (SELECT path FROM note_properties WHERE key = ?{} AND value != '' AND CAST(value AS REAL) {} CAST(?{} AS REAL))",
                     params.len() + 1,
                     op,
                     params.len() + 2

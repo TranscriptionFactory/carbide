@@ -544,3 +544,6 @@ mod index_rename_after_upsert;
 
 #[path = "../../tests/context_search_errors.rs"]
 mod context_search_errors;
+
+#[path = "../../tests/blank_properties.rs"]
+mod blank_properties;
