@@ -164,6 +164,7 @@ export async function capture_secondary_tab_note(
   const { stores, services } = input;
   const secondary = stores.tab.secondary_tab;
   if (!secondary) return;
+  services.note.flush_secondary_note();
   const open_note = secondary_note_for(input, secondary);
   if (!open_note) return;
 
@@ -232,33 +233,6 @@ export async function open_existing_note_tab(
   return read_tab_note(input, tab, options);
 }
 
-function has_unsaved_side_text(
-  stores: ActionRegistrationInput["stores"],
-  note_path: NotePath,
-): boolean {
-  return stores.tab.find_tab_in_pane("secondary", note_path)?.is_dirty === true;
-}
-
-// A note can have its unsaved text only in the side pane. The primary tab then
-// opens on that text, because the file has the older text.
-function seed_from_side_pane(
-  input: ActionRegistrationInput,
-  tab: NoteTab,
-): void {
-  const { stores, services } = input;
-  if (is_note_shown(stores, tab)) return;
-  if (stores.tab.get_cached_note(tab.id)?.is_dirty) return;
-  const side_tab = stores.tab.find_tab_in_pane("secondary", tab.note_path);
-  if (!side_tab?.is_dirty) return;
-  services.note.flush_secondary_note();
-  const side_note =
-    secondary_note_for(input, side_tab) ??
-    stores.tab.get_cached_note(side_tab.id);
-  if (!side_note?.is_dirty) return;
-  stores.tab.set_cached_note(tab.id, { ...side_note });
-  stores.tab.set_dirty(tab.id, true);
-}
-
 function is_note_shown(
   stores: ActionRegistrationInput["stores"],
   tab: NoteTab,
@@ -318,6 +292,7 @@ async function read_tab_note(
     );
   }
   if (result.status === "failed" || result.status === "not_found") {
+    services.note.keep_unsaved_open_note();
     stores.editor.clear_open_note();
     stores.outline.clear();
   }

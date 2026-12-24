@@ -911,6 +911,10 @@ export class NoteService {
     this.tab_store?.set_dirty(tab.id, true);
   }
 
+  flush_secondary_note() {
+    this.secondary_editor_manager?.get_editor()?.flush();
+  }
+
   private resolve_open_note_path(
     note_path: string,
     create_if_missing: boolean,
