@@ -611,3 +611,19 @@ fn a_save_with_too_much_new_text_leaves_the_sections_to_the_background_pass() {
     vault.embed("none");
     assert_eq!(vault.section_ids("log.md").len(), 2);
 }
+
+#[test]
+fn a_long_text_that_is_tokenized_in_parts_has_the_same_windows() {
+    let unbroken = "x".repeat(100_000);
+    let texts = [
+        paragraphs(8000),
+        "größer als 日本語 vorher\n".repeat(9000),
+        format!("{} {unbroken} {}", paragraphs(3000), paragraphs(3000)),
+        format!("{unbroken}{unbroken}"),
+        " ".repeat(100_000),
+    ];
+    for text in texts {
+        let whole = window_spans(&text, &word_offsets(&text), MAX_SEQUENCE_TOKENS - 2, 38);
+        assert_eq!(spans(&text), whole, "{:?}", &text.chars().take(20).collect::<String>());
+    }
+}
