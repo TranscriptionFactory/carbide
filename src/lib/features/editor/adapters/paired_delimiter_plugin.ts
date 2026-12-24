@@ -7,6 +7,7 @@ import {
 import { toggleMark } from "prosemirror-commands";
 import { Fragment } from "prosemirror-model";
 import type {
+  Mark,
   MarkType,
   Node as ProseNode,
   NodeType,
@@ -125,6 +126,26 @@ function toggle_mark_on_selection(
   return true;
 }
 
+// The marks that all the selected content has. A link takes a delimiter only when
+// it also continues past both ends of the selection.
+function delimiter_marks(doc: ProseNode, from: number, to: number): Mark[] {
+  const before = doc.resolve(from).nodeBefore?.marks ?? [];
+  const after = doc.resolve(to).nodeAfter?.marks ?? [];
+  let shared: Mark[] | null = null;
+  doc.nodesBetween(from, to, (node) => {
+    if (!node.isInline) return true;
+    shared = (shared ?? [...node.marks]).filter((mark) =>
+      mark.isInSet(node.marks),
+    );
+    return false;
+  });
+  return ((shared ?? []) as Mark[]).filter(
+    (mark) =>
+      mark.type.spec.inclusive !== false ||
+      (mark.isInSet(before) && mark.isInSet(after)),
+  );
+}
+
 function insert_delimiters(
   view: EditorView,
   from: number,
@@ -132,13 +153,15 @@ function insert_delimiters(
   open: string,
   close: string,
 ): boolean {
-  const selected_text = view.state.doc.textBetween(from, to, "\n", "\n");
-  const tr = view.state.tr.insertText(
-    `${open}${selected_text}${close}`,
-    from,
-    to,
-  );
-  const caret = from + open.length + selected_text.length;
+  const { tr, doc, schema } = view.state;
+  if (from === to) {
+    tr.insertText(`${open}${close}`, from);
+  } else {
+    const marks = delimiter_marks(doc, from, to);
+    tr.insert(to, schema.text(close, marks));
+    tr.insert(from, schema.text(open, marks));
+  }
+  const caret = to + open.length;
   tr.setSelection(TextSelection.create(tr.doc, caret));
   if (open === "[" && from !== to)
     tr.setMeta(paired_delimiter_plugin_key, { from, to: caret });
