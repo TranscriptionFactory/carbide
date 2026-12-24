@@ -14,9 +14,6 @@ const log = create_logger("watcher_service");
 // suppression entry expired and Carbide reads its own save as an external edit.
 const SUPPRESS_WINDOW_MS = 2_000;
 
-// Rust atomic_write stages "<file>.tmp" beside the target before renaming.
-const ATOMIC_WRITE_TMP_SUFFIX = ".tmp";
-
 // How long an arming stays interesting for diagnostics. Longer than
 // SUPPRESS_WINDOW_MS on purpose: the question a conflict log has to answer is
 // "did Carbide write this path recently?", and the interesting answers are the
@@ -107,8 +104,6 @@ export class WatcherService {
   // it covers every event a single write produces. The one-shot path arming
   // stays behind it for the events that carry no mtime and for the window
   // between arming and the write completing, when the mtime is not yet known.
-  // The staging ".tmp" event does not consume the arming, because the real
-  // event for the target path still follows it.
   is_suppressed(path: string, observed: ObservedEvent = {}): boolean {
     const kind = observed.kind ?? "change";
     const key = normalize_path_key(path);
@@ -120,18 +115,11 @@ export class WatcherService {
       this.consume_kind(key, kind);
       return true;
     }
-    return (
-      kind === "change" &&
-      key.endsWith(ATOMIC_WRITE_TMP_SUFFIX) &&
-      this.is_key_suppressed(
-        key.slice(0, -ATOMIC_WRITE_TMP_SUFFIX.length),
-        kind,
-      )
-    );
+    return false;
   }
 
   // Non-consuming variant for events that can precede the write's own change
-  // event: atomic_write's tmp→target rename may surface as a Create, with the
+  // event: atomic_write's rename may surface as a Create, with the
   // Modify for the same path still to come. It reads both mechanisms for the
   // same reason is_suppressed does — an arming is spent by whichever event
   // reaches it first, and content identity is what still holds afterwards.

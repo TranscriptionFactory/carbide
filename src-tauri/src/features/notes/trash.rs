@@ -1,4 +1,5 @@
 use crate::shared::constants;
+use crate::shared::io_utils::write_missing_file;
 use crate::shared::storage::{self, VaultMode};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -177,7 +178,9 @@ fn ensure_trash_root(trash_root: &Path) -> Result<(), String> {
     std::fs::create_dir_all(trash_root).map_err(|e| e.to_string())?;
     let git_ignore = trash_root.join(GIT_IGNORE_FILE);
     if !git_ignore.exists() {
-        std::fs::write(&git_ignore, "*\n").map_err(|e| e.to_string())?;
+        if let Err(error) = write_missing_file(&git_ignore, "*\n") {
+            log::warn!("The trash gets no .gitignore: {error}");
+        }
     }
     Ok(())
 }

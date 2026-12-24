@@ -112,11 +112,10 @@ fn write_default_gitignore_if_missing(vault_path: &str) -> Result<(), String> {
         return Ok(());
     }
 
-    std::fs::write(
+    crate::shared::io_utils::write_missing_file(
         &gitignore_path,
         "node_modules/\n.DS_Store\n*.tmp\n.env\nThumbs.db\n.carbide/\n",
     )
-    .map_err(|e| format!("failed to write .gitignore: {}", e))
 }
 
 fn working_status_options() -> StatusOptions {
@@ -166,8 +165,9 @@ pub async fn git_init_repo(vault_path: String) -> Result<(), String> {
 }
 
 pub fn git_init_repo_inner(vault_path: String) -> Result<(), String> {
-    let repo = Repository::init(&vault_path).map_err(|e| format!("failed to init repo: {}", e))?;
+    // First, so that a refused write leaves no repository without a commit.
     write_default_gitignore_if_missing(&vault_path)?;
+    let repo = Repository::init(&vault_path).map_err(|e| format!("failed to init repo: {}", e))?;
     let mut index = repo_index(&repo)?;
     stage_all_files(&repo, &mut index)?;
     let (_, tree) = write_index_tree(&repo, &mut index)?;

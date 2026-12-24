@@ -1,7 +1,7 @@
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::features::ai::tool_paths::real_location;
+use crate::shared::io_utils::{atomic_write_with_mode, current_mode};
 
 /// The file that a write to `path` changes. An error if the file or its folder is
 /// not in the vault, because a vault from another person can hold any link.
@@ -53,28 +53,8 @@ pub(crate) fn write_vault_file(
     replace_file(&real_file_in_vault(vault_path, path)?, content)
 }
 
-/// `io_utils::atomic_write` opens `<file>.tmp`, which can be a link that the vault
-/// brings. The temporary file here has a new, random name.
+/// Keeps the mode of the file that it replaces.
 pub(crate) fn replace_file(path: &Path, content: &str) -> Result<(), String> {
-    write_and_rename(path, content)
+    atomic_write_with_mode(path, content.as_bytes(), current_mode(path))
         .map_err(|e| format!("Failed to write {}: {}", path.display(), e))
-}
-
-fn write_and_rename(path: &Path, content: &str) -> std::io::Result<()> {
-    let folder = path.parent().unwrap_or(Path::new("."));
-    std::fs::create_dir_all(folder)?;
-    let mut builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o666));
-    }
-    let mut staged = builder.tempfile_in(folder)?;
-    if let Ok(current) = std::fs::metadata(path) {
-        staged.as_file().set_permissions(current.permissions())?;
-    }
-    staged.write_all(content.as_bytes())?;
-    staged.as_file().sync_all()?;
-    staged.persist(path)?;
-    Ok(())
 }
