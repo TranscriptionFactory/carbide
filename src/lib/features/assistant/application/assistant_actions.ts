@@ -234,6 +234,7 @@ export function register_assistant_actions(
       );
       const session = assistant_sessions.get(session_id);
       if (!session) return;
+      input.services.note.keep_unsaved_open_note();
       stores.tab.open_assistant_session_tab(
         assistant_session_tab_id(session_id),
         session.title,
@@ -246,6 +247,7 @@ export function register_assistant_actions(
     id: ACTION_IDS.assistant_open_proposals,
     label: "Open Proposal Review",
     execute: () => {
+      input.services.note.keep_unsaved_open_note();
       stores.tab.open_assistant_proposals_tab(
         ASSISTANT_PROPOSALS_TAB_ID,
         ASSISTANT_PROPOSALS_TAB_TITLE,

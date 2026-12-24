@@ -20,7 +20,7 @@ function create_harness() {
   register_assistant_actions({
     registry,
     stores: { tab, vault: { active_vault_id: "v1" } } as never,
-    services: {} as never,
+    services: { note: { keep_unsaved_open_note: vi.fn() } } as never,
     default_mount_config: {
       reset_app_state: true,
       bootstrap_default_vault_path: null,

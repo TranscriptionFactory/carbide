@@ -27,7 +27,7 @@ it.each([
       registry,
       stores: { ui, tab, vault: { vault: { id: "vault" } } } as never,
       canvas_service: service as never,
-      services: {} as never,
+      services: { note: { keep_unsaved_open_note: vi.fn() } } as never,
       document_store: {} as never,
       mcp_service: {} as never,
       mcp_store: {} as never,

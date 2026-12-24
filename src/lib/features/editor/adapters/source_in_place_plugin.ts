@@ -15,6 +15,7 @@ import {
   collect_block_spans,
   type RevealSpan,
 } from "./mark_syntax_reveal_plugin";
+import { is_selection_delimiter } from "./paired_delimiter_plugin";
 import {
   inline_units,
   match_subsequence,
@@ -469,10 +470,21 @@ export function create_source_in_place_plugin(): Plugin<SourceInPlaceState> {
         return false;
       },
       // Source is typed verbatim: no input rules, auto-pairing or run exits.
-      handleTextInput(view, from, to, text) {
+      // Only a delimiter that acts on the selection goes to its own plugin.
+      handleTextInput(view, from, to, text, insert) {
         if (view.composing) return false;
         const region = source_in_place_plugin_key.getState(view.state)?.region;
         if (!region || !touches({ from, to }, region)) return false;
+        if (is_selection_delimiter(view.state, from, to, text)) {
+          const $from = view.state.doc.resolve(from);
+          if ($from.sameParent(view.state.doc.resolve(to))) return false;
+          normalize_source_in_place(view);
+          const { selection } = view.state;
+          view.someProp("handleTextInput", (handler) =>
+            handler(view, selection.from, selection.to, text, insert),
+          );
+          return true;
+        }
         view.dispatch(view.state.tr.insertText(text, from, to));
         return true;
       },

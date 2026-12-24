@@ -78,6 +78,7 @@ function render(options: {
       set_sidebar_view: vi.fn(),
     } as unknown as UIStore,
     { open_bases_tab: vi.fn() } as unknown as TabStore,
+    { keep_unsaved_open_note: vi.fn() },
   );
 
   const view = render_with_app_context(BasesPanel, {

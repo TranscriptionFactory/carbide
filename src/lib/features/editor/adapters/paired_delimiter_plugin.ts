@@ -13,6 +13,7 @@ import type {
   NodeType,
   ResolvedPos,
 } from "prosemirror-model";
+import type { EditorState } from "prosemirror-state";
 import type { EditorView } from "prosemirror-view";
 import { code_block_from_blocks } from "./inline_source_text";
 import { inline_text } from "./inline_text";
@@ -47,6 +48,21 @@ const MARK_TOGGLE_DELIMITERS = new Map<string, MarkType>([
   ["~", schema.marks.strikethrough],
   ["=", schema.marks.highlight],
 ]);
+
+// True for a character that acts on the selected text instead of replacing it.
+export function is_selection_delimiter(
+  state: EditorState,
+  from: number,
+  to: number,
+  text: string,
+): boolean {
+  if (from !== to) {
+    return WRAPPING_DELIMITERS.has(text) || MARK_TOGGLE_DELIMITERS.has(text);
+  }
+  return (
+    text === "[" && paired_delimiter_plugin_key.getState(state)?.to === from
+  );
+}
 
 function can_handle_text_input(
   view: EditorView,
