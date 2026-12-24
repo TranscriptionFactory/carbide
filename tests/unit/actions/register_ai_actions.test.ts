@@ -103,6 +103,7 @@ function create_harness() {
     outline: new OutlineStore(),
     parsed_note_cache: new ParsedNoteCache(),
     reference: new ReferenceStore(),
+    assistant_proposals: new AssistantProposalStore(),
   };
   const services = {
     vault: {},

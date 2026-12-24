@@ -1,3 +1,4 @@
+import { make_proposal } from "../helpers/assistant_proposal_fixtures";
 import { describe, expect, it, vi } from "vitest";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
@@ -230,5 +231,25 @@ describe("full filenames", () => {
     expect(build_note_path_from_name("docs", "note.txt")).toBe(
       "docs/note.txt.md",
     );
+  });
+});
+
+describe("a pending proposal of a renamed file", () => {
+  it("follows the file", async () => {
+    const { stores, registry, document } = harness();
+    stores.tab.open_document_tab("a.csv", "a.csv", "csv");
+    await document.open_document("a.csv", "a.csv", "csv");
+    stores.assistant_proposals.add(
+      make_proposal({ target: { kind: "document", file_path: "a.csv" } }),
+    );
+
+    await registry.execute(ACTION_IDS.file_request_rename);
+    await registry.execute(ACTION_IDS.file_update_name, "b.csv");
+    await registry.execute(ACTION_IDS.file_confirm);
+
+    expect(stores.assistant_proposals.proposals[0]?.target).toEqual({
+      kind: "document",
+      file_path: "b.csv",
+    });
   });
 });

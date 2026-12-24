@@ -1,5 +1,6 @@
 import { tick } from "svelte";
 import { vi } from "vitest";
+import { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import SidebarFileTree from "$lib/app/bootstrap/ui/sidebar_file_tree.svelte";
@@ -78,6 +79,7 @@ export async function render_refreshable_tree(entries: string[]) {
     op: new OpStore(),
     search: new SearchStore(),
     tab: new TabStore(),
+    assistant_proposals: new AssistantProposalStore(),
     git: new GitStore(),
     reference: { linked_sources: [] as LinkedSource[] },
   };

@@ -4,6 +4,7 @@ import type {
 } from "$lib/features/assistant/types/edit_operation";
 import {
   is_reviewable,
+  proposal_path,
   to_proposal_summary,
   type Proposal,
   type ProposalHunkId,
@@ -12,6 +13,7 @@ import {
   type ProposalStatus,
   type ProposalSummary,
 } from "$lib/features/assistant/types/proposal";
+import { is_path_same_or_descendant } from "$lib/shared/utils/path";
 
 function without_stale_cause(proposal: Proposal): Proposal {
   const next = { ...proposal };
@@ -153,6 +155,26 @@ export class AssistantProposalStore {
         hunks: proposal.hunks.map((hunk) => ({ ...hunk, selected })),
       };
     });
+  }
+
+  // Null removes the proposal. The array changes only when a proposal does.
+  update_reviewable(transform: (proposal: Proposal) => Proposal | null): void {
+    const next = this.proposals.flatMap((proposal) =>
+      is_reviewable(proposal) ? (transform(proposal) ?? []) : [proposal],
+    );
+    const is_changed =
+      next.length !== this.proposals.length ||
+      next.some((proposal, index) => proposal !== this.proposals[index]);
+    if (is_changed) this.proposals = next;
+  }
+
+  // The reviewable proposals of a note, or of each note in a folder.
+  ids_under(path: string): ProposalId[] {
+    return this.reviewable
+      .filter((proposal) =>
+        is_path_same_or_descendant(proposal_path(proposal.target), path),
+      )
+      .map((proposal) => proposal.id);
   }
 
   remove(id: ProposalId): void {

@@ -5,6 +5,8 @@ import {
 import type { ProposalMutation } from "$lib/features/assistant/types/edit_operation";
 import { error_message } from "$lib/shared/utils/error_message";
 import { apply_proposal_hunks } from "$lib/features/assistant/domain/apply_proposal_hunks";
+import { follow_moves_in_review } from "$lib/features/assistant/application/follow_moved_proposals";
+import type { PathMove } from "$lib/features/assistant/domain/follow_moves";
 import { is_stale } from "$lib/features/assistant/domain/note_revision";
 import type { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import type {
@@ -109,6 +111,7 @@ export class ProposalApplyService {
     const operation_writes: {
       id: ProposalId;
       mutations: ProposalMutation[];
+      moves: PathMove[];
     }[] = [];
     const planned_content = new Map<string, string | null>();
     // The paths a typed operation already claims in this batch — a rename's
@@ -229,7 +232,14 @@ export class ProposalApplyService {
             planned_content.set(mutation.path, mutation.after);
             typed_paths.add(mutation.path);
           }
-          operation_writes.push({ id, mutations });
+          operation_writes.push({
+            id,
+            mutations,
+            moves:
+              rename?.kind === "rename_with_repair"
+                ? [{ from: path, to: rename.to_path }]
+                : [],
+          });
         } catch (error) {
           failed.push({ id, error: error_message(error) });
         }
@@ -351,6 +361,8 @@ export class ProposalApplyService {
             await this.deps.mutations.apply_mutations(write.mutations);
             this.deps.proposals.set_mutations(write.id, write.mutations);
             this.deps.proposals.set_status(write.id, "applied");
+            if (vault === this.deps.mutations.current_vault())
+              follow_moves_in_review(this.deps.proposals, write.moves);
             applied.push(write.id);
             written_note_paths.push(
               ...write.mutations.map((mutation) => mutation.path),

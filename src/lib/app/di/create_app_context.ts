@@ -1070,6 +1070,7 @@ export function create_app_context(input: {
       task: stores.task,
       parsed_note_cache: stores.parsed_note_cache,
       reference: stores.reference,
+      assistant_proposals: stores.assistant_proposals,
       // stt: stores.stt,
     },
     services: {

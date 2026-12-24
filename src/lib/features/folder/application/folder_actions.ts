@@ -1,3 +1,4 @@
+import { follow_moved_proposals } from "$lib/features/assistant";
 import { tick } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
@@ -326,6 +327,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
     }
 
     const replace_targets = await close_replace_targets(input, replace_paths);
+    const vault_id = stores.vault.vault?.id;
     const result = await services.folder.move_items(
       items,
       target_folder,
@@ -339,6 +341,13 @@ export function register_folder_actions(input: ActionRegistrationInput) {
       return null;
     }
 
+    follow_moved_proposals(
+      input,
+      vault_id,
+      result.results
+        .filter((move_result) => move_result.success)
+        .map(({ path, new_path }) => ({ from: path, to: new_path })),
+    );
     stores.vault.bump_generation();
 
     const paths_to_clear = new Set<string>();
@@ -571,6 +580,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
         );
         return { status: "failed", error: flush_failure };
       }
+      const vault_id = stores.vault.vault?.id;
       const result = await services.folder.rename_folder(folder_path, new_path);
       if (result.status !== "success") {
         return {
@@ -579,6 +589,9 @@ export function register_folder_actions(input: ActionRegistrationInput) {
         };
       }
 
+      follow_moved_proposals(input, vault_id, [
+        { from: folder_path, to: new_path },
+      ]);
       stores.vault.bump_generation();
       services.folder.apply_folder_rename(folder_path, new_path);
       remap_expanded_paths(input, folder_path, new_path);
