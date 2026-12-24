@@ -1676,7 +1676,7 @@ fn is_descendant_path(path: &str, parent: &str) -> bool {
 
 // A link resolves to its target, but it is an entry of its own: a rename onto
 // the target destroys the target.
-fn is_same_entry(source_abs: &Path, target_abs: &Path) -> bool {
+pub(crate) fn is_same_entry(source_abs: &Path, target_abs: &Path) -> bool {
     !source_abs.is_symlink()
         && !target_abs.is_symlink()
         && matches!(

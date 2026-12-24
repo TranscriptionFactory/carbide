@@ -408,3 +408,194 @@ async fn a_rename_and_an_edit_of_the_new_name_are_applied() {
     assert_eq!(result.errors, Vec::<String>::new());
     assert_eq!(read(&vault.join("a/new.md")), "two\n");
 }
+
+fn operation(kind: &str, vault: &Path, target: &str, options: serde_json::Value) -> serde_json::Value {
+    let mut operation = match kind {
+        "create" => json!({"kind": "create", "uri": uri(&vault.join(target))}),
+        _ => json!({
+            "kind": "rename",
+            "oldUri": uri(&vault.join("source.md")),
+            "newUri": uri(&vault.join(target)),
+        }),
+    };
+    if !options.is_null() {
+        operation["options"] = options;
+    }
+    operation
+}
+
+fn vault_with_taken_name(setup: &Setup) -> PathBuf {
+    let vault = setup.vault();
+    std::fs::write(vault.join("index.md"), "one\n").unwrap();
+    std::fs::write(vault.join("source.md"), "source\n").unwrap();
+    std::fs::write(vault.join("ideas.md"), "ideas\n").unwrap();
+    vault
+}
+
+#[tokio::test]
+async fn a_create_or_a_rename_onto_a_note_that_exists_changes_nothing() {
+    for kind in ["create", "rename"] {
+        for options in [json!(null), json!({}), json!({"overwrite": false})] {
+            let setup = setup();
+            let vault = vault_with_taken_name(&setup);
+
+            let result = apply_workspace_edit(
+                &vault,
+                &json!({"documentChanges": [
+                    replace_one(&vault.join("index.md")),
+                    operation(kind, &vault, "ideas.md", options.clone()),
+                ]}),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(result.errors.len(), 1, "{kind} {options}: {:?}", result.errors);
+            assert!(result.errors[0].contains("ideas.md"), "{:?}", result.errors);
+            assert!(result.files_modified.is_empty(), "{kind} {options}");
+            assert!(result.files_created.is_empty(), "{kind} {options}");
+            assert!(result.files_deleted.is_empty(), "{kind} {options}");
+            assert_eq!(read(&vault.join("ideas.md")), "ideas\n", "{kind} {options}");
+            assert_eq!(read(&vault.join("source.md")), "source\n", "{kind} {options}");
+            assert_eq!(read(&vault.join("index.md")), "one\n", "{kind} {options}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_operation_that_ignores_a_note_that_exists_does_nothing() {
+    for kind in ["create", "rename"] {
+        let setup = setup();
+        let vault = vault_with_taken_name(&setup);
+
+        let result = apply_workspace_edit(
+            &vault,
+            &json!({"documentChanges": [
+                operation(kind, &vault, "ideas.md", json!({"ignoreIfExists": true})),
+                replace_one(&vault.join("index.md")),
+            ]}),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(result.errors, Vec::<String>::new(), "{kind}");
+        assert!(result.files_created.is_empty(), "{kind}");
+        assert!(result.files_deleted.is_empty(), "{kind}");
+        assert_eq!(read(&vault.join("ideas.md")), "ideas\n", "{kind}");
+        assert_eq!(read(&vault.join("source.md")), "source\n", "{kind}");
+        assert_eq!(read(&vault.join("index.md")), "two\n", "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn an_operation_with_overwrite_replaces_the_note() {
+    let overwrite = json!({"overwrite": true, "ignoreIfExists": true});
+    for (kind, text) in [("create", ""), ("rename", "source\n")] {
+        let setup = setup();
+        let vault = vault_with_taken_name(&setup);
+
+        let edit = json!({"documentChanges": [operation(kind, &vault, "ideas.md", overwrite.clone())]});
+        let result = apply_workspace_edit(&vault, &edit).await.unwrap();
+
+        assert_eq!(result.errors, Vec::<String>::new(), "{kind}");
+        assert_eq!(result.files_created.len(), 1, "{kind}");
+        assert_eq!(read(&vault.join("ideas.md")), text, "{kind}");
+        assert_eq!(vault.join("source.md").exists(), kind == "create");
+    }
+}
+
+#[tokio::test]
+async fn a_name_that_an_earlier_step_of_the_edit_frees_can_be_used() {
+    for free in ["delete", "rename"] {
+        for kind in ["create", "rename"] {
+            let setup = setup();
+            let vault = vault_with_taken_name(&setup);
+            let ideas = uri(&vault.join("ideas.md"));
+            let first = match free {
+                "delete" => json!({"kind": "delete", "uri": ideas}),
+                _ => json!({"kind": "rename", "oldUri": ideas, "newUri": uri(&vault.join("old.md"))}),
+            };
+
+            let result = apply_workspace_edit(
+                &vault,
+                &json!({"documentChanges": [first, operation(kind, &vault, "ideas.md", json!(null))]}),
+            )
+            .await
+            .unwrap();
+
+            assert_eq!(result.errors, Vec::<String>::new(), "{free} {kind}");
+            let text = if kind == "create" { "" } else { "source\n" };
+            assert_eq!(read(&vault.join("ideas.md")), text, "{free} {kind}");
+            assert_eq!(vault.join("old.md").exists(), free == "rename");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_name_that_an_earlier_step_of_the_edit_takes_is_refused() {
+    let setup = setup();
+    let vault = vault_with_taken_name(&setup);
+
+    let result = apply_workspace_edit(
+        &vault,
+        &json!({"documentChanges": [
+            {"kind": "create", "uri": uri(&vault.join("new.md"))},
+            operation("rename", &vault, "new.md", json!(null)),
+        ]}),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
+    assert!(!vault.join("new.md").exists());
+    assert_eq!(read(&vault.join("source.md")), "source\n");
+}
+
+#[tokio::test]
+async fn a_rename_that_changes_only_the_case_of_the_name_is_applied() {
+    let setup = setup();
+    let vault = vault_with_taken_name(&setup);
+
+    let result = apply_workspace_edit(
+        &vault,
+        &json!({"documentChanges": [operation("rename", &vault, "Source.md", json!(null))]}),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.errors, Vec::<String>::new());
+    let names: Vec<_> = std::fs::read_dir(&vault).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert!(names.contains(&"Source.md".into()), "{names:?}");
+    assert!(!names.contains(&"source.md".into()), "{names:?}");
+}
+
+// The old and the new name are one entry on a file system that ignores the case.
+// The same name twice gives that state on each file system.
+#[tokio::test]
+async fn a_rename_onto_the_same_entry_is_applied() {
+    let setup = setup();
+    let vault = vault_with_taken_name(&setup);
+
+    let result = apply_workspace_edit(
+        &vault,
+        &json!({"documentChanges": [operation("rename", &vault, "source.md", json!(null))]}),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.errors, Vec::<String>::new());
+    assert_eq!(read(&vault.join("source.md")), "source\n");
+}
+
+#[tokio::test]
+async fn a_rename_of_a_link_onto_its_target_is_refused() {
+    let setup = setup();
+    let vault = vault_with_taken_name(&setup);
+    std::fs::remove_file(vault.join("source.md")).unwrap();
+    symlink("ideas.md", vault.join("source.md")).unwrap();
+
+    let edit = json!({"documentChanges": [operation("rename", &vault, "ideas.md", json!(null))]});
+    let result = apply_workspace_edit(&vault, &edit).await.unwrap();
+
+    assert_eq!(result.errors.len(), 1);
+    assert_eq!(read(&vault.join("ideas.md")), "ideas\n");
+}
