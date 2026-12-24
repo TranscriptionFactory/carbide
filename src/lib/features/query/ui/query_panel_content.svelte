@@ -260,7 +260,11 @@
             role="button"
             tabindex="0"
             onclick={() => load_query(sq.path)}
-            onkeydown={(e) => e.key === "Enter" && load_query(sq.path)}
+            onkeydown={(e) => {
+              if (e.key !== "Enter" || e.target !== e.currentTarget) return;
+              e.preventDefault();
+              load_query(sq.path);
+            }}
             title={sq.path}
           >
             <span class="QueryPanel__saved-name">{sq.name}</span>

@@ -422,6 +422,84 @@ describe("file tree focus when the rows change", () => {
 });
 
 describe("file tree filter as type-ahead", () => {
+  // WebKit keeps the text selection in the note while a row has the focus, so
+  // the default action of the key would change the note.
+  it.each(["x", "X", "é", "Backspace"])(
+    "keeps %s on a row out of the open note",
+    async (key) => {
+      const tree = render_tree({ nodes: NODES });
+      await tree.focus("docs");
+
+      const event = await tree.press(key);
+
+      expect(event.defaultPrevented).toBe(true);
+      expect(tree.filter()?.value ?? null).toBe(
+        key === "Backspace" ? null : key,
+      );
+      tree.cleanup();
+    },
+  );
+
+  it("keeps each letter that arrives before the filter has the focus", async () => {
+    const tree = render_tree({ nodes: NODES });
+    await tree.focus("docs");
+    const row = document.activeElement;
+    if (!row) throw new Error("no focused row");
+
+    const events = [
+      await tree.press_on(row, "r"),
+      await tree.press_on(row, "e"),
+    ];
+
+    expect(events.map((event) => event.defaultPrevented)).toEqual([true, true]);
+    expect(tree.filter()?.value).toBe("re");
+    tree.cleanup();
+  });
+
+  it("leaves a typed letter in the filter field to the field", async () => {
+    const tree = render_tree({ nodes: NODES });
+    await tree.focus("docs");
+    await tree.press("r");
+    const filter = tree.filter();
+    if (!filter) throw new Error("the filter did not open");
+
+    const letter = await tree.press_on(filter, "e");
+    const backspace = await tree.press_on(filter, "Backspace");
+
+    expect(letter.defaultPrevented).toBe(false);
+    expect(backspace.defaultPrevented).toBe(false);
+    tree.cleanup();
+  });
+
+  it("leaves the keys of a composition to the input method", async () => {
+    const tree = render_tree({ nodes: NODES });
+    await tree.focus("docs");
+
+    const letter = await tree.press("k", { isComposing: true });
+    const backspace = await tree.press("Backspace", { isComposing: true });
+
+    expect(letter.defaultPrevented).toBe(false);
+    expect(backspace.defaultPrevented).toBe(false);
+    expect(tree.filter()).toBeNull();
+    tree.cleanup();
+  });
+
+  it.each(["ctrlKey", "metaKey", "altKey"])(
+    "leaves a letter and Backspace with %s to the hotkeys",
+    async (modifier) => {
+      const tree = render_tree({ nodes: NODES });
+      await tree.focus("docs");
+
+      const letter = await tree.press("p", { [modifier]: true });
+      const backspace = await tree.press("Backspace", { [modifier]: true });
+
+      expect(letter.defaultPrevented).toBe(false);
+      expect(backspace.defaultPrevented).toBe(false);
+      expect(tree.filter()).toBeNull();
+      tree.cleanup();
+    },
+  );
+
   it("ArrowDown goes to the first match, and Escape shows each row again", async () => {
     const tree = render_tree({ nodes: NODES });
     await tree.focus("docs");

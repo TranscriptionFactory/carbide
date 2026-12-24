@@ -151,7 +151,9 @@
       role="button"
       tabindex="0"
       onkeydown={(e) => {
-        if (e.key === "Enter" || e.key === " ") enter_edit();
+        if (e.key !== "Enter" && e.key !== " ") return;
+        e.preventDefault();
+        enter_edit();
       }}
     >
       {#if (node.attrs["value"] as string).trim()}

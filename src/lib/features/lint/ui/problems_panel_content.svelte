@@ -329,8 +329,9 @@
               class="ProblemsPanel__row"
               onclick={() => void navigate_to(file.path, diagnostic)}
               onkeydown={(e: KeyboardEvent) => {
-                if (e.key === "Enter" || e.key === " ")
-                  void navigate_to(file.path, diagnostic);
+                if (e.key !== "Enter" && e.key !== " ") return;
+                e.preventDefault();
+                void navigate_to(file.path, diagnostic);
               }}
               role="button"
               tabindex="0"
