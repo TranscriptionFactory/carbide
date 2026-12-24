@@ -163,6 +163,7 @@ export function register_document_actions(
         return;
       }
 
+      services.note.keep_unsaved_open_note();
       const tab = stores.tab.open_document_tab(file_path, filename, file_type);
       await document_service.open_document(
         tab.id,

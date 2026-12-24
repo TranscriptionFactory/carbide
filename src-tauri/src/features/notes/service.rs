@@ -1673,7 +1673,7 @@ fn is_descendant_path(path: &str, parent: &str) -> bool {
 
 // A link resolves to its target, but it is an entry of its own: a rename onto
 // the target destroys the target.
-fn is_same_entry(source_abs: &Path, target_abs: &Path) -> bool {
+pub(crate) fn is_same_entry(source_abs: &Path, target_abs: &Path) -> bool {
     !source_abs.is_symlink()
         && matches!(
             (source_abs.canonicalize(), target_abs.canonicalize()),
@@ -2102,10 +2102,10 @@ pub fn delete_folder_inner(args: FolderDeleteArgs, app: AppHandle) -> Result<Tra
         return Err("path is not a directory".to_string());
     }
 
-    let trashed =
-        trash::move_to_trash(&trash_root, &abs, &args.folder_path, storage::now_ms())?;
+    // A delete that stops in the middle also changes the folder.
+    let trashed = trash::move_to_trash(&trash_root, &abs, &args.folder_path, storage::now_ms());
     invalidate_folder_parent_cache(&args.vault_id, &args.folder_path);
-    Ok(trashed)
+    trashed
 }
 
 #[derive(Debug, Deserialize, Type)]

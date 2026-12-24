@@ -87,6 +87,9 @@ export function create_note_routing_harness() {
         });
       }),
       save_note: vi.fn().mockResolvedValue({ status: "saved" }),
+      keep_unsaved_open_note: vi.fn(),
+      flush_secondary_note: vi.fn(),
+      scroll_secondary_to_place: vi.fn(),
       write_note_content: vi.fn().mockResolvedValue(undefined),
       create_new_note: vi.fn(),
     },

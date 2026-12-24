@@ -1,7 +1,7 @@
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { Pane, Tab, TabId } from "$lib/features/tab/types/tab";
-import { is_draft_note_path } from "$lib/features/note";
+import { is_draft_note_path, type NoteOpenResult } from "$lib/features/note";
 import type { NotePath } from "$lib/shared/types/ids";
 import type { OpenNoteState } from "$lib/shared/types/editor";
 import {
@@ -143,6 +143,8 @@ export async function capture_active_tab_snapshot(
       stores.tab.clear_cached_note(active_id);
     }
     stores.tab.set_dirty(active_id, latest_note.is_dirty);
+  } else {
+    services.note.keep_unsaved_open_note();
   }
 }
 
@@ -162,6 +164,7 @@ export async function capture_secondary_tab_note(
   const { stores, services } = input;
   const secondary = stores.tab.secondary_tab;
   if (!secondary) return;
+  services.note.flush_secondary_note();
   const open_note = secondary_note_for(input, secondary);
   if (!open_note) return;
 
@@ -177,63 +180,127 @@ export async function capture_secondary_tab_note(
   stores.tab.set_dirty(secondary.id, latest_note.is_dirty);
 }
 
+type NoteTab = Extract<Tab, { kind: "note" }>;
+
+type OpenNoteTabOptions = {
+  cleanup_if_missing?: boolean;
+  /** The caller scrolls to a place of its own, so the last position stays unused. */
+  opens_at_place?: boolean;
+};
+
 /** Returns false when the file of the active tab could not be opened. */
 export async function open_active_tab_note(
   input: ActionRegistrationInput,
 ): Promise<boolean> {
   const { stores, services } = input;
   const active_tab = stores.tab.active_tab;
+  if (active_tab?.kind !== "note" || !is_note_shown(stores, active_tab)) {
+    services.note.keep_unsaved_open_note();
+  }
   if (!active_tab || active_tab.kind !== "note") {
     stores.editor.clear_open_note();
     stores.outline.clear();
     return true;
   }
 
-  const current_note = stores.editor.open_note;
-  if (current_note && current_note.meta.path === active_tab.note_path) {
-    return true;
-  }
+  if (is_note_shown(stores, active_tab)) return true;
 
   stores.ui.clear_selected_items();
-
-  const snapshot = stores.tab.get_snapshot(active_tab.id);
-
-  if (snapshot) {
-    stores.editor.set_pending_cursor_restore({
-      markdown_cursor_offset: snapshot.markdown_cursor_offset,
-      source_cursor_offset: snapshot.cursor_offset,
-      scroll_fraction: snapshot.scroll_fraction,
-    });
-  }
-
-  const cached = stores.tab.get_cached_note(active_tab.id);
-  if (cached) {
-    stores.editor.set_open_note(cached);
-    const folder = parent_folder_path(active_tab.note_path);
-    stores.ui.set_selected_folder_path(folder);
-    if (snapshot) {
-      stores.editor.set_cursor_offset(snapshot.cursor_offset);
-    }
+  if (show_unsaved_note(stores, active_tab)) {
+    stores.ui.set_selected_folder_path(
+      parent_folder_path(active_tab.note_path),
+    );
     return true;
   }
+  const result = await read_tab_note(input, active_tab);
+  return result.status !== "failed";
+}
 
-  const result = await services.note.open_note(active_tab.note_path, false);
+/** Returns null when the note has no tab in the primary pane. */
+export async function open_existing_note_tab(
+  input: ActionRegistrationInput,
+  note_path: NotePath,
+  options: OpenNoteTabOptions = {},
+): Promise<NoteOpenResult | null> {
+  const { stores } = input;
+  const tab = stores.tab.find_tab_in_pane("primary", note_path);
+  if (tab?.kind !== "note") return null;
+  if (stores.tab.active_tab_id !== tab.id) {
+    await capture_active_tab_snapshot(input);
+  }
+  stores.tab.activate_tab(tab.id);
+  if (!is_note_shown(stores, tab)) show_unsaved_note(stores, tab, options);
+  return read_tab_note(input, tab, options);
+}
+
+function is_note_shown(
+  stores: ActionRegistrationInput["stores"],
+  tab: NoteTab,
+): boolean {
+  return stores.editor.open_note?.meta.path === tab.note_path;
+}
+
+function restore_tab_position(
+  stores: ActionRegistrationInput["stores"],
+  tab: NoteTab,
+  options: OpenNoteTabOptions,
+): number | null {
+  const snapshot = stores.tab.get_snapshot(tab.id);
+  if (!snapshot || options.opens_at_place) return null;
+  stores.editor.set_pending_cursor_restore({
+    markdown_cursor_offset: snapshot.markdown_cursor_offset,
+    source_cursor_offset: snapshot.cursor_offset,
+    scroll_fraction: snapshot.scroll_fraction,
+  });
+  return snapshot.cursor_offset;
+}
+
+function show_unsaved_note(
+  stores: ActionRegistrationInput["stores"],
+  tab: NoteTab,
+  options: OpenNoteTabOptions = {},
+): boolean {
+  const cached = stores.tab.get_cached_note(tab.id);
+  if (!cached) return false;
+  const cursor_offset = restore_tab_position(stores, tab, options);
+  stores.editor.set_open_note(cached);
+  if (cursor_offset !== null) stores.editor.set_cursor_offset(cursor_offset);
+  return true;
+}
+
+// The note service reads no file for a note that the editor already shows. It
+// then only stops a slower open of a different note, which would replace it.
+async function read_tab_note(
+  input: ActionRegistrationInput,
+  tab: NoteTab,
+  options: OpenNoteTabOptions = {},
+): Promise<NoteOpenResult> {
+  const { stores, services } = input;
+  const cursor_offset = is_note_shown(stores, tab)
+    ? null
+    : restore_tab_position(stores, tab, options);
+  const result = options.cleanup_if_missing
+    ? await services.note.open_note(tab.note_path, false, {
+        cleanup_if_missing: true,
+      })
+    : await services.note.open_note(tab.note_path, false);
+
   if (result.status === "failed") {
     toast_error(
-      `Couldn't open ${note_name_from_path(active_tab.note_path)}`,
+      `Couldn't open ${note_name_from_path(tab.note_path)}`,
       result.error,
     );
+  }
+  if (result.status === "failed" || result.status === "not_found") {
+    services.note.keep_unsaved_open_note();
     stores.editor.clear_open_note();
     stores.outline.clear();
-    return false;
   }
   if (result.status === "opened") {
     stores.ui.set_selected_folder_path(result.selected_folder_path);
-    if (snapshot) {
-      stores.editor.set_cursor_offset(snapshot.cursor_offset);
-    }
+    if (cursor_offset !== null) stores.editor.set_cursor_offset(cursor_offset);
   }
-  return true;
+  return result;
 }
 
 export function reset_close_confirm(stores: ActionRegistrationInput["stores"]) {
@@ -619,8 +686,9 @@ function promotes_secondary_on_close(
   );
 }
 
-// Seeds the secondary cache from the primary editor so the side pane opens on
-// the live buffer instead of re-reading the file.
+// Seeds the secondary cache from the primary editor, or from the unsaved text
+// of a background primary tab, so the side pane opens on the live buffer
+// instead of re-reading the file.
 export function seed_secondary_cache(
   stores: ActionRegistrationInput["stores"],
   tab: Tab,
@@ -633,7 +701,12 @@ export function seed_secondary_cache(
     paths_equal_ignore_case(open_note.meta.path, tab.note_path)
   ) {
     stores.tab.set_cached_note(tab.id, { ...open_note });
+    return;
   }
+  const primary_tab = stores.tab.find_tab_in_pane("primary", tab.note_path);
+  const unsaved_note =
+    primary_tab && stores.tab.get_cached_note(primary_tab.id);
+  if (unsaved_note) stores.tab.set_cached_note(tab.id, { ...unsaved_note });
 }
 
 export async function activate_secondary_tab(

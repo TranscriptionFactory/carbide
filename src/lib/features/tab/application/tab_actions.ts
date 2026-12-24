@@ -11,6 +11,7 @@ import {
   finish_app_close,
   list_tabs_for_batch_close,
   open_active_tab_note,
+  open_existing_note_tab,
   open_note_in_secondary,
   point_dialog_at_conflict,
   record_closed_tabs,
@@ -269,6 +270,13 @@ export function register_tab_actions(input: ActionRegistrationInput) {
           draft,
         );
         if (tab && draft) stores.tab.set_dirty(tab.id, true);
+        return;
+      }
+
+      if (
+        entry.kind === "note" &&
+        (await open_existing_note_tab(input, entry.note_path))
+      ) {
         return;
       }
 

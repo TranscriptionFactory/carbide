@@ -78,6 +78,18 @@ export function resolve_op_toast_commands(input: {
     }
   }
 
+  if (key === "workspace_edit" && current_status === "error") {
+    const cause = error ?? "The edit could not be applied";
+    return [
+      {
+        kind: "error",
+        message: cause,
+        log_label: "Workspace edit failed",
+        error: cause,
+      },
+    ];
+  }
+
   return [];
 }
 
@@ -85,11 +97,12 @@ const WATCHED_OP_KEYS = [
   "clipboard.write",
   "links.repair",
   "filetree.import_external",
+  "workspace_edit",
 ];
 
 export function create_op_toast_reactor(op_store: OpStore): () => void {
-  const last_status = new Map(
-    WATCHED_OP_KEYS.map((key) => [key, op_store.get(key).status]),
+  const last_op = new Map(
+    WATCHED_OP_KEYS.map((key) => [key, op_store.get(key)]),
   );
 
   const apply_commands = (commands: ToastCommand[]) => {
@@ -110,12 +123,13 @@ export function create_op_toast_reactor(op_store: OpStore): () => void {
         const op = op_store.get(key);
         const commands = resolve_op_toast_commands({
           key,
-          previous_status: last_status.get(key) ?? "idle",
+          // A second failure in a row is a new state with the same status.
+          previous_status: last_op.get(key) === op ? op.status : "idle",
           current_status: op.status,
           error: op.error,
           message: op.message,
         });
-        last_status.set(key, op.status);
+        last_op.set(key, op);
         apply_commands(commands);
       }
     });
