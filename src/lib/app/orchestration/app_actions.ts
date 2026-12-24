@@ -690,7 +690,10 @@ export function register_app_actions(input: ActionRegistrationInput) {
           : file_path.substring(file_path.lastIndexOf("/") + 1);
 
         if (!current_vault_id) {
-          await services.vault.change_folder_by_path(as_vault_path(vault_path));
+          const opened = await services.vault.change_folder_by_path(
+            as_vault_path(vault_path),
+          );
+          if (opened.status === "cancelled") return;
           await registry.execute(ACTION_IDS.note_open, {
             note_path: as_note_path(relative_path),
             cleanup_if_missing: false,

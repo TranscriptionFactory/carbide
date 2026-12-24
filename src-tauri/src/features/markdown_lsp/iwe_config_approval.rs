@@ -1,57 +1,14 @@
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
 
 use super::service::{carbide_command_sections, iwe_config_for_provider, managed_transform};
 use super::types::IweConfigReview;
 use super::vault_write::{real_file_in_vault, replace_file};
 use crate::features::ai::service::AiProviderConfig;
-use crate::shared::io_utils::atomic_write;
+use crate::shared::vault_approvals::content_hash;
+pub use crate::shared::vault_approvals::VaultApprovals as IweConfigApprovals;
 
 /// The frontend matches this text and asks the user.
 pub const IWE_CONFIG_NOT_APPROVED: &str = "markdown_lsp:iwe_config_not_approved";
-
-static APPROVALS_LOCK: Mutex<()> = Mutex::new(());
-
-pub fn content_hash(content: &str) -> String {
-    blake3::hash(content.as_bytes()).to_hex().to_string()
-}
-
-/// One approved config content for each vault. The file is outside each vault, so a
-/// vault cannot bring its own approval.
-#[derive(Clone)]
-pub struct IweConfigApprovals {
-    path: PathBuf,
-}
-
-impl IweConfigApprovals {
-    pub fn new(path: PathBuf) -> Self {
-        Self { path }
-    }
-
-    /// An unreadable file approves nothing, so the user is asked again.
-    fn load(&self) -> HashMap<String, String> {
-        let Ok(bytes) = std::fs::read(&self.path) else {
-            return HashMap::new();
-        };
-        serde_json::from_slice(&bytes).unwrap_or_else(|e| {
-            log::warn!("Ignored {}: {}", self.path.display(), e);
-            HashMap::new()
-        })
-    }
-
-    pub fn approves(&self, vault_id: &str, content: &str) -> bool {
-        self.load().get(vault_id) == Some(&content_hash(content))
-    }
-
-    pub fn approve(&self, vault_id: &str, content_hash: &str) -> Result<(), String> {
-        let _guard = APPROVALS_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut approvals = self.load();
-        approvals.insert(vault_id.to_string(), content_hash.to_string());
-        let json = serde_json::to_vec_pretty(&approvals).map_err(|e| e.to_string())?;
-        atomic_write(&self.path, json)
-    }
-}
 
 pub fn iwe_config_path(vault_path: &Path) -> PathBuf {
     vault_path.join(".iwe").join("config.toml")

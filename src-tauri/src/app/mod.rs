@@ -233,6 +233,7 @@ pub fn run() {
             features::ai::key_store::ai_has_api_key,
             features::pipeline::service::pipeline_execute,
             features::vault::service::open_vault,
+            features::vault::service::approve_vault_links,
             features::vault::service::open_vault_by_id,
             features::vault::service::open_folder,
             features::vault::service::is_vault_folder,

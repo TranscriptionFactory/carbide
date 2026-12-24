@@ -8,6 +8,7 @@ use crate::features::mcp::shared_ops;
 use crate::features::mcp::types::{ResourceContent, ResourceDefinition};
 use crate::features::plugin::service::PluginService;
 use crate::features::plugin::types::{PluginInfo, PluginManifest};
+use crate::features::vault::link_approval;
 use crate::shared::storage;
 
 pub struct Guide {
@@ -322,5 +323,9 @@ fn discover_plugins(app: &AppHandle) -> Vec<PluginInfo> {
 
 fn active_vault_path(app: &AppHandle) -> Option<PathBuf> {
     let vault_id = shared_ops::get_active_vault_id(app).ok().flatten()?;
+    if let Some(refusal) = link_approval::refusal_for_vault(app, &vault_id) {
+        log::warn!("MCP resources skip the plugins of the vault: {refusal}");
+        return None;
+    }
     storage::vault_path(app, &vault_id).ok()
 }

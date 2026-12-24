@@ -6,6 +6,7 @@
     ConfirmVaultSwitchDialog,
     unsaved_file_titles,
     OpenFolderChoiceDialog,
+    VaultLinksDialog,
     ConfirmCrossVaultOpenDialog,
   } from "$lib/features/vault";
   import {
@@ -138,6 +139,7 @@
         (stores.ui.change_vault.open || stores.ui.sidebar_switcher.open)) ||
       stores.ui.change_vault.confirm_discard_open ||
       stores.ui.folder_open_choice !== null ||
+      stores.vault.link_question !== null ||
       stores.ui.omnibar.open ||
       stores.ui.cross_vault_open_confirm.open ||
       stores.ui.help_dialog.open ||
@@ -316,6 +318,12 @@
   on_browse={() => void action_registry.execute(ACTION_IDS.vault_browse_folder)}
   on_cancel={() =>
     void action_registry.execute(ACTION_IDS.vault_cancel_folder_choice)}
+/>
+
+<VaultLinksDialog
+  question={stores.vault.link_question}
+  on_open={() => void action_registry.execute(ACTION_IDS.vault_approve_links)}
+  on_cancel={() => void action_registry.execute(ACTION_IDS.vault_refuse_links)}
 />
 
 <DeleteNoteDialog

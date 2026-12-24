@@ -1,3 +1,4 @@
+use super::link_approval;
 use crate::shared::storage;
 use crate::shared::storage::{Vault, VaultEntry, VaultMode, VaultStore};
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,19 @@ fn is_vault_path_available(path: &str) -> bool {
         })
         .ok();
     rx.recv_timeout(Duration::from_millis(500)).unwrap_or(false)
+}
+
+/// A folder on a drive that does not answer must not hold the check, so the
+/// links are read only when the vault is available.
+fn check_links_if_available(app: &AppHandle, vault_id: &str) -> Result<bool, String> {
+    let Some(path) = storage::vault_path_by_id(&storage::load_store(app)?, vault_id) else {
+        return Ok(false);
+    };
+    let is_available = is_vault_path_available(&path);
+    if is_available {
+        check_links(app, vault_id, &path)?;
+    }
+    Ok(is_available)
 }
 
 fn refresh_vault_availability(vault: &mut Vault) {
@@ -82,6 +96,27 @@ fn load_note_count(app: &AppHandle, vault_id: &str) -> Option<u64> {
 #[derive(Debug, Deserialize, Type)]
 pub struct OpenVaultArgs {
     pub vault_path: String,
+}
+
+fn check_links(app: &AppHandle, vault_id: &str, vault_path: &str) -> Result<(), String> {
+    link_approval::check_open(
+        &link_approval::link_approvals(app)?,
+        vault_id,
+        Path::new(vault_path),
+    )
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn approve_vault_links(
+    app: AppHandle,
+    vault_id: String,
+    links_hash: String,
+) -> Result<(), String> {
+    crate::shared::blocking::blocking("approve_vault_links", move || {
+        link_approval::link_approvals(&app)?.approve(&vault_id, &links_hash)
+    })
+    .await
 }
 
 struct ResolvedPath {
@@ -173,6 +208,7 @@ pub async fn open_vault(app: AppHandle, args: OpenVaultArgs) -> Result<Vault, St
 pub fn open_vault_inner(app: AppHandle, args: OpenVaultArgs) -> Result<Vault, String> {
     log::info!("Opening vault path={}", args.vault_path);
     let resolved = resolve_open_path(&args)?;
+    check_links(&app, &resolved.id, &resolved.vault_path)?;
     finish_open(&app, resolved, VaultMode::Vault, true)
 }
 
@@ -188,6 +224,7 @@ pub async fn open_vault_by_id(app: AppHandle, vault_id: String) -> Result<Vault,
 pub fn open_vault_by_id_inner(app: AppHandle, vault_id: String) -> Result<Vault, String> {
     log::info!("Opening vault by id vault_id={}", vault_id);
     let now = storage::now_ms();
+    let is_available = check_links_if_available(&app, &vault_id)?;
 
     // update_store always persists, so the refreshed availability is saved even
     // when the vault turns out to be unavailable; the outcome is decided after.
@@ -201,8 +238,8 @@ pub fn open_vault_by_id_inner(app: AppHandle, vault_id: String) -> Result<Vault,
                 "vault not found".to_string()
             })?;
 
-        refresh_vault_availability(&mut entry.vault);
-        if entry.vault.is_available {
+        entry.vault.is_available = is_available;
+        if is_available {
             entry.last_opened_at = now;
             mark_vault_opened(&mut entry.vault, now);
         }
@@ -328,6 +365,7 @@ pub async fn open_folder(app: AppHandle, args: OpenVaultArgs) -> Result<Vault, S
 pub fn open_folder_inner(app: AppHandle, args: OpenVaultArgs) -> Result<Vault, String> {
     log::info!("Opening folder path={}", args.vault_path);
     let resolved = resolve_open_path(&args)?;
+    check_links(&app, &resolved.id, &resolved.vault_path)?;
 
     let mode = folder_mode(&resolved.vault_path, home_dir(&app).as_deref(), &storage::load_store(&app)?);
     let reuse_note_count = mode == VaultMode::Vault;
@@ -389,6 +427,7 @@ pub async fn promote_to_vault(app: AppHandle, args: PromoteToVaultArgs) -> Resul
 
 pub fn promote_to_vault_inner(app: AppHandle, args: PromoteToVaultArgs) -> Result<Vault, String> {
     log::info!("Promoting to vault vault_id={}", args.vault_id);
+    check_links_if_available(&app, &args.vault_id)?;
     storage::update_store(&app, |store| {
         let entry = store
             .vaults

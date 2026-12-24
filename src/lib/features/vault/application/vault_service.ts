@@ -30,6 +30,8 @@ import type {
   VaultInitializeResult,
   VaultOpenResult,
 } from "$lib/features/vault/types/vault_service_result";
+import { parse_vault_link_question } from "$lib/features/vault/domain/vault_link_question";
+import type { VaultLinkQuestion } from "$lib/features/vault/types/vault_link_question";
 import { error_message } from "$lib/shared/utils/error_message";
 import { create_logger } from "$lib/shared/utils/logger";
 import { PAGE_SIZE } from "$lib/shared/constants/pagination";
@@ -65,6 +67,13 @@ class StaleVaultOpenError extends Error {
   }
 }
 
+class CancelledVaultOpenError extends Error {
+  constructor() {
+    super("The user cancelled the open of the vault");
+    this.name = "CancelledVaultOpenError";
+  }
+}
+
 export class VaultService {
   constructor(
     private readonly vault_port: VaultPort,
@@ -84,6 +93,7 @@ export class VaultService {
   private embedding_progress_unsubscribe: (() => void) | null = null;
   private scan_stats_unsubscribe: (() => void) | null = null;
   private active_open_revision = 0;
+  private resolve_link_question: ((approved: boolean) => void) | null = null;
 
   private get_active_vault_id(): VaultId | null {
     return this.vault_store.vault?.id ?? null;
@@ -119,20 +129,10 @@ export class VaultService {
       let editor_settings: EditorSettings | null = null;
       let root_total_count = 0;
 
-      const has_vault = this.vault_store.vault !== null;
-
-      if (!has_vault && config.bootstrap_default_vault_path) {
-        const default_path = config.bootstrap_default_vault_path;
-        const open_revision = await this.begin_open_revision();
-        const result = await this.open_vault(
-          () =>
-            config.bootstrap_as_folder
-              ? this.vault_port.open_folder(default_path)
-              : this.vault_port.open_vault(default_path),
-          open_revision,
-        );
-        editor_settings = result.editor_settings;
-        root_total_count = result.root_total_count;
+      const opened = await this.open_bootstrap_vault(config);
+      if (opened) {
+        editor_settings = opened.editor_settings;
+        root_total_count = opened.root_total_count;
       } else {
         const [recent_vaults, pinned_vault_ids] = await Promise.all([
           this.vault_port.list_vaults(),
@@ -167,6 +167,28 @@ export class VaultService {
         status: "error",
         error: message,
       };
+    }
+  }
+
+  private async open_bootstrap_vault(config: AppMountConfig): Promise<{
+    editor_settings: EditorSettings;
+    root_total_count: number;
+  } | null> {
+    const default_path = config.bootstrap_default_vault_path;
+    if (this.vault_store.vault !== null || !default_path) return null;
+
+    const open_revision = await this.begin_open_revision();
+    try {
+      return await this.open_vault(
+        () =>
+          config.bootstrap_as_folder
+            ? this.vault_port.open_folder(default_path)
+            : this.vault_port.open_vault(default_path),
+        open_revision,
+      );
+    } catch (error) {
+      if (error instanceof CancelledVaultOpenError) return null;
+      throw error;
     }
   }
 
@@ -517,6 +539,11 @@ export class VaultService {
       if (error instanceof StaleVaultOpenError) {
         return { status: "stale" };
       }
+      if (error instanceof CancelledVaultOpenError) {
+        this.reset_change_operation();
+        this.resume_present_vault(open_revision);
+        return { status: "cancelled" };
+      }
       const message = this.fail_operation("vault.change", error_label, error);
       return { status: "failed", error: message };
     }
@@ -526,9 +553,47 @@ export class VaultService {
     open_fn: () => Promise<Vault>,
     open_revision: number,
   ): Promise<{ editor_settings: EditorSettings; root_total_count: number }> {
-    const vault = await open_fn();
+    const vault = await this.open_with_approved_links(open_fn, open_revision);
     this.throw_if_stale(open_revision);
     return this.finish_open_vault(vault, open_revision);
+  }
+
+  // The backend refuses to open a vault whose .carbide folder leads out of it
+  // until the user approves the targets.
+  private async open_with_approved_links(
+    open_fn: () => Promise<Vault>,
+    open_revision: number,
+  ): Promise<Vault> {
+    for (;;) {
+      try {
+        return await open_fn();
+      } catch (error) {
+        const question = parse_vault_link_question(error_message(error));
+        if (!question) throw error;
+        this.throw_if_stale(open_revision);
+        const is_approved = await this.ask_about_links(question);
+        this.throw_if_stale(open_revision);
+        if (!is_approved) throw new CancelledVaultOpenError();
+        await this.vault_port.approve_vault_links(
+          question.vault_id,
+          question.links_hash,
+        );
+        this.throw_if_stale(open_revision);
+      }
+    }
+  }
+
+  private ask_about_links(question: VaultLinkQuestion): Promise<boolean> {
+    return new Promise((resolve) => {
+      this.resolve_link_question = resolve;
+      this.vault_store.set_link_question(question);
+    });
+  }
+
+  answer_link_question(is_approved: boolean): void {
+    this.vault_store.set_link_question(null);
+    this.resolve_link_question?.(is_approved);
+    this.resolve_link_question = null;
   }
 
   private async finish_open_vault(
@@ -540,17 +605,26 @@ export class VaultService {
 
     this.apply_open_vault_snapshot(vault, snapshot);
 
-    if (vault.mode === "vault") {
-      this.subscribe_vault_scan_stats_events(vault.id, open_revision);
-      this.subscribe_open_vault_index_progress(vault.id, open_revision);
-      this.subscribe_open_vault_embedding_progress(vault.id, open_revision);
-      this.trigger_background_index_sync(vault.id, open_revision);
-    }
+    this.follow_vault_index(vault, open_revision);
 
     return {
       editor_settings: snapshot.editor_settings,
       root_total_count: snapshot.root_contents.total_count,
     };
+  }
+
+  private follow_vault_index(vault: Vault, open_revision: number): void {
+    if (vault.mode !== "vault") return;
+    this.subscribe_vault_scan_stats_events(vault.id, open_revision);
+    this.subscribe_open_vault_index_progress(vault.id, open_revision);
+    this.subscribe_open_vault_embedding_progress(vault.id, open_revision);
+    this.trigger_background_index_sync(vault.id, open_revision);
+  }
+
+  // The start of an open stops the index work of the vault that is open.
+  private resume_present_vault(open_revision: number): void {
+    const vault = this.vault_store.vault;
+    if (vault) this.follow_vault_index(vault, open_revision);
   }
 
   private async load_open_vault_snapshot(
@@ -964,6 +1038,7 @@ export class VaultService {
     const current_vault_id = this.get_active_vault_id();
     this.active_open_revision += 1;
     const revision = this.active_open_revision;
+    this.answer_link_question(false);
     this.clear_open_runtime_subscriptions();
     if (current_vault_id) {
       try {

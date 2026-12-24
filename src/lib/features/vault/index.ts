@@ -19,4 +19,5 @@ export type {
   VaultInitializeResult,
   VaultOpenResult,
 } from "$lib/features/vault/types/vault_service_result";
+export { default as VaultLinksDialog } from "$lib/features/vault/ui/vault_links_dialog.svelte";
 export { unsaved_file_titles } from "$lib/features/vault/domain/unsaved_files";

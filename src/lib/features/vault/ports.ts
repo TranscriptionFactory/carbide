@@ -14,6 +14,7 @@ export interface VaultPort {
   open_folder(vault_path: VaultPath): Promise<Vault>;
   is_vault_folder(vault_path: VaultPath): Promise<boolean>;
   promote_to_vault(vault_id: VaultId): Promise<Vault>;
+  approve_vault_links(vault_id: string, links_hash: string): Promise<void>;
   list_vaults(): Promise<Vault[]>;
   remove_vault(vault_id: VaultId): Promise<void>;
   remember_last_vault(vault_id: VaultId): Promise<void>;

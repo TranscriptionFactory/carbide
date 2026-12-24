@@ -1,6 +1,7 @@
 use crate::features::canvas::watched_board::WatchedBoard;
 use crate::features::search::db as search_db;
 use crate::features::search::service as search_service;
+use crate::features::vault::link_approval;
 use super::trash::{self, RestoredEntry, TrashListEntry, TrashedEntry};
 use crate::shared::buffer::{open_note, save_note};
 use crate::features::search::service::NoteTextIndex;
@@ -1464,6 +1465,18 @@ pub(crate) fn vault_and_trash_roots(
     app: &AppHandle,
     vault_id: &str,
 ) -> Result<(PathBuf, PathBuf), String> {
+    let (vault_root, trash_root) = vault_and_unfollowed_trash_roots(app, vault_id)?;
+    let approvals = link_approval::link_approvals(app)?;
+    let trash_root =
+        link_approval::trash_root_behind_link(&approvals, vault_id, &vault_root, trash_root);
+    Ok((vault_root, trash_root))
+}
+
+/// The purge asks nobody, so it gets the path that a link still refuses.
+fn vault_and_unfollowed_trash_roots(
+    app: &AppHandle,
+    vault_id: &str,
+) -> Result<(PathBuf, PathBuf), String> {
     let store = storage::load_store(app)?;
     let entry = store
         .vaults
@@ -2197,7 +2210,7 @@ pub(crate) fn trash_file(
 #[specta::specta]
 pub async fn purge_expired_trash(app: AppHandle, vault_id: String) -> Result<usize, String> {
     crate::shared::blocking::blocking("purge_expired_trash", move || {
-        let (root, trash_root) = vault_and_trash_roots(&app, &vault_id)?;
+        let (root, trash_root) = vault_and_unfollowed_trash_roots(&app, &vault_id)?;
         if storage::vault_mode_for_id(&app, &vault_id)? == storage::VaultMode::Vault {
             io_utils::remove_old_staging_files(&root, std::time::SystemTime::now());
         }

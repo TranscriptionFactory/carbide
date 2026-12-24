@@ -148,7 +148,7 @@ export function register_vault_actions(input: ActionRegistrationInput) {
     if (result.status === "stale") {
       return;
     }
-    if (result.status === "skipped") {
+    if (result.status === "skipped" || result.status === "cancelled") {
       stores.ui.change_vault = {
         ...stores.ui.change_vault,
         is_loading: false,
@@ -318,6 +318,24 @@ export function register_vault_actions(input: ActionRegistrationInput) {
     execute: () => {
       stores.ui.folder_open_choice = null;
       services.vault.reset_change_operation();
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.vault_approve_links,
+    label: "Open Vault With Links",
+    when: () => stores.vault.link_question !== null,
+    execute: () => {
+      services.vault.answer_link_question(true);
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.vault_refuse_links,
+    label: "Cancel Vault With Links",
+    when: () => stores.vault.link_question !== null,
+    execute: () => {
+      services.vault.answer_link_question(false);
     },
   });
 

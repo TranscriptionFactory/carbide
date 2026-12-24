@@ -38,6 +38,7 @@ function create_harness() {
     change_vault_by_path: vi.fn().mockResolvedValue(OPENED),
     promote_current_to_vault: vi.fn().mockResolvedValue(OPENED),
     reset_change_operation: vi.fn(),
+    answer_link_question: vi.fn(),
   };
   const services = {
     vault,
@@ -171,6 +172,41 @@ describe("Open Folder without a question", () => {
 
     expect(stores.ui.change_vault.error).toBe("disk error");
     expect(toast.error).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a vault with links that lead out of it", () => {
+  it("leaves the present vault and its note as they are after Cancel", async () => {
+    const { registry, stores, vault } = create_harness();
+    stores.vault.set_vault(create_test_vault());
+    const note = create_test_note("draft", "Draft");
+    stores.editor.set_open_note(create_open_note_state(note));
+    vault.change_vault_by_path.mockResolvedValue({ status: "cancelled" });
+
+    await registry.execute(ACTION_IDS.vault_create);
+
+    expect(stores.editor.open_note?.meta.id).toBe(note.id);
+    expect(stores.ui.change_vault.is_loading).toBe(false);
+    expect(stores.ui.change_vault.error).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [ACTION_IDS.vault_approve_links, true],
+    [ACTION_IDS.vault_refuse_links, false],
+  ])("answers the open question only: %s", async (action, answer) => {
+    const { registry, stores, vault } = create_harness();
+    await registry.execute(action);
+    expect(vault.answer_link_question).not.toHaveBeenCalled();
+
+    stores.vault.set_link_question({
+      vault_id: "a",
+      vault_path: "/a",
+      links_hash: "h",
+      links: [],
+    });
+    await registry.execute(action);
+    expect(vault.answer_link_question.mock.calls).toEqual([[answer]]);
   });
 });
 
