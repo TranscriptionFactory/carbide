@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WatcherService } from "$lib/features/watcher/application/watcher_service";
 import { create_mock_watcher_port } from "../helpers/mock_ports";
 import type { VaultId } from "$lib/shared/types/ids";
@@ -384,6 +384,44 @@ describe("WatcherService", () => {
       true,
     );
     expect(service.is_suppressed("notes/test.md")).toBe(true);
+  });
+
+  describe("a path that Carbide moves away", () => {
+    afterEach(() => vi.useRealTimers());
+
+    it("counts as moved for each event during the move", () => {
+      vi.useFakeTimers();
+      const { service } = setup();
+
+      service.begin_move("notes/test.md");
+      vi.advanceTimersByTime(60_000);
+
+      expect(service.is_moved_away("notes/test.md")).toBe(true);
+      expect(service.is_moved_away("Notes/Test.md")).toBe(true);
+      expect(service.is_moved_away("notes/other.md")).toBe(false);
+    });
+
+    it("covers the notes of a moved folder and no folder with a longer name", () => {
+      const { service } = setup();
+
+      service.begin_move("notes");
+
+      expect(service.is_moved_away("notes/sub/test.md")).toBe(true);
+      expect(service.is_moved_away("notes 2/test.md")).toBe(false);
+    });
+
+    it("stops to count as moved 2 seconds after the move", () => {
+      vi.useFakeTimers();
+      const { service } = setup();
+
+      service.begin_move("notes/test.md");
+      service.end_move("notes/test.md");
+      vi.advanceTimersByTime(2_000);
+      expect(service.is_moved_away("notes/test.md")).toBe(true);
+
+      vi.advanceTimersByTime(1);
+      expect(service.is_moved_away("notes/test.md")).toBe(false);
+    });
   });
 
   // Diagnostics for the external-modification card. is_suppressed consumes the
