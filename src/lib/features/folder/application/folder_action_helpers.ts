@@ -61,3 +61,9 @@ export function is_valid_folder_name(name: string): boolean {
     trimmed !== ".."
   );
 }
+
+export function group_by_depth(paths: string[]): string[][] {
+  const groups: string[][] = [];
+  for (const path of paths) (groups[path.split("/").length] ??= []).push(path);
+  return groups.filter(Boolean);
+}

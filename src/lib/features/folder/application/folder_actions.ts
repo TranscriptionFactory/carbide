@@ -26,6 +26,7 @@ import {
   close_create_dialog,
   close_rename_dialog,
   folder_name_from_path,
+  group_by_depth,
   is_valid_folder_name,
   parse_reveal_note_path,
 } from "$lib/features/folder/application/folder_action_helpers";
@@ -1025,6 +1026,18 @@ export function register_folder_actions(input: ActionRegistrationInput) {
     }
   }
 
+  // A folder that its parent does not list can also be on a page of the parent
+  // that is not loaded.
+  function is_missing_in_parent(path: string): boolean {
+    const parent = parent_folder_path(path);
+    const { load_states, pagination } = stores.ui.filetree;
+    const page = pagination.get(parent);
+    const lists_all_children =
+      load_states.get(parent) === "loaded" &&
+      (!page || page.loaded_count >= page.total_count);
+    return lists_all_children && !stores.notes.folder_paths.includes(path);
+  }
+
   function register_navigation_actions() {
     registry.register({
       id: ACTION_IDS.folder_toggle,
@@ -1270,9 +1283,20 @@ export function register_folder_actions(input: ActionRegistrationInput) {
         const non_root = Array.from(loaded_paths).filter(
           (path) => path !== "" && !is_linked_note_path(path),
         );
-        await map_with_concurrency(non_root, 5, async (path) => {
-          if (is_same_vault()) await load_folder(input, path);
-        });
+        const gone = new Set<string>();
+        for (const folders of group_by_depth(non_root)) {
+          await map_with_concurrency(folders, 5, async (path) => {
+            if (!is_same_vault()) return;
+            if (
+              gone.has(parent_folder_path(path)) ||
+              is_missing_in_parent(path)
+            ) {
+              gone.add(path);
+              return;
+            }
+            await load_folder(input, path);
+          });
+        }
         if (!is_same_vault()) return;
         // One reload per source: it loads the source's whole subtree, so an
         // expanded subfolder would otherwise re-query the same documents.
