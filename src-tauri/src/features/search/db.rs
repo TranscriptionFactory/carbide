@@ -4165,6 +4165,23 @@ pub(crate) fn embeddable_sections(body: &str, title: &str) -> Vec<EmbeddableSect
         .collect()
 }
 
+/// The section at `range` with the context the encoder sees, also when it is too
+/// short to have a vector.
+pub(crate) fn section_text_with_context(
+    body: &str,
+    title: &str,
+    range: LineRange,
+) -> Option<String> {
+    let (_, _, sections) = extract_markdown_structure(body, "");
+    let lines: Vec<&str> = body.lines().collect();
+    let (section, ancestors) = sections
+        .iter()
+        .zip(section_ancestors(&sections))
+        .find(|(s, _)| s.start_line == i64::from(range.start_line))?;
+    let text = slice_section_text(&lines, section.start_line, section.end_line)?;
+    Some(embedding_model::embed_input(title, &ancestors, &text))
+}
+
 /// Maps `heading_id -> content_hash` for a note's current embeddable sections.
 /// This is the ground truth the stored block hashes are compared against.
 pub(crate) fn embeddable_section_hashes(raw: &str, title: &str) -> HashMap<String, String> {
