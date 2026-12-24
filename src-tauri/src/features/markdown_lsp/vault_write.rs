@@ -9,6 +9,15 @@ pub(crate) fn real_file_in_vault(vault_path: &Path, path: &Path) -> Result<PathB
     real_path_in_vault(vault_path, path)
 }
 
+/// The path of the entry itself: a rename or a delete of a link does not touch the
+/// target of the link.
+pub(crate) fn real_entry_in_vault(vault_path: &Path, path: &Path) -> Result<PathBuf, String> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| format!("{} names no file", path.display()))?;
+    Ok(real_folder_in_vault(vault_path, path)?.join(name))
+}
+
 fn real_folder_in_vault(vault_path: &Path, path: &Path) -> Result<PathBuf, String> {
     let folder = path
         .parent()
