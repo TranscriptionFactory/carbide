@@ -897,7 +897,11 @@
       event.preventDefault();
       return;
     }
+    if (event.isComposing) return;
+    // WebKit types into the note while its text selection stays there.
+    if (event.key === "Backspace") event.preventDefault();
     if (event.key.length === 1 && (event.key !== " " || filter_query)) {
+      event.preventDefault();
       filter_query += event.key;
       requestAnimationFrame(() => filter_input_el?.focus());
     }
