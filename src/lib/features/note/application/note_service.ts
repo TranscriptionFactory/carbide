@@ -1168,6 +1168,9 @@ export class NoteService {
         plan_decision.plan.open_note,
         save_context.session,
       );
+      if (save_context.session.target === "primary") {
+        this.settle_tab_after_save(plan_decision.plan.open_note);
+      }
       return {
         status: "saved",
         saved_path,
@@ -1207,9 +1210,23 @@ export class NoteService {
     if (!tab) return;
     this.editor_service.flush();
     const latest_note = this.editor_store.open_note;
-    if (!latest_note?.is_dirty) return;
+    if (!latest_note?.is_dirty) {
+      this.tab_store?.clear_cached_note(tab.id);
+      return;
+    }
     this.tab_store?.set_cached_note(tab.id, latest_note);
     this.tab_store?.set_dirty(tab.id, true);
+  }
+
+  // The editor holds the newest text while it shows the note. After the user left
+  // the note, the tab can hold text that was typed during the save.
+  private settle_tab_after_save(saved_note: OpenEditorNote) {
+    const shown = this.editor_store.open_note;
+    if (shown?.buffer_id !== saved_note.buffer_id) return;
+    const tab = this.tab_store?.find_tab_in_pane("primary", shown.meta.path);
+    if (!tab) return;
+    this.tab_store?.clear_cached_note(tab.id);
+    this.tab_store?.set_dirty(tab.id, shown.is_dirty);
   }
 
   flush_secondary_note() {

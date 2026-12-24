@@ -164,6 +164,7 @@ export function register_settings_actions(input: ActionRegistrationInput) {
     id: ACTION_IDS.settings_open,
     label: "Open Settings",
     execute: async (arg: unknown) => {
+      services.note.keep_unsaved_open_note();
       stores.tab.open_settings_tab(SETTINGS_TAB_ID, SETTINGS_TAB_TITLE);
       if (stores.ui.settings_dialog.draft_loaded) {
         if (typeof arg === "string") show_open_target(resolve_open_target(arg));

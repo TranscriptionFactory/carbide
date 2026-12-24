@@ -20,6 +20,7 @@ export function register_search_graph_actions(
       const { query = "" } = (payload ?? {}) as { query?: string };
       const tab_id = `__search_graph__${crypto.randomUUID().slice(0, 8)}__`;
       search_graph_store.create_instance(tab_id, query);
+      input.services.note.keep_unsaved_open_note();
       stores.tab.open_search_graph_tab(
         tab_id,
         search_graph_tab_title(query),

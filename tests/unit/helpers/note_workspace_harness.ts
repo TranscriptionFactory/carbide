@@ -131,7 +131,7 @@ export async function open_note_workspace(files: Record<string, string>) {
         return side_view;
       }, FIRST_IMPORT_TIMEOUT);
     },
-    hold_read(path: string) {
+    hold_read(path: string, failure?: Error) {
       const read = ports.notes.read_note.bind(ports.notes);
       let release = () => {};
       const released = new Promise<void>((resolve) => {
@@ -140,7 +140,10 @@ export async function open_note_workspace(files: Record<string, string>) {
       const read_note = vi
         .spyOn(ports.notes, "read_note")
         .mockImplementation(async (vault_id, note_id) => {
-          if (note_id === as_note_path(path)) await released;
+          if (note_id === as_note_path(path)) {
+            await released;
+            if (failure) throw failure;
+          }
           return read(vault_id, note_id);
         });
       return {

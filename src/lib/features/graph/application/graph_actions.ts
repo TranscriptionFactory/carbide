@@ -169,6 +169,7 @@ export function register_graph_actions(
       replace_graph_view_with_explorer();
 
       graph_store.set_view_mode("vault");
+      services.note.keep_unsaved_open_note();
       stores.tab.open_graph_tab(GRAPH_TAB_ID, GRAPH_TAB_TITLE);
       stores.editor.clear_open_note();
     },

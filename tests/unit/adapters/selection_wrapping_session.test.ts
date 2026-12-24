@@ -89,6 +89,15 @@ describe("a delimiter typed on a selection", () => {
 
     expect(editor.markdown()).toBe("a [one (foo) two](u.md) z\n");
   });
+
+  it("[[ keeps the image between the brackets", async () => {
+    const editor = await open("a foo ![i](i.png) bar z\n");
+    select_from_to(editor, "foo", "bar");
+
+    editor.type("[[");
+
+    expect(editor.markdown()).toContain("![i](i.png)");
+  });
 });
 
 describe("a delimiter typed on a selection in formatted text shown as source", () => {

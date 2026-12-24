@@ -341,3 +341,18 @@ it("does not mark the first note as unsaved when nothing was typed", async () =>
   expect(find_tab(ws, "a.md").is_dirty).toBe(false);
   expect(ws.stores.tab.get_cached_note(find_tab(ws, "a.md").id)).toBeNull();
 });
+
+it("keeps the text typed in the first note when the read of the next note fails", async () => {
+  const ws = await workspace_on("b.md", "a.md");
+  const b_file = ws.hold_read("b.md", new Error("The disk is not ready"));
+  const left = click_tab(ws, "b.md");
+  await b_file.started();
+  ws.type_in_visual_pane(LATE);
+  b_file.release();
+  await left;
+  await ws.settle();
+
+  expect(find_tab(ws, "a.md").is_dirty).toBe(true);
+  await click_tab(ws, "a.md");
+  await expect_shown(ws, "a.md", "LATE a text");
+});
