@@ -426,21 +426,22 @@
       }
     }
 
-    if (store_timer !== null) {
-      clearTimeout(store_timer);
-    }
-    if (view) {
-      (mounted_markdown_change ?? on_markdown_change)(get_content());
-    }
+    const unpublished_markdown = store_timer === null ? null : get_content();
+    if (store_timer !== null) clearTimeout(store_timer);
+    const publish_markdown = mounted_markdown_change ?? on_markdown_change;
+    const restore_state = on_destroy;
 
     stores.editor.clear_source_content_getter();
     stores.editor.clear_source_view_getter();
     stores.editor.clear_source_pending_flush();
 
-    const note_changed = stores.editor.open_note?.meta.id !== mounted_note_id;
-    if (!note_changed) {
-      on_destroy?.({ cursor_offset, scroll_fraction });
-    }
+    // During a teardown Svelte gives the value that a state had before the
+    // change, so a store write from here would put the last note back.
+    queueMicrotask(() => {
+      if (stores.editor.open_note?.meta.id !== mounted_note_id) return;
+      if (unpublished_markdown !== null) publish_markdown(unpublished_markdown);
+      restore_state?.({ cursor_offset, scroll_fraction });
+    });
 
     outline_scheduler.dispose();
     view?.destroy();
