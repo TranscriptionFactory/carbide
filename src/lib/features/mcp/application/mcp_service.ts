@@ -1,6 +1,6 @@
 import type { McpPort, McpSetupResult } from "../ports";
 import type { McpStore } from "../state/mcp_store.svelte";
-import { error_message } from "$lib/shared/utils/error_message";
+import { describe_error } from "$lib/shared/utils/error_message";
 
 export class McpService {
   constructor(
@@ -16,7 +16,7 @@ export class McpService {
       this.store.set_status({
         status: "failed",
         transport: null,
-        error: error_message(error),
+        error: describe_error(error).message,
       });
     }
   }
