@@ -1,5 +1,6 @@
 import { make_proposal } from "../helpers/assistant_proposal_fixtures";
 import { proposal_path } from "$lib/features/assistant/types/proposal";
+import { follow_moved_paths } from "$lib/features/assistant";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import {
@@ -822,6 +823,36 @@ describe("pending proposals of a deleted note", () => {
       ["deleted", ALPHA_2, "pending"],
       ["newer", ALPHA, "pending"],
     ]);
+  });
+
+  it("do not follow a newer note at the old path, and Undo brings them back", async () => {
+    const at_rename: unknown[] = [];
+    expect(
+      await delete_and_undo(({ ctx, disk }) => {
+        const { proposals } = ctx.stores.assistant_proposals;
+        at_rename.push(proposals.map((p) => [p.status, p.stale_reason]));
+        occupy_note(ctx, disk, ALPHA);
+        ctx.stores.assistant_proposals.add(on_alpha("newer"));
+        follow_moved_paths(ctx, ctx.stores.vault.vault?.id, [
+          { from: ALPHA, to: "docs/renamed.md" },
+        ]);
+      }),
+    ).toEqual([
+      ["deleted", ALPHA_2, "pending"],
+      ["newer", "docs/renamed.md", "pending"],
+    ]);
+    expect(at_rename).toEqual([[["stale", "missing"]]]);
+  });
+
+  it("stay pending when the delete fails", async () => {
+    const ctx = setup();
+    ctx.stores.assistant_proposals.add(on_alpha("p"));
+    ctx.notes_port.delete_note = vi.fn().mockRejectedValue(new Error("busy"));
+    await ctx.registry.execute(
+      ACTION_IDS.note_request_delete,
+      note_meta(ALPHA),
+    );
+    expect(ctx.stores.assistant_proposals.pending).toHaveLength(1);
   });
 
   it("stay when Undo gives the note its old name", async () => {

@@ -56,13 +56,59 @@ function rename_destination(
   return rename?.kind === "rename_with_repair" ? rename.to_path : null;
 }
 
+// The note of a missing proposal was deleted or replaced, so a note at its path is
+// a different one. A missing document is a closed tab, which can open again.
+export function is_note_missing(proposal: Proposal): boolean {
+  return proposal.target.kind === "note" && proposal.stale_reason === "missing";
+}
+
+export function lose_note(proposal: Proposal): Proposal {
+  if (proposal.target.kind !== "note" || is_note_missing(proposal))
+    return proposal;
+  const lost: Proposal = {
+    ...proposal,
+    status: "stale",
+    stale_reason: "missing",
+  };
+  delete lost.conflict;
+  return lost;
+}
+
+export function is_replaced_by(
+  proposal: Proposal,
+  moves: readonly PathMove[],
+): boolean {
+  const path = proposal_path(proposal.target);
+  const covers = (moved: string) => is_path_same_or_descendant(path, moved);
+  return (
+    moves.some(({ to }) => covers(to)) &&
+    !moves.some(({ from }) => covers(from))
+  );
+}
+
+// For the proposals of a note that an Undo brought back.
+export function return_with_note(
+  proposal: Proposal,
+  moves: readonly PathMove[],
+): Proposal | null {
+  const path = proposal_path(proposal.target);
+  const is_back = moves.some(({ from }) =>
+    is_path_same_or_descendant(path, from),
+  );
+  if (!is_back || !is_note_missing(proposal))
+    return follow_moves(proposal, moves);
+  const found: Proposal = { ...proposal, status: "pending" };
+  delete found.stale_reason;
+  return follow_moves(found, moves);
+}
+
 // Returns the same object when no move concerns the proposal, and null when a
 // move already gave the note the name that the proposal asks for.
 export function follow_moves(
   proposal: Proposal,
   moves: readonly PathMove[],
 ): Proposal | null {
-  if (!is_reviewable(proposal)) return proposal;
+  if (!is_reviewable(proposal) || is_note_missing(proposal)) return proposal;
   const old_path = proposal_path(proposal.target);
   const path = moved_path(old_path, moves);
   const operations = proposal.operations?.map((operation) =>
@@ -82,7 +128,7 @@ export function follow_moves(
   ];
   if (!operation_paths.every(valid_note_operation_path)) return proposal;
 
-  const moved: Proposal = {
+  return {
     ...proposal,
     target: moved_target(proposal.target, path),
     ...(operations ? { operations } : {}),
@@ -94,9 +140,4 @@ export function follow_moves(
             header: rename_hunk_header(destination),
           })),
   };
-  if (proposal.target.kind === "note" && proposal.stale_reason === "missing") {
-    delete moved.stale_reason;
-    moved.status = "pending";
-  }
-  return moved;
 }

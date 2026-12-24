@@ -440,6 +440,7 @@ export { stop_vault_turns } from "./application/assistant_sessions_load";
 export { is_note_path } from "./domain/agent_turn_proposals";
 export { create_storage_problem_notice } from "./application/storage_problem_notice";
 export { DamagedFileError } from "./types/storage_problem";
+export { lose_deleted_notes } from "./application/follow_moved_proposals";
 export { free_tag_suffix } from "./domain/chat_prompt_builder";
 export { follow_moved_paths } from "./application/follow_moved_proposals";
 export type {

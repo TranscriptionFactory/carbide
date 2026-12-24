@@ -290,6 +290,34 @@ describe("a pending proposal after a rename", () => {
     expect(paths(stores)).toEqual(["docs/gamma.md"]);
   });
 
+  it("stays with a note that a rename replaced, and does not follow the new one", async () => {
+    const { registry, stores } = setup();
+    stores.assistant_proposals.add_many([
+      on_note("mover", "docs/beta.md"),
+      on_note("replaced", "docs/gamma.md"),
+    ]);
+
+    await registry.execute(ACTION_IDS.note_request_rename, note_meta());
+    await registry.execute(ACTION_IDS.note_update_rename_name, "gamma");
+    await registry.execute(ACTION_IDS.note_confirm_rename_overwrite);
+
+    expect(paths(stores)).toEqual(["docs/gamma.md", "docs/gamma.md"]);
+    expect(
+      stores.assistant_proposals.proposals.map((p) => [
+        p.status,
+        p.stale_reason,
+      ]),
+    ).toEqual([
+      ["pending", undefined],
+      ["stale", "missing"],
+    ]);
+
+    await start(registry, "folder", "docs", "papers");
+    await registry.execute(ACTION_IDS.folder_commit_inline_rename);
+
+    expect(paths(stores)).toEqual(["papers/gamma.md", "docs/gamma.md"]);
+  });
+
   it("stays when the rename fails", async () => {
     const { registry, stores, services } = setup();
     stores.assistant_proposals.add(on_note("p1", "docs/beta.md"));

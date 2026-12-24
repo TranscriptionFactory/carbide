@@ -12,7 +12,8 @@ use crate::features::ai::acp::{
 };
 use crate::features::ai::agent_stream::{AgentEvent, PermissionOptionKind};
 use crate::features::ai::harness::MutatingToolSet;
-use crate::features::ai::permissions::PermissionEngine;
+use crate::features::ai::permissions::{PermissionEngine, SessionPolicy};
+use crate::features::mcp::router::McpRouter;
 
 const WAIT: Duration = Duration::from_secs(5);
 const QUIET: Duration = Duration::from_millis(300);
@@ -612,4 +613,63 @@ fn an_agent_that_speaks_another_protocol_version_is_closed_with_the_cause() {
         assert_eq!(agent.received_count(r#""method":"session/new""#), 0, "{mode}");
         eventually("the agent process ends", || !agent.is_running());
     }
+}
+
+// --- the input that an approval pays for ----------------------------------
+
+struct ApprovedCall {
+    shown_input: String,
+    shown_paths: Vec<String>,
+    policy: Arc<SessionPolicy>,
+}
+
+fn approve_note_call(mode: &'static str) -> ApprovedCall {
+    let agent = FakeAgent::new(mode);
+    let mut config = agent.config(PATIENT);
+    config.mutating = MutatingToolSet::from_catalog(&McpRouter::new().tool_definitions_public());
+    let policy = config.policy.clone();
+    let permissions = config.permissions.clone();
+    let handle = spawn_acp_session(config).unwrap();
+    let mut turn = start_turn(&handle, "turn-1");
+    let request = turn.wait_for("permission request", |event| {
+        matches!(event, AgentEvent::PermissionRequest { .. })
+    });
+    let AgentEvent::PermissionRequest { request_id, input_summary, paths, .. } = request else {
+        unreachable!()
+    };
+    assert!(permissions.resolve(&request_id, "yes", PermissionOptionKind::AllowOnce));
+    turn.end();
+    ApprovedCall { shown_input: input_summary, shown_paths: paths, policy }
+}
+
+fn pays_for(policy: &SessionPolicy, path: &str) -> bool {
+    let arguments = serde_json::json!({ "path": path, "content": "x" });
+    policy.consume_ticket("update_note", Some(&arguments), false)
+}
+
+#[test]
+fn an_approval_pays_for_the_input_that_the_prompt_shows() {
+    for mode in [
+        "note_ask_states_nothing",
+        "note_ask_states_null",
+        "note_ask_states_empty",
+        "note_update_states_input",
+        "note_ask_states_other",
+    ] {
+        let call = approve_note_call(mode);
+
+        assert!(call.shown_input.contains("a.md"), "{mode}: {}", call.shown_input);
+        assert_eq!(call.shown_paths, ["a.md"], "{mode}");
+        assert!(!pays_for(&call.policy, "b.md"), "{mode}");
+        assert!(pays_for(&call.policy, "a.md"), "{mode}");
+    }
+}
+
+#[test]
+fn an_approval_of_a_call_whose_input_was_never_stated_pays_for_one_call() {
+    let call = approve_note_call("note_input_is_never_stated");
+
+    assert!(call.shown_input.contains("did not state the input"), "{}", call.shown_input);
+    assert!(pays_for(&call.policy, "b.md"));
+    assert!(!pays_for(&call.policy, "b.md"));
 }

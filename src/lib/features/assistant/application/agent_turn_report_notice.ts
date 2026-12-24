@@ -18,6 +18,9 @@ const NO_ANCHOR_NOTICE =
 
 const HEADER = "Not everything in this turn could be proposed for review:";
 
+const UNREAD_HEADER =
+  "Not everything in this turn could be proposed for review, because git could not compare it with the checkpoint:";
+
 // The turn's report reaches log.info and nothing else, so every category below
 // is a change the user cannot see and cannot review. Each line states what
 // happened AND where the bytes ended up, because "no proposal" is only half the
@@ -26,6 +29,8 @@ export function build_turn_report_notice(
   report: AgentTurnProposalReport,
 ): string | null {
   if (report.status === "no_anchor") return NO_ANCHOR_NOTICE;
+  if (report.unread_changes)
+    return unread_changes_notice(report.unread_changes, report.failed);
 
   const stale = report.failed.filter(is_stale);
   const failed = report.failed.filter((entry) => !is_stale(entry));
@@ -72,6 +77,26 @@ export function build_turn_report_notice(
 
   if (lines.length === 0) return null;
   return [HEADER, ...lines].join("\n");
+}
+
+function unread_changes_notice(
+  unread: NonNullable<AgentTurnProposalReport["unread_changes"]>,
+  failed: AgentTurnProposalReport["failed"],
+): string {
+  const lines = [
+    unread.ran_shell_command
+      ? "- The changes of the shell command could not be read. They are left on disk and not reviewable"
+      : null,
+    line(
+      unread.written,
+      "Written by the agent, left on disk and not reviewable",
+    ),
+    line(
+      failed.map((entry) => entry.note_path),
+      "Proposed by the agent, but the proposal is not valid",
+    ),
+  ].filter((entry): entry is string => entry !== null);
+  return [UNREAD_HEADER, ...lines].join("\n");
 }
 
 function is_stale(entry: { error: string }): boolean {

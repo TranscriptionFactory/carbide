@@ -302,3 +302,47 @@ describe("same-path proposals in one apply batch", () => {
     expect(h.git.create_checkpoint).not.toHaveBeenCalled();
   });
 });
+
+describe("a proposal whose note is missing", () => {
+  const BASE = "# Daily\n\nmine\n";
+  const status_open = (id: string) =>
+    typed_proposal(id, BASE, [
+      {
+        kind: "set_frontmatter",
+        base_revision: compute_note_revision(BASE),
+        hunk_id: "status",
+        key: "status",
+        value: "open",
+      },
+    ]);
+
+  it.each([
+    ["typed", status_open("p")],
+    ["plain", legacy_proposal("p", "a.md", BASE, "new")],
+  ])(
+    "stays missing when a different note has its path (%s)",
+    async (_case, proposal) => {
+      const other = "# Daily\n\nyours\n";
+      const h = harness({ "a.md": other });
+      h.proposals.add(proposal);
+      h.proposals.set_stale("p", "missing");
+
+      const outcome = await h.service.apply_batch(["p"]);
+
+      expect(outcome.stale).toEqual(["p"]);
+      expect(h.proposals.get("p")?.stale_reason).toBe("missing");
+      expect(h.files.get("a.md")).toBe(other);
+    },
+  );
+
+  it("applies when its note is back", async () => {
+    const h = harness({ "a.md": BASE });
+    h.proposals.add(status_open("p"));
+    h.proposals.set_stale("p", "missing");
+
+    const outcome = await h.service.apply_batch(["p"]);
+
+    expect(outcome.applied).toEqual(["p"]);
+    expect(h.files.get("a.md")).toContain("status: open");
+  });
+});

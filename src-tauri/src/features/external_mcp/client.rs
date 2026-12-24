@@ -10,7 +10,7 @@ use tokio::task::JoinSet;
 
 use super::types::{ExternalMcpConfig, ExternalMcpError};
 use crate::features::pipeline::service::get_expanded_path;
-use crate::shared::process_tree::{kill_process_tree, start_process_group};
+use crate::shared::process_tree::{kill_process_tree, start_process_group, wait_for_exit};
 
 const INIT_TIMEOUT_MS: u64 = 30_000;
 const REQUEST_TIMEOUT_MS: u64 = 120_000;
@@ -184,7 +184,6 @@ async fn run_server(
         }
     };
 
-    let group = child.id();
     let mut init_error = None;
     tokio::select! {
         _ = stop_rx.wait_for(|stopped| *stopped) => {}
@@ -193,7 +192,9 @@ async fn run_server(
         }
     }
 
-    kill_process_tree(&mut child, group).await;
+    if let Some(status) = kill_process_tree(&mut child).await {
+        log::info!("External MCP process ended: {}", status);
+    }
 
     if let Some((ready_tx, error)) = init_error {
         log::error!("External MCP initialization failed: {}", error);
@@ -292,9 +293,9 @@ async fn serve(
                     log::error!("Failed to write MCP reply: {}", e);
                 }
             },
-            status = child.wait() => {
-                match status {
-                    Ok(s) => log::warn!("External MCP process exited: {}", s),
+            exit = wait_for_exit(child) => {
+                match exit {
+                    Ok(()) => log::warn!("External MCP process exited"),
                     Err(e) => log::error!("External MCP process error: {}", e),
                 }
                 return Ok(());

@@ -2,8 +2,10 @@ use std::collections::HashMap;
 
 use agent_client_protocol::schema::v1::{
     ContentBlock, SessionUpdate, ToolCall, ToolCallContent, ToolCallLocation,
-    ToolCallStatus as AcpToolCallStatus, ToolCallUpdate, ToolKind as AcpToolKind,
+    RequestPermissionRequest, ToolCallStatus as AcpToolCallStatus, ToolCallUpdate, ToolKind as AcpToolKind,
 };
+
+use serde_json::Value;
 
 use crate::features::ai::agent_stream::{
     declared_tool_kind, infer_tool_kind, summarize_chars, summarize_json, AgentEvent, ToolCallStatus, ToolContent,
@@ -28,6 +30,8 @@ struct CallState {
 pub struct TurnTranslator {
     mutating: MutatingToolSet,
     calls: HashMap<String, CallState>,
+    /// The last input that the agent stated for each open call.
+    inputs: HashMap<String, Value>,
 }
 
 impl TurnTranslator {
@@ -35,6 +39,7 @@ impl TurnTranslator {
         Self {
             mutating,
             calls: HashMap::new(),
+            inputs: HashMap::new(),
         }
     }
 
@@ -42,6 +47,25 @@ impl TurnTranslator {
     /// settle; the session actor calls this at every turn boundary.
     pub fn clear_open_calls(&mut self) {
         self.calls.clear();
+        self.inputs.clear();
+    }
+
+    /// Gives a request that states no input the input that the call stated
+    /// before, which the card shows. The approval then pays for that input.
+    pub fn complete_request(&mut self, request: &mut RequestPermissionRequest) {
+        let id = request.tool_call.tool_call_id.to_string();
+        let raw_input = &mut request.tool_call.fields.raw_input;
+        if states_input(raw_input.as_ref()) {
+            self.keep_input(&id, raw_input.as_ref());
+        } else if let Some(stated) = self.inputs.get(&id) {
+            *raw_input = Some(stated.clone());
+        }
+    }
+
+    fn keep_input(&mut self, id: &str, raw_input: Option<&Value>) {
+        if let Some(input) = raw_input.filter(|_| states_input(raw_input)) {
+            self.inputs.insert(id.to_string(), input.clone());
+        }
     }
 
     pub fn on_update(&mut self, update: &SessionUpdate) -> Vec<AgentEvent> {
@@ -62,6 +86,7 @@ impl TurnTranslator {
 
     fn on_tool_call(&mut self, call: &ToolCall) -> AgentEvent {
         let id = call.tool_call_id.to_string();
+        self.keep_input(&id, call.raw_input.as_ref());
         let name = call.title.clone();
         let kind = resolve_kind(Some(call.kind), &name);
 
@@ -105,6 +130,7 @@ impl TurnTranslator {
     fn on_tool_call_update(&mut self, update: &ToolCallUpdate) -> Vec<AgentEvent> {
         let id = update.tool_call_id.to_string();
         let fields = &update.fields;
+        self.keep_input(&id, fields.raw_input.as_ref());
 
         let paths = collect_paths(
             fields.locations.as_deref(),
@@ -164,6 +190,7 @@ impl TurnTranslator {
 
         if matches!(status, ToolCallStatus::Completed | ToolCallStatus::Failed) {
             let state = self.calls.remove(&id).expect("state inserted above");
+            self.inputs.remove(&id);
             events.push(AgentEvent::ToolEnd {
                 id,
                 name: state.name,
@@ -178,6 +205,13 @@ impl TurnTranslator {
 
         events
     }
+}
+
+/// The first message of a call can have an empty object before its input is known.
+fn states_input(raw_input: Option<&Value>) -> bool {
+    raw_input.is_some_and(|input| {
+        !input.is_null() && !input.as_object().is_some_and(|fields| fields.is_empty())
+    })
 }
 
 pub(crate) fn resolve_kind(kind: Option<AcpToolKind>, name: &str) -> ToolKind {

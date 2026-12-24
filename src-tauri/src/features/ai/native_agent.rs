@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -98,6 +99,7 @@ pub const HISTORY_MAX_CHARS: usize = 100_000;
 const HISTORY_CHARS_PER_WINDOW_TOKEN: usize = 2;
 const REMOVED_RESULT: &str = "[older result removed]";
 const REMOVED_ARGUMENT: &str = "[older text removed]";
+const CUT_MARK_CHARS: usize = 120;
 const KEPT_ARGUMENT_CHARS: usize = 200;
 const MAX_NOTE_READ_RECORDS: usize = 64;
 pub const SUMMARY_MAX_CHARS: usize = 200;
@@ -195,6 +197,41 @@ struct PageRequest {
     limit: usize,
     /// The note that the page shows. `None` for an old version of a note.
     note: Option<NoteKey>,
+}
+
+/// The model gets `text`. `page` can make a shorter one.
+struct FinishedText {
+    text: String,
+    page: Option<ResultPage>,
+}
+
+/// A result that shows a part of a note.
+struct ResultPage {
+    tool: String,
+    offset: usize,
+    /// The note from `offset` to its end.
+    rest: String,
+    /// The data about the note after its text.
+    data: String,
+}
+
+/// The mark that `page_note` puts after a part is shorter than this.
+const PAGE_MARK_CHARS: usize = 150;
+
+impl ResultPage {
+    fn shorten(&self, max_chars: usize) -> (String, usize) {
+        let others = PAGE_MARK_CHARS + self.data.chars().count();
+        let limit = max_chars.saturating_sub(others).max(1);
+        let page = page_note(&self.tool, &self.rest, self.offset, Some(limit));
+        (with_data(page.text, &self.data), page.end)
+    }
+}
+
+fn with_data(text: String, data: &str) -> String {
+    if data.is_empty() {
+        return text;
+    }
+    format!("{text}\n{data}")
 }
 
 /// The tools whose result is the text of a note.
@@ -295,26 +332,38 @@ impl NoteReads {
         call: PreparedCall,
         result: &mut ToolResult,
         position: usize,
-    ) -> String {
+    ) -> FinishedText {
         let Some(page) = call.page else {
             if !result.is_error {
                 self.after_change(name, call.changed, call.renamed_to);
             }
-            return truncate_tool_result(&tool_result_text(result));
+            let text = truncate_tool_result(&tool_result_text(result));
+            return FinishedText { text, page: None };
         };
-        if !result.is_error {
-            let mtime = shown_mtime(result);
-            // Only the first block is note text. The others are data about the note.
-            if let Some(ContentBlock::Text { text }) = result.content.first_mut() {
-                let shown = page_note(name, text, page.offset, Some(page.limit));
-                if let Some(key) = page.note {
-                    self.record_page(key.clone(), page.offset, &shown, mtime);
-                    self.shown.insert(position, key);
-                }
-                *text = shown.text;
-            }
+        let mtime = shown_mtime(result);
+        // Only the first block is note text. The others are data about the note.
+        let blocks = std::mem::take(&mut result.content);
+        let mut texts = blocks.into_iter().map(|ContentBlock::Text { text }| text);
+        let rest = texts.next().unwrap_or_default();
+        let data = texts.collect::<Vec<_>>().join("\n");
+        if result.is_error {
+            return FinishedText { text: with_data(rest, &data), page: None };
         }
-        tool_result_text(result)
+        let shown = page_note(name, &rest, page.offset, Some(page.limit));
+        if let Some(key) = page.note {
+            self.record_page(key.clone(), page.offset, &shown, mtime);
+            self.shown.insert(position, key);
+        }
+        let page = ResultPage { tool: name.to_string(), offset: page.offset, rest, data };
+        FinishedText { text: with_data(shown.text, &page.data), page: Some(page) }
+    }
+
+    /// The result at `position` shows its note only to `end`.
+    fn shorten_result(&mut self, position: usize, end: usize) {
+        let note = self.shown.get(&position);
+        if let Some(progress) = note.and_then(|key| self.notes.get_mut(key)) {
+            progress.read_to = progress.read_to.min(end);
+        }
     }
 
     fn after_change(&mut self, name: &str, before: Option<NoteKey>, after: Option<NoteKey>) {
@@ -394,9 +443,64 @@ fn context_len(message: &AiMessage) -> usize {
     message_char_len(message) + calls.map(|call| call.arguments.chars().count()).sum::<usize>()
 }
 
+/// The model has not read the results of the last calls yet, so none of them goes
+/// away. If they alone are longer than `limit`, the longest ones are cut.
+fn cut_last_results(
+    turn: &mut [AiMessage],
+    pages: &HashMap<usize, ResultPage>,
+    note_reads: &mut NoteReads,
+    limit: usize,
+) {
+    let Some(last_calls) = turn.iter().rposition(|message| message.tool_calls.is_some()) else {
+        return;
+    };
+    let lengths: Vec<usize> = turn[last_calls + 1..].iter().map(message_char_len).collect();
+    let Some(share) = longest_share(lengths, limit) else {
+        return;
+    };
+    for (position, message) in turn.iter_mut().enumerate().skip(last_calls + 1) {
+        let AiMessageContent::Text(text) = &mut message.content else {
+            continue;
+        };
+        if text.chars().count() <= share {
+            continue;
+        }
+        *text = match pages.get(&position) {
+            Some(page) => {
+                let (shorter, end) = page.shorten(share);
+                note_reads.shorten_result(position, end);
+                shorter
+            }
+            None => cut_text(text, share),
+        };
+    }
+}
+
+/// The length that lets results of these lengths fit in `limit` when each longer
+/// one is cut to it. `None` when they fit as they are.
+fn longest_share(mut lengths: Vec<usize>, limit: usize) -> Option<usize> {
+    lengths.sort_unstable();
+    let mut left = limit;
+    for (index, length) in lengths.iter().enumerate() {
+        let share = left / (lengths.len() - index);
+        if *length > share {
+            return Some(share);
+        }
+        left -= length;
+    }
+    None
+}
+
+fn cut_text(text: &str, max_chars: usize) -> String {
+    let kept = max_chars.saturating_sub(CUT_MARK_CHARS);
+    let head: String = text.chars().take(kept).collect();
+    let cut = text.chars().count() - kept;
+    format!("{head}\n…[{cut} characters cut. To see them, make fewer calls at one time or ask for less.]")
+}
+
 /// Shortens the messages of one model call to `limit`, oldest first: the chat
 /// before the turn, then the tool results and the written text of the turn. The
-/// prompt, the last calls and the last result stay, and each call keeps its
+/// prompt, the last calls and their results stay, and each call keeps its
 /// result. Gives the positions in `turn` of the results that were removed.
 fn fit_context(chat: &mut Vec<AiMessage>, turn: &mut [AiMessage], limit: usize) -> Vec<usize> {
     let mut total: usize = chat.iter().chain(turn.iter()).map(context_len).sum();
@@ -413,12 +517,9 @@ fn fit_context(chat: &mut Vec<AiMessage>, turn: &mut [AiMessage], limit: usize) 
 
     let last_calls = turn.iter().rposition(|message| message.tool_calls.is_some());
     let mut removed = Vec::new();
-    for position in 1..turn.len().saturating_sub(1) {
+    for position in 1..last_calls.unwrap_or_default() {
         if total <= limit {
             break;
-        }
-        if Some(position) == last_calls {
-            continue;
         }
         let message = &mut turn[position];
         let before = context_len(message);
@@ -681,6 +782,7 @@ pub async fn run_native_turn<C, D, E, A>(
     // The prompt is the last message, and the turn adds its messages after it.
     let mut turn = chat.split_off(chat.len().saturating_sub(1));
     note_reads.begin_turn();
+    let mut last_pages = HashMap::new();
 
     loop {
         if abort_rx.try_recv().is_ok() {
@@ -698,7 +800,10 @@ pub async fn run_native_turn<C, D, E, A>(
         }
         num_turns += 1;
 
-        for position in fit_context(&mut chat, &mut turn, client.context_max_chars()) {
+        let context_limit = client.context_max_chars();
+        cut_last_results(&mut turn, &last_pages, note_reads, context_limit);
+        last_pages.clear();
+        for position in fit_context(&mut chat, &mut turn, context_limit) {
             note_reads.forget_result(position);
         }
         let mut messages = Vec::with_capacity(chat.len() + turn.len() + 1);
@@ -889,7 +994,11 @@ pub async fn run_native_turn<C, D, E, A>(
                 emit(AgentEvent::Error { message: "aborted".into() });
                 return;
             };
-            let text = note_reads.finish(&name, call, &mut result, turn.len());
+            let FinishedText { text, page } =
+                note_reads.finish(&name, call, &mut result, turn.len());
+            if let Some(page) = page {
+                last_pages.insert(turn.len(), page);
+            }
             let ok = !result.is_error;
             emit(AgentEvent::ToolEnd {
                 id: id.clone(),
@@ -1016,6 +1125,8 @@ pub fn spawn_native_turn(
     let vault = VaultRoot::new(&spec.vault_path);
     let mut router = McpRouter::with_app(app.clone());
     router.set_session_vault(Some(vault.id().to_string()), policy.clone());
+    let run_ended = Arc::new(AtomicBool::new(false));
+    router.set_run_ended(run_ended.clone());
     let catalog = router.tool_definitions_public();
     let dispatch = move |name: &str, args: Option<&Value>| router.dispatch_tool_public(name, args);
 
@@ -1078,6 +1189,8 @@ pub fn spawn_native_turn(
             approval,
         )
         .await;
+        // Stop does not end a tool that reads. Its thread sees this instead.
+        run_ended.store(true, Ordering::Relaxed);
         state.note_reads().keep(req_id.clone(), note_reads);
         state.remove_handle(&req_id).await;
         // A native turn IS its session; nothing outlives it that a flip could

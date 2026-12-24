@@ -1,4 +1,5 @@
 use serde_json::Value;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::AppHandle;
@@ -20,6 +21,7 @@ pub struct McpRouter {
     session_vault: Option<String>,
     session_policy: Arc<SessionPolicy>,
     rag_answer_limit: Duration,
+    run_ended: Arc<AtomicBool>,
 }
 
 impl McpRouter {
@@ -30,6 +32,7 @@ impl McpRouter {
             session_vault: None,
             session_policy: Arc::default(),
             rag_answer_limit: tools::rag::DEFAULT_ANSWER_LIMIT,
+            run_ended: Arc::default(),
         }
     }
 
@@ -40,6 +43,7 @@ impl McpRouter {
             session_vault: None,
             session_policy: Arc::default(),
             rag_answer_limit: tools::rag::DEFAULT_ANSWER_LIMIT,
+            run_ended: Arc::default(),
         }
     }
 
@@ -54,6 +58,12 @@ impl McpRouter {
 
     pub fn set_rag_answer_limit(&mut self, limit: Duration) {
         self.rag_answer_limit = limit;
+    }
+
+    /// True after the run that uses this router ended, so nobody waits for an
+    /// answer.
+    pub fn set_run_ended(&mut self, run_ended: Arc<AtomicBool>) {
+        self.run_ended = run_ended;
     }
 
     pub fn handle_request(&mut self, request: &JsonRpcRequest) -> Option<JsonRpcResponse> {
@@ -270,7 +280,7 @@ impl McpRouter {
         if let Some(result) = tools::tasks::dispatch(app, name, arguments_ref) {
             return result;
         }
-        if let Some(result) = tools::rag::dispatch(app, name, arguments_ref, self.rag_answer_limit) {
+        if let Some(result) = tools::rag::dispatch(app, name, arguments_ref, self.rag_answer_limit, &self.run_ended) {
             return result;
         }
 

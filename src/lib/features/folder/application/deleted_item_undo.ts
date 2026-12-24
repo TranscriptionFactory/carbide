@@ -1,7 +1,10 @@
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import { clear_folder_filetree_state } from "$lib/features/folder/application/filetree_action_helpers";
-import { follow_moved_paths } from "$lib/features/assistant";
+import {
+  follow_moved_paths,
+  lose_deleted_notes,
+} from "$lib/features/assistant";
 import type {
   DeletedItem,
   FileTrashResult,
@@ -164,6 +167,7 @@ export async function delete_with_undo(
     return false;
   }
 
+  lose_deleted_notes(stores.assistant_proposals, proposal_ids);
   clear_folder_filetree_state(input, parent_folder_path(target.path));
   if (closed_tabs) {
     await open_active_tab_note(input);
