@@ -164,6 +164,7 @@ export async function capture_secondary_tab_note(
   const { stores, services } = input;
   const secondary = stores.tab.secondary_tab;
   if (!secondary) return;
+  services.note.flush_secondary_note();
   const open_note = secondary_note_for(input, secondary);
   if (!open_note) return;
 
