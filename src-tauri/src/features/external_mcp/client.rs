@@ -10,10 +10,10 @@ use tokio::task::JoinSet;
 
 use super::types::{ExternalMcpConfig, ExternalMcpError};
 use crate::features::pipeline::service::get_expanded_path;
+use crate::shared::process_tree::{kill_process_tree, start_process_group};
 
 const INIT_TIMEOUT_MS: u64 = 30_000;
 const REQUEST_TIMEOUT_MS: u64 = 120_000;
-const KILL_LIMIT: Duration = Duration::from_secs(1);
 const STOP_LIMIT: Duration = Duration::from_secs(3);
 const INITIALIZE_ID: i64 = 1;
 const TOOLS_LIST_ID: i64 = 2;
@@ -209,10 +209,8 @@ fn server_command(config: &ExternalMcpConfig) -> Command {
     cmd.args(&config.args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(unix)]
-    cmd.process_group(0);
+        .stderr(Stdio::piped());
+    start_process_group(&mut cmd);
 
     if !config.env_vars.iter().any(|(k, _)| k == "PATH") {
         cmd.env("PATH", get_expanded_path());
@@ -223,39 +221,6 @@ fn server_command(config: &ExternalMcpConfig) -> Command {
     if let Some(dir) = &config.working_dir {
         cmd.current_dir(dir);
     }
-    cmd
-}
-
-/// A wrapper such as `npx` starts the real server as its child, so the kill goes
-/// to the process group and not to the wrapper alone.
-async fn kill_process_tree(child: &mut Child, group: Option<u32>) {
-    if let Some(group) = group {
-        let killed = tokio::time::timeout(KILL_LIMIT, tree_kill_command(group).status()).await;
-        if !matches!(killed, Ok(Ok(_))) {
-            log::warn!("External MCP process tree {} could not be killed", group);
-        }
-    }
-    let _ = child.start_kill();
-    let _ = tokio::time::timeout(KILL_LIMIT, child.wait()).await;
-}
-
-#[cfg(unix)]
-fn tree_kill_command(group: u32) -> Command {
-    let mut cmd = Command::new("/bin/kill");
-    cmd.arg("-KILL").arg(format!("-{group}"));
-    cmd.stderr(Stdio::null()).kill_on_drop(true);
-    cmd
-}
-
-#[cfg(windows)]
-fn tree_kill_command(root: u32) -> Command {
-    const CREATE_NO_WINDOW: u32 = 0x08000000;
-    let mut cmd = Command::new("taskkill");
-    cmd.args(["/T", "/F", "/PID", &root.to_string()]);
-    cmd.stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .kill_on_drop(true);
     cmd
 }
 

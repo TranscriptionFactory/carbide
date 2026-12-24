@@ -42,6 +42,9 @@ fn handle_file_open(app: &tauri::AppHandle, path: String) {
 }
 
 async fn shutdown_managed_processes(app: &tauri::AppHandle) {
+    let ai_streams = app.state::<features::ai::stream::AiStreamState>();
+    let ai_runs = app.state::<features::ai::service::AiExecState>();
+    tokio::join!(ai_streams.shutdown(), ai_runs.shutdown());
     app.state::<features::ai::acp::AcpSessionManager>()
         .shutdown_all();
     app.state::<features::mcp::http::HttpServerState>()

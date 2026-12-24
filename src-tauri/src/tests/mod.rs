@@ -556,3 +556,12 @@ mod blank_properties;
 
 #[path = "../../tests/cjk_search.rs"]
 mod cjk_search;
+
+#[path = "../../tests/cli_run_lifecycle.rs"]
+mod cli_run_lifecycle;
+
+#[path = "../../tests/ai_provider_test_request.rs"]
+mod ai_provider_test_request;
+
+#[path = "../../tests/toolchain_install_binary.rs"]
+mod toolchain_install_binary;

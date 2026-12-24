@@ -1,10 +1,13 @@
+use super::cli_process::{read_lossy, stdin_write_error, CliProcess};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::future::Future;
+use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
-use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::oneshot;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct PipelineResult {
@@ -172,30 +175,6 @@ fn scan_path_dirs(command: &str, path: &str) -> Option<PathBuf> {
         }
     }
     None
-}
-
-// Polls rather than blocking in wait() so the shared child stays lockable by a
-// concurrent kill() from the timeout and abort paths.
-fn wait_shared_child(child: &Arc<Mutex<Option<Child>>>) -> Option<std::process::ExitStatus> {
-    loop {
-        let polled = child
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.as_mut().map(|process| process.try_wait()))?;
-        match polled {
-            Ok(Some(status)) => return Some(status),
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
-            Err(_) => return None,
-        }
-    }
-}
-
-fn kill_shared_child(child: &Arc<Mutex<Option<Child>>>) {
-    if let Ok(mut guard) = child.lock() {
-        if let Some(process) = guard.as_mut() {
-            let _ = process.kill();
-        }
-    }
 }
 
 fn wait_with_timeout(
@@ -483,6 +462,122 @@ pub fn resolve_cli_output(stdout_clean: &str, output_path: Option<&PathBuf>) -> 
 pub const ABORTED_ERROR: &str = "aborted";
 pub const TIMED_OUT_ERROR: &str = "Pipeline timed out";
 
+fn failed_run(output: String, error: String) -> PipelineResult {
+    PipelineResult {
+        success: false,
+        output,
+        error: Some(error),
+    }
+}
+
+/// Runs `work` until the timeout or Stop. A Stop that came first keeps `work`
+/// from starting. Each channel reports an elapsed run as `TIMED_OUT_ERROR`; the
+/// kernel turns it into a message that names the configured limit.
+pub async fn until_stopped<T>(
+    work: impl Future<Output = T>,
+    abort_rx: &mut oneshot::Receiver<()>,
+    timeout: Option<Duration>,
+) -> Result<T, &'static str> {
+    let elapsed = async {
+        match timeout {
+            Some(timeout) => tokio::time::sleep(timeout).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = abort_rx => Err(ABORTED_ERROR),
+        output = work => Ok(output),
+        _ = elapsed => Err(TIMED_OUT_ERROR),
+    }
+}
+
+struct PipelineRun {
+    command: String,
+    args: Vec<String>,
+    stdin_input: Option<String>,
+    current_dir: String,
+    output_path: Option<PathBuf>,
+    configure: Option<fn(&mut std::process::Command)>,
+}
+
+fn pipeline_command(run: &PipelineRun) -> Result<std::process::Command, String> {
+    let path = get_expanded_path();
+    let resolved = resolve_cli_with_path(&run.command, &path);
+    if resolved.status != CliProbeStatus::Present {
+        return Err(match resolved.error {
+            Some(detail) if detail.contains("not executable") => detail,
+            _ if resolved.status == CliProbeStatus::Unknown => {
+                format!("Could not verify command: {}", run.command)
+            }
+            _ => format!("Command not found: {}", run.command),
+        });
+    }
+    let program = resolved
+        .resolved_path
+        .unwrap_or_else(|| run.command.clone());
+    let path = std::path::Path::new(&program)
+        .parent()
+        .map(|parent| path_with_dir_prepended(parent, &path))
+        .unwrap_or(path);
+
+    let mut cmd = no_window_cmd(&program);
+    cmd.args(&run.args)
+        .current_dir(&run.current_dir)
+        .env("PATH", &path)
+        .stdin(if run.stdin_input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(configure) = run.configure {
+        configure(&mut cmd);
+    }
+    Ok(cmd)
+}
+
+/// An error means that the CLI did not finish. `process` then holds what to kill.
+async fn run_pipeline(
+    run: PipelineRun,
+    process: &mut Option<CliProcess>,
+) -> Result<PipelineResult, String> {
+    let (run, cmd) = tokio::task::spawn_blocking(move || {
+        let cmd = pipeline_command(&run);
+        (run, cmd)
+    })
+    .await
+    .map_err(|e| format!("Failed to join pipeline task: {e}"))?;
+
+    let spawned = CliProcess::spawn(cmd?.into())
+        .map_err(|e| format!("Failed to execute {}: {}", run.command, e))?;
+    let process = process.insert(spawned);
+    let write_error = stdin_write_error(
+        process.take_stdin(),
+        run.stdin_input.as_deref().unwrap_or_default(),
+    );
+    let stdout = read_lossy(process.take_stdout());
+    let stderr = read_lossy(process.take_stderr());
+
+    let (status, (stdout, stderr)) = tokio::select! {
+        finished = process.finish(async { tokio::join!(stdout, stderr) }) => {
+            finished.map_err(|e| format!("Process error: {e}"))?
+        }
+        error = write_error => return Err(format!("Failed to write to stdin: {error}")),
+    };
+
+    let output = clean_cli_output(&stdout);
+    if !status.success() {
+        return Ok(failed_run(output, clean_cli_output(&stderr)));
+    }
+    Ok(PipelineResult {
+        success: true,
+        output: resolve_cli_output(&output, run.output_path.as_ref()),
+        error: None,
+    })
+}
+
 pub async fn execute_pipeline(
     command: String,
     args: Vec<String>,
@@ -490,177 +585,39 @@ pub async fn execute_pipeline(
     current_dir: String,
     timeout_seconds: Option<u64>,
     output_path: Option<PathBuf>,
-    abort_rx: Option<tokio::sync::oneshot::Receiver<()>>,
+    abort_rx: Option<oneshot::Receiver<()>>,
     configure: Option<fn(&mut std::process::Command)>,
 ) -> Result<PipelineResult, String> {
-    let timeout_duration = std::time::Duration::from_secs(timeout_seconds.unwrap_or(300));
-    let shared_child: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
-    let child_for_task = Arc::clone(&shared_child);
-
-    let mut task = tauri::async_runtime::spawn_blocking(move || {
-        let path = get_expanded_path();
-        let resolved = resolve_cli_with_path(&command, &path);
-        if resolved.status != CliProbeStatus::Present {
-            let error = match resolved.error {
-                Some(detail) if detail.contains("not executable") => detail,
-                _ if resolved.status == CliProbeStatus::Unknown => {
-                    format!("Could not verify command: {}", command)
-                }
-                _ => format!("Command not found: {}", command),
-            };
-            return PipelineResult {
-                success: false,
-                output: String::new(),
-                error: Some(error),
-            };
-        }
-        let program = resolved
-            .resolved_path
-            .clone()
-            .unwrap_or_else(|| command.clone());
-        let path = resolved
-            .resolved_path
-            .as_deref()
-            .and_then(|p| std::path::Path::new(p).parent())
-            .map(|parent| path_with_dir_prepended(parent, &path))
-            .unwrap_or(path);
-
-        let mut cmd = no_window_cmd(&program);
-        cmd.current_dir(&current_dir)
-            .env("PATH", &path)
-            .stdin(if stdin_input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        for arg in &args {
-            cmd.arg(arg);
-        }
-        if let Some(configure) = configure {
-            configure(&mut cmd);
-        }
-
-        let process = match cmd.spawn() {
-            Ok(process) => process,
-            Err(e) => {
-                return PipelineResult {
-                    success: false,
-                    output: String::new(),
-                    error: Some(format!("Failed to execute {}: {}", command, e)),
-                }
-            }
-        };
-
-        if let Ok(mut guard) = child_for_task.lock() {
-            *guard = Some(process);
-        }
-
-        let stdout_handle = child_for_task
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.as_mut().and_then(|process| process.stdout.take()));
-        let stderr_handle = child_for_task
-            .lock()
-            .ok()
-            .and_then(|mut guard| guard.as_mut().and_then(|process| process.stderr.take()));
-
-        let stdout_reader = stdout_handle.map(read_stream_to_string);
-        let stderr_reader = stderr_handle.map(read_stream_to_string);
-
-        if let Some(stdin_input) = stdin_input {
-            let stdin_handle = child_for_task
-                .lock()
-                .ok()
-                .and_then(|mut guard| guard.as_mut().and_then(|process| process.stdin.take()));
-
-            if let Some(mut stdin) = stdin_handle {
-                // A broken pipe only means the child never read its stdin — it took the
-                // prompt from argv, or it exited early. Its own status and stderr are the
-                // real answer, so let it be judged by those rather than by the plumbing.
-                if let Err(e) = stdin.write_all(stdin_input.as_bytes()) {
-                    if e.kind() != std::io::ErrorKind::BrokenPipe {
-                        let _ = child_for_task
-                            .lock()
-                            .map(|mut g| g.as_mut().map(|p| p.kill()));
-                        return PipelineResult {
-                            success: false,
-                            output: String::new(),
-                            error: Some(format!("Failed to write to stdin: {}", e)),
-                        };
-                    }
-                }
-            }
-        }
-
-        let success = wait_shared_child(&child_for_task)
-            .map(|status| status.success())
-            .unwrap_or(false);
-
-        let stdout = stdout_reader
-            .and_then(|reader| reader.join().ok())
-            .unwrap_or_default();
-        let stderr = stderr_reader
-            .and_then(|reader| reader.join().ok())
-            .unwrap_or_default();
-
-        let stdout_clean = clean_cli_output(&stdout);
-        let stderr_clean = clean_cli_output(&stderr);
-        let output = if success {
-            resolve_cli_output(&stdout_clean, output_path.as_ref())
-        } else {
-            stdout_clean.clone()
-        };
-
-        if success {
-            PipelineResult {
-                success: true,
-                output,
-                error: None,
-            }
-        } else {
-            PipelineResult {
-                success: false,
-                output: stdout_clean,
-                error: Some(stderr_clean),
-            }
-        }
-    });
-
-    let aborted = async move {
-        match abort_rx {
-            Some(rx) => {
-                let _ = rx.await;
-            }
-            None => std::future::pending::<()>().await,
-        }
+    let timeout = Duration::from_secs(timeout_seconds.unwrap_or(300));
+    let (_never_aborts, no_abort_rx) = oneshot::channel();
+    let mut abort_rx = abort_rx.unwrap_or(no_abort_rx);
+    let run = PipelineRun {
+        command,
+        args,
+        stdin_input,
+        current_dir,
+        output_path,
+        configure,
     };
 
-    let result = tokio::select! {
-        biased;
-        join_result = &mut task => {
-            join_result.map_err(|e| format!("Failed to join pipeline task: {}", e))?
-        }
-        _ = tokio::time::sleep(timeout_duration) => {
-            kill_shared_child(&shared_child);
-            PipelineResult {
-                success: false,
-                output: String::new(),
-                error: Some(TIMED_OUT_ERROR.to_string()),
-            }
-        }
-        _ = aborted => {
-            kill_shared_child(&shared_child);
-            PipelineResult {
-                success: false,
-                output: String::new(),
-                error: Some(ABORTED_ERROR.to_string()),
-            }
-        }
-    };
+    let mut process = None;
+    let result = until_stopped(
+        run_pipeline(run, &mut process),
+        &mut abort_rx,
+        Some(timeout),
+    )
+    .await
+    .unwrap_or_else(|stopped| Err(stopped.to_string()));
 
-    Ok(result)
+    match result {
+        Ok(result) => Ok(result),
+        Err(error) => {
+            if let Some(mut process) = process {
+                process.kill().await;
+            }
+            Ok(failed_run(String::new(), error))
+        }
+    }
 }
 
 #[tauri::command]

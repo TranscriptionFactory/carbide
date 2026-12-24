@@ -1,10 +1,10 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter};
-use tokio::io::AsyncWriteExt;
 
 use super::registry;
 use super::resolver;
 use super::types::ToolchainEvent;
+use crate::shared::executable_file::write_executable;
 
 const TARGET_TRIPLE: &str = env!("TARGET_TRIPLE");
 
@@ -69,10 +69,7 @@ pub async fn download_tool(app: &AppHandle, tool_id: &str) -> Result<PathBuf, St
         .await
         .map_err(|e| format!("Failed to create toolchain directory: {}", e))?;
 
-    extract_archive(&bytes, &asset_name, &dest, spec.binary_name).await?;
-
-    #[cfg(unix)]
-    set_executable(&dest).await?;
+    install_binary(&bytes, &asset_name, &dest, spec.binary_name).await?;
 
     #[cfg(target_os = "macos")]
     codesign_adhoc(&dest);
@@ -121,12 +118,20 @@ fn verify_sha256(data: &[u8], expected: &str) -> Result<(), String> {
     Ok(())
 }
 
-async fn extract_archive(
+pub(crate) async fn install_binary(
     data: &[u8],
     asset_name: &str,
-    dest: &PathBuf,
+    dest: &Path,
     binary_name: &str,
 ) -> Result<(), String> {
+    let binary = extract_binary(data, asset_name, binary_name)?;
+    let dest = dest.to_path_buf();
+    tokio::task::spawn_blocking(move || write_executable(&dest, &binary))
+        .await
+        .map_err(|e| format!("Failed to install {binary_name}: {e}"))?
+}
+
+fn extract_binary(data: &[u8], asset_name: &str, binary_name: &str) -> Result<Vec<u8>, String> {
     let bin_filename = if cfg!(target_os = "windows") {
         format!("{}.exe", binary_name)
     } else {
@@ -134,22 +139,15 @@ async fn extract_archive(
     };
 
     if asset_name.ends_with(".tar.gz") || asset_name.ends_with(".tgz") {
-        extract_tar_gz(data, dest, &bin_filename)?;
+        extract_tar_gz(data, &bin_filename)
     } else if asset_name.ends_with(".zip") {
-        extract_zip(data, dest, &bin_filename)?;
+        extract_zip(data, &bin_filename)
     } else {
-        let mut file = tokio::fs::File::create(dest)
-            .await
-            .map_err(|e| format!("Failed to write binary: {}", e))?;
-        file.write_all(data)
-            .await
-            .map_err(|e| format!("Failed to write binary: {}", e))?;
+        Ok(data.to_vec())
     }
-
-    Ok(())
 }
 
-fn extract_tar_gz(data: &[u8], dest: &PathBuf, bin_filename: &str) -> Result<(), String> {
+fn extract_tar_gz(data: &[u8], bin_filename: &str) -> Result<Vec<u8>, String> {
     use std::io::Read;
 
     let gz = flate2::read::GzDecoder::new(data);
@@ -165,15 +163,14 @@ fn extract_tar_gz(data: &[u8], dest: &PathBuf, bin_filename: &str) -> Result<(),
             entry
                 .read_to_end(&mut contents)
                 .map_err(|e| e.to_string())?;
-            std::fs::write(dest, &contents).map_err(|e| e.to_string())?;
-            return Ok(());
+            return Ok(contents);
         }
     }
 
     Err(format!("Binary '{}' not found in archive", bin_filename))
 }
 
-fn extract_zip(data: &[u8], dest: &PathBuf, bin_filename: &str) -> Result<(), String> {
+fn extract_zip(data: &[u8], bin_filename: &str) -> Result<Vec<u8>, String> {
     use std::io::Read;
 
     let cursor = std::io::Cursor::new(data);
@@ -189,8 +186,7 @@ fn extract_zip(data: &[u8], dest: &PathBuf, bin_filename: &str) -> Result<(), St
         if name == bin_filename {
             let mut contents = Vec::new();
             file.read_to_end(&mut contents).map_err(|e| e.to_string())?;
-            std::fs::write(dest, &contents).map_err(|e| e.to_string())?;
-            return Ok(());
+            return Ok(contents);
         }
     }
 
@@ -211,13 +207,4 @@ fn codesign_adhoc(path: &std::path::Path) {
         .args(["--force", "--sign", "-"])
         .arg(path)
         .output();
-}
-
-#[cfg(unix)]
-async fn set_executable(path: &PathBuf) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    let perms = std::fs::Permissions::from_mode(0o755);
-    tokio::fs::set_permissions(path, perms)
-        .await
-        .map_err(|e| format!("Failed to set executable permission: {}", e))
 }
