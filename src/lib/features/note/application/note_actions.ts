@@ -408,8 +408,15 @@ export function register_note_actions(input: ActionRegistrationInput) {
     }
   }
 
-  function apply_saved_note(saved_path: NotePath, close_dialog: boolean) {
+  function apply_saved_note(
+    previous_path: NotePath | null,
+    saved_path: NotePath,
+    close_dialog: boolean,
+  ) {
     update_active_tab_path(saved_path);
+    if (previous_path && previous_path !== saved_path) {
+      input.on_note_path_changed?.(previous_path, saved_path);
+    }
     clear_parent_folder_filetree(saved_path);
     if (close_dialog) {
       close_save_dialog(input);
@@ -438,7 +445,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
     saved_path: NotePath;
     source: "manual" | "tab_close";
   }) {
-    apply_saved_note(args.saved_path, true);
+    apply_saved_note(args.previous_path, args.saved_path, true);
     if (!args.previous_path || args.source !== "tab_close") {
       return;
     }

@@ -74,6 +74,16 @@ function waiting_text(view: TurnView): string | null {
   return join_prompts(composer_restore, queued_prompt.text);
 }
 
+function scope_with_note_moved(
+  scope: AssistantScope,
+  from: string,
+  to: string,
+): AssistantScope {
+  if (!scope.notes?.includes(from)) return scope;
+  const moved = scope.notes.map((path) => (path === from ? to : path));
+  return { ...scope, notes: [...new Set(moved)] };
+}
+
 function new_message(
   role: AssistantRole,
   content: string,
@@ -200,6 +210,20 @@ export class AssistantChatStore {
   set_scope(scope: AssistantScope) {
     this.scope = scope;
     this.patch_active({ scope });
+  }
+
+  // A scope names its notes by path. Returns the sessions that changed.
+  move_scope_note(from: string, to: string): string[] {
+    this.scope = scope_with_note_moved(this.scope, from, to);
+    const changed: string[] = [];
+    for (const { id, scope } of this.sessions) {
+      if (!scope.notes?.includes(from)) continue;
+      this.store.patch_session(id, {
+        scope: scope_with_note_moved(scope, from, to),
+      });
+      changed.push(id);
+    }
+    return changed;
   }
 
   set_readiness(readiness: RetrievalReadiness) {

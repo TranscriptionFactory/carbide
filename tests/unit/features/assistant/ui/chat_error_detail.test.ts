@@ -172,7 +172,11 @@ describe("failed turn detail", () => {
       ?.querySelector<HTMLButtonElement>('[aria-label="Copy error details"]')
       ?.click();
 
-    expect(execute).toHaveBeenCalledWith(ACTION_IDS.rag_copy_error_detail, RAW);
+    expect(execute).toHaveBeenCalledWith(
+      ACTION_IDS.rag_copy_error_detail,
+      RAW,
+      expect.any(Function),
+    );
   });
 });
 

@@ -70,5 +70,6 @@ export type ActionRegistrationInput = {
     clip: ClipService;
   };
   secondary_editor?: () => EditorService | null;
+  on_note_path_changed?: (from: string, to: string) => void;
   default_mount_config: AppMountConfig;
 };

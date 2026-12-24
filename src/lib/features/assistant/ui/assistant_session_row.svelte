@@ -109,7 +109,7 @@
     >
     <button
       type="button"
-      class="shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-foreground"
+      class="shrink-0 text-muted-foreground opacity-0 focus-visible:opacity-100 group-hover:opacity-100 hover:text-foreground"
       data-testid="assistant-session-rename"
       aria-label="Rename {session.title}"
       onclick={() => {
@@ -120,7 +120,7 @@
     </button>
     <button
       type="button"
-      class="shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100 hover:text-destructive"
+      class="shrink-0 text-muted-foreground opacity-0 focus-visible:opacity-100 group-hover:opacity-100 hover:text-destructive"
       data-testid="assistant-session-delete"
       aria-label="Delete {session.title}"
       onclick={() => {

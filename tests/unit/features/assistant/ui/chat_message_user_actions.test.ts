@@ -51,6 +51,7 @@ describe("actions below a question", () => {
     expect(panel.execute).toHaveBeenCalledWith(
       ACTION_IDS.rag_copy_message,
       panel.asked.id,
+      expect.any(Function),
     );
   });
 

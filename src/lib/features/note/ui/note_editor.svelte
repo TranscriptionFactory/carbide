@@ -135,6 +135,10 @@
   {:else if active_tab?.kind === "assistant_session"}
     <AssistantSessionTabView
       session={stores.assistant_sessions.get(active_tab.session_id)}
+      vault={stores.vault.vault}
+      is_live={stores.assistant_runs.active.some(
+        (run) => run.origin.session_id === active_tab.session_id,
+      )}
       on_open_path={(path) =>
         void action_registry.execute(
           ACTION_IDS.rag_open_citation,

@@ -74,6 +74,8 @@
   }: Props = $props();
 
   const status = $derived(tool_event_status(event));
+  // A call that never got its result ended with its turn.
+  const is_stopped = $derived(status === "running" && !live);
   const Icon = $derived(KIND_ICONS[event.kind ?? "other"]);
   const content = $derived(event.content ?? []);
 
@@ -141,8 +143,10 @@
   <span class="ml-auto flex shrink-0 items-center gap-1.5">
     {#if denied}
       <span class="text-[10px] font-medium text-destructive">denied</span>
+    {:else if is_stopped}
+      <span class="text-[10px] font-medium text-muted-foreground">stopped</span>
     {/if}
-    {#if status === "running"}
+    {#if status === "running" && live}
       <Loader2 class="size-3.5 animate-spin" aria-label="Running" />
     {:else if status === "failed"}
       <X class="size-3.5 text-destructive" aria-label="Failed" />
@@ -167,7 +171,7 @@
       type="button"
       class="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left hover:bg-accent/50"
       onclick={toggle_open}
-      aria-expanded={open}
+      aria-expanded={expanded}
     >
       {@render row()}
     </button>
@@ -206,6 +210,10 @@
               is_plan={event.kind === "switch_mode"}
             />
           </div>
+        {:else if live}
+          <span class="text-muted-foreground"
+            >Waiting for an answer in the Assistant panel</span
+          >
         {:else}
           <span class="text-muted-foreground italic"
             >Permission prompt no longer active</span

@@ -9,12 +9,14 @@
     Plus,
     RefreshCw,
   } from "@lucide/svelte";
+  import { tick } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import { ACTION_IDS } from "$lib/app";
   import CollapsibleSection from "$lib/components/ui/collapsible_section.svelte";
   import ToolCallCard from "$lib/features/assistant/ui/tool_call_card.svelte";
   import AssistantMarkdown from "$lib/features/assistant/ui/assistant_markdown.svelte";
+  import { hold_text_below } from "$lib/features/assistant/ui/hold_text_below";
   import ChatErrorDetail from "$lib/features/assistant/ui/chat_error_detail.svelte";
   import type {
     AssistantCitation,
@@ -34,12 +36,16 @@
     message: AssistantMessage;
     is_streaming?: boolean;
     changed_files?: string[] | undefined;
+    has_open_proposals?: boolean;
+    transcript?: HTMLElement | undefined;
     on_edit?: ((message_id: string) => void) | undefined;
   };
   let {
     message,
     is_streaming = false,
     changed_files,
+    has_open_proposals = false,
+    transcript = undefined,
     on_edit = undefined,
   }: Props = $props();
 
@@ -106,10 +112,15 @@
 
   let copied = $state(false);
 
-  async function copy_message() {
-    await action_registry.execute(ACTION_IDS.rag_copy_message, message.id);
-    copied = true;
-    setTimeout(() => (copied = false), 2000);
+  function copy_message() {
+    void action_registry.execute(
+      ACTION_IDS.rag_copy_message,
+      message.id,
+      () => {
+        copied = true;
+        setTimeout(() => (copied = false), 2000);
+      },
+    );
   }
 
   function regenerate() {
@@ -133,6 +144,14 @@
     if (is_streaming && has_open_permission(tool_events)) return true;
     return tools_user_open ?? is_streaming;
   });
+  let tools_element = $state<HTMLElement>();
+
+  $effect.pre(() => {
+    void tools_open;
+    if (!tools_element || !transcript) return;
+    void tick().then(hold_text_below(tools_element, transcript));
+  });
+
   // A prompt accepts one answer. An answer that never reached the agent mounts
   // the prompt again, so the user can give another.
   const failed_answers = new SvelteMap<string, number>();
@@ -234,7 +253,11 @@
       </div>
     {/if}
     {#if tool_events.length > 0}
-      <div class="rounded-md border bg-muted/20">
+      <div
+        class="rounded-md border bg-muted/20"
+        data-testid="chat-message-tools"
+        bind:this={tools_element}
+      >
         <CollapsibleSection
           title="Tool calls"
           count={tool_events.length}
@@ -288,7 +311,7 @@
 
     {#if !is_streaming}
       <div
-        class="flex items-center gap-1 opacity-0 transition-opacity group-hover/message:opacity-100"
+        class="flex items-center gap-1 opacity-0 transition-opacity focus-within:opacity-100 group-hover/message:opacity-100"
       >
         {@render copy_button("Copy message")}
         {#if is_last_reply}
@@ -370,7 +393,7 @@
             </button>
             <button
               type="button"
-              class="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-accent hover:text-accent-foreground group-hover:opacity-100 disabled:cursor-default disabled:opacity-0"
+              class="flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-accent hover:text-accent-foreground focus-visible:opacity-100 group-hover:opacity-100 disabled:cursor-default disabled:opacity-0"
               onclick={() => insert_link(citation.title)}
               disabled={!current_title}
               title="Insert link"
@@ -389,7 +412,10 @@
     {/if}
 
     {#if changed_files && changed_files.length > 0}
-      <div class="flex flex-col gap-1 border-t pt-2">
+      <div
+        class="flex flex-col gap-1 border-t pt-2"
+        data-testid="chat-message-changed-files"
+      >
         <span class="text-xs font-medium text-muted-foreground"
           >Changed files</span
         >
@@ -397,21 +423,24 @@
           <button
             type="button"
             class="flex items-center gap-2 rounded px-1 py-1 text-left text-xs hover:bg-accent hover:text-accent-foreground"
+            data-testid="changed-file"
             onclick={() => open_note(path)}
           >
             <FileText class="size-3.5 shrink-0 text-muted-foreground" />
             <span class="truncate">{path}</span>
           </button>
         {/each}
-        <button
-          type="button"
-          class="self-start rounded px-1 py-1 text-xs text-primary hover:bg-accent"
-          data-testid="chat-message-review-proposals"
-          onclick={() =>
-            void action_registry.execute(ACTION_IDS.assistant_open_proposals)}
-        >
-          Review proposals →
-        </button>
+        {#if has_open_proposals}
+          <button
+            type="button"
+            class="self-start rounded px-1 py-1 text-xs text-primary hover:bg-accent"
+            data-testid="chat-message-review-proposals"
+            onclick={() =>
+              void action_registry.execute(ACTION_IDS.assistant_open_proposals)}
+          >
+            Review proposals →
+          </button>
+        {/if}
       </div>
     {/if}
   </div>

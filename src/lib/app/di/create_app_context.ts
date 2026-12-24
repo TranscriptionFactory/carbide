@@ -1056,6 +1056,14 @@ export function create_app_context(input: {
     registry: action_registry,
     workspace_reconcile,
     secondary_editor: () => secondary_editor_manager.get_editor(),
+    on_note_path_changed: (from: string, to: string) => {
+      const { vault_id } = stores.assistant_sessions;
+      for (const id of stores.assistant_chat.move_scope_note(from, to)) {
+        const session = stores.assistant_sessions.get_loaded(id);
+        if (!vault_id || !session) continue;
+        void assistant_sessions_service.save_session(vault_id, session);
+      }
+    },
     stores: {
       ui: stores.ui,
       vault: stores.vault,

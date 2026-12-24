@@ -182,8 +182,9 @@ function payload_field(payload: unknown, field: string): string {
   return String((payload as Record<string, unknown>)?.[field] ?? "");
 }
 
-// A permission prompt passes a callback, because its buttons must work again when
-// the answer did not reach the agent.
+// A button passes a callback, because an action returns no result: a permission
+// prompt must work again when its answer did not reach the agent, and a copy
+// button says "Copied" only when the text reached the clipboard.
 function call_if_function(callback: unknown) {
   if (typeof callback === "function") (callback as () => void)();
 }
@@ -799,6 +800,7 @@ export function register_chat_actions(
       if (!message) return;
       try {
         await services.clipboard.copy_text(message.content);
+        call_if_function(args[1]);
       } catch {
         toast.error("Failed to copy message");
       }
@@ -823,6 +825,7 @@ export function register_chat_actions(
       if (!detail) return;
       try {
         await services.clipboard.copy_text(detail);
+        call_if_function(args[1]);
       } catch {
         toast.error("Failed to copy error details");
       }

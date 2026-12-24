@@ -125,6 +125,9 @@ export type AssistantMessage = {
   // other status field, and reusing it here would re-merge the two states the
   // run stream exists to keep apart (C1 amendment D1-4).
   stopped?: boolean;
+  // On the reply of an agent run: the run, and the files that it wrote.
+  run_id?: string;
+  changed_files?: string[];
   // The app wrote this about the turn. It is not the agent's reply.
   notice?: boolean;
 };

@@ -160,16 +160,17 @@
 
   async function refresh_mentions() {
     mention_error = null;
+    const token = ++fetch_token;
     const match = MENTION_TRIGGER_RE.exec(before_cursor());
     if (!match) {
       mention_items = [];
       suggest.close();
       return;
     }
-    const token = ++fetch_token;
-    const notes = await suggest_notes(match[2] ?? "");
+    const notes = await suggest_notes(match[2] ?? "").catch(() => null);
     if (token !== fetch_token) return;
-    mention_items = notes.map((note) => ({
+    if (notes === null) mention_error = "Could not search the notes";
+    mention_items = (notes ?? []).map((note) => ({
       label: note.title,
       insert: `${format_mention_token(note.path)} `,
       detail: note.path,
