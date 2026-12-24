@@ -35,6 +35,7 @@ import type {
   AgentTurnProposalReport,
 } from "$lib/features/assistant/application/agent_proposal_service";
 import type { RestoredNote } from "$lib/features/assistant/domain/agent_note_sync";
+import { prompt_with_open_note } from "$lib/features/assistant/domain/agent_open_note";
 import { early_stop_notice } from "$lib/features/assistant/domain/early_stop_notice";
 import { classify_outcome } from "$lib/features/assistant/domain/permission_outcome";
 import { note_moves_from_tools } from "$lib/features/assistant/domain/agent_turn_proposals";
@@ -140,6 +141,7 @@ export class AgentRunner {
     prompt: string,
     backend: "acp" | "native",
     is_live: () => boolean = () => true,
+    open_note: string | null = null,
   ): Promise<AgentTurnResult> {
     const vault = this.vault_store.vault;
     const session_id = this.chat_store.active?.id;
@@ -175,6 +177,7 @@ export class AgentRunner {
         provider_config,
         prompt,
         backend,
+        open_note,
       );
     } finally {
       this.queue.release(vault_id);
@@ -202,6 +205,7 @@ export class AgentRunner {
     provider_config: AiProviderConfig,
     prompt: string,
     backend: "acp" | "native",
+    open_note: string | null,
   ): Promise<AgentTurnResult> {
     this.mutations.ops.start(PROPOSAL_MUTATION_OP, Date.now());
     let checkpoint: TurnCheckpoint;
@@ -265,7 +269,7 @@ export class AgentRunner {
           origin: { session_id: session.id },
           request: {
             mode: "agent",
-            prompt,
+            prompt: prompt_with_open_note(prompt, open_note),
             toolset: chat_policy().toolset,
             auto_approve: turn.auto_approve.sent,
             history,

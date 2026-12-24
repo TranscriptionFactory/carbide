@@ -44,7 +44,7 @@ function chat_state(overrides: ChatState = {}): ChatState {
     is_loading: false,
     loading_stage: "searching",
     streaming_id: null,
-    queued_prompt: null,
+    queued_prompts: [],
     error: null,
     provider_id: "claude",
     scope: {},
@@ -75,6 +75,7 @@ function render_panel(
   const rendered = render_with_app_context(component, {
     app_context: {
       stores: {
+        op: { is_pending: () => true },
         assistant_chat: chat.props,
         assistant_sessions: { summaries: [] },
         assistant_runs: { all: [] },
@@ -87,7 +88,13 @@ function render_panel(
         bases: { saved_views: [] },
         ui: {
           editor_settings: {
-            ai_providers: [{ id: "claude", name: "Claude" }],
+            ai_providers: [
+              {
+                id: "claude",
+                name: "Claude",
+                transport: { kind: "cli", command: "claude", args: [] },
+              },
+            ],
             ai_default_provider_id: "claude",
             ai_question_recipes: [],
           },
@@ -247,7 +254,9 @@ describe("chat panel autoscroll", () => {
     container.scrollTop = 0;
     scroll_writes = [];
 
-    replace({ queued_prompt: { text: "and also this", revision: 0 } });
+    replace({
+      queued_prompts: [{ id: "q", text: "and also this", open_note: null }],
+    });
     await settle();
 
     expect(

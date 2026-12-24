@@ -2,7 +2,7 @@ export interface DslSuggestion {
   label: string;
   insert: string;
   detail?: string;
-  kind?: "note" | "folder";
+  kind?: "note" | "folder" | "tag" | "base";
 }
 
 export interface DslSuggestResult {

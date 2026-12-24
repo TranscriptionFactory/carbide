@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { FileText, FolderTree } from "@lucide/svelte";
+  import { FileText, FolderTree, Hash, Layers } from "@lucide/svelte";
   import type { DslSuggestion } from "$lib/shared/types/dsl_suggestion";
 
   type Props = {
@@ -45,6 +45,10 @@
         <FolderTree class="size-4 shrink-0" aria-label="Folder" />
       {:else if item.kind === "note"}
         <FileText class="size-4 shrink-0" aria-label="Note" />
+      {:else if item.kind === "tag"}
+        <Hash class="size-4 shrink-0" aria-label="Tag" />
+      {:else if item.kind === "base"}
+        <Layers class="size-4 shrink-0" aria-label="Base" />
       {/if}
       <span class="DslSuggest__label">{item.label}</span>
       {#if item.detail}

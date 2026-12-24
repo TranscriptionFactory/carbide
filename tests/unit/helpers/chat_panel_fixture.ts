@@ -7,6 +7,7 @@ import {
   AssistantRunStore,
   AssistantSessionStore,
 } from "$lib/features/assistant";
+import { OpStore } from "$lib/app/orchestration/op_store.svelte";
 import type { AppContext } from "$lib/app/di/create_app_context";
 import { flushSync } from "./svelte_client_runtime";
 import { render_with_app_context } from "./render_with_app_context";
@@ -33,9 +34,11 @@ export function render_chat_panel(
 ) {
   const execute = vi.fn((..._args: unknown[]) => Promise.resolve());
   const save_session = vi.fn();
+  const op = new OpStore();
   const rendered = render_with_app_context(ChatPanel, {
     app_context: {
       stores: {
+        op,
         assistant_chat: chat,
         assistant_sessions: chat.store,
         assistant_runs: new AssistantRunStore(),
@@ -74,6 +77,7 @@ export function render_chat_panel(
   return {
     chat,
     execute,
+    op,
     save_session,
     target: rendered.target,
     cleanup: () => {

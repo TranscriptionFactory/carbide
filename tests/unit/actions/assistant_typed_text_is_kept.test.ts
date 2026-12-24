@@ -57,6 +57,10 @@ function composer_text(chat: AssistantChatStore): string {
   return [chat.composer_restore, chat.draft].filter(Boolean).join("\n");
 }
 
+function waiting(chat: AssistantChatStore): string[] {
+  return chat.queued_prompts.map((prompt) => prompt.text);
+}
+
 describe("an edit that cannot start", () => {
   it("returns the instructions when AI is off", async () => {
     const h = create_assistant_run_harness();
@@ -141,7 +145,7 @@ describe("a chat that is deleted", () => {
 
     expect(h.chat.active_id).toBeNull();
     expect(composer_text(h.chat)).toBe("q2\nhalf a thought");
-    expect(h.chat.queued_prompt).toBeNull();
+    expect(h.chat.queued_prompts).toEqual([]);
     expect(h.channels).toHaveLength(1);
   });
 
@@ -167,7 +171,7 @@ describe("a chat that is deleted", () => {
 
     await h.registry.execute(ACTION_IDS.rag_delete_session, h.other_chat());
 
-    expect(h.chat.queued_prompt?.text).toBe("q2");
+    expect(h.chat.queued_prompts[0]?.text).toBe("q2");
     h.kernel.stop_all();
     await ended;
   });
@@ -206,7 +210,8 @@ it("a chat switch keeps the prompt that waits for the provider lookup", async ()
 
   expect(composer_text(h.chat)).toBe("");
   h.chat.switch_session(first);
-  expect(composer_text(h.chat)).toBe("q1\nq2");
+  expect(composer_text(h.chat)).toBe("q1");
+  expect(waiting(h.chat)).toEqual(["q2"]);
 });
 
 describe("a vault switch", () => {
@@ -258,7 +263,8 @@ describe("a vault switch", () => {
     expect(composer_text(h.chat)).toBe("");
 
     await vaults.switch_vault("vault-a");
-    expect(composer_text(h.chat)).toBe("typed\nqueued");
+    expect(composer_text(h.chat)).toBe("typed");
+    expect(waiting(h.chat)).toEqual(["queued"]);
   });
 
   it("keeps the prompt that waits for a running turn", async () => {
@@ -275,7 +281,7 @@ describe("a vault switch", () => {
 
     await vaults.switch_vault("vault-a");
     await h.registry.execute(ACTION_IDS.rag_switch_session, session_id);
-    expect(composer_text(h.chat)).toBe("q2");
+    expect(waiting(h.chat)).toEqual(["q2"]);
   });
 
   it("keeps text that the composer has not taken back yet", async () => {

@@ -6,6 +6,7 @@ import {
   type AssistantCitation,
   type AssistantContextStats,
   type AssistantMessage,
+  type AssistantModelChoice,
   type AssistantRole,
   type AssistantScope,
   type AssistantSession,
@@ -32,6 +33,14 @@ const NO_VAULT_DRAFT_KEY = "new:";
 
 export type ChatLoadingStage = "searching" | "waiting" | "generating";
 
+// A prompt that waits for the turn before it.
+export type QueuedPrompt = {
+  id: string;
+  text: string;
+  // The note that an agent turn names: the one that was open at the submit.
+  open_note: string | null;
+};
+
 type TurnView = {
   // Set from the start of a turn until its caller ends it, which is later than
   // the last streamed token: an agent turn still has proposals to produce.
@@ -47,10 +56,8 @@ type TurnView = {
   error: string | null;
   error_detail: string | null;
   pending_sources: AssistantChatSourceInfo[] | null;
-  // A submission made while a turn is in flight waits in this single slot.
-  queued_prompt: { text: string } | null;
-  // One-shot channel back to the composer: a stopped or failed turn hands the
-  // queued text back as editable input instead of sending or dropping it.
+  // One-shot channel back to the composer: a prompt that could not start, or
+  // that the user edits, comes back as editable input.
   composer_restore: string | null;
 };
 
@@ -64,18 +71,11 @@ const IDLE_TURN: TurnView = {
   error: null,
   error_detail: null,
   pending_sources: null,
-  queued_prompt: null,
   composer_restore: null,
 };
 
 function join_prompts(waiting: string | null, text: string): string {
   return waiting === null ? text : `${waiting}\n${text}`;
-}
-
-function waiting_text(view: TurnView): string | null {
-  const { composer_restore, queued_prompt } = view;
-  if (queued_prompt === null) return composer_restore;
-  return join_prompts(composer_restore, queued_prompt.text);
 }
 
 type PathMove = { from: string; to: string };
@@ -144,6 +144,8 @@ export class AssistantChatStore {
   scope = $state<AssistantScope>({});
   mode = $state<AssistantChatMode>("ask");
   auto_approve = $state(false);
+  model_choice = $state<AssistantModelChoice | null>(null);
+  omit_open_note = $state(false);
   // Changes only when the open conversation changes.
   revision = $state(0);
   readiness = $state<RetrievalReadiness>({ state: "checking" });
@@ -151,6 +153,8 @@ export class AssistantChatStore {
   attached_document = $state<DocumentAttachment | null>(null);
   provider_check = $state<ProviderCheck | null>(null);
   private drafts = new SvelteMap<string, string>();
+  // Kept by chat like the drafts, so a queue outlives the turn views of its vault.
+  private queues = new SvelteMap<string, QueuedPrompt[]>();
   // The null key is the chat that has no session yet.
   private turns = new SvelteMap<string | null, TurnView>();
   private last_turn_id = 0;
@@ -195,8 +199,8 @@ export class AssistantChatStore {
     return this.turn_view().pending_sources;
   }
 
-  get queued_prompt(): { text: string } | null {
-    return this.turn_view().queued_prompt;
+  get queued_prompts(): QueuedPrompt[] {
+    return this.queues.get(this.draft_key()) ?? [];
   }
 
   get composer_restore(): string | null {
@@ -303,6 +307,16 @@ export class AssistantChatStore {
   set_mode(mode: AssistantChatMode) {
     this.mode = mode;
     this.patch_active({ mode });
+  }
+
+  set_model(choice: AssistantModelChoice | null) {
+    this.model_choice = choice;
+    this.patch_active({ model_choice: choice ?? undefined });
+  }
+
+  set_omit_open_note(omit_open_note: boolean) {
+    this.omit_open_note = omit_open_note;
+    this.patch_active({ omit_open_note });
   }
 
   set_auto_approve(auto_approve: boolean) {
@@ -494,7 +508,7 @@ export class AssistantChatStore {
   // gets it, not just the new-chat action.
   start_new_session() {
     this.show_session(null);
-    this.start_in_ask();
+    this.start_with_defaults();
   }
 
   switch_session(id: string) {
@@ -505,6 +519,8 @@ export class AssistantChatStore {
     this.scope = session.scope;
     this.mode = session.mode;
     this.auto_approve = session.auto_approve;
+    this.model_choice = session.model_choice ?? null;
+    this.omit_open_note = session.omit_open_note ?? false;
   }
 
   rename_session(
@@ -531,6 +547,8 @@ export class AssistantChatStore {
       origin: session.origin,
       scope: session.scope,
       mode: session.mode,
+      model_choice: session.model_choice,
+      omit_open_note: session.omit_open_note,
     });
     // A fork of a chat the user named is still named, not up for autotitling.
     this.store.rename(fork.id, fork.title, session.title_source);
@@ -573,6 +591,7 @@ export class AssistantChatStore {
 
   // What the user typed into the chat and did not send moves to the new chat.
   delete_session(id: string) {
+    this.move_queue_to_draft(id);
     this.move_to_draft(id);
     const unsent = this.drafts.get(id);
     this.store.delete_session(id);
@@ -581,7 +600,7 @@ export class AssistantChatStore {
     if (unsent !== undefined) this.add_to_draft(this.draft_key(null), unsent);
     if (this.active_id !== id) return;
     this.active_id = null;
-    this.start_in_ask();
+    this.start_with_defaults();
     this.revision += 1;
   }
 
@@ -591,10 +610,11 @@ export class AssistantChatStore {
   reset_view_state() {
     this.active_id = null;
     this.scope = {};
-    this.start_in_ask();
+    this.start_with_defaults();
     this.attached_document = null;
     this.turns.clear();
     this.adopt_early_draft();
+    this.move_queue(NO_VAULT_DRAFT_KEY, this.draft_key());
     this.revision += 1;
   }
 
@@ -607,9 +627,11 @@ export class AssistantChatStore {
     this.set_draft(join_prompts(this.draft || null, early));
   }
 
-  private start_in_ask() {
+  private start_with_defaults() {
     this.mode = "ask";
     this.auto_approve = false;
+    this.model_choice = null;
+    this.omit_open_note = false;
   }
 
   begin_turn(session_id: string | null = this.active_id): number {
@@ -653,25 +675,29 @@ export class AssistantChatStore {
     this.patch_turn(session_id, { run_id });
   }
 
-  queue_prompt(text: string) {
-    const waiting = this.turn_view().queued_prompt?.text ?? null;
-    this.patch_turn(this.active_id, {
-      queued_prompt: { text: join_prompts(waiting, text) },
-    });
+  queue_prompt(text: string, open_note: string | null = null) {
+    this.set_queue([
+      ...this.queued_prompts,
+      { id: crypto.randomUUID(), text, open_note },
+    ]);
   }
 
-  take_queued_prompt(
-    session_id: string | null = this.active_id,
-  ): string | null {
-    const { queued_prompt } = this.turn_view(session_id);
-    if (!queued_prompt) return null;
-    this.patch_turn(session_id, { queued_prompt: null });
-    return queued_prompt.text;
+  remove_queued_prompt(id: string) {
+    this.set_queue(this.queued_prompts.filter((prompt) => prompt.id !== id));
   }
 
-  restore_queued_prompt(session_id: string | null = this.active_id) {
-    const text = this.take_queued_prompt(session_id);
-    if (text !== null) this.restore_to_composer(text, session_id);
+  edit_queued_prompt(id: string) {
+    const prompt = this.queued_prompts.find((queued) => queued.id === id);
+    if (!prompt) return;
+    this.remove_queued_prompt(id);
+    this.restore_to_composer(prompt.text);
+  }
+
+  take_queued_prompt(): QueuedPrompt | null {
+    const [next, ...rest] = this.queued_prompts;
+    if (!next) return null;
+    this.set_queue(rest);
+    return next;
   }
 
   restore_to_composer(
@@ -710,13 +736,32 @@ export class AssistantChatStore {
   }
 
   private move_to_draft(session_id: string | null) {
-    const text = waiting_text(this.turn_view(session_id));
-    if (text === null) return;
-    this.add_to_draft(this.draft_key(session_id), text);
-    this.patch_turn(session_id, {
-      queued_prompt: null,
-      composer_restore: null,
-    });
+    const { composer_restore } = this.turn_view(session_id);
+    if (composer_restore === null) return;
+    this.add_to_draft(this.draft_key(session_id), composer_restore);
+    this.patch_turn(session_id, { composer_restore: null });
+  }
+
+  private move_queue_to_draft(session_id: string) {
+    const prompts = this.queues.get(session_id);
+    if (!prompts) return;
+    this.queues.delete(session_id);
+    this.add_to_draft(
+      session_id,
+      prompts.map((prompt) => prompt.text).join("\n"),
+    );
+  }
+
+  private move_queue(from: string, to: string) {
+    const moved = this.queues.get(from);
+    if (!moved || from === to) return;
+    this.queues.delete(from);
+    this.queues.set(to, [...(this.queues.get(to) ?? []), ...moved]);
+  }
+
+  private set_queue(prompts: QueuedPrompt[]) {
+    if (prompts.length === 0) this.queues.delete(this.draft_key());
+    else this.queues.set(this.draft_key(), prompts);
   }
 
   private add_to_draft(key: string, text: string) {
@@ -747,14 +792,13 @@ export class AssistantChatStore {
   }
 
   // A live turn keeps its view while another chat is open. A finished one
-  // leaves nothing behind except text the composer has not taken back yet, and
-  // a prompt that waits for a turn whose provider still resolves.
+  // leaves nothing behind except text the composer has not taken back yet.
   private show_session(id: string | null) {
-    const { turn_id, composer_restore, queued_prompt } = this.turn_view();
+    const { turn_id, composer_restore } = this.turn_view();
     if (turn_id === null) {
       this.turns.delete(this.active_id);
-      if (composer_restore !== null || queued_prompt !== null) {
-        this.patch_turn(this.active_id, { composer_restore, queued_prompt });
+      if (composer_restore !== null) {
+        this.patch_turn(this.active_id, { composer_restore });
       }
     }
     this.active_id = id;
@@ -769,9 +813,12 @@ export class AssistantChatStore {
       scope: this.scope,
       mode: this.mode,
       auto_approve: this.auto_approve,
+      model_choice: this.model_choice ?? undefined,
+      omit_open_note: this.omit_open_note,
     });
     this.turns.set(session.id, this.turn_view(null));
     this.turns.delete(null);
+    this.move_queue(this.draft_key(null), session.id);
     const { draft } = this;
     this.set_draft("");
     this.active_id = session.id;

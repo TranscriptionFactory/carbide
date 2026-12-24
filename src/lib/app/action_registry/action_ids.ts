@@ -392,6 +392,9 @@ export const ACTION_IDS = {
 
   rag_open: "rag.open",
   rag_ask: "rag.ask",
+  rag_send_queued_prompts: "rag.send_queued_prompts",
+  rag_edit_queued_prompt: "rag.edit_queued_prompt",
+  rag_remove_queued_prompt: "rag.remove_queued_prompt",
   rag_retry: "rag.retry",
   rag_stop: "rag.stop",
   rag_open_citation: "rag.open_citation",

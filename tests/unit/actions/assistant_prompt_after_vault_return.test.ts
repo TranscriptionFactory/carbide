@@ -77,24 +77,28 @@ async function return_during_the_stop(mode: "ask" | "agent" | "edit") {
   };
 }
 
+function waiting(chat: AssistantChatStore): string[] {
+  return chat.queued_prompts.map((prompt) => prompt.text);
+}
+
 describe("a prompt sent while the old run of its chat still ends", () => {
   it.each(["ask", "agent", "edit"] as const)(
-    "%s: comes back to the composer when the run ends",
+    "%s: stays in the queue when the run ends",
     async (mode) => {
       const t = await return_during_the_stop(mode);
       await t.h.registry.execute(ACTION_IDS.rag_ask, "go on");
-      expect(t.h.chat.queued_prompt?.text).toBe("go on");
+      expect(t.h.chat.queued_prompts[0]?.text).toBe("go on");
 
       await t.old_run_ends();
 
-      expect(t.h.chat.queued_prompt).toBeNull();
-      expect(composer_text(t.h.chat)).toBe("go on");
+      expect(waiting(t.h.chat)).toEqual(["go on"]);
+      expect(composer_text(t.h.chat)).toBe("");
       expect(t.runs).toHaveLength(1);
     },
   );
 
   it.each(["ask", "agent", "edit"] as const)(
-    "%s: comes back when the old run ends with an error",
+    "%s: stays when the old run ends with an error",
     async (mode) => {
       const t = await return_during_the_stop(mode);
       await t.h.registry.execute(ACTION_IDS.rag_ask, "go on");
@@ -105,7 +109,7 @@ describe("a prompt sent while the old run of its chat still ends", () => {
       });
       await t.old_run_ends();
 
-      expect(composer_text(t.h.chat)).toBe("go on");
+      expect(waiting(t.h.chat)).toEqual(["go on"]);
       expect(t.h.chat.error).toBeNull();
     },
   );
@@ -118,8 +122,9 @@ describe("a prompt sent while the old run of its chat still ends", () => {
     await t.old_run_ends();
 
     expect(composer_text(t.h.chat)).toBe("");
+    expect(waiting(t.h.chat)).toEqual([]);
     t.h.chat.switch_session(t.session_id);
-    expect(composer_text(t.h.chat)).toBe("go on");
+    expect(waiting(t.h.chat)).toEqual(["go on"]);
   });
 
   it("does not go to another vault", async () => {
@@ -130,10 +135,11 @@ describe("a prompt sent while the old run of its chat still ends", () => {
     await t.old_run_ends();
 
     expect(composer_text(t.h.chat)).toBe("");
+    expect(waiting(t.h.chat)).toEqual([]);
     expect(t.runs).toHaveLength(1);
     await t.vaults.switch_vault("vault-a");
     await t.h.registry.execute(ACTION_IDS.rag_switch_session, t.session_id);
-    expect(composer_text(t.h.chat)).toBe("go on");
+    expect(waiting(t.h.chat)).toEqual(["go on"]);
   });
 
   it("lets the chat run again after the old run ended", async () => {
@@ -144,6 +150,6 @@ describe("a prompt sent while the old run of its chat still ends", () => {
     await settle();
 
     expect(t.runs).toHaveLength(2);
-    expect(t.h.chat.queued_prompt).toBeNull();
+    expect(t.h.chat.queued_prompts).toEqual([]);
   });
 });

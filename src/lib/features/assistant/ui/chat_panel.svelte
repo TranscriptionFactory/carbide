@@ -17,6 +17,9 @@
   import { ACTION_IDS } from "$lib/app";
   import AssistantMessage from "$lib/features/assistant/ui/chat_message.svelte";
   import ChatInput from "$lib/features/assistant/ui/chat_input.svelte";
+  import ChatQueue from "$lib/features/assistant/ui/chat_queue.svelte";
+  import { agent_open_note_path } from "$lib/features/assistant/domain/agent_open_note";
+  import { chat_op_key } from "$lib/features/assistant/domain/chat_op_key";
   import ChatModeToggle from "$lib/features/assistant/ui/chat_mode_toggle.svelte";
   import ChatWaitIndicator from "$lib/features/assistant/ui/chat_wait_indicator.svelte";
   import ChatErrorDetail from "$lib/features/assistant/ui/chat_error_detail.svelte";
@@ -102,15 +105,15 @@
     last_top = top;
   }
 
-  // The wait indicator and the queued bubble render after the message loop in
-  // the same container, so a message count alone misses the submit that only
+  // The wait indicator renders after the message loop, and the queue takes height
+  // from the transcript, so a message count alone misses the submit that only
   // produces one of those.
   const transcript_signal = $derived(
     [
       visible_messages.length,
       rag.is_loading,
       rag.streaming_id,
-      rag.queued_prompt !== null,
+      rag.queued_prompts.length,
     ].join("|"),
   );
 
@@ -357,6 +360,22 @@
     composer?.focus();
   }
 
+  async function edit_queued_prompt(id: string) {
+    await action_registry.execute(ACTION_IDS.rag_edit_queued_prompt, id);
+    await tick();
+    composer?.focus();
+  }
+
+  function remove_queued_prompt(id: string) {
+    void action_registry.execute(ACTION_IDS.rag_remove_queued_prompt, id);
+    composer?.focus();
+  }
+
+  function send_queued_prompts() {
+    is_following = true;
+    void action_registry.execute(ACTION_IDS.rag_send_queued_prompts);
+  }
+
   function persist_active_session() {
     const vault_id =
       stores.assistant_sessions.vault_id ?? stores.vault.vault?.id;
@@ -376,6 +395,25 @@
     ) {
       set_mode("ask");
     }
+    persist_active_session();
+  }
+
+  const chat_model = $derived(
+    rag.model_choice?.provider_id === provider_id
+      ? rag.model_choice.model
+      : null,
+  );
+  const agent_note_path = $derived(
+    agent_open_note_path(stores.editor.open_note, stores.tab.active_tab),
+  );
+
+  function change_model(model: string | null) {
+    rag.set_model(model === null ? null : { provider_id, model });
+    persist_active_session();
+  }
+
+  function change_omit_open_note(omit: boolean) {
+    rag.set_omit_open_note(omit);
     persist_active_session();
   }
 
@@ -602,22 +640,6 @@
             <ChatWaitIndicator stage={rag.loading_stage} {provider_name} />
           {/if}
 
-          {#if rag.queued_prompt}
-            <div class="flex justify-end">
-              <div
-                class="flex max-w-[85%] flex-col gap-1 rounded-lg border border-dashed px-3 py-2 text-sm text-muted-foreground"
-                data-testid="chat-queued-prompt"
-              >
-                <span class="select-text whitespace-pre-wrap"
-                  >{rag.queued_prompt.text}</span
-                >
-                <span class="text-xs"
-                  >Queued — sends when this run finishes</span
-                >
-              </div>
-            </div>
-          {/if}
-
           {#if rag.error}
             <div
               class="flex flex-col gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm"
@@ -678,6 +700,16 @@
     </button>
   {/if}
 
+  {#if rag.queued_prompts.length > 0}
+    <ChatQueue
+      prompts={rag.queued_prompts}
+      is_running={stores.op.is_pending(chat_op_key(rag.active_id))}
+      on_edit={(id) => void edit_queued_prompt(id)}
+      on_remove={remove_queued_prompt}
+      on_send={send_queued_prompts}
+    />
+  {/if}
+
   <ChatModeToggle
     mode={rag.mode}
     auto_approve={rag.auto_approve}
@@ -717,5 +749,11 @@
     on_edit={edit_open_tab}
     restore_text={rag.composer_restore}
     on_restore_consumed={() => rag.clear_composer_restore()}
+    {chat_model}
+    agent_picks_model={rag.mode === "agent" && capability?.backend === "acp"}
+    on_model_change={change_model}
+    {agent_note_path}
+    omit_open_note={rag.omit_open_note}
+    on_omit_open_note_change={change_omit_open_note}
   />
 </div>
