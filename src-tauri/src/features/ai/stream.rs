@@ -1057,36 +1057,56 @@ pub async fn ai_test_provider(provider_config: AiProviderConfig) -> Result<Strin
                 tool_calls: None,
                 tool_call_id: None,
             }];
-            let mut body = build_chat_request_body("", &messages, &model, false, None);
-            body["max_tokens"] = serde_json::json!(8);
+            let body = build_chat_request_body("", &messages, &model, false, None);
             let auth_token =
                 super::secrets::resolve_api_key(&provider_config.id, api_key_env.as_deref());
-
-            let client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(15))
-                .build()
-                .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
-            let mut request = client.post(&url).json(&body);
-            if let Some(token) = auth_token {
-                request = request.bearer_auth(token);
-            }
-
-            let response = request
-                .send()
-                .await
-                .map_err(|e| format!("Could not reach AI server: {e}"))?;
-            let status = response.status();
-            if !status.is_success() {
-                let detail = clamp_stderr(&response.text().await.unwrap_or_default());
-                return Err(if detail.is_empty() {
-                    format!("AI server returned {status}")
-                } else {
-                    format!("AI server returned {status}: {detail}")
-                });
-            }
-            Ok("OK".to_string())
+            test_chat_model(&url, body, auth_token).await
         }
     }
+}
+
+pub(crate) async fn test_chat_model(
+    url: &str,
+    body: serde_json::Value,
+    auth_token: Option<String>,
+) -> Result<String, String> {
+    let mut short_body = body.clone();
+    short_body["max_tokens"] = serde_json::json!(8);
+    let mut response = post_test_request(url, &short_body, auth_token.as_deref()).await?;
+    // OpenAI reasoning models refuse `max_tokens`. A real run sends no limit.
+    if response.status() == reqwest::StatusCode::BAD_REQUEST {
+        response = post_test_request(url, &body, auth_token.as_deref()).await?;
+    }
+
+    let status = response.status();
+    if status.is_success() {
+        return Ok("OK".to_string());
+    }
+    let detail = clamp_stderr(&response.text().await.unwrap_or_default());
+    Err(if detail.is_empty() {
+        format!("AI server returned {status}")
+    } else {
+        format!("AI server returned {status}: {detail}")
+    })
+}
+
+async fn post_test_request(
+    url: &str,
+    body: &serde_json::Value,
+    auth_token: Option<&str>,
+) -> Result<reqwest::Response, String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
+    let mut request = client.post(url).json(body);
+    if let Some(token) = auth_token {
+        request = request.bearer_auth(token);
+    }
+    request
+        .send()
+        .await
+        .map_err(|e| format!("Could not reach AI server: {e}"))
 }
 
 #[cfg(test)]
