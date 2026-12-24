@@ -41,6 +41,7 @@ function create_harness(
     },
     note: {
       list_all_folders: vi.fn().mockResolvedValue([]),
+      keep_unsaved_open_note: vi.fn(),
     },
     hotkey: {
       save_hotkey_overrides: vi.fn().mockResolvedValue(undefined),

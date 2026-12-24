@@ -157,6 +157,7 @@ export function register_canvas_actions(
       const is_excalidraw = file_path.endsWith(".excalidraw");
       const file_type = is_excalidraw ? "excalidraw" : "canvas";
 
+      input.services.note.keep_unsaved_open_note();
       const tab = stores.tab.open_document_tab(file_path, filename, file_type);
       await canvas_service.open_canvas(tab.id, file_path, file_type);
     },

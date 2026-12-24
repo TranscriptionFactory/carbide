@@ -123,6 +123,7 @@ export function register_bases_actions(
     label: "Open Bases in Tab",
     execute: () => {
       ui_store.hide_view("bases");
+      undo_input.services.note.keep_unsaved_open_note();
       tab_store.open_bases_tab(BASES_TAB_ID, BASES_TAB_TITLE);
     },
   });
