@@ -785,7 +785,7 @@ fn stage(vault: &Diverged, name: &str, text: &str) {
 
 // The local commit changes the note in conflict and three paths that git merges
 // without a conflict, so the stopped rebase has staged changes that git made.
-fn rebase_with_clean_changes(backend: &str) -> Diverged {
+fn pull_with_clean_changes(strategy: &str, backend: &str) -> Diverged {
     let vault = diverge(
         &[
             ("note.md", Some("base\n")),
@@ -802,9 +802,114 @@ fn rebase_with_clean_changes(backend: &str) -> Diverged {
         &[("note.md", Some("remote\n")), ("both.md", Some("remote\n2\n3\n4\n5\n6\n7\n"))],
     );
     run_git(Path::new(&vault.root), &["config", "rebase.backend", backend]);
-    vault.pull("rebase");
+    vault.pull(strategy);
     assert_eq!(vault.conflicted(), ["note.md"]);
     vault
+}
+
+fn rebase_with_clean_changes(backend: &str) -> Diverged {
+    pull_with_clean_changes("rebase", backend)
+}
+
+fn merge_with_clean_changes(has_merge_tree: bool) -> Diverged {
+    let vault = pull_with_clean_changes("merge", "merge");
+    let merge_tree = vault.path(".git/AUTO_MERGE");
+    assert!(merge_tree.exists());
+    if !has_merge_tree {
+        fs::remove_file(merge_tree).unwrap();
+    }
+    vault
+}
+
+#[test]
+fn cancel_of_a_merge_refuses_when_an_edit_was_staged_in_a_terminal() {
+    for has_merge_tree in [true, false] {
+        for (name, text) in [
+            ("other.md", "edited\n"),
+            ("both.md", "edited\n"),
+            ("removed.md", "written again\n"),
+            ("new.md", "new\n"),
+        ] {
+            for resolve_first in [true, false] {
+                let vault = merge_with_clean_changes(has_merge_tree);
+                if resolve_first {
+                    keep(&vault, "note.md", GitConflictVersion::Mine);
+                }
+                stage(&vault, name, text);
+
+                assert_cancel_keeps(&vault, name, text);
+            }
+        }
+    }
+}
+
+#[test]
+fn cancel_of_a_merge_refuses_when_a_deletion_was_staged_in_a_terminal() {
+    let vault = merge_with_clean_changes(true);
+    run_git(Path::new(&vault.root), &["rm", "--quiet", "other.md"]);
+
+    let error = git_cancel_pull_inner(vault.root.clone()).unwrap_err();
+
+    assert!(error.contains("other.md"), "{error}");
+    assert!(!vault.path("other.md").exists());
+    assert_eq!(pull_in_progress(&vault), Some(GitPullKind::Merge));
+}
+
+#[test]
+fn finish_of_a_merge_keeps_the_staged_edit_that_cancel_refused_to_lose() {
+    let vault = merge_with_clean_changes(true);
+    keep(&vault, "note.md", GitConflictVersion::Mine);
+    stage(&vault, "other.md", "edited\n");
+    assert_cancel_keeps(&vault, "other.md", "edited\n");
+
+    git_finish_pull_inner(vault.root.clone()).unwrap();
+
+    assert_eq!(vault.read("other.md"), "edited\n");
+    assert_eq!(committed(&vault, "other.md"), "edited");
+    assert_eq!(head_parents(&vault), 2);
+}
+
+#[test]
+fn cancel_of_a_merge_does_not_take_the_changes_of_git_for_an_edit() {
+    for has_merge_tree in [true, false] {
+        for resolution in [None, Some("local and remote\n")] {
+            let vault = merge_with_clean_changes(has_merge_tree);
+            if let Some(text) = resolution {
+                stage(&vault, "note.md", text);
+                assert!(vault.conflicted().is_empty());
+            }
+
+            git_cancel_pull_inner(vault.root.clone()).unwrap();
+
+            assert_eq!(pull_in_progress(&vault), None);
+            assert_eq!(vault.read("note.md"), "local\n");
+            assert_eq!(vault.read("both.md"), "1\n2\n3\n4\n5\n6\nlocal\n");
+            assert_eq!(vault.read("added.md"), "added\n");
+            assert!(!vault.path("removed.md").exists());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cancel_continues_after_a_hook_stopped_a_merge_that_had_no_conflict() {
+    use crate::tests::executable_script::write_executable_script;
+    let vault = diverge(
+        &[("note.md", Some("base\n"))],
+        &[("note.md", Some("local\n"))],
+        &[("incoming.md", Some("incoming\n"))],
+    );
+    run_git(Path::new(&vault.root), &["config", "core.hooksPath", ".git/hooks"]);
+    let hook = vault.path(".git/hooks/commit-msg");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    write_executable_script(&hook, "#!/bin/sh\nexit 1\n");
+    vault.pull("merge");
+    assert_eq!(pull_in_progress(&vault), Some(GitPullKind::Merge));
+
+    git_cancel_pull_inner(vault.root.clone()).unwrap();
+
+    assert_eq!(pull_in_progress(&vault), None);
+    assert!(!vault.path("incoming.md").exists());
 }
 
 #[test]
