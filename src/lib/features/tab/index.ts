@@ -8,6 +8,7 @@ export {
   ensure_tab_capacity,
   try_open_tab,
   open_note_in_secondary,
+  open_existing_note_tab,
   save_dirty_tab,
 } from "$lib/features/tab/application/tab_action_helpers";
 export {
