@@ -182,6 +182,34 @@ describe("Follow edits", () => {
     expect(document.activeElement).toBe(turn.editor);
   });
 
+  it("lets the user open the omnibar while a followed note opens", async () => {
+    const turn = await live_turn();
+    field("textarea").focus();
+    let open_gate = () => {};
+    turn.hold(new Promise((resolve) => (open_gate = resolve)));
+    await turn.edit("a.md");
+
+    const omnibar = field("textarea");
+    omnibar.focus();
+    expect(document.activeElement).toBe(omnibar);
+
+    open_gate();
+    await settle();
+    expect(turn.opened).toEqual(["a.md"]);
+    expect(document.activeElement).toBe(omnibar);
+  });
+
+  it("takes the focus from the editor when the field that had it is gone", async () => {
+    const turn = await live_turn();
+    const composer = field("textarea");
+    composer.focus();
+    await turn.edit("a.md");
+    composer.remove();
+
+    turn.editor.focus();
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it("does not give the editor the focus when no field had it", async () => {
     const turn = await live_turn();
     await turn.edit("a.md");

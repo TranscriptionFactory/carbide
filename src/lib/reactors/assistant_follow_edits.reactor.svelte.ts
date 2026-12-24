@@ -8,15 +8,10 @@ import {
 } from "$lib/features/assistant";
 import type { TabStore } from "$lib/features/tab";
 import type { VaultStore } from "$lib/features/vault";
-import { hold_focus } from "$lib/shared/utils/hold_focus";
+import { hold_focus, is_in_editor } from "$lib/shared/utils/hold_focus";
 
 // The editor can mount, and take the focus, after the note is open.
 const FOCUS_HOLD_MS = 1000;
-
-function is_writing_in_editor(): boolean {
-  const { activeElement } = document;
-  return Boolean(activeElement?.closest(".ProseMirror, .cm-editor"));
-}
 
 export function create_assistant_follow_edits_reactor(
   chat_store: AssistantChatStore,
@@ -49,7 +44,7 @@ export function create_assistant_follow_edits_reactor(
       [tab_store.active_tab, tab_store.secondary_tab].flatMap((tab) =>
         tab?.kind === "note" ? [String(tab.note_path)] : [],
       ),
-    is_user_writing: is_writing_in_editor,
+    is_user_writing: () => is_in_editor(document.activeElement),
   });
 
   const stop = $effect.root(() => {

@@ -189,6 +189,95 @@ describe("rewrite_query", () => {
     expect(rewrite_query({ question, history }).query).toBe(query);
   });
 
+  it.each([
+    ["What is OAuth?", "How does it refresh?"],
+    ["Who is Alice?", "What does she do?"],
+    ["What causes migraines?", "why?"],
+  ])("starts a new subject at the short question %s", (short, question) => {
+    const history = [
+      user("What did I decide about the boiler last week?"),
+      user(short),
+    ];
+
+    expect(rewrite_query({ question, history }).query).toBe(
+      `${short} ${question}`,
+    );
+  });
+
+  it.each([
+    "Why not?",
+    "Which valve?",
+    "What changed?",
+    "Which ones?",
+    "Who fixed it?",
+    "What about OAuth?",
+    "那Postgres呢？",
+  ])("keeps the earlier subject after the short follow-up %s", (short) => {
+    const { query } = rewrite_query({
+      question: "how often?",
+      history: [boiler, user(short)],
+    });
+
+    expect(query).toContain("How is the boiler serviced?");
+  });
+
+  it.each(["What happened next?", "How often exactly?"])(
+    "does not start a new subject at %s",
+    (short) => {
+      expect(
+        rewrite_query({ question: "why?", history: [boiler, user(short)] })
+          .query,
+      ).toBe("How is the boiler serviced? why?");
+    },
+  );
+
+  it("still searches the earlier subject for a short continuation", () => {
+    expect(
+      rewrite_query({ question: "And the heat pump?", history: [boiler] })
+        .query,
+    ).toBe("How is the boiler serviced? And the heat pump?");
+  });
+
+  it.each([
+    "How do I show that a matrix is positive definite?",
+    "Can you show me this recipe for bread with rye flour?",
+  ])(
+    "does not take a word before a clause or a noun for a reference: %s",
+    (question) => {
+      expect(rewrite_query({ question, history: [boiler] })).toEqual({
+        query: question,
+        rewritten: false,
+        boost_paths: [],
+      });
+    },
+  );
+
+  it.each([
+    "Show me examples in Go",
+    "show me examples in go",
+    "More examples in the US",
+    "Show me examples in IT",
+  ])("keeps the name in a request for more: %s", (question) => {
+    const errors = user("How do I handle errors in Rust?");
+
+    expect(rewrite_query({ question, history: [errors] }).query).toBe(
+      `How do I handle errors in Rust? ${question}`,
+    );
+    expect(
+      rewrite_query({ question: "why?", history: [errors, user(question)] })
+        .query,
+    ).toBe(`How do I handle errors in Rust? ${question} why?`);
+  });
+
+  it.each(["Go on", "go on, please", "Can you go on?", "Can I go on?"])(
+    "does not search for the words of %s",
+    (question) => {
+      expect(rewrite_query({ question, history: [boiler] }).query).toBe(
+        "How is the boiler serviced?",
+      );
+    },
+  );
+
   it("uses the first question when each question before is a follow-up", () => {
     const history = [user("What is it?"), user("why?")];
 

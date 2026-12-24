@@ -83,6 +83,8 @@
   let messages_element = $state<HTMLElement>();
   let composer = $state<ReturnType<typeof ChatInput>>();
   let is_following = $state(true);
+  // The cards of a reply come below its text, and the text stays in view.
+  let is_paused_for_cards = false;
   let last_top = 0;
 
   function go_to_end() {
@@ -106,6 +108,7 @@
       top,
       distance_to_end: scrollHeight - top - clientHeight,
     });
+    if (top !== last_top) is_paused_for_cards = false;
     last_top = top;
   }
 
@@ -315,6 +318,56 @@
       by_run.set(run_id, [...(by_run.get(run_id) ?? []), proposal]);
     }
     return by_run;
+  });
+
+  const last_turn = $derived.by(() => {
+    const start = visible_messages.findLastIndex((m) => m.role === "user");
+    return {
+      question_id: visible_messages[start]?.id ?? null,
+      cards: visible_messages
+        .slice(start + 1)
+        .flatMap((m) => proposals_by_run.get(m.run_id ?? "") ?? []).length,
+    };
+  });
+
+  // A reply that comes together with its cards was never in view.
+  function show_answer_end() {
+    const element = transcript_element;
+    const line = [
+      ...(messages_element?.querySelectorAll(
+        '[data-testid="chat-message-turn-end"]',
+      ) ?? []),
+    ].at(-1);
+    if (!element || !line) return;
+    const hidden =
+      line.getBoundingClientRect().bottom -
+      element.getBoundingClientRect().bottom;
+    if (hidden <= 0) return;
+    element.scrollTop += hidden;
+    last_top = element.scrollTop;
+  }
+
+  async function pause_for_cards() {
+    is_following = false;
+    is_paused_for_cards = true;
+    await tick();
+    show_answer_end();
+    // All of a short transcript can be in view, and then it is at its end.
+    on_transcript_scroll();
+  }
+
+  let seen_turn: typeof last_turn | null = null;
+  $effect(() => {
+    const seen = seen_turn;
+    seen_turn = last_turn;
+    if (seen?.question_id !== last_turn.question_id) {
+      if (is_paused_for_cards) is_following = true;
+      is_paused_for_cards = false;
+      return;
+    }
+    if (last_turn.cards > seen.cards && untrack(() => is_following)) {
+      void pause_for_cards();
+    }
   });
 
   const provider_name = $derived(

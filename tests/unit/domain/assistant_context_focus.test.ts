@@ -89,6 +89,25 @@ describe("assemble_context with a focus", () => {
     expect(kept.length).toBeLessThanOrEqual(300);
   });
 
+  it("gives the room that is left to the start of the next focus", () => {
+    const two = `${"a".repeat(500)}${"X".repeat(200)}${"b".repeat(500)}START${"Y".repeat(400)}`;
+
+    for (let size = 300; size < 330; size += 1) {
+      const kept = cut(
+        two,
+        [
+          range_of(two, "X".repeat(200)),
+          { start: two.indexOf("START"), end: two.length },
+        ],
+        size,
+      );
+
+      expect(kept).toContain("X".repeat(200));
+      expect(kept).toContain("STARTY");
+      expect(kept.length).toBeLessThanOrEqual(size);
+    }
+  });
+
   it("stays in the budget for text that costs more than its length", () => {
     const cjk = `${"漢".repeat(900)}要点${"字".repeat(900)}`;
 

@@ -214,6 +214,60 @@ describe("a match in one of several sections", () => {
   });
 });
 
+describe("the best section when a different section has matched lines", () => {
+  const best = Array.from(
+    { length: 15 },
+    (_, line) => `Best ${String(line)}: ${"b".repeat(50)}`,
+  );
+  const second = Array.from(
+    { length: 100 },
+    (_, line) => `Second ${String(line)}: ${"s".repeat(50)}`,
+  );
+  const lines = [...best, ...second];
+
+  it("keeps the best section and the start of the match that has no room", async () => {
+    const text = await sent_text({
+      lines,
+      blocks: [
+        section_hit(0, 14, undefined, 0.1),
+        section_hit(15, 114, { start_line: 40, end_line: 56 }, 0.2),
+      ],
+      assembler_options: { max_block_chars: 1536 },
+    });
+
+    for (const line of best) expect(text).toContain(line);
+    expect(text).toContain("Second 25:");
+    expect(text).not.toContain("Second 41:");
+    expect(text.length).toBeLessThanOrEqual(1536);
+  });
+
+  it("keeps the best section when the total budget cuts the block", async () => {
+    const text = await sent_text({
+      lines,
+      blocks: [
+        section_hit(0, 14, undefined, 0.1),
+        section_hit(15, 114, { start_line: 40, end_line: 56 }, 0.2),
+      ],
+      assembler_options: { token_budget: 384, reserve_tokens: 0 },
+    });
+
+    for (const line of best) expect(text).toContain(line);
+    expect(text.length).toBeLessThanOrEqual(1536);
+  });
+
+  it("keeps the start of a keyword section that is longer than the cap", async () => {
+    const text = await sent_text({
+      lines: [...second, ...best],
+      hits: [keyword_hit(105, { start_line: 0, end_line: 99 })],
+      blocks: [section_hit(100, 114)],
+      assembler_options: { max_block_chars: 1536 },
+    });
+
+    expect(text.startsWith("Second 0:")).toBe(true);
+    expect(text.length).toBeLessThanOrEqual(1536);
+  });
+});
+
 describe("a section that fits", () => {
   it("is sent whole, without a mark", async () => {
     const lines = log_lines(30, { 15: FACT });

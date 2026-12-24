@@ -52,26 +52,28 @@ function window_of(piece: Piece, lines: LineRange): CharWindow {
   return { start, end: start + all.slice(first, last + 1).join("\n").length };
 }
 
-// The matched lines come first. Then a section with a match gives its heading,
-// and a section with no line of its own is a match as a whole.
+// The sections keep their order, the best one first. Each gives its matched
+// lines, or all of its lines if the search named none. The headings come last.
 function focus_of(pieces: Piece[], matched_lines: LineRange[]): CharWindow[] {
-  const with_match = new Set<Piece>();
-  const matched = matched_lines.flatMap((lines) => {
+  const matches = new Map<Piece, CharWindow[]>();
+  for (const lines of matched_lines) {
     const piece = pieces.find((candidate) => holds(candidate, lines));
-    if (!piece) return [];
-    with_match.add(piece);
-    return [window_of(piece, lines)];
-  });
-  if (matched.length === 0) return [];
-  const rest = pieces.map((piece) =>
-    window_of(
-      piece,
-      with_match.has(piece)
-        ? { ...piece.lines, end_line: piece.lines.start_line }
-        : piece.lines,
-    ),
+    if (!piece) continue;
+    matches.set(piece, [
+      ...(matches.get(piece) ?? []),
+      window_of(piece, lines),
+    ]);
+  }
+  if (matches.size === 0) return [];
+  const headings = [...matches.keys()].map((piece) =>
+    window_of(piece, { ...piece.lines, end_line: piece.lines.start_line }),
   );
-  return [...matched, ...rest];
+  return [
+    ...pieces.flatMap(
+      (piece) => matches.get(piece) ?? [window_of(piece, piece.lines)],
+    ),
+    ...headings,
+  ];
 }
 
 // Tiny slices fall back to the whole note so a heading-only match still carries
