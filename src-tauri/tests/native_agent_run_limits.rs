@@ -17,6 +17,7 @@ use crate::features::ai::service::{AiProviderConfig, AiTransport};
 use crate::features::ai::stream::{AiMessage, AiMessageContent, AiStreamEvent};
 use crate::features::ai::tool_paths::VaultRoot;
 use crate::features::mcp::router::McpRouter;
+use crate::features::mcp::tools::notes::with_mtime;
 use crate::features::mcp::types::{ToolDefinition, ToolResult};
 
 type Requests = Arc<Mutex<Vec<Vec<AiMessage>>>>;
@@ -24,9 +25,14 @@ type Requests = Arc<Mutex<Vec<Vec<AiMessage>>>>;
 struct ScriptedClient {
     turns: Mutex<VecDeque<Vec<(String, String)>>>,
     requests: Requests,
+    context_max_chars: usize,
 }
 
 impl ModelClient for ScriptedClient {
+    fn context_max_chars(&self) -> usize {
+        self.context_max_chars
+    }
+
     fn stream_turn(
         &self,
         messages: Vec<AiMessage>,
@@ -80,12 +86,21 @@ async fn run(
     turns: Vec<Vec<(&str, String)>>,
     dispatch: impl Fn(&str, Option<&Value>) -> ToolResult + Send + Sync + 'static,
 ) -> Run {
+    run_in_context(HISTORY_MAX_CHARS, history, turns, dispatch).await
+}
+
+async fn run_in_context(
+    context_max_chars: usize,
+    history: Vec<AiMessage>,
+    turns: Vec<Vec<(&str, String)>>,
+    dispatch: impl Fn(&str, Option<&Value>) -> ToolResult + Send + Sync + 'static,
+) -> Run {
     let requests = Requests::default();
     let turns = turns
         .into_iter()
         .map(|calls| calls.into_iter().map(|(name, args)| (name.to_string(), args)).collect())
         .collect();
-    let client = ScriptedClient { turns: Mutex::new(turns), requests: requests.clone() };
+    let client = ScriptedClient { turns: Mutex::new(turns), requests: requests.clone(), context_max_chars };
     let (_abort_tx, abort_rx) = oneshot::channel();
     let events = run_model(client, history, dispatch, abort_rx).await;
     let requests = requests.lock().unwrap().clone();
@@ -238,6 +253,93 @@ async fn one_result_that_is_larger_than_the_rest_of_the_limit_still_reaches_the_
     assert_eq!(text_of(&run.requests[1][1]), prompt);
 }
 
+const SMALL_CONTEXT: usize = 16_000;
+
+/// A vault whose notes have the length that their name gives.
+fn note_by_length(name: &str, args: Option<&Value>) -> ToolResult {
+    let text = |key: &str| args.and_then(|args| args[key].as_str()).unwrap_or_default();
+    if name != "read_note" {
+        return ToolResult::text(if name == "search_notes" { "s".repeat(4_000) } else { "done".into() });
+    }
+    let length: usize = text("path").trim_end_matches(".md").parse().unwrap();
+    let offset = args.and_then(|args| args["offset"].as_u64()).unwrap_or(0) as usize;
+    let note: String = (0..length).map(|index| char::from(b'a' + (index % 26) as u8)).collect();
+    with_mtime(ToolResult::text(note[offset..].into()), 7)
+}
+
+fn next_offset(result: &str) -> Option<usize> {
+    result.split("with offset ").nth(1)?.split(' ').next()?.parse().ok()
+}
+
+fn note_text(result: &str) -> &str {
+    result.split_once("\n").unwrap().0
+}
+
+#[tokio::test]
+async fn each_result_of_the_last_parallel_calls_reaches_the_model() {
+    let reads = vec![read("10000.md"), read("10001.md"), read("50.md")];
+    let run = run_in_context(
+        SMALL_CONTEXT,
+        vec![message("user", "go")],
+        vec![vec![read("9000.md")], reads],
+        note_by_length,
+    )
+    .await;
+
+    let last = results(&run.requests[2]);
+    assert!(last[0].contains("removed"), "{}", last[0]);
+    let shown: usize = last[1..].iter().map(|result| result.chars().count()).sum();
+    assert!(shown <= SMALL_CONTEXT, "{shown}");
+    assert_eq!(note_text(last[3]).len(), 50, "a short result is not cut");
+    for (result, total) in [(last[1], 10_000), (last[2], 10_001)] {
+        let text = note_text(result);
+        assert!(text.len() > 7_000 && text.len() < total, "{}", text.len());
+        assert_eq!(next_offset(result), Some(text.len()));
+        assert!(result.contains(&format!("of {total}")), "{result}");
+        assert!(result.contains("[mtime=7"), "the time of the note stays");
+    }
+    assert_pairs(&run.requests[2]);
+}
+
+#[tokio::test]
+async fn six_long_reads_in_the_full_context_all_reach_the_model() {
+    let reads = vec![read("20000.md"); 6];
+    let run = run(vec![message("user", "go")], vec![reads], note_by_length).await;
+
+    let last = results(&run.requests[1]);
+    assert_eq!(last.len(), 6);
+    assert!(last.iter().all(|result| note_text(result).len() > 16_000), "{:?}", last.iter().map(|r| r.len()).collect::<Vec<_>>());
+    assert!(last.iter().map(|result| result.len()).sum::<usize>() <= HISTORY_MAX_CHARS);
+}
+
+#[tokio::test]
+async fn a_note_whose_read_was_cut_is_read_on_and_then_replaced() {
+    let update = || ("update_note", json!({ "path": "10000.md", "content": "tidy" }).to_string());
+    let part = |offset: usize| ("read_note", json!({ "path": "10000.md", "offset": offset }).to_string());
+    let first = vec![read("10000.md"), read("10001.md")];
+    let history = || vec![message("user", "go")];
+
+    let cut = run_in_context(SMALL_CONTEXT, history(), vec![first.clone(), vec![update()]], note_by_length).await;
+    let results_after = results(&cut.requests[2]);
+    let end = next_offset(results(&cut.requests[1])[0]).unwrap();
+    assert!(results_after[2].contains("was not executed"), "{}", results_after[2]);
+    assert!(results_after[2].contains(&format!("offset {end}")), "{}", results_after[2]);
+
+    let turns = vec![first, vec![part(end)], vec![update()]];
+    let whole = run_in_context(2 * SMALL_CONTEXT, history(), turns, note_by_length).await;
+    assert_eq!(results(whole.requests.last().unwrap()).last(), Some(&"done"));
+}
+
+#[tokio::test]
+async fn a_cut_result_that_has_no_pages_says_how_to_get_the_rest() {
+    let search = ("search_notes", json!({ "query": "x" }).to_string());
+    let run = run_in_context(6_000, vec![message("user", "go")], vec![vec![search; 3]], note_by_length).await;
+
+    let last = results(&run.requests[1]);
+    assert!(last.iter().all(|result| result.starts_with("sss") && result.chars().count() <= 2_000));
+    assert!(last.iter().all(|result| result.contains("characters cut") && result.contains("fewer")), "{}", last[0]);
+}
+
 #[tokio::test]
 async fn a_slow_tool_does_not_hold_the_async_worker() {
     let ticked = Arc::new(AtomicBool::new(false));
@@ -270,7 +372,7 @@ async fn stop_during(tool: &'static str) -> Vec<AgentEvent> {
     };
     let turn = vec![(tool.to_string(), json!({ "path": "a.md" }).to_string())];
     let client =
-        ScriptedClient { turns: Mutex::new(vec![turn].into()), requests: Requests::default() };
+        ScriptedClient { turns: Mutex::new(vec![turn].into()), requests: Requests::default(), context_max_chars: HISTORY_MAX_CHARS };
     let (abort_tx, abort_rx) = oneshot::channel();
     let is_write = tool != "read_note";
     let stop = async move {
