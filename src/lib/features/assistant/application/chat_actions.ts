@@ -289,10 +289,13 @@ export function register_chat_actions(
 
   // The sessions name their own vault: the open one changes before the next
   // vault's sessions replace these.
+  function sessions_vault_id(): string | null {
+    return assistant_sessions.vault_id ?? stores.vault.active_vault_id;
+  }
+
   function persist_session(
     id: string,
-    vault_id: string | null = assistant_sessions.vault_id ??
-      stores.vault.active_vault_id,
+    vault_id: string | null = sessions_vault_id(),
   ) {
     const session = assistant_sessions.get_loaded(id);
     if (!vault_id || !session) return;
@@ -474,9 +477,7 @@ export function register_chat_actions(
           messages.findLastIndex((m) => m.role === "user"),
         )
       : messages;
-    const turn = claim.begin(typed, {
-      kind: "ask",
-    });
+    const turn = claim.begin(typed, { kind: "ask" });
     if (!turn) return null;
     const { session_id, op_key, is_live } = turn;
     const { vault_id } = claim;
@@ -872,6 +873,15 @@ export function register_chat_actions(
     },
   });
 
+  async function copy_text(text: string, on_copied: unknown, failure: string) {
+    try {
+      await services.clipboard.copy_text(text);
+      call_if_function(on_copied);
+    } catch {
+      toast.error(failure);
+    }
+  }
+
   registry.register({
     id: ACTION_IDS.rag_copy_message,
     label: "Copy Vault Chat Message",
@@ -879,12 +889,7 @@ export function register_chat_actions(
       const id = typeof args[0] === "string" ? args[0] : "";
       const message = chat_store.messages.find((m) => m.id === id);
       if (!message) return;
-      try {
-        await services.clipboard.copy_text(message.content);
-        call_if_function(args[1]);
-      } catch {
-        toast.error("Failed to copy message");
-      }
+      await copy_text(message.content, args[1], "Failed to copy message");
     },
   });
 
@@ -904,12 +909,7 @@ export function register_chat_actions(
     execute: async (...args: unknown[]) => {
       const detail = typeof args[0] === "string" ? args[0] : "";
       if (!detail) return;
-      try {
-        await services.clipboard.copy_text(detail);
-        call_if_function(args[1]);
-      } catch {
-        toast.error("Failed to copy error details");
-      }
+      await copy_text(detail, args[1], "Failed to copy error details");
     },
   });
 
@@ -989,9 +989,7 @@ export function register_chat_actions(
   });
 
   function undo_delete(deleted: DeletedChat, vault_id: string | null) {
-    const open_vault_id =
-      assistant_sessions.vault_id ?? stores.vault.active_vault_id;
-    chat_store.restore_deleted(deleted, open_vault_id === vault_id);
+    chat_store.restore_deleted(deleted, sessions_vault_id() === vault_id);
     if (vault_id) void session_service.save_session(vault_id, deleted.session);
   }
 
@@ -1001,8 +999,8 @@ export function register_chat_actions(
     execute: async (...args: unknown[]) => {
       const id = typeof args[0] === "string" ? args[0] : "";
       if (!id) return;
-      const sessions_vault_id = assistant_sessions.vault_id;
-      const vault_id = sessions_vault_id ?? stores.vault.active_vault_id;
+      const listed_in = assistant_sessions.vault_id;
+      const vault_id = sessions_vault_id();
       stop_turn(id);
       // Undo needs the text of a chat that the list knows only by its title.
       if (!assistant_sessions.is_loaded(id)) {
@@ -1011,7 +1009,7 @@ export function register_chat_actions(
           session_service,
           id,
         );
-        if (assistant_sessions.vault_id !== sessions_vault_id) return;
+        if (assistant_sessions.vault_id !== listed_in) return;
       }
       const title = assistant_sessions.get(id)?.title;
       if (title === undefined) return;

@@ -20,6 +20,7 @@
   let typed = $state("");
 
   const default_model = $derived(provider.model ?? null);
+  const shown_model = $derived(chosen ?? default_model ?? "Default model");
   const names = $derived(
     known_models(provider, providers).filter((name) => name !== default_model),
   );
@@ -57,12 +58,10 @@
         size="sm"
         class="min-w-0 max-w-40 px-2 font-normal text-muted-foreground"
         data-testid="chat-model-trigger"
-        aria-label={`Model for this chat: ${chosen ?? default_model ?? "Default model"}`}
+        aria-label={`Model for this chat: ${shown_model}`}
         title="Model for this chat"
       >
-        <span class="truncate"
-          >{chosen ?? default_model ?? "Default model"}</span
-        >
+        <span class="truncate">{shown_model}</span>
         <ChevronDown class="size-3.5 shrink-0" />
       </Button>
     {/snippet}

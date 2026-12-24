@@ -288,10 +288,8 @@
     );
   }
 
-  const capability = $derived.by(() => {
-    const config = providers.find((p) => p.id === provider_id);
-    return config ? agent_capability(config) : null;
-  });
+  const provider = $derived(providers.find((p) => p.id === provider_id));
+  const capability = $derived(provider ? agent_capability(provider) : null);
   const agent_supported = $derived(capability !== null);
   const scope_copy = $derived(
     capability !== null ? agent_scope_copy(capability) : null,
@@ -370,9 +368,7 @@
     }
   });
 
-  const provider_name = $derived(
-    providers.find((p) => p.id === provider_id)?.name ?? "the AI provider",
-  );
+  const provider_name = $derived(provider?.name ?? "the AI provider");
 
   const is_empty = $derived(visible_messages.length === 0 && !rag.is_loading);
   const ai_enabled = $derived(stores.ui.editor_settings.ai_enabled);
@@ -412,7 +408,6 @@
   }
 
   const error_remedy = $derived.by(() => {
-    const provider = providers.find((p) => p.id === provider_id);
     const raw = rag.error_detail ?? rag.error;
     return provider && raw ? ai_error_remedy(raw, provider) : null;
   });
