@@ -883,8 +883,10 @@ export class NoteService {
         this.finish_save_operation(null);
         return { status: "conflict" };
       }
-      const message = error_message(error);
-      log.error("Save note failed", { error: message });
+      const message = this.is_file_missing_error(error)
+        ? "The file was moved or no longer exists"
+        : error_message(error);
+      log.error("Save note failed", { error: error_message(error) });
       this.finish_save_operation(message);
       return {
         status: "failed",
@@ -1438,6 +1440,10 @@ export class NoteService {
       message.includes("no such file") ||
       message.includes("could not be found")
     );
+  }
+
+  private is_file_missing_error(error: unknown): boolean {
+    return error_message(error).startsWith("conflict:file_missing");
   }
 
   private is_mtime_conflict_error(error: unknown): boolean {
