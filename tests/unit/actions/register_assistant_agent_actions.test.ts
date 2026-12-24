@@ -61,6 +61,7 @@ function create_harness(
     editor: { open_note: workspace.open_note ?? null },
     tab: {
       active_tab_id: "active-tab",
+      conflicted_note_paths: new Map(),
       find_tab_by_path: vi.fn(() => workspace.background_tab ?? null),
       invalidate_cache_by_path: vi.fn(),
     },

@@ -9,6 +9,7 @@ import {
 import { operation_hunks } from "$lib/features/assistant/domain/edit_operations";
 import { build_proposal } from "$lib/features/ai";
 import type { GitDiff } from "$lib/features/git";
+import { is_excluded_folder } from "$lib/shared/constants/special_folders";
 import {
   compute_note_revision,
   type Proposal,
@@ -260,6 +261,19 @@ export function triage_turn_diff(
   }
 
   return triage;
+}
+
+// The files that changed since the checkpoint and that no edit tool named. The
+// user, or a command that the agent ran, changed them.
+export function unattributed_changes(
+  hunks: readonly GitDiffHunk[],
+  touched_paths: readonly string[],
+): string[] {
+  const touched = new Set(touched_paths);
+  return [...group_by_file(hunks).keys()].filter(
+    (path) =>
+      !touched.has(path) && !is_excluded_folder(path.split("/")[0] ?? ""),
+  );
 }
 
 export type AgentTurnProposalInput = { base_content: string } & (

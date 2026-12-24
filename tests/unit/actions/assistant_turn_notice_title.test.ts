@@ -42,6 +42,7 @@ function titled_harness() {
   const h = create_assistant_run_harness();
   h.stores.tab = {
     active_tab_id: null,
+    conflicted_note_paths: new Map(),
     find_tab_by_path: () => null,
     invalidate_cache_by_path: vi.fn(),
   };

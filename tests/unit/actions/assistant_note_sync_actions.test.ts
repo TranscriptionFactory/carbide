@@ -19,6 +19,7 @@ function create_harness(options: HarnessOptions = {}) {
           }
         : null,
       mark_clean: vi.fn(),
+      update_mtime: vi.fn(),
     },
     tab: {
       invalidate_cache_by_path: vi.fn(),

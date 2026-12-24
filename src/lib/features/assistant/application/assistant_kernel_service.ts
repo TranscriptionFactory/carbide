@@ -73,7 +73,6 @@ const NO_BLOCKING_VAULT: AssistantUserError = {
 export class AssistantKernelService {
   private readonly controllers = new Map<RunId, AbortController>();
   private sinks: RunSink[] = [];
-  private next_run_number = 0;
 
   constructor(private readonly deps: AssistantKernelDeps) {}
 
@@ -220,9 +219,10 @@ export class AssistantKernelService {
     };
   }
 
+  // Proposals keep the id of their run across launches, and a revert finds the
+  // turn by it.
   private mint_id(): RunId {
-    this.next_run_number += 1;
-    return `run-${String(this.next_run_number)}`;
+    return `run-${crypto.randomUUID()}`;
   }
 
   private async consume(

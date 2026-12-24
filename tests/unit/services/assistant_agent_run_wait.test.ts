@@ -115,6 +115,7 @@ function create_harness() {
     () => Promise.resolve({ mtime_ms: 1, markdown: "" }),
     { proposals: new AssistantProposalStore(), ops },
     () => Promise.resolve(),
+    () => [],
   );
 
   function ask(prompt: string, is_live?: () => boolean) {
@@ -221,7 +222,7 @@ describe("two agent runs in one vault", () => {
     await drain();
 
     h.runner.stop_waiting(second.session_id);
-    expect(await second.result).toEqual({ status: "done" });
+    expect(await second.result).toEqual({ status: "stopped" });
 
     h.runs[0]?.end();
     await vi.waitFor(() => {
@@ -299,7 +300,7 @@ describe("a run that starts while the user accepts a proposal", () => {
     h.chat.request_stop(second.session_id);
     h.runner.stop_waiting(second.session_id);
 
-    expect(await second.result).toEqual({ status: "done" });
+    expect(await second.result).toEqual({ status: "stopped" });
     expect(h.ops.is_pending(PROPOSAL_MUTATION_OP)).toBe(true);
     h.ops.reset(PROPOSAL_MUTATION_OP);
     await vi.waitFor(() => {
@@ -330,7 +331,7 @@ describe("a run that starts while the user accepts a proposal", () => {
 
     leave(h, second.session_id);
 
-    expect(await second.result).toEqual({ status: "done" });
+    expect(await second.result).toEqual({ status: "stopped" });
     expect(h.create_checkpoint).toHaveBeenCalledTimes(1);
     expect(h.runs).toHaveLength(1);
   });

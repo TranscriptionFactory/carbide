@@ -68,7 +68,7 @@ export function create_assistant_run_harness(
     op: new OpStore(),
     vault,
     editor: { open_note: null as unknown },
-    tab: null as unknown,
+    tab: { conflicted_note_paths: new Map() } as unknown,
     git: { pull_in_progress: null as "merge" | "rebase" | null },
   };
 

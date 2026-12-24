@@ -95,6 +95,7 @@ describe("native tool operations through the runner into the review queue", () =
         mtime,
         { proposals: queue, ops: new OpStore() },
         () => Promise.resolve(),
+        () => [],
       );
       expect(
         await runner.run_turn(provider, "propose this edit", "native"),

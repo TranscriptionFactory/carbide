@@ -91,6 +91,33 @@ describe("resolve_agent_note_sync", () => {
     ).toBe("mark_saved");
   });
 
+  it.each([
+    [true, "keep_unsaved_text"],
+    [false, "mark_conflict"],
+  ])(
+    "unsaved text that started from the text on disk (%s): %s",
+    (started_from_disk, action) => {
+      expect(
+        resolve_agent_note_sync(
+          "notes/a.md",
+          {
+            path: "notes/a.md",
+            is_dirty: true,
+            matches_disk: false,
+            started_from_disk,
+          },
+          null,
+        ),
+      ).toBe(action);
+      expect(
+        resolve_agent_note_sync("notes/a.md", null, {
+          is_dirty: true,
+          started_from_disk,
+        }),
+      ).toBe(action);
+    },
+  );
+
   it("ignores a clean open note that disk already agrees with", () => {
     expect(
       resolve_agent_note_sync(

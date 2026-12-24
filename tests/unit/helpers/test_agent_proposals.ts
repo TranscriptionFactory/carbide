@@ -19,6 +19,8 @@ export function empty_proposal_report(): AgentTurnProposalReport {
     kept_creations: [],
     skipped_non_note: [],
     skipped_binary: [],
+    unattributed: [],
+    restored: [],
     failed: [],
   };
 }
