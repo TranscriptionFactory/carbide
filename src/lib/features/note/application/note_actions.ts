@@ -365,8 +365,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
     );
   }
 
-  function apply_note_rename(old_path: NotePath, new_path: NotePath) {
-    stores.tab.update_tab_path(old_path, new_path);
+  function refresh_tree_after_rename(old_path: NotePath, new_path: NotePath) {
     remap_focused_path(input, old_path, new_path);
     clear_parent_folder_filetree(old_path);
     const old_parent = parent_folder_path(old_path);
@@ -501,7 +500,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
     const result = await services.note.rename_note(note, new_path, overwrite);
     if (result.status === "renamed") {
       follow_moved_paths(input, vault_id, [{ from: note.path, to: new_path }]);
-      apply_note_rename(note.path, new_path);
+      refresh_tree_after_rename(note.path, new_path);
       close_rename_dialog(input);
       await registry.execute(
         ACTION_IDS.canvas_repair_refs,
@@ -1208,7 +1207,12 @@ export function register_note_actions(input: ActionRegistrationInput) {
     if (result.status === "conflict" && path) {
       const has_card = stores.tab.has_conflict(path);
       services.tab.mark_conflict(path);
-      const shows_card = !has_card && stores.tab.active_pane === "primary";
+      const active_tab = stores.tab.active_tab;
+      const shows_card =
+        !has_card &&
+        stores.tab.active_pane === "primary" &&
+        active_tab?.kind === "note" &&
+        active_tab.note_path === path;
       if (shows_card) return;
     }
     const reasons = {
@@ -1226,10 +1230,11 @@ export function register_note_actions(input: ActionRegistrationInput) {
 
   async function save_shown_note() {
     const note = shown_note();
-    report_unwritten_save(
-      note,
-      await services.note.save_note(null, true, "active"),
-    );
+    const result = await services.note.save_note(null, true, "active");
+    const present = shown_note();
+    // The note can get a new path during the save.
+    const is_same_note = present?.buffer_id === note?.buffer_id;
+    report_unwritten_save(is_same_note ? present : note, result);
   }
 
   function register_save_actions() {

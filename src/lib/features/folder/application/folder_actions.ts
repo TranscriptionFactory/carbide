@@ -593,7 +593,6 @@ export function register_folder_actions(input: ActionRegistrationInput) {
         { from: folder_path, to: new_path },
       ]);
       stores.vault.bump_generation();
-      services.folder.apply_folder_rename(folder_path, new_path);
       remap_expanded_paths(input, folder_path, new_path);
       remap_focused_path(input, folder_path, new_path);
 
@@ -607,7 +606,6 @@ export function register_folder_actions(input: ActionRegistrationInput) {
 
       const old_prefix = `${folder_path}/`;
       const new_prefix = `${new_path}/`;
-      stores.tab.update_tab_path_prefix(old_prefix, new_prefix);
       void services.folder
         .rename_folder_index(old_prefix, new_prefix)
         .catch((err: unknown) => {

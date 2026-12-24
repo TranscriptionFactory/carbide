@@ -722,16 +722,15 @@ pub fn write_and_index_note_inner(
     let root = storage::vault_path(&app, &args.vault_id)?;
     let abs = safe_vault_abs_for_write(&root, &args.note_id)?;
 
-    let index = NoteTextIndex::open(&app, &args.vault_id, &args.note_id);
+    let index = NoteTextIndex::open(&app, &args.vault_id, &args.note_id)?;
     // The writer emits metadata-changed post-commit for this upsert; the save
     // reply depends only on the file write.
-    let (new_mtime, queued) = save_and_queue(
+    let (new_mtime, index_reply) = save_and_queue(
         &abs,
         args.expected_mtime_ms,
         || save_note(&app.state::<WatchedBoard>(), &abs, &args.markdown),
-        |mtime_ms| index?.queue(args.markdown.clone(), Some(mtime_ms)),
+        |mtime_ms| index.queue(args.markdown.clone(), Some(mtime_ms)),
     )?;
-    let index_reply = queued?;
     if args.wait_for_index.unwrap_or(false) {
         index_reply.recv().map_err(|e| e.to_string())??;
     }

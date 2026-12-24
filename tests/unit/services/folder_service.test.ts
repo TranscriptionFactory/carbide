@@ -261,7 +261,7 @@ describe("FolderService", () => {
       { vault_id: vault.id, from_path: "docs", to_path: "archive" },
     ]);
     expect(index_port._calls.rename_folder_paths).toEqual([]);
-    expect(notes_store.recent_notes[0]?.path).toBe("docs/note-001.md");
+    expect(notes_store.recent_notes[0]?.path).toBe("archive/note-001.md");
   });
 
   it("rename_folder_index delegates to index port", async () => {

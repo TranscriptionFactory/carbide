@@ -89,6 +89,27 @@ describe("a backtick typed on a selection across blocks", () => {
       "three",
       "- a\n- one\n\n```\ntwo\nthree\n```\n\n- four\n- z\n",
     ],
+    [
+      "keeps inline math before the selection",
+      "Let $x$ be real\n\nNext\n",
+      "real",
+      "Next",
+      "Let $x$ be\n\n```\nreal\nNext\n```\n",
+    ],
+    [
+      "keeps inline math after the selection",
+      "one\n\nNext $y$ end\n",
+      "one",
+      "Next",
+      "```\none\nNext\n```\n\n$y$ end\n",
+    ],
+    [
+      "keeps inline math that touches the cuts",
+      "$ab$ $cd$ one\n\ntwo $ef$ $gh$\n",
+      "one",
+      "two",
+      "$ab$ $cd$\n\n```\none\ntwo\n```\n\n$ef$ $gh$\n",
+    ],
   ])("%s", async (_name, markdown, from, to, expected) => {
     const editor = await backtick(markdown, from, to);
 

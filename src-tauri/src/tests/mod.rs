@@ -601,3 +601,6 @@ mod search_index_repair;
 
 #[path = "../../tests/block_search_window.rs"]
 mod block_search_window;
+
+#[path = "../../tests/trash_links.rs"]
+mod trash_links;
