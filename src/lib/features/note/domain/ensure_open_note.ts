@@ -1,5 +1,6 @@
 import type { OpenNoteState } from "$lib/shared/types/editor";
 import { as_markdown_text, as_note_path } from "$lib/shared/types/ids";
+import { find_frontmatter_span } from "$lib/shared/domain/frontmatter_parser";
 import { local_date_key } from "$lib/shared/utils/local_date";
 import { format_note_name } from "$lib/features/note/domain/format_note_name";
 import { sanitize_note_name } from "$lib/features/note/domain/sanitize_note_name";
@@ -69,6 +70,28 @@ function next_title(args: {
 function build_initial_frontmatter(title: string, now_ms: number): string {
   const date = local_date_key(new Date(now_ms));
   return `---\ntitle: ${JSON.stringify(title)}\ndate_created: ${date}\n---\n\n`;
+}
+
+// The generated title names the draft tab. A saved note has a name of its own.
+// A refused save leaves the name that it gave, which the next save replaces.
+export function replace_untitled_title(
+  markdown: string,
+  name: string,
+  refused_name?: string,
+): string {
+  const span = find_frontmatter_span(markdown);
+  if (!span) return markdown;
+  const frontmatter = markdown
+    .slice(0, span.end)
+    .replace(/^title: (.*)$/m, (line: string, value: string) => {
+      const title = value.trim().replace(/^"(.*)"$/, "$1");
+      const is_generated =
+        UNTITLED_PATTERN.test(title) ||
+        (refused_name !== undefined &&
+          value.trim() === JSON.stringify(refused_name));
+      return is_generated ? `title: ${JSON.stringify(name)}` : line;
+    });
+  return `${frontmatter}${markdown.slice(span.end)}`;
 }
 
 export function create_untitled_open_note(args: {

@@ -30,8 +30,12 @@ import { error_message } from "$lib/shared/utils/error_message";
 import {
   create_untitled_open_note,
   is_draft_note_path,
+  replace_untitled_title,
 } from "$lib/features/note/domain/ensure_open_note";
-import { parent_folder_path } from "$lib/shared/utils/path";
+import {
+  note_name_from_path,
+  parent_folder_path,
+} from "$lib/shared/utils/path";
 import { resolve_existing_note_path } from "$lib/features/note/domain/note_lookup";
 import { note_path_exists } from "$lib/features/note/domain/note_path_exists";
 import { relocate_removed_subtree } from "$lib/features/note/domain/relocate_removed_subtree";
@@ -102,6 +106,7 @@ type SavePlanDecision =
 
 export class NoteService {
   private readonly enqueue_write = create_write_queue();
+  private readonly names_of_drafts = new Map<NotePath, string>();
   private open_abort: AbortController | null = null;
   private active_save_count = 0;
   private pending_save_error: string | null = null;
@@ -905,6 +910,7 @@ export class NoteService {
     this.begin_save_operation();
 
     try {
+      this.name_untitled_note(save_context.session, plan_decision.plan);
       if (!options.raw) {
         await this.apply_format_on_save(
           save_context.session,
@@ -1127,6 +1133,23 @@ export class NoteService {
       return;
     }
     session.editor_store.set_markdown(flushed.note_id, flushed.markdown);
+  }
+
+  private name_untitled_note(
+    { editor_store, editor_service }: SaveSession,
+    plan: SavePlan,
+  ) {
+    if (plan.kind !== "save_untitled") return;
+    const { meta, markdown } = plan.open_note;
+    const name = note_name_from_path(plan.target_path);
+    const refused_name = this.names_of_drafts.get(meta.path);
+    const named = replace_untitled_title(markdown, name, refused_name);
+    if (named === markdown) return;
+    this.names_of_drafts.set(meta.path, name);
+    const named_markdown = as_markdown_text(named);
+    editor_store.set_markdown(meta.id, named_markdown);
+    editor_service.sync_visual_from_markdown_undoable(named_markdown);
+    plan.open_note = { ...plan.open_note, markdown: named_markdown };
   }
 
   // Runs the formatter on the snapshot about to be written and pushes the
