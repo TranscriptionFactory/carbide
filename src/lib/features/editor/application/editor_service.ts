@@ -281,6 +281,7 @@ export class EditorService {
   private native_link_hover_enabled = true;
   private native_wiki_suggest_enabled = true;
   private native_link_click_enabled = true;
+  private toolbar_visibility: ToolbarVisibility | null = null;
 
   constructor(
     private readonly editor_port: EditorPort,
@@ -1092,6 +1093,7 @@ export class EditorService {
   }
 
   set_toolbar_visibility(mode: ToolbarVisibility) {
+    this.toolbar_visibility = mode;
     this.session?.set_toolbar_visibility?.(mode);
   }
 
@@ -1989,6 +1991,9 @@ export class EditorService {
     }
 
     this.session = next_session;
+    if (this.toolbar_visibility) {
+      next_session.set_toolbar_visibility?.(this.toolbar_visibility);
+    }
   }
 
   private teardown_session() {

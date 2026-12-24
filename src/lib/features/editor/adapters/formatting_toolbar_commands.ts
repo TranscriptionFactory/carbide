@@ -5,7 +5,10 @@ import type { EditorState } from "prosemirror-state";
 import type { Transaction } from "prosemirror-state";
 import type { Mark, MarkType, Node, NodeType } from "prosemirror-model";
 import type { PastedImagePayload } from "$lib/shared/types/editor";
-import { normalize_source_in_place } from "./source_in_place_plugin";
+import {
+  build_source_transition,
+  normalize_source_in_place,
+} from "./source_in_place_plugin";
 import {
   insert_after_closed_container,
   selected_list_kind,
@@ -37,8 +40,9 @@ export type FormattingCommand =
   | "image";
 
 export function get_active_marks(view: EditorView): Set<string> {
-  const { $from } = view.state.selection;
-  const marks = $from.marks();
+  // Revealed source has no formatting marks: read them where a command does.
+  const formatted = build_source_transition(view.state, true) ?? view.state;
+  const marks = formatted.selection.$from.marks();
   const active = new Set<string>();
   for (const mark of marks) {
     active.add(mark.type.name);

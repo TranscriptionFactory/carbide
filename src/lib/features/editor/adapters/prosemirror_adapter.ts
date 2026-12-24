@@ -1888,7 +1888,9 @@ export function create_prosemirror_editor_port(args?: {
           return found;
         },
         set_toolbar_visibility(mode: ToolbarVisibility) {
+          if (toolbar_config.toolbar_visibility === mode) return;
           toolbar_config.toolbar_visibility = mode;
+          view?.updateState(view.state);
         },
         trigger_hover_at_cursor() {
           if (!view) return;
