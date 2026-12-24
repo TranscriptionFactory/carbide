@@ -1,7 +1,21 @@
-import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
+import {
+  AllSelection,
+  Plugin,
+  PluginKey,
+  TextSelection,
+} from "prosemirror-state";
 import { toggleMark } from "prosemirror-commands";
-import type { MarkType } from "prosemirror-model";
+import { Fragment } from "prosemirror-model";
+import type {
+  Mark,
+  MarkType,
+  Node as ProseNode,
+  NodeType,
+  ResolvedPos,
+} from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
+import { code_block_from_blocks } from "./inline_source_text";
+import { inline_text } from "./inline_text";
 import { schema } from "./schema";
 
 type BracketedSelection = { from: number; to: number };
@@ -112,6 +126,26 @@ function toggle_mark_on_selection(
   return true;
 }
 
+// The marks that all the selected content has. A link takes a delimiter only when
+// it also continues past both ends of the selection.
+function delimiter_marks(doc: ProseNode, from: number, to: number): Mark[] {
+  const before = doc.resolve(from).nodeBefore?.marks ?? [];
+  const after = doc.resolve(to).nodeAfter?.marks ?? [];
+  let shared: Mark[] | null = null;
+  doc.nodesBetween(from, to, (node) => {
+    if (!node.isInline) return true;
+    shared = (shared ?? [...node.marks]).filter((mark) =>
+      mark.isInSet(node.marks),
+    );
+    return false;
+  });
+  return ((shared ?? []) as Mark[]).filter(
+    (mark) =>
+      mark.type.spec.inclusive !== false ||
+      (mark.isInSet(before) && mark.isInSet(after)),
+  );
+}
+
 function insert_delimiters(
   view: EditorView,
   from: number,
@@ -119,13 +153,15 @@ function insert_delimiters(
   open: string,
   close: string,
 ): boolean {
-  const selected_text = view.state.doc.textBetween(from, to, "\n", "\n");
-  const tr = view.state.tr.insertText(
-    `${open}${selected_text}${close}`,
-    from,
-    to,
-  );
-  const caret = from + open.length + selected_text.length;
+  const { tr, doc, schema } = view.state;
+  if (from === to) {
+    tr.insertText(`${open}${close}`, from);
+  } else {
+    const marks = delimiter_marks(doc, from, to);
+    tr.insert(to, schema.text(close, marks));
+    tr.insert(from, schema.text(open, marks));
+  }
+  const caret = to + open.length;
   tr.setSelection(TextSelection.create(tr.doc, caret));
   if (open === "[" && from !== to)
     tr.setMeta(paired_delimiter_plugin_key, { from, to: caret });
@@ -156,31 +192,102 @@ function double_brackets(
   return true;
 }
 
+// Markdown keeps a space at the edge of a paragraph only as an entity, so a cut
+// goes past the spaces beside it. A block with no text left is not cut.
+function outside_block_start($pos: ResolvedPos, depth: number): number {
+  const text = inline_text($pos.parent, $pos.parentOffset);
+  const kept = text.replace(/ +$/, "").length;
+  if (kept > 0) return $pos.start() + kept;
+  let block_depth = $pos.depth;
+  while (block_depth > depth + 1 && $pos.index(block_depth - 1) === 0) {
+    block_depth -= 1;
+  }
+  return $pos.before(block_depth);
+}
+
+function outside_block_end($pos: ResolvedPos, depth: number): number {
+  const text = inline_text($pos.parent).slice($pos.parentOffset);
+  const kept = text.replace(/^ +/, "").length;
+  if (kept > 0) return $pos.end() - kept;
+  let block_depth = $pos.depth;
+  while (
+    block_depth > depth + 1 &&
+    $pos.indexAfter(block_depth - 1) === $pos.node(block_depth - 1).childCount
+  ) {
+    block_depth -= 1;
+  }
+  return $pos.after(block_depth);
+}
+
+function code_block_depth($from: ResolvedPos, to: number, type: NodeType) {
+  for (let depth = $from.sharedDepth(to); depth >= 0; depth -= 1) {
+    const index = $from.index(depth);
+    const end = $from.doc.resolve(to).indexAfter(depth);
+    if ($from.node(depth).canReplaceWith(index, end, type)) return depth;
+  }
+  return null;
+}
+
+function can_stand_alone(node: ProseNode): boolean {
+  if (node.isTextblock || node.isAtom) return true;
+  if (!node.type.validContent(node.content)) return false;
+  let valid = true;
+  node.forEach((child) => {
+    valid &&= can_stand_alone(child);
+  });
+  return valid;
+}
+
+function is_in_table($pos: ResolvedPos, depth: number): boolean {
+  for (let level = $pos.depth; level > depth; level -= 1) {
+    if ($pos.node(level).type.name === "table") return true;
+  }
+  return false;
+}
+
+// The selected text becomes the code block. The text of the same blocks before
+// and after it stays in blocks of its own. A selection that cuts a table or
+// another block that cannot be cut changes nothing.
 function wrap_selection_in_code_block(
   view: EditorView,
   from: number,
   to: number,
 ): boolean {
   const { state } = view;
-  const text = state.doc.textBetween(from, to, "\n", "\n");
   const code_block_type = state.schema.nodes["code_block"];
   if (!code_block_type) return false;
 
   const $from = state.doc.resolve(from);
   const $to = state.doc.resolve(to);
-  const range_start = $from.before($from.depth);
-  const range_end = $to.after($to.depth);
+  const depth = code_block_depth($from, to, code_block_type);
+  if (depth === null) return true;
 
-  const code_block = code_block_type.create(
-    { language: "" },
-    text ? state.schema.text(text) : undefined,
+  const { content } = $from.node(depth);
+  const origin = $from.start(depth);
+  const range_start = $from.before(depth + 1);
+  const range_end = $to.after(depth + 1);
+  const cut = (start: number, end: number) =>
+    start < end ? content.cut(start - origin, end - origin) : Fragment.empty;
+  const before = cut(range_start, outside_block_start($from, depth));
+  const after = cut(outside_block_end($to, depth), range_end);
+  const rest = [...before.content, ...after.content];
+  const cuts_table =
+    (before.size > 0 && is_in_table($from, depth)) ||
+    (after.size > 0 && is_in_table($to, depth));
+  if (cuts_table || !rest.every(can_stand_alone)) return true;
+
+  const code_block = code_block_from_blocks(code_block_type, cut(from, to));
+  const code_start = range_start + before.size + 1;
+  const tr = state.tr.replaceWith(
+    range_start,
+    range_end,
+    before.addToEnd(code_block).append(after),
   );
-  const tr = state.tr.replaceWith(range_start, range_end, code_block);
   tr.setSelection(
     TextSelection.create(
       tr.doc,
-      range_start + 1,
-      range_start + 1 + text.length,
+      code_start,
+      code_start + code_block.content.size,
     ),
   );
   view.dispatch(tr.scrollIntoView());
@@ -206,7 +313,19 @@ export function create_paired_delimiter_prose_plugin(): Plugin {
       },
     },
     props: {
-      handleTextInput(view, from, to, text) {
+      handleTextInput(view, input_from, input_to, text) {
+        // Select All starts and ends outside the text blocks. A delimiter acts
+        // on the text in them.
+        const on_full_note =
+          view.state.selection instanceof AllSelection &&
+          (WRAPPING_DELIMITERS.has(text) || MARK_TOGGLE_DELIMITERS.has(text));
+        const { from, to } = on_full_note
+          ? TextSelection.between(
+              view.state.doc.resolve(input_from),
+              view.state.doc.resolve(input_to),
+            )
+          : { from: input_from, to: input_to };
+
         if (text === "`" && from !== to) {
           const $from = view.state.doc.resolve(from);
           const $to = view.state.doc.resolve(to);
@@ -219,7 +338,7 @@ export function create_paired_delimiter_prose_plugin(): Plugin {
           return handle_cross_block_input(view, text);
         }
 
-        if (!can_handle_text_input(view, from, to)) return false;
+        if (!can_handle_text_input(view, from, to)) return on_full_note;
 
         const mark_type = MARK_TOGGLE_DELIMITERS.get(text);
         if (mark_type && from !== to) {

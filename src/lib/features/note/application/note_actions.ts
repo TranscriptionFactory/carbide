@@ -3,9 +3,12 @@ import type { ActionRegistrationInput } from "$lib/app/action_registry/action_re
 import {
   capture_active_tab_snapshot,
   ensure_tab_capacity,
+  open_active_tab_note,
+  open_existing_note_tab,
   open_note_in_secondary,
   try_open_tab,
 } from "$lib/features/tab";
+import type { NoteOpenResult } from "$lib/features/note/types/note_service_result";
 import {
   clear_folder_filetree_state,
   delete_with_undo,
@@ -33,7 +36,10 @@ import {
   type AbsoluteLinkTarget,
 } from "$lib/features/note/domain/absolute_link_target";
 import { is_draft_note_path } from "$lib/features/note/domain/ensure_open_note";
-import type { NoteRenameResult } from "$lib/features/note/types/note_service_result";
+import type {
+  NoteRenameResult,
+  NoteSaveResult,
+} from "$lib/features/note/types/note_service_result";
 import { is_linked_note_path, type NoteMeta } from "$lib/shared/types/note";
 import {
   as_markdown_text,
@@ -57,7 +63,7 @@ import { inject_initial_frontmatter } from "$lib/features/metadata";
 import { local_date_key } from "$lib/shared/utils/local_date";
 import { is_session_link } from "$lib/features/assistant";
 import { toast } from "$lib/shared/ui/toast";
-import { toast_error } from "$lib/shared/ui/error_toast";
+import { SAVE_TOAST_ID, toast_error } from "$lib/shared/ui/error_toast";
 
 type WikiLinkPayload = {
   raw_path: string;
@@ -195,6 +201,14 @@ export function register_note_actions(input: ActionRegistrationInput) {
     stores.tab.set_cached_note(tab_id, open_note);
   }
 
+  function scroll_to_place(
+    fragment: string | null | undefined,
+    line: number | undefined,
+  ) {
+    if (fragment) services.editor.scroll_to_heading_fragment(fragment);
+    if (line !== undefined) services.editor.scroll_to_line(line);
+  }
+
   async function open_note_by_path(
     note_path: string,
     cleanup_if_missing: boolean,
@@ -211,7 +225,16 @@ export function register_note_actions(input: ActionRegistrationInput) {
         result.error,
       );
     }
+    await show_active_tab_after(result);
     return result;
+  }
+
+  // The open stopped the read of the active tab, so the editor can still show
+  // the note of the tab before it.
+  async function show_active_tab_after(result: NoteOpenResult) {
+    if (result.status !== "failed" && result.status !== "not_found") return;
+    if (stores.tab.active_tab?.kind !== "note") return;
+    await open_active_tab_note(input);
   }
 
   async function handle_resolved_internal_target(
@@ -644,29 +667,21 @@ export function register_note_actions(input: ActionRegistrationInput) {
 
         if (await try_open_in_secondary_pane(note_path)) return;
 
-        const existing_tab = stores.tab.find_tab_in_pane(
-          "primary",
+        const existing = await open_existing_note_tab(
+          input,
           note_path as NotePath,
+          {
+            cleanup_if_missing: parsed.cleanup_if_missing,
+            opens_at_place:
+              Boolean(initial_fragment) || parsed.line !== undefined,
+          },
         );
-        if (existing_tab) {
-          if (stores.tab.active_tab_id !== existing_tab.id) {
-            await capture_active_tab_snapshot(input);
-            stores.tab.activate_tab(existing_tab.id);
+        if (existing) {
+          if (existing.status === "opened") {
+            scroll_to_place(initial_fragment, parsed.line);
           }
-          const result = await open_note_by_path(
-            note_path,
-            parsed.cleanup_if_missing,
-          );
-          if (result.status === "failed") {
-            stores.editor.clear_open_note();
-            stores.outline.clear();
-            return;
-          }
-          if (initial_fragment) {
-            services.editor.scroll_to_heading_fragment(initial_fragment);
-          }
-          if (parsed.line !== undefined) {
-            services.editor.scroll_to_line(parsed.line);
+          if (existing.status === "not_found") {
+            toast.error("Note no longer exists");
           }
           return;
         }
@@ -685,12 +700,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
           const title = note_name_from_path(note_path);
           const tab = stores.tab.open_tab(note_path as NotePath, title);
           cache_open_note_for_tab(tab.id);
-          if (initial_fragment) {
-            services.editor.scroll_to_heading_fragment(initial_fragment);
-          }
-          if (parsed.line !== undefined) {
-            services.editor.scroll_to_line(parsed.line);
-          }
+          scroll_to_place(initial_fragment, parsed.line);
         }
         if (result.status === "not_found") {
           toast.error("Note no longer exists");
@@ -758,11 +768,22 @@ export function register_note_actions(input: ActionRegistrationInput) {
 
         if (await try_open_in_secondary_pane(resolved)) return;
 
-        const existing_tab = stores.tab.find_tab_in_pane(
-          "primary",
+        const existing = await open_existing_note_tab(
+          input,
           resolved as NotePath,
+          {
+            opens_at_place:
+              Boolean(suffix.fragment) || parsed.line !== undefined,
+          },
         );
-        if (!existing_tab && !can_open_more_tabs()) {
+        if (existing) {
+          if (existing.status === "opened") {
+            scroll_to_place(suffix.fragment, parsed.line);
+          }
+          return;
+        }
+
+        if (!can_open_more_tabs()) {
           return;
         }
 
@@ -779,16 +800,12 @@ export function register_note_actions(input: ActionRegistrationInput) {
           stores.ui.set_selected_folder_path(result.selected_folder_path);
           clear_folder_filetree_state(input, result.selected_folder_path);
           cache_open_note_for_tab(tab.id);
-          if (suffix.fragment) {
-            services.editor.scroll_to_heading_fragment(suffix.fragment);
-          }
-          if (parsed.line !== undefined) {
-            services.editor.scroll_to_line(parsed.line);
-          }
+          scroll_to_place(suffix.fragment, parsed.line);
         }
         if (result.status === "failed") {
           toast_error("Couldn't open the linked note", result.error);
         }
+        await show_active_tab_after(result);
       },
     });
 
@@ -1140,6 +1157,44 @@ export function register_note_actions(input: ActionRegistrationInput) {
     });
   }
 
+  function shown_note() {
+    return stores.tab.active_pane === "secondary"
+      ? (services.note.secondary_open_note() ?? stores.editor.open_note)
+      : stores.editor.open_note;
+  }
+
+  function report_unwritten_save(
+    note: OpenNoteState | null,
+    result: NoteSaveResult,
+  ) {
+    if (result.status === "saved") return;
+    const path = note?.meta.path;
+    if (result.status === "conflict" && path) {
+      const has_card = stores.tab.has_conflict(path);
+      services.tab.mark_conflict(path);
+      const shows_card = !has_card && stores.tab.active_pane === "primary";
+      if (shows_card) return;
+    }
+    const reasons = {
+      conflict: "The file changed on disk",
+      skipped: "The note has no file to write to",
+      failed: result.status === "failed" ? result.error : "",
+    };
+    toast_error(
+      `Couldn't save ${note?.meta.name ?? "the note"}`,
+      reasons[result.status],
+      { id: SAVE_TOAST_ID },
+    );
+  }
+
+  async function save_shown_note() {
+    const note = shown_note();
+    report_unwritten_save(
+      note,
+      await services.note.save_note(null, true, "active"),
+    );
+  }
+
   function register_save_actions() {
     registry.register({
       id: ACTION_IDS.note_request_save,
@@ -1164,7 +1219,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
 
         const source = parse_save_request_payload(payload)?.source ?? "manual";
         if (!is_draft_note_path(open_note.meta.path)) {
-          await services.note.save_note(null, true, "active");
+          await save_shown_note();
           return;
         }
 
@@ -1204,7 +1259,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
       label: "Confirm Save Note",
       execute: async () => {
         if (!stores.ui.save_note_dialog.open) {
-          await services.note.save_note(null, true, "active");
+          await save_shown_note();
           return;
         }
 

@@ -4,6 +4,9 @@ import {
   type DescribedError,
 } from "$lib/shared/utils/error_message";
 
+// Repeated failures of a save show one message.
+export const SAVE_TOAST_ID = "note-save";
+
 type ErrorToastOptions = {
   id?: string | number;
   description?: string;

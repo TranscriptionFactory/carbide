@@ -42,7 +42,10 @@ function create_harness() {
   const services = {
     vault,
     editor: { flush: vi.fn() },
-    tab: { load_tabs: vi.fn().mockResolvedValue(null) },
+    tab: {
+      load_tabs: vi.fn().mockResolvedValue(null),
+      save_tabs: vi.fn().mockResolvedValue(undefined),
+    },
   };
   register_vault_actions({
     registry,

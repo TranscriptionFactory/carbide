@@ -178,6 +178,11 @@ export function register_vault_actions(input: ActionRegistrationInput) {
     },
   });
 
+  const leave_vault_for = async <T>(open: () => Promise<T>): Promise<T> => {
+    if (stores.vault.is_vault_mode) await services.tab.save_tabs();
+    return open();
+  };
+
   const start_change = (): number => {
     stores.ui.change_vault = {
       ...stores.ui.change_vault,
@@ -224,7 +229,10 @@ export function register_vault_actions(input: ActionRegistrationInput) {
     if (!choice) return;
     stores.ui.folder_open_choice = null;
     const request_revision = start_change();
-    await handle_open_result(request_revision, await open(choice.path));
+    await handle_open_result(
+      request_revision,
+      await leave_vault_for(() => open(choice.path)),
+    );
   };
 
   registry.register({
@@ -249,7 +257,9 @@ export function register_vault_actions(input: ActionRegistrationInput) {
 
         await handle_open_result(
           request_revision,
-          await services.vault.change_folder_by_path(path),
+          await leave_vault_for(() =>
+            services.vault.change_folder_by_path(path),
+          ),
         );
       });
     },
@@ -265,7 +275,9 @@ export function register_vault_actions(input: ActionRegistrationInput) {
         if (!path) return;
         await handle_open_result(
           request_revision,
-          await services.vault.change_vault_by_path(path),
+          await leave_vault_for(() =>
+            services.vault.change_vault_by_path(path),
+          ),
         );
       });
     },
@@ -305,8 +317,9 @@ export function register_vault_actions(input: ActionRegistrationInput) {
       >[0];
       await run_with_unsaved_confirm(async () => {
         const request_revision = start_change();
-        const result =
-          await services.vault.change_vault_by_id(selected_vault_id);
+        const result = await leave_vault_for(() =>
+          services.vault.change_vault_by_id(selected_vault_id),
+        );
         await handle_open_result(request_revision, result, selected_vault_id);
       });
     },
@@ -322,7 +335,9 @@ export function register_vault_actions(input: ActionRegistrationInput) {
 
       await run_with_unsaved_confirm(async () => {
         const request_revision = start_change();
-        const result = await services.vault.select_pinned_vault_by_slot(slot);
+        const result = await leave_vault_for(() =>
+          services.vault.select_pinned_vault_by_slot(slot),
+        );
         await handle_open_result(request_revision, result);
       });
     },

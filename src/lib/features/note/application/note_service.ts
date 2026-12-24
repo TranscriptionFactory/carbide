@@ -154,6 +154,7 @@ export class NoteService {
       if (this.editor_service.get_live_markdown() !== expected) return false;
       this.editor_service.sync_visual_from_markdown_undoable(updated);
       this.editor_store.set_markdown(primary.meta.id, updated);
+      this.editor_service.sync_source_from_markdown(updated);
       this.editor_store.set_dirty(primary.meta.id, true);
       return (await this.save_note(null, false, "primary")).status === "saved";
     }
@@ -400,6 +401,11 @@ export class NoteService {
     const controller = new AbortController();
     this.open_abort = controller;
 
+    const starting_tab_id = this.tab_store?.active_tab_id;
+    const was_overtaken = () =>
+      controller.signal.aborted ||
+      this.tab_store?.active_tab_id !== starting_tab_id;
+
     const op_key = `note.open:${note_path}`;
     this.start_operation(op_key);
     let resolved_path: NotePath | null = null;
@@ -419,7 +425,7 @@ export class NoteService {
         create_if_missing,
       );
 
-      if (controller.signal.aborted) {
+      if (was_overtaken()) {
         return { status: "skipped" };
       }
 
@@ -436,7 +442,7 @@ export class NoteService {
       this.succeed_operation(op_key);
       return this.open_note_result(resolved_path);
     } catch (error) {
-      if (controller.signal.aborted) {
+      if (was_overtaken()) {
         return { status: "skipped" };
       }
       if (
@@ -878,8 +884,10 @@ export class NoteService {
         this.finish_save_operation(null);
         return { status: "conflict" };
       }
-      const message = error_message(error);
-      log.error("Save note failed", { error: message });
+      const message = this.is_file_missing_error(error)
+        ? "The file was moved or no longer exists"
+        : error_message(error);
+      log.error("Save note failed", { error: error_message(error) });
       this.finish_save_operation(message);
       return {
         status: "failed",
@@ -890,6 +898,24 @@ export class NoteService {
 
   secondary_open_note(): OpenEditorNote | null {
     return this.secondary_editor_manager?.get_open_note() ?? null;
+  }
+
+  // A note stays in the editor while the file of the next note is read, so its
+  // tab snapshot can be older than its text.
+  keep_unsaved_open_note() {
+    const note_path = this.editor_store.open_note?.meta.path;
+    const tab =
+      note_path && this.tab_store?.find_tab_in_pane("primary", note_path);
+    if (!tab) return;
+    this.editor_service.flush();
+    const latest_note = this.editor_store.open_note;
+    if (!latest_note?.is_dirty) return;
+    this.tab_store?.set_cached_note(tab.id, latest_note);
+    this.tab_store?.set_dirty(tab.id, true);
+  }
+
+  flush_secondary_note() {
+    this.secondary_editor_manager?.get_editor()?.flush();
   }
 
   private resolve_open_note_path(
@@ -936,6 +962,10 @@ export class NoteService {
     this.notes_store.add_note(doc.meta);
     if (!is_draft_note_path(doc.meta.path)) {
       this.notes_store.add_recent_note(doc.meta);
+    }
+
+    if (this.editor_store.open_note?.meta.id !== doc.meta.id) {
+      this.keep_unsaved_open_note();
     }
 
     const forced_buffer_id = options?.force_reload
@@ -1411,6 +1441,10 @@ export class NoteService {
       message.includes("no such file") ||
       message.includes("could not be found")
     );
+  }
+
+  private is_file_missing_error(error: unknown): boolean {
+    return error_message(error).startsWith("conflict:file_missing");
   }
 
   private is_mtime_conflict_error(error: unknown): boolean {

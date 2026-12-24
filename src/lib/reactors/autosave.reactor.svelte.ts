@@ -6,6 +6,8 @@ import { is_draft_note_path } from "$lib/features/note";
 import { create_debounced_task_controller } from "$lib/reactors/debounced_task";
 import { create_logger } from "$lib/shared/utils/logger";
 import type { NotePath } from "$lib/shared/types/ids";
+import { SAVE_TOAST_ID, toast_error } from "$lib/shared/ui/error_toast";
+import { note_name_from_path } from "$lib/shared/utils/path";
 
 const log = create_logger("autosave_reactor");
 
@@ -69,6 +71,13 @@ export function create_autosave_reactor(
             cause: "disk_mtime_guard_rejected_the_write",
           });
           tab_service.mark_conflict(note_path);
+        }
+        if (result.status === "failed") {
+          toast_error(
+            `Couldn't save ${note_name_from_path(note_path)}`,
+            result.error,
+            { id: SAVE_TOAST_ID },
+          );
         }
       });
     },

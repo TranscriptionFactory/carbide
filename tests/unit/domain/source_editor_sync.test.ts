@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   compute_text_change,
+  rebase_unpublished_edit,
   sync_source_editor_markdown,
 } from "$lib/features/editor/domain/source_editor_sync";
 
@@ -136,5 +137,58 @@ describe("compute_text_change", () => {
     expect(
       current.slice(0, change.from) + change.insert + current.slice(change.to),
     ).toBe(next);
+  });
+});
+
+describe("rebase_unpublished_edit", () => {
+  const base = "one\n\ntwo\n\nthree\n";
+
+  it.each([
+    ["no local edit", base, "new\n", "new\n"],
+    ["no other change", "one \n\ntwo\n\nthree\n", base, null],
+    [
+      "a change after the edit",
+      "one \n\ntwo\n\nthree\n",
+      "one\n\ntwo\n\nthree!\n",
+      "one \n\ntwo\n\nthree!\n",
+    ],
+    [
+      "a change before the edit",
+      "one\n\ntwo\n\nthree \n",
+      "ONE and more\n\ntwo\n\nthree\n",
+      "ONE and more\n\ntwo\n\nthree \n",
+    ],
+    [
+      "changes on the two sides of the edit",
+      "one\n\ntwo \n\nthree\n",
+      "ONE\n\ntwo\n\nTHREE\n",
+      "ONE\n\ntwo \n\nTHREE\n",
+    ],
+    [
+      "two additions at the same place",
+      "one local\n\ntwo\n\nthree\n",
+      "one other\n\ntwo\n\nthree\n",
+      "one other local\n\ntwo\n\nthree\n",
+    ],
+    [
+      "a change of the edited line itself",
+      "one\n\ntwXo\n\nthree\n",
+      "one\n\nT-W-O\n\nthree\n",
+      "one\n\ntwXo\n\nthree\n",
+    ],
+  ])("%s", (_name, local, next, expected) => {
+    expect(rebase_unpublished_edit({ base, local, next })).toBe(
+      expected ?? local,
+    );
+  });
+
+  it("keeps an edit at the start of a text that starts with an empty line", () => {
+    expect(
+      rebase_unpublished_edit({
+        base: "\none\ntwo\n",
+        local: "x\none\ntwo\n",
+        next: "new\none\nTWO\n",
+      }),
+    ).toBe("x\none\ntwo\n");
   });
 });

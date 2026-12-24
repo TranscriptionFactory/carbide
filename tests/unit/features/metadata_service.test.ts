@@ -26,9 +26,10 @@ function create_mock_editor_store(
   } as unknown as EditorStore;
 }
 
-function create_mock_editor_service(): EditorService {
+function create_mock_editor_service(editor_store: EditorStore): EditorService {
   return {
     sync_visual_from_markdown_undoable: vi.fn(),
+    get_live_markdown: () => editor_store.open_note?.markdown ?? null,
   } as unknown as EditorService;
 }
 
@@ -49,7 +50,7 @@ function create_service(
     service: new MetadataService(
       store,
       editor_store,
-      create_mock_editor_service(),
+      create_mock_editor_service(editor_store),
       port,
       new NotesStore(),
     ),
