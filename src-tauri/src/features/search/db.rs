@@ -3463,6 +3463,15 @@ fn section_ranges(conn: &Connection, path: &str) -> Result<Vec<LineRange>, Strin
             Ok(LineRange { start_line: row.get(0)?, end_line: row.get(1)? })
         })
         .map_err(|e| e.to_string())?;
+/// The zero-based line in `body` of the first match in `marked`, which is a part of
+/// `body` with marks around each match.
+fn line_of_first_match(marked: &str, body: &str) -> Option<u32> {
+    let (before_match, _) = marked.split_once(MATCH_OPEN)?;
+    let part = marked.replace([MATCH_OPEN, MATCH_CLOSE], "");
+    let match_start = body.find(&part)? + before_match.len();
+    Some(body[..match_start].matches('\n').count() as u32)
+}
+
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())
 }
@@ -3666,6 +3675,7 @@ pub fn search_by_rule(
             params.len()
         ));
     }
+        let marked_snippet: Option<String> = row.get(11)?;
     if !include_linked {
         clauses.push_str(" AND n.path NOT LIKE '@linked/%'");
     }
@@ -3679,13 +3689,19 @@ pub fn search_by_rule(
 
     let sql = format!(
         "SELECT n.path, n.title, n.mtime_ms, n.size_bytes,
+        let line = marked_snippet
+            .filter(|_| note.path.ends_with(".md"))
+            .zip(body.as_deref())
+            .and_then(|(marked, body)| line_of_first_match(&marked, body));
                 snippet(notes_fts, 3, '<b>', '</b>', '...', 30) as snippet,
                 bm25(notes_fts, 10.0, 12.0, 5.0, 1.0) as rank,
                 n.file_type,
                 n.page_offsets,
                 notes_fts.body,
+            line,
                 n.source,
-                n.content_snippet
+                n.content_snippet,
+                snippet(notes_fts, 3, char(1), char(2), '', 30)
          FROM notes_fts
          JOIN notes n ON n.path = notes_fts.path
          WHERE notes_fts MATCH ?1{clauses}

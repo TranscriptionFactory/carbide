@@ -92,6 +92,8 @@ pub struct HybridSearchHit {
     pub source: HitSource,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub matched_section: Option<LineRange>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
 }
 
 /// Why a search ranked by keywords alone.
@@ -241,6 +243,9 @@ pub struct SearchHit {
     pub snippet: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snippet_page: Option<u32>,
+    /// The zero-based line of the match in the text of a Markdown note.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Type)]

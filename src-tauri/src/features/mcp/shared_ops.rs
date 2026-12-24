@@ -1006,6 +1006,7 @@ pub fn search_notes_hybrid(
                         score: h.score,
                         snippet: h.snippet,
                         snippet_page: None,
+                        line: None,
                         source: crate::features::search::model::HitSource::Fts,
                         matched_section: None,
                     })

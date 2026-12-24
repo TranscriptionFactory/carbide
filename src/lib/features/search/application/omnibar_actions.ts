@@ -25,7 +25,7 @@ import {
 import { build_create_note_items } from "$lib/features/search/domain/omnibar_create_note";
 import { looks_structured } from "$lib/features/search/application/search_service";
 import { parse_search_query } from "$lib/features/search/domain/search_query_parser";
-import { as_note_path, type VaultId } from "$lib/shared/types/ids";
+import type { NotePath, VaultId } from "$lib/shared/types/ids";
 import { error_message } from "$lib/shared/utils/error_message";
 import { filter_folder_paths } from "$lib/shared/utils/filter_folder_paths";
 import { create_logger } from "$lib/shared/utils/logger";
@@ -200,6 +200,7 @@ function map_cross_vault_items(
       score: entry.score,
       snippet: entry.snippet,
       snippet_page: entry.snippet_page,
+      line: entry.line,
     })),
   );
 }
@@ -544,6 +545,14 @@ export async function run_palette_command(
   }
 }
 
+function note_open_payload(note_path: NotePath, line?: number) {
+  return {
+    note_path,
+    cleanup_if_missing: true,
+    ...(line !== undefined && { line }),
+  };
+}
+
 async function confirm_item(
   input: ActionRegistrationInput,
   run: OmnibarSearchRun,
@@ -553,12 +562,18 @@ async function confirm_item(
 
   switch (item.kind) {
     case "note":
+      close_omnibar(input, run);
+      await registry.execute(
+        ACTION_IDS.note_open,
+        note_open_payload(item.note.id, item.line),
+      );
+      break;
     case "recent_note":
       close_omnibar(input, run);
-      await registry.execute(ACTION_IDS.note_open, {
-        note_path: item.note.id,
-        cleanup_if_missing: true,
-      });
+      await registry.execute(
+        ACTION_IDS.note_open,
+        note_open_payload(item.note.id),
+      );
       break;
     case "cross_vault_note":
       if (
@@ -577,13 +592,14 @@ async function confirm_item(
           target_vault_id: item.vault_id as VaultId,
           target_vault_name: item.vault_name,
           note_path: item.note.id,
+          line: item.line,
         };
         return;
       }
-      await registry.execute(ACTION_IDS.note_open, {
-        note_path: item.note.id,
-        cleanup_if_missing: true,
-      });
+      await registry.execute(
+        ACTION_IDS.note_open,
+        note_open_payload(item.note.id, item.line),
+      );
       break;
     case "command":
       close_omnibar(input, run);
@@ -777,7 +793,7 @@ export function register_omnibar_actions(input: ActionRegistrationInput) {
     execute: async () => {
       const pending = stores.ui.cross_vault_open_confirm;
       const target_vault_id = pending.target_vault_id;
-      const note_path = pending.note_path;
+      const { note_path, line } = pending;
       clear_cross_vault_open_confirm(input);
       if (!target_vault_id || !note_path) {
         return;
@@ -797,10 +813,10 @@ export function register_omnibar_actions(input: ActionRegistrationInput) {
         return;
       }
 
-      await registry.execute(ACTION_IDS.note_open, {
-        note_path: as_note_path(note_path),
-        cleanup_if_missing: true,
-      });
+      await registry.execute(
+        ACTION_IDS.note_open,
+        note_open_payload(note_path, line),
+      );
     },
   });
 

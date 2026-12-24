@@ -53,6 +53,7 @@ type TauriSearchHit = {
   score: number;
   snippet: string | null;
   snippet_page: number | null;
+  line?: number | null;
 };
 
 type TauriSuggestionHit = {
@@ -97,6 +98,7 @@ type TauriHybridSearchHit = {
   score: number;
   snippet: string | null;
   snippet_page: number | null;
+  line?: number | null;
   source: HitSource;
   matched_section?: { start_line: number; end_line: number } | null;
 };
@@ -218,6 +220,7 @@ export function create_search_tauri_adapter(): SearchPort {
         score: hit.score,
         snippet: hit.snippet ?? undefined,
         snippet_page: hit.snippet_page ?? undefined,
+        line: hit.line ?? undefined,
       }));
     },
 
@@ -409,6 +412,7 @@ export function create_search_tauri_adapter(): SearchPort {
           score: hit.score,
           snippet: hit.snippet ?? undefined,
           snippet_page: hit.snippet_page ?? undefined,
+          line: hit.line ?? undefined,
           source: hit.source,
           matched_section: hit.matched_section ?? undefined,
         })),
