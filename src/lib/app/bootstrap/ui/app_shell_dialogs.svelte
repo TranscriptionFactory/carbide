@@ -18,7 +18,8 @@
     CreateFolderDialog,
     FiletreeMoveConflictDialog,
   } from "$lib/features/folder";
-  import { BoardConnectDialog, SaveCanvasDialog } from "$lib/features/canvas";
+  import { SaveCanvasDialog } from "$lib/features/canvas";
+  import { AgentConnectDialog } from "$lib/features/mcp";
   import { ClipWebPageDialog } from "$lib/features/clip";
   import type { ClipFormats } from "$lib/features/clip";
   import { Omnibar, type OmnibarAskStatus } from "$lib/features/search";
@@ -102,6 +103,11 @@
     void action_registry.execute(ACTION_IDS.rag_open_citation, note_path);
   }
 
+  const mcp_server_state = $derived.by(() => {
+    if (!stores.ui.editor_settings.mcp_enabled) return "refused";
+    return stores.mcp.is_running ? "running" : "stopped";
+  });
+
   const has_vault = $derived(stores.vault.vault !== null);
   const is_vault_mode = $derived(stores.vault.is_vault_mode);
 
@@ -142,6 +148,7 @@
       stores.ui.clip_web_page_dialog.open ||
       stores.ui.pdf_export_dialog.open ||
       stores.ui.board_connect_dialog.open ||
+      stores.ui.mcp_connect_dialog.open ||
       stores.ui.image_paste_dialog.open ||
       stores.ui.tab_close_confirm.open ||
       stores.ui.checkpoint_dialog.open ||
@@ -477,10 +484,10 @@
     void action_registry.execute(ACTION_IDS.canvas_cancel_create)}
 />
 
-<BoardConnectDialog
+<AgentConnectDialog
   open={stores.ui.board_connect_dialog.open}
-  board_path={stores.canvas.watched_board?.path ?? null}
-  server_running={stores.mcp.is_running}
+  target={{ kind: "board", path: stores.canvas.watched_board?.path ?? null }}
+  server_state={stores.mcp.is_running ? "running" : "stopped"}
   port={stores.mcp.setup_status?.httpPort ?? null}
   on_copy_credential={() =>
     void action_registry.execute(ACTION_IDS.canvas_copy_board_credential)}
@@ -490,6 +497,27 @@
     void action_registry.execute(ACTION_IDS.canvas_start_board_server)}
   on_close={() =>
     void action_registry.execute(ACTION_IDS.canvas_close_board_connect)}
+/>
+
+<AgentConnectDialog
+  open={stores.ui.mcp_connect_dialog.open}
+  target={{
+    kind: "vault",
+    path: stores.vault.vault ? String(stores.vault.vault.path) : null,
+    claude_code_configured:
+      stores.mcp.setup_status?.claudeCodeConfigured ?? false,
+  }}
+  server_state={mcp_server_state}
+  port={stores.mcp.setup_status?.httpPort ?? null}
+  on_copy_credential={() =>
+    void action_registry.execute(ACTION_IDS.mcp_copy_connect_token)}
+  on_copy_command={(command: string) =>
+    void action_registry.execute(ACTION_IDS.mcp_copy_connect_command, command)}
+  on_start_server={() =>
+    void action_registry.execute(ACTION_IDS.mcp_start_connect_server)}
+  on_open_setting={() =>
+    void action_registry.execute(ACTION_IDS.mcp_open_connect_setting)}
+  on_close={() => void action_registry.execute(ACTION_IDS.mcp_close_connect)}
 />
 
 <Omnibar

@@ -413,6 +413,8 @@ export class UIStore {
     credential: string;
   }>({ ...INITIAL_BOARD_CONNECT_DIALOG });
 
+  mcp_connect_dialog = $state<{ open: boolean }>({ open: false });
+
   rename_folder_dialog = $state<{
     open: boolean;
     folder_path: string | null;
@@ -768,6 +770,7 @@ export class UIStore {
     this.create_folder_dialog = { ...INITIAL_CREATE_FOLDER_DIALOG };
     this.create_canvas_dialog = { ...INITIAL_CREATE_CANVAS_DIALOG };
     this.board_connect_dialog = { ...INITIAL_BOARD_CONNECT_DIALOG };
+    this.mcp_connect_dialog = { open: false };
     this.rename_folder_dialog = { ...INITIAL_RENAME_FOLDER_DIALOG };
     this.inline_rename = null;
     this.settings_dialog = initial_settings_dialog(this.editor_settings);

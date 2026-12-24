@@ -135,7 +135,7 @@ import {
   register_reference_actions,
   CitationPicker,
 } from "$lib/features/reference";
-import { McpService } from "$lib/features/mcp";
+import { McpService, register_mcp_actions } from "$lib/features/mcp";
 import { SmartLinksService } from "$lib/features/smart_links";
 // STT removed — archived on archive/stt-main
 // import { SttService, register_stt_actions } from "$lib/features/stt";
@@ -1574,6 +1574,12 @@ export function create_app_context(input: {
     ...base_action_input,
     document_store: stores.document,
     canvas_service,
+    mcp_service,
+    mcp_store: stores.mcp,
+  });
+
+  register_mcp_actions({
+    ...base_action_input,
     mcp_service,
     mcp_store: stores.mcp,
   });
