@@ -213,6 +213,10 @@ function titles_without_text(
     .map((hit) => hit.title);
 }
 
+function name_unread(titles: string[]): { unread_mentions?: string[] } {
+  return titles.length > 0 ? { unread_mentions: titles } : {};
+}
+
 export class RetrievalService {
   constructor(
     private readonly search_port: SearchPort,
@@ -244,7 +248,10 @@ export class RetrievalService {
     const retrieval_query =
       analysis.topic !== "" ? analysis.topic : request.query;
 
-    const pinned = await this.resolve_pinned(vault.id, request.pinned_titles);
+    const { pinned, unresolved } = await this.resolve_pinned(
+      vault.id,
+      request.pinned_titles,
+    );
     const pinned_paths = new Set(pinned.map((hit) => hit.note_path));
 
     let scope_filter: ScopeFilter | null;
@@ -267,7 +274,7 @@ export class RetrievalService {
       scope_filter.paths.length === 0 &&
       scope_filter.prefixes.length === 0;
     if (empty_scope && pinned.length === 0) {
-      return { status: "scope_filtered" };
+      return { status: "scope_filtered", ...name_unread(unresolved) };
     }
 
     const retrieve_limit = request.limit ?? DEFAULT_RETRIEVE_LIMIT;
@@ -313,9 +320,9 @@ export class RetrievalService {
 
     if (hits.length === 0 && pinned.length === 0) {
       if (this.scope_is_active(request.scope) && unscoped_hit_count > 0) {
-        return { status: "scope_filtered" };
+        return { status: "scope_filtered", ...name_unread(unresolved) };
       }
-      return { status: "empty", keyword_only };
+      return { status: "empty", ...name_unread(unresolved), keyword_only };
     }
 
     const ranked = boost_cited_notes(hits, request.boost_paths);
@@ -328,12 +335,14 @@ export class RetrievalService {
       ),
     ]);
 
-    const unread_mentions = titles_without_text(pinned, pinned_notes);
     return {
       status: "hits",
       pinned: pinned_notes,
       retrieved: retrieved_notes,
-      ...(unread_mentions.length > 0 ? { unread_mentions } : {}),
+      ...name_unread([
+        ...unresolved,
+        ...titles_without_text(pinned, pinned_notes),
+      ]),
       ...(date_range && window
         ? { date_window: { ...date_range, ...window } }
         : {}),
@@ -344,9 +353,7 @@ export class RetrievalService {
   private async resolve_pinned(
     vault_id: VaultId,
     titles: string[],
-  ): Promise<RetrievalHit[]> {
-    if (titles.length === 0) return [];
-
+  ): Promise<{ pinned: RetrievalHit[]; unresolved: string[] }> {
     const resolved = await Promise.all(
       titles.map(async (name): Promise<RetrievalHit | null> => {
         try {
@@ -381,7 +388,10 @@ export class RetrievalService {
       seen.add(hit.note_path);
       pinned.push(hit);
     }
-    return pinned;
+    return {
+      pinned,
+      unresolved: titles.filter((_, index) => !resolved[index]),
+    };
   }
 
   private scope_is_active(scope: RetrievalScope | undefined): boolean {
