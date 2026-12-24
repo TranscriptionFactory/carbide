@@ -30,6 +30,12 @@ export function create_vault_tauri_adapter(): VaultPort {
     async promote_to_vault(vault_id: VaultId) {
       return await invoke_vault_args<Vault>("promote_to_vault", { vault_id });
     },
+    async approve_vault_links(vault_id: string, links_hash: string) {
+      await invoke_vault<null>("approve_vault_links", {
+        vaultId: vault_id,
+        linksHash: links_hash,
+      });
+    },
     async open_vault_by_id(vault_id: VaultId) {
       return await invoke_vault<Vault>("open_vault_by_id", {
         vaultId: vault_id,

@@ -1,6 +1,8 @@
 use crate::features::canvas::watched_board::WatchedBoard;
-use axum::extract::State;
+use axum::body::{to_bytes, Body};
+use axum::extract::{Request, State};
 use axum::http::StatusCode;
+use axum::middleware::{self, Next};
 use axum::response::IntoResponse;
 use axum::routing::post;
 use axum::{Json, Router};
@@ -67,6 +69,40 @@ fn op_err_to_response(e: OpError) -> axum::response::Response {
 
 fn mutation_ok(path: String) -> axum::response::Response {
     (StatusCode::OK, Json(MutationResponse { ok: true, path })).into_response()
+}
+
+pub(crate) type VaultRefusal = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+/// Each route that uses a vault names it in the `vault_id` field of its body, so
+/// one check here covers all of them.
+pub(crate) fn refuse_vault_links(routes: Router, refusal_for: VaultRefusal) -> Router {
+    routes.layer(middleware::from_fn_with_state(refusal_for, vault_links_middleware))
+}
+
+async fn vault_links_middleware(
+    State(refusal_for): State<VaultRefusal>,
+    request: Request,
+    next: Next,
+) -> axum::response::Response {
+    let (parts, body) = request.into_parts();
+    let bytes = match to_bytes(body, MAX_BODY_BYTES).await {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            return json_err(StatusCode::PAYLOAD_TOO_LARGE, format!("cannot read the request: {e}"))
+        }
+    };
+    let refusal = named_vault(&bytes).and_then(|vault_id| refusal_for(&vault_id));
+    if let Some(refusal) = refusal {
+        return json_err(StatusCode::FORBIDDEN, refusal);
+    }
+    next.run(Request::from_parts(parts, Body::from(bytes))).await
+}
+
+fn named_vault(body: &[u8]) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_slice(body).ok()?;
+    Some(body.get("vault_id")?.as_str()?.to_string())
 }
 
 pub fn cli_router() -> Router<Arc<HttpAppState>> {

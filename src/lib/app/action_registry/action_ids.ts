@@ -85,6 +85,8 @@ export const ACTION_IDS = {
   vault_use_folder_as_vault: "vault.use_folder_as_vault",
   vault_browse_folder: "vault.browse_folder",
   vault_cancel_folder_choice: "vault.cancel_folder_choice",
+  vault_approve_links: "vault.approve_links",
+  vault_refuse_links: "vault.refuse_links",
   vault_select: "vault.select",
   vault_confirm_save_change: "vault.confirm_save_change",
   vault_confirm_discard_change: "vault.confirm_discard_change",

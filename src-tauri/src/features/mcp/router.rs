@@ -8,6 +8,7 @@ use crate::features::ai::permissions::SessionPolicy;
 use crate::features::mcp::resources::{self, ResourceError};
 use crate::features::mcp::shared_ops;
 use crate::features::mcp::tools;
+use crate::features::vault::link_approval;
 use crate::features::mcp::types::{
     method, InitializeParams, InitializeResult, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
     ListedTool, ResourcesCapability, ResourcesReadParams, ServerCapabilities, ServerInfo, ToolCallParams,
@@ -261,6 +262,10 @@ impl McpRouter {
         if let Some(refusal) = self.refuse_missing_vault(name, arguments_ref) {
             return refusal;
         }
+        let refused_links = |vault_id: &str| link_approval::refusal_for_vault(app, vault_id);
+        if let Some(refusal) = self.refuse_vault_links(name, arguments_ref, refused_links) {
+            return refusal;
+        }
 
         if let Some(result) = tools::notes::dispatch(app, name, arguments_ref) {
             return result;
@@ -313,13 +318,28 @@ turn off Auto-approve."
         name: &str,
         arguments: Option<&Value>,
     ) -> Option<ToolResult> {
-        let needs_vault = self
-            .get_tool_definitions()
-            .iter()
-            .any(|tool| tool.name == name && tool.input_schema.properties.contains_key("vault_id"));
         let vault_id = arguments.and_then(|arguments| arguments.get("vault_id"));
-        (needs_vault && names_no_vault(vault_id))
+        (self.uses_vault(name) && names_no_vault(vault_id))
             .then(|| ToolResult::error(shared_ops::NO_VAULT.into()))
+    }
+
+    fn uses_vault(&self, name: &str) -> bool {
+        self.get_tool_definitions()
+            .iter()
+            .any(|tool| tool.name == name && tool.input_schema.properties.contains_key("vault_id"))
+    }
+
+    pub(crate) fn refuse_vault_links(
+        &self,
+        name: &str,
+        arguments: Option<&Value>,
+        refusal_for: impl FnOnce(&str) -> Option<String>,
+    ) -> Option<ToolResult> {
+        let vault_id = arguments?.get("vault_id")?.as_str()?;
+        if !self.uses_vault(name) {
+            return None;
+        }
+        refusal_for(vault_id).map(ToolResult::error)
     }
 
     /// A blank `vault_id` counts as absent, as it does for the tool handlers.

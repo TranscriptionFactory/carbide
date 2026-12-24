@@ -163,6 +163,10 @@ export function create_test_vault_adapter(): VaultPort {
       return Promise.resolve({ ...vault, mode: "vault" });
     },
 
+    approve_vault_links(): Promise<void> {
+      return Promise.resolve();
+    },
+
     resolve_file_to_vault(): Promise<null> {
       return Promise.resolve(null);
     },

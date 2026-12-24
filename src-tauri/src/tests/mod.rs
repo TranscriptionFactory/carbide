@@ -243,6 +243,7 @@ mod specta_export {
                 crate::features::git::service::git_push_with_upstream,
                 // Vault commands (10)
                 crate::features::vault::service::open_vault,
+                crate::features::vault::service::approve_vault_links,
                 crate::features::vault::service::open_vault_by_id,
                 crate::features::vault::service::open_folder,
                 crate::features::vault::service::is_vault_folder,
@@ -613,3 +614,6 @@ mod trash_partial_delete;
 
 #[path = "../../tests/cli_probe_processes.rs"]
 mod cli_probe_processes;
+
+#[path = "../../tests/vault_link_approval.rs"]
+mod vault_link_approval;

@@ -25,6 +25,7 @@ use crate::features::mcp::auth::{self, GlobalToken, ScopedTokenTable, TokenScope
 use crate::features::canvas::watched_board::WatchedBoard;
 use crate::features::mcp::{cli_routes, tools::canvas};
 use crate::features::mcp::router::{named_other_vault, McpRouter};
+use crate::features::vault::link_approval;
 use crate::features::settings::service::{load_settings, SettingsStore};
 use crate::features::mcp::types::{
     method, JsonRpcError, JsonRpcRequest, JsonRpcResponse, ToolResult, INVALID_REQUEST, PARSE_ERROR,
@@ -179,6 +180,10 @@ fn mcp_enabled_in(settings: Result<SettingsStore, String>) -> bool {
     }
 }
 
+fn app_vault_links(app: AppHandle) -> cli_routes::VaultRefusal {
+    Arc::new(move |vault_id| link_approval::refusal_for_vault(&app, vault_id))
+}
+
 fn app_mcp_setting(app: AppHandle) -> McpSetting {
     Arc::new(move || mcp_enabled_in(load_settings(&app)))
 }
@@ -269,13 +274,14 @@ fn protected_routes(
 
 pub fn build_router(state: HttpAppState) -> Router {
     let state = Arc::new(state);
+    let app = state.app().clone();
     let routes = protected_routes(
         state.global_token.clone(),
         state.scoped_tokens.clone(),
         state.app().state::<WatchedBoard>().inner().clone(),
         app_mcp_setting(state.app().clone()),
         mcp_routes(Some(state.app().clone())),
-        cli_routes::cli_router().with_state(state),
+        cli_routes::refuse_vault_links(cli_routes::cli_router().with_state(state), app_vault_links(app)),
     );
     Router::new()
         .route("/health", get(health_handler))

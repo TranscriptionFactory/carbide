@@ -1,0 +1,1 @@
+vault:carbide_links_not_approved:{"vault_id":"vault-a","vault_path":"/vault/a","links_hash":"hash-1","links":[{"path":".carbide","target":"/home/user/dotfiles/carbide"},{"path":".carbide/bases","target":"/srv/bases"}]}
