@@ -181,6 +181,7 @@ function setup() {
       chat.move_scope_paths(moves, chat_ids);
     },
     services: {
+      editor: { is_mounted: () => true },
       note: note_service,
       folder: folder_service,
       tab: { clear_conflict: vi.fn(), mark_conflict: vi.fn() },

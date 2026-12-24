@@ -704,6 +704,18 @@ export class EditorService {
     return max_scroll > 0 ? container.scrollTop / max_scroll : 0;
   }
 
+  get_position() {
+    const { cursor, cursor_offset } = this.editor_store;
+    return {
+      scroll_fraction: this.get_scroll_fraction(),
+      cursor,
+      cursor_offset,
+      markdown_cursor_offset: this.is_source_only()
+        ? cursor_offset
+        : this.get_cursor_markdown_offset(),
+    };
+  }
+
   set_scroll_fraction(fraction: number) {
     if (fraction < 0) return;
     let frames = 0;

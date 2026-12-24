@@ -1208,6 +1208,7 @@ export class NoteService {
     const tab =
       note_path && this.tab_store?.find_tab_in_pane("primary", note_path);
     if (!tab) return;
+    this.keep_shown_position(tab.id);
     this.editor_service.flush();
     const latest_note = this.editor_store.open_note;
     if (!latest_note?.is_dirty) {
@@ -1216,6 +1217,13 @@ export class NoteService {
     }
     this.tab_store?.set_cached_note(tab.id, latest_note);
     this.tab_store?.set_dirty(tab.id, true);
+  }
+
+  // Behind a tab of a different kind the editor is gone and has no position.
+  private keep_shown_position(tab_id: string) {
+    if (this.tab_store?.active_tab_id !== tab_id) return;
+    if (!this.editor_service.is_mounted()) return;
+    this.tab_store.set_snapshot(tab_id, this.editor_service.get_position());
   }
 
   // The editor holds the newest text while it shows the note. After the user left
