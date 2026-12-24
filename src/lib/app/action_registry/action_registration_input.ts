@@ -32,6 +32,7 @@ import type { ReferenceStore } from "$lib/features/reference";
 import type { ReferenceService } from "$lib/features/reference";
 import type { AssistantProposalStore } from "$lib/features/assistant";
 import type { DocumentService } from "$lib/features/document";
+import type { AiService } from "$lib/features/ai";
 
 export type ActionRegistrationInput = {
   registry: ActionRegistry;
@@ -70,6 +71,7 @@ export type ActionRegistrationInput = {
     reference: ReferenceService;
     document: DocumentService;
     clip: ClipService;
+    ai: Pick<AiService, "delete_api_key">;
   };
   secondary_editor?: () => EditorService | null;
   on_note_path_changed?: (from: string, to: string) => void;
