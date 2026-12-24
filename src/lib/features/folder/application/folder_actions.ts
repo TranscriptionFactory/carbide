@@ -78,6 +78,7 @@ const log = create_logger("folder_actions");
 type FileTreeSelectionPayload = {
   path: string;
   ordered_paths: string[];
+  range_excluded_paths: string[];
   shift_key: boolean;
   additive_key: boolean;
 };
@@ -118,14 +119,14 @@ function parse_filetree_selection_payload(
   if (!path) {
     return null;
   }
-  const ordered_paths = Array.isArray(record.ordered_paths)
-    ? record.ordered_paths.filter(
-        (item): item is string => typeof item === "string",
-      )
-    : [];
+  const string_list = (value: unknown) =>
+    Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === "string")
+      : [];
   return {
     path,
-    ordered_paths,
+    ordered_paths: string_list(record.ordered_paths),
+    range_excluded_paths: string_list(record.range_excluded_paths),
     shift_key: Boolean(record.shift_key),
     additive_key: Boolean(record.additive_key),
   };
@@ -771,7 +772,11 @@ export function register_folder_actions(input: ActionRegistrationInput) {
           return;
         }
         if (parsed.shift_key) {
-          stores.ui.select_item_range(parsed.ordered_paths, parsed.path);
+          stores.ui.select_item_range(
+            parsed.ordered_paths,
+            parsed.path,
+            parsed.range_excluded_paths,
+          );
           return;
         }
         if (parsed.additive_key) {
