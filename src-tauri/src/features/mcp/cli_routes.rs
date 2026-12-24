@@ -71,6 +71,16 @@ fn mutation_ok(path: String) -> axum::response::Response {
     (StatusCode::OK, Json(MutationResponse { ok: true, path })).into_response()
 }
 
+fn moved_ok(path: String, repair: shared_ops::LinkRepair) -> axum::response::Response {
+    let reply = serde_json::json!({
+        "ok": true,
+        "path": path,
+        "updated_links": repair.updated,
+        "link_problems": repair.problems,
+    });
+    (StatusCode::OK, Json(reply)).into_response()
+}
+
 pub(crate) type VaultRefusal = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
@@ -331,16 +341,7 @@ async fn cli_rename(
         &params.path,
         &params.new_path,
     ) {
-        Ok((_, repair)) => (
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "ok": true,
-                "path": params.new_path,
-                "updated_links": repair.updated,
-                "link_problems": repair.problems,
-            })),
-        )
-            .into_response(),
+        Ok((_, repair)) => moved_ok(params.new_path, repair),
         Err(e) => op_err_to_response(e),
     }
 }
@@ -350,16 +351,7 @@ async fn cli_move(
     Json(params): Json<shared_ops::MoveArgs>,
 ) -> axum::response::Response {
     match shared_ops::move_note(state.app(), &params.vault_id, &params.path, &params.to) {
-        Ok((path, repair)) => (
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "ok": true,
-                "path": path,
-                "updated_links": repair.updated,
-                "link_problems": repair.problems,
-            })),
-        )
-            .into_response(),
+        Ok((path, repair)) => moved_ok(path, repair),
         Err(e) => op_err_to_response(e),
     }
 }
