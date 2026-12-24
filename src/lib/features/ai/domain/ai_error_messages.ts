@@ -112,11 +112,21 @@ function read_http_failure(raw: string, name: string): HttpFailure | null {
 
 export type AiErrorRemedy = "settings" | "terminal";
 
+// The last line that `RunKey::explain` in Rust adds when the key store failed.
+const KEYCHAIN_NOTE = /\n(Keychain unavailable: [^\n]*)$/;
+
+function split_keychain_note(raw: string): { error: string; note: string } {
+  const match = KEYCHAIN_NOTE.exec(raw);
+  if (!match) return { error: raw, note: "" };
+  return { error: raw.slice(0, match.index), note: ` ${match[1] ?? ""}` };
+}
+
 // Where the user can fix a known failure. Null when no place is certain.
 export function ai_error_remedy(
-  raw: string,
+  raw_error: string,
   provider: AiProviderConfig,
 ): AiErrorRemedy | null {
+  const raw = split_keychain_note(raw_error).error;
   // Read first: the reply of the server can contain words such as "timeout".
   const http_failure = read_http_failure(raw, provider.name);
   if (http_failure) {
@@ -134,6 +144,15 @@ export function ai_error_remedy(
 
 // Returns null when the error matches no known AI failure.
 export function recognise_ai_error(
+  raw: string,
+  provider: AiProviderConfig,
+): string | null {
+  const { error, note } = split_keychain_note(raw);
+  const message = recognise_failure(error, provider);
+  return message && message + note;
+}
+
+function recognise_failure(
   raw: string,
   provider: AiProviderConfig,
 ): string | null {
@@ -184,10 +203,12 @@ export function humanize_ai_error(
   raw: string,
   provider: AiProviderConfig,
 ): AiUserError {
+  const { error, note } = split_keychain_note(raw);
+  const message =
+    recognise_failure(error, provider) ??
+    describe_unknown_failure(error, provider.name);
   return {
-    message:
-      recognise_ai_error(raw, provider) ??
-      describe_unknown_failure(raw, provider.name),
+    message: message + note,
     detail: raw,
   };
 }

@@ -264,3 +264,37 @@ describe("ai_error_remedy", () => {
     expect(ai_error_remedy(raw, provider)).toBe(remedy);
   });
 });
+
+describe("a run that could not read the key store", () => {
+  const NOTE =
+    "Keychain unavailable: Couldn't access platform storage: connection refused. The request used no API key.";
+
+  it.each([
+    [
+      'AI server returned 401 Unauthorized: {"error":{"message":"No key"}}',
+      "LM Studio rejected the request — check your API key in Settings.",
+      "settings",
+    ],
+    [
+      'AI server returned 403 Forbidden: {"error":{"message":"No key"}}',
+      "LM Studio refused the request (403) — check the model and the permissions of your API key. The server said: No key",
+      "settings",
+    ],
+    [
+      "Could not reach AI server: error sending request",
+      "Could not reach LM Studio at http://localhost:1234/v1 — make sure the server is running, or check the base URL in Settings.",
+      "settings",
+    ],
+    ["AI server returned 400 Bad Request", null, null],
+  ])("adds the cause to: %s", (error, message, remedy) => {
+    const raw = `${error}\n${NOTE}`;
+    expect(recognise_ai_error(raw, api_provider)).toBe(
+      message && `${message} ${NOTE}`,
+    );
+    expect(humanize_ai_error(raw, api_provider)).toEqual({
+      message: `${humanize_ai_error(error, api_provider).message} ${NOTE}`,
+      detail: raw,
+    });
+    expect(ai_error_remedy(raw, api_provider)).toBe(remedy);
+  });
+});
