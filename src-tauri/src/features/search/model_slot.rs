@@ -181,8 +181,11 @@ impl<M: LoadableModel> ModelSlot<M> {
     }
 
     pub(crate) fn record_failure(&self, id: &str) -> Result<(), String> {
-        *self.last_failure.lock().map_err(|e| e.to_string())? =
-            Some((id.to_string(), Instant::now()));
+        self.record_failure_at(id, Instant::now())
+    }
+
+    pub(crate) fn record_failure_at(&self, id: &str, at: Instant) -> Result<(), String> {
+        *self.last_failure.lock().map_err(|e| e.to_string())? = Some((id.to_string(), at));
         Ok(())
     }
 
@@ -191,6 +194,14 @@ impl<M: LoadableModel> ModelSlot<M> {
         Ok(failure
             .as_ref()
             .is_some_and(|(failed_id, at)| failed_id == id && at.elapsed() < LOAD_FAILURE_COOLDOWN))
+    }
+
+    /// `true` from a load that failed until a load that succeeds, also while a new
+    /// load runs.
+    pub(crate) fn did_last_load_fail(&self, id: &str) -> bool {
+        self.last_failure
+            .lock()
+            .is_ok_and(|failure| failure.as_ref().is_some_and(|(failed_id, _)| failed_id == id))
     }
 
     /// `true` while the slot refuses a new load after a load that failed.
