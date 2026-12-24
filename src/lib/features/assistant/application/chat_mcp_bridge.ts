@@ -6,9 +6,9 @@ import type {
   AssistantContextStats,
   AssistantScope,
 } from "$lib/features/assistant/types/session";
-import type { RunHandle } from "$lib/features/assistant/types/run";
 import type { AssistantChatStreamEvent } from "$lib/features/assistant/types/chat_stream";
 import type { AssistantChatService } from "$lib/features/assistant/application/assistant_chat_service";
+import { stop_on_abort } from "$lib/features/assistant/application/run_stream";
 import { build_chat_query_input } from "$lib/features/assistant/application/chat_query_input";
 import { keyword_only_notice } from "$lib/features/assistant/domain/keyword_only_causes";
 import { dropped_mentions_notice } from "$lib/features/assistant/domain/dropped_mentions_notice";
@@ -81,11 +81,6 @@ export type ChatMcpQueryEvent = {
   tag: string | null;
 };
 
-function stop_on_abort(handle: RunHandle, signal?: AbortSignal): void {
-  if (signal?.aborted) handle.stop();
-  else signal?.addEventListener("abort", handle.stop, { once: true });
-}
-
 // I3: the resolver is injected rather than the provider, so the MCP path gets
 // the same availability-probed answer as every other surface. The reactor used
 // to hold a private copy of the rule and could answer with an uninstalled CLI.
@@ -125,7 +120,7 @@ export async function answer_chat_mcp_query(
           settings,
           scope,
           on_run_started: (handle) => {
-            stop_on_abort(handle, signal);
+            if (signal) stop_on_abort(handle, signal);
           },
         }),
       ),
