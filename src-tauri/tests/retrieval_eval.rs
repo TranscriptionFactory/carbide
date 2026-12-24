@@ -19,9 +19,9 @@ use crate::features::search::hnsw_index::{SharedVectorIndex, VectorIndex};
 use crate::features::search::hybrid;
 use crate::features::search::model::{HybridSearchHit, ScopeFilter, SearchScope};
 use crate::features::search::rerank::{self, PassageScorer};
-use crate::features::search::embed_scope::{note_embed_eligible, EmbeddingScope};
+use crate::features::search::embed_scope::EmbeddingScope;
 use crate::features::search::service::{
-    embed_text_for_note, run_block_embed_pass, BlockEmbedPass, SaveEncoder, SearchQueryInput,
+    run_embed_pass, EmbedPass, SearchQueryInput,
 };
 use crate::features::search::vector_db;
 use rusqlite::Connection;
@@ -493,43 +493,29 @@ fn index_vault(vault_src: &Path, mtimes_path: &Path) -> (TempDir, TempDir, Conne
     (vault_tmp, db_tmp, conn)
 }
 
-/// The two phases of the app's background pass: the sections, then one vector for each
-/// file.
 fn embed_vault(
     conn: &Connection,
     model: &EmbeddingService,
     note_index: &SharedVectorIndex,
     block_index: &SharedVectorIndex,
 ) {
-    let facts = search_db::note_embed_facts(conn).expect("facts");
-    run_block_embed_pass(BlockEmbedPass {
+    run_embed_pass(EmbedPass {
         conn,
         cancel: &AtomicBool::new(false),
         encoder: model,
         vault_id: "eval-vault",
-        facts: &facts,
         scope: EmbeddingScope::Documents,
+        note_embed_enabled: true,
+        block_embed_enabled: true,
         note_index,
         block_index,
         emit: &|_| {},
         between_batches: &mut |_| {},
         changes: 0,
-        embedded: 0,
-    });
-    for (path, _) in facts.iter().filter(|(_, f)| note_embed_eligible(f, EmbeddingScope::Documents)) {
-        let windows: Vec<Vec<f32>> = vector_db::get_block_embeddings_for_note(conn, path)
-            .into_iter()
-            .map(|(_, vector)| vector)
-            .collect();
-        let vector = if windows.is_empty() {
-            let text = embed_text_for_note(conn, path).expect("eligible file has text");
-            model.encode_note(&text).expect("note vector")
-        } else {
-            vector_db::mean_pool_normalize(&windows)
-        };
-        vector_db::upsert_embedding(conn, path, &vector).expect("store note vector");
-        note_index.write().expect("index lock").insert(path, vector);
-    }
+        embedded_units: 0,
+        embedded_notes: 0,
+    })
+    .expect("embed the eval vault");
 }
 
 type NamedSearch = fn(

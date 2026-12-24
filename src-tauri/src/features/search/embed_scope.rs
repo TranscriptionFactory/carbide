@@ -12,6 +12,8 @@ pub(crate) struct NoteEmbedFacts {
     pub file_type: Option<String>,
     pub source: Option<String>,
     pub word_count: i64,
+    pub mtime_ms: i64,
+    pub size_bytes: i64,
 }
 
 pub(crate) fn embedding_scope_from_editor(editor: Option<&Value>) -> EmbeddingScope {

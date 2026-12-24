@@ -537,6 +537,7 @@ fn facts(file_type: Option<&str>, source: &str, word_count: i64) -> NoteEmbedFac
         file_type: file_type.map(str::to_string),
         source: Some(source.to_string()),
         word_count,
+        ..Default::default()
     }
 }
 
@@ -1061,6 +1062,7 @@ fn markdown_facts(path: &str) -> BTreeMap<String, NoteEmbedFacts> {
             file_type: Some("markdown".to_string()),
             source: None,
             word_count: 200,
+            ..Default::default()
         },
     )])
 }
@@ -1076,10 +1078,9 @@ fn a_fully_embedded_vault_has_no_embed_work_before_the_model_load() {
         search_db::open_search_db_at_path(&tmp.path().join("search.db")).expect("db open");
     vector_db::init_vector_schema(&conn).expect("vector schema");
     vector_db::upsert_embedding(&conn, NOTE, &[0.1_f32; 4]).expect("seed note embedding");
-    let cache = BTreeMap::from([(NOTE.to_string(), cached_note(NOTE))]);
     let facts = markdown_facts(NOTE);
 
-    let pending = notes_pending_embedding(&conn, &cache, &facts, true, EmbeddingScope::Markdown);
+    let pending = notes_pending_embedding(&conn, &facts, true, EmbeddingScope::Markdown);
 
     assert!(
         pending.is_empty(),
@@ -1096,15 +1097,14 @@ fn a_fully_embedded_vault_has_no_embed_work_before_the_model_load() {
 #[test]
 fn a_note_without_a_vector_is_still_planned() {
     let conn = conn_with_vector_schema();
-    let cache = BTreeMap::from([(NOTE.to_string(), cached_note(NOTE))]);
     let facts = markdown_facts(NOTE);
 
     assert_eq!(
-        notes_pending_embedding(&conn, &cache, &facts, true, EmbeddingScope::Markdown),
+        notes_pending_embedding(&conn, &facts, true, EmbeddingScope::Markdown),
         vec![NOTE.to_string()]
     );
     assert!(
-        notes_pending_embedding(&conn, &cache, &facts, false, EmbeddingScope::Markdown).is_empty(),
+        notes_pending_embedding(&conn, &facts, false, EmbeddingScope::Markdown).is_empty(),
         "a disabled note pass plans nothing"
     );
 }
@@ -1140,18 +1140,13 @@ fn index_linked_pdf(conn: &Connection, file: &str, body: &str) -> IndexNoteMeta 
 #[test]
 fn a_document_with_no_extracted_text_is_never_planned() {
     let (_tmp, conn) = search_db_with_vectors();
-    let scanned = index_linked_pdf(&conn, "scanned.pdf", "\u{c}\n \u{c}\n");
+    index_linked_pdf(&conn, "scanned.pdf", "\u{c}\n \u{c}\n");
     let readable = index_linked_pdf(&conn, "readable.pdf", "\u{c}extracted text\n");
-    let readable_path = readable.path.clone();
-    let cache = BTreeMap::from([
-        (scanned.path.clone(), scanned),
-        (readable_path.clone(), readable),
-    ]);
     let facts = search_db::note_embed_facts(&conn).expect("note facts");
 
     assert_eq!(
-        notes_pending_embedding(&conn, &cache, &facts, true, EmbeddingScope::Documents),
-        vec![readable_path],
+        notes_pending_embedding(&conn, &facts, true, EmbeddingScope::Documents),
+        vec![readable.path],
         "only the document with text is work for the pass"
     );
     let coverage = embed_coverage(&conn, &facts, EmbeddingScope::Documents, true);
