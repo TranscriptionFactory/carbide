@@ -28,7 +28,7 @@
   import type { ClipFormats } from "$lib/features/clip";
   import { Omnibar, type OmnibarAskStatus } from "$lib/features/search";
   import { to_vault_relative_path } from "$lib/features/assistant";
-  import { TabCloseConfirmDialog } from "$lib/features/tab";
+  import { TabCloseConfirmDialog, tab_file_path } from "$lib/features/tab";
   import {
     CheckpointDialog,
     AddRemoteDialog,
@@ -186,12 +186,7 @@
 
   const recent_notes_for_display = $derived.by(() => {
     const tab = stores.tab.focused_tab;
-    const open_path =
-      tab?.kind === "note"
-        ? tab.note_path
-        : tab?.kind === "document"
-          ? tab.file_path
-          : null;
+    const open_path = tab && tab_file_path(tab);
     return stores.notes.recent_notes.filter((note) => note.path !== open_path);
   });
 

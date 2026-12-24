@@ -1,5 +1,6 @@
 import type { LocalOutlink } from "$lib/features/links";
 import { decode_href } from "$lib/shared/utils/decode_href";
+import { parent_folder_path } from "$lib/shared/utils/path";
 
 export type NoteLookup = {
   paths: Set<string>;
@@ -42,10 +43,7 @@ export function resolve_outlink(
     source === "markdown"
       ? (decode_href(raw_target).split("?")[0] ?? "")
       : raw_target;
-  const note_folder = source_path.slice(
-    0,
-    Math.max(source_path.lastIndexOf("/"), 0),
-  );
+  const note_folder = parent_folder_path(source_path);
   const is_dotted = /^\.\.?\//.test(target);
   const folders = is_dotted
     ? [note_folder]
