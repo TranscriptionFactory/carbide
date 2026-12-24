@@ -63,8 +63,9 @@ confirmed by an actual request. You can also add custom providers with your own 
 or base URL.
 
 **Execution Timeout.** Every text run — Ask, Edit, inline AI, generated titles and descriptions —
-stops at the **Execution Timeout** set in AI settings, on CLI and API providers alike. Agent turns
-are not bound by it.
+stops at the **Execution Timeout** set in AI settings, on CLI and API providers alike. An agent turn
+on an API provider can take longer, but it stops when the model sends no part of an answer for that
+time. Keep-alive messages of the server do not count. Agent turns of CLI agents have no limit.
 
 ### Placeholders in CLI args
 

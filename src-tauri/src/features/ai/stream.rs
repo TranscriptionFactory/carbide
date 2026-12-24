@@ -3,6 +3,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::collections::HashMap;
+use std::future::Future;
 use std::io::ErrorKind;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
@@ -11,6 +12,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 
 use super::cli_model::with_model_flag;
 use super::service::{substitute_args, AiProviderConfig, AiTransport};
@@ -259,6 +261,18 @@ enum SseEvent {
     Finish(String),
     Error(String),
     Done,
+}
+
+impl SseEvent {
+    fn is_part_of_answer(&self) -> bool {
+        let SseEvent::Delta(delta) = self else {
+            return true;
+        };
+        let has_text = |text: &Option<String>| text.as_ref().is_some_and(|text| !text.is_empty());
+        has_text(&delta.content)
+            || has_text(&delta.reasoning_content)
+            || delta.tool_calls.as_ref().is_some_and(|calls| !calls.is_empty())
+    }
 }
 
 #[derive(Default)]
@@ -557,9 +571,38 @@ pub(crate) async fn consume_sse_response<F: FnMut(AiStreamEvent)>(
     response: reqwest::Response,
     emit: &mut F,
 ) -> Result<(), String> {
+    consume_sse_within(response, None, emit).await
+}
+
+pub(crate) fn deadline_after(limit: Option<Duration>) -> Option<Instant> {
+    limit.map(|limit| Instant::now() + limit)
+}
+
+pub(crate) async fn finish_by<T>(
+    deadline: Option<Instant>,
+    work: impl Future<Output = T>,
+) -> Result<T, String> {
+    match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline, work)
+            .await
+            .map_err(|_| pipeline::TIMED_OUT_ERROR.to_string()),
+        None => Ok(work.await),
+    }
+}
+
+/// Ends with the timeout error when the server gives no part of an answer for
+/// `idle_limit`. A server can send keep-alive comments and empty deltas with no
+/// end, so they do not count as a part.
+pub(crate) async fn consume_sse_within<F: FnMut(AiStreamEvent)>(
+    response: reqwest::Response,
+    idle_limit: Option<Duration>,
+    emit: &mut F,
+) -> Result<(), String> {
+    let mut deadline = deadline_after(idle_limit);
     if !response.status().is_success() {
         let status = response.status();
-        let detail = clamp_stderr(&response.text().await.unwrap_or_default());
+        let body = finish_by(deadline, response.text()).await?;
+        let detail = clamp_stderr(&body.unwrap_or_default());
         let error = if detail.is_empty() {
             format!("AI server returned {status}")
         } else {
@@ -573,9 +616,12 @@ pub(crate) async fn consume_sse_response<F: FnMut(AiStreamEvent)>(
     let mut decoder = SseDecoder::new();
     let mut reply = ChatReply::default();
 
-    while let Some(chunk) = stream.next().await {
+    while let Some(chunk) = finish_by(deadline, stream.next()).await? {
         let bytes = chunk.map_err(|e| format!("Stream error: {e}"))?;
         for event in decoder.push(&bytes) {
+            if event.is_part_of_answer() {
+                deadline = deadline_after(idle_limit);
+            }
             if reply.handle(event, emit) {
                 return Ok(());
             }

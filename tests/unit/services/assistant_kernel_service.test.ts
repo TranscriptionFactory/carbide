@@ -43,7 +43,7 @@ function create_kernel(
   return { kernel, run_store };
 }
 
-function agent_spec(): RunSpec {
+function agent_spec(backend: "native" | "acp" = "native"): RunSpec {
   return run_spec({
     kind: "agent",
     request: {
@@ -52,7 +52,7 @@ function agent_spec(): RunSpec {
       toolset: { kind: "full" },
       auto_approve: false,
       history: [],
-      backend: "native",
+      backend,
     },
   });
 }
@@ -617,7 +617,7 @@ describe("AssistantKernelService", () => {
       expect(transport._requests[0]?.request).toEqual(spec.request);
     });
 
-    it("leaves an agent run's request as the caller built it", async () => {
+    it("fills the user's Execution Timeout into a native agent run", async () => {
       const transport = create_mock_transport();
       const { kernel } = create_kernel(transport, "/vault", 45);
 
@@ -625,7 +625,44 @@ describe("AssistantKernelService", () => {
         await kernel.start(agent_spec())
       ).outcome;
 
-      expect(transport._requests[0]?.request).toEqual(agent_spec().request);
+      expect(transport._requests[0]?.request).toEqual({
+        ...agent_spec().request,
+        timeout_seconds: 45,
+      });
+    });
+
+    it("leaves an ACP agent run's request as the caller built it", async () => {
+      const transport = create_mock_transport();
+      const { kernel } = create_kernel(transport, "/vault", 45);
+
+      await (
+        await kernel.start(agent_spec("acp"))
+      ).outcome;
+
+      expect(transport._requests[0]?.request).toEqual(
+        agent_spec("acp").request,
+      );
+    });
+
+    it("reports a native agent run that stalls as a stall that names the limit", async () => {
+      const { kernel } = create_kernel(
+        create_mock_transport([
+          { type: "error", message: "Pipeline timed out" },
+        ]),
+        "/vault",
+        45,
+      );
+
+      const handle = await kernel.start(agent_spec());
+
+      expect(await handle.outcome).toMatchObject({
+        status: "error",
+        error: {
+          message:
+            "Claude Code sent no output for 45 s, so Carbide stopped the run — check the AI server, or raise the Execution Timeout in AI settings.",
+          detail: "Pipeline timed out",
+        },
+      });
     });
 
     it("reports the timeout sentinel as a timeout that names the limit", async () => {

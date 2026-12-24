@@ -12,6 +12,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{oneshot, Mutex};
 
 use super::harness::McpEndpoint;
+use super::native_agent::NoteReadRecords;
 use super::permissions::SessionPolicy;
 use super::service::{AiProviderConfig, AiTransport};
 use super::stream::AiMessage;
@@ -54,6 +55,10 @@ pub struct AgentRunSpec {
     /// clamps to `MAX_ITERATIONS_HARD_CAP` regardless.
     #[serde(default)]
     pub max_iterations: Option<u32>,
+    /// How long a native model call may give no part of an answer. `None` or 0
+    /// is no limit. An ACP agent calls its model itself, so it is not used there.
+    #[serde(default)]
+    pub timeout_seconds: Option<u32>,
     /// A run nobody is watching. Raises the default iteration budget and puts
     /// the run behind the proposal-only gate, so it can never write to disk.
     #[serde(default)]
@@ -270,6 +275,7 @@ pub struct AgentRunState {
     /// long as the turn. An ACP session's cell hangs off its `ManagedSession`
     /// instead, where the session's own lifetime already governs it.
     native_policies: SyncMutex<HashMap<String, Arc<SessionPolicy>>>,
+    note_reads: SyncMutex<NoteReadRecords>,
 }
 
 impl AgentRunState {
@@ -287,6 +293,10 @@ impl AgentRunState {
 
     pub(crate) fn native_policy(&self, session_key: &str) -> Option<Arc<SessionPolicy>> {
         self.lock_policies().get(session_key).cloned()
+    }
+
+    pub(crate) fn note_reads(&self) -> std::sync::MutexGuard<'_, NoteReadRecords> {
+        self.note_reads.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Recovered rather than propagated: a panic while holding this would

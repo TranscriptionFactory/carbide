@@ -1,6 +1,6 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use futures_util::{Stream, StreamExt};
 use serde_json::Value;
@@ -94,6 +94,12 @@ pub const TOOL_RESULT_MAX_CHARS: usize = 4000;
 pub const READ_NOTE_MAX_CHARS: usize = 20_000;
 pub const HISTORY_MAX_MESSAGES: usize = 40;
 pub const HISTORY_MAX_CHARS: usize = 100_000;
+/// About half of a context window: the rest is for the tool list and the answer.
+const HISTORY_CHARS_PER_WINDOW_TOKEN: usize = 2;
+const REMOVED_RESULT: &str = "[older result removed]";
+const REMOVED_ARGUMENT: &str = "[older text removed]";
+const KEPT_ARGUMENT_CHARS: usize = 200;
+const MAX_NOTE_READ_RECORDS: usize = 64;
 pub const SUMMARY_MAX_CHARS: usize = 200;
 
 pub trait ModelClient: Send + Sync {
@@ -102,6 +108,11 @@ pub trait ModelClient: Send + Sync {
         messages: Vec<AiMessage>,
         tools: Vec<ToolDefinition>,
     ) -> impl Stream<Item = AiStreamEvent> + Send;
+
+    /// The most characters of history that one call may send.
+    fn context_max_chars(&self) -> usize {
+        HISTORY_MAX_CHARS
+    }
 }
 
 pub fn allowed_tools(catalog: &[ToolDefinition], selector: &ToolSelector) -> Vec<ToolDefinition> {
@@ -133,12 +144,61 @@ struct ReadProgress {
     mtime: Option<i64>,
 }
 
-/// How far the model read each note in this turn. A tool that replaces a whole
+/// How far the model read each note in this chat. A tool that replaces a whole
 /// note is refused while the model knows only a part of it.
 #[derive(Default)]
-struct NoteReads {
+pub struct NoteReads {
     notes: HashMap<NoteKey, ReadProgress>,
+    /// The note whose text a result of the present turn holds, by the position
+    /// of the result in the messages of the turn.
+    shown: HashMap<usize, NoteKey>,
 }
+
+/// The read record of each chat between two turns, by the id of the last turn:
+/// the frontend sends that id with the next turn. The oldest ones go first.
+#[derive(Default)]
+pub struct NoteReadRecords {
+    chats: VecDeque<(String, NoteReads)>,
+}
+
+impl NoteReadRecords {
+    pub fn take(&mut self, last_turn: Option<&str>) -> NoteReads {
+        self.chats
+            .iter()
+            .position(|(id, _)| Some(id.as_str()) == last_turn)
+            .and_then(|index| self.chats.remove(index))
+            .map(|(_, reads)| reads)
+            .unwrap_or_default()
+    }
+
+    pub fn keep(&mut self, turn: String, reads: NoteReads) {
+        if reads.notes.is_empty() {
+            return;
+        }
+        if self.chats.len() == MAX_NOTE_READ_RECORDS {
+            self.chats.pop_front();
+        }
+        self.chats.push_back((turn, reads));
+    }
+}
+
+/// One tool call, ready to run.
+struct PreparedCall {
+    args: Option<Value>,
+    page: Option<PageRequest>,
+    changed: Option<NoteKey>,
+    renamed_to: Option<NoteKey>,
+}
+
+struct PageRequest {
+    offset: usize,
+    limit: usize,
+    /// The note that the page shows. `None` for an old version of a note.
+    note: Option<NoteKey>,
+}
+
+/// The tools whose result is the text of a note.
+const PAGED_TOOLS: [&str; 2] = ["read_note", "read_note_version"];
 
 fn note_key(vault: &VaultRoot, args: &Value, path_field: &str) -> Option<NoteKey> {
     let path = args.get(path_field)?.as_str()?;
@@ -172,7 +232,7 @@ impl NoteReads {
         let ReadProgress { read_to, total, .. } = progress;
         (read_to < total).then(|| {
             format!(
-                "Tool '{name}' was not executed. It replaces the whole note, and you read only \
+                "Tool '{name}' was not executed. It replaces the whole note, and you have only \
                  {read_to} of its {total} characters. Call read_note with offset {read_to} to read \
                  the rest, or change a part of the note with edit_note."
             )
@@ -194,84 +254,100 @@ impl NoteReads {
         }
     }
 
-    /// Reads to the end of the note and cuts here, so that the length of the
-    /// note is known without a parse of the result text.
-    fn read_page<D>(&mut self, vault: &VaultRoot, args: &Value, dispatch: &mut D) -> ToolResult
-    where
-        D: FnMut(&str, Option<&Value>) -> ToolResult,
-    {
-        let number = |field: &str| args.get(field).and_then(Value::as_u64).map(|n| n as usize);
-        let offset = number("offset").unwrap_or(0);
-        let limit = number("limit")
+    /// A page is read to the end of the note and is cut in `finish`, so that the
+    /// length of the note is known without a parse of the result text.
+    fn prepare(&self, vault: &VaultRoot, name: &str, args: Option<&Value>) -> PreparedCall {
+        // A link must be followed before the call moves or deletes it.
+        let key = |field: &str| args.and_then(|args| note_key(vault, args, field));
+        let (changed, renamed_to) = match name {
+            "rename_note" => (key("old_path"), key("new_path")),
+            "update_note" | "create_note" | "delete_note" => (key("path"), None),
+            _ => (None, None),
+        };
+        let mut call = PreparedCall { args: args.cloned(), page: None, changed, renamed_to };
+        let fields = call.args.as_mut().and_then(Value::as_object_mut);
+        let Some(fields) = fields.filter(|_| PAGED_TOOLS.contains(&name)) else {
+            return call;
+        };
+        let number = |value: Option<&Value>| value.and_then(Value::as_u64).map(|n| n as usize);
+        let offset = number(fields.get("offset")).unwrap_or(0);
+        let limit = number(fields.remove("limit").as_ref())
             .filter(|limit| *limit > 0)
             .unwrap_or(READ_NOTE_MAX_CHARS)
             .min(READ_NOTE_MAX_CHARS);
-        let key = note_key(vault, args, "path");
-        let first_mtime = key.as_ref().and_then(|key| self.notes.get(key)?.mtime);
-        let mut to_end = args.clone();
-        if let Some(fields) = to_end.as_object_mut() {
-            fields.remove("limit");
+        let note = (name == "read_note").then(|| key("path")).flatten();
+        if name == "read_note" {
+            let first_mtime = note.as_ref().and_then(|key| self.notes.get(key)?.mtime);
             let expected = fields.entry("expected_mtime").or_insert(Value::Null);
             if expected.is_null() {
                 *expected = first_mtime.into();
             }
         }
-        let result = dispatch("read_note", Some(&to_end));
-        if result.is_error {
-            return result;
-        }
-        let mtime = shown_mtime(&result);
-        // Only the first block is note text. The others are data about the note.
-        let mut blocks = result.content.into_iter();
-        let Some(ContentBlock::Text { text }) = blocks.next() else {
-            return ToolResult::error("read_note gave no text".into());
+        call.page = Some(PageRequest { offset, limit, note });
+        call
+    }
+
+    /// Records what the call did and gives the text for the model, which goes to
+    /// `position` in the messages of the turn.
+    fn finish(
+        &mut self,
+        name: &str,
+        call: PreparedCall,
+        result: &mut ToolResult,
+        position: usize,
+    ) -> String {
+        let Some(page) = call.page else {
+            if !result.is_error {
+                self.after_change(name, call.changed, call.renamed_to);
+            }
+            return truncate_tool_result(&tool_result_text(result));
         };
-        let page = page_note(&text, offset, Some(limit));
-        if let Some(key) = key {
-            self.record_page(key, offset, &page, mtime);
+        if !result.is_error {
+            let mtime = shown_mtime(result);
+            // Only the first block is note text. The others are data about the note.
+            if let Some(ContentBlock::Text { text }) = result.content.first_mut() {
+                let shown = page_note(name, text, page.offset, Some(page.limit));
+                if let Some(key) = page.note {
+                    self.record_page(key.clone(), page.offset, &shown, mtime);
+                    self.shown.insert(position, key);
+                }
+                *text = shown.text;
+            }
         }
-        let mut shown = ToolResult::text(page.text);
-        shown.content.extend(blocks);
-        shown
+        tool_result_text(result)
     }
 
     fn after_change(&mut self, name: &str, before: Option<NoteKey>, after: Option<NoteKey>) {
-        let Some(progress) = before.and_then(|key| self.notes.remove(&key)) else {
+        let Some(before) = before else {
             return;
         };
-        if let ("rename_note", Some(key)) = (name, after) {
-            self.notes.insert(key, progress);
+        let progress = self.notes.remove(&before);
+        let is_rename = name == "rename_note";
+        if let (true, Some(progress), Some(after)) = (is_rename, progress, after) {
+            for key in self.shown.values_mut().filter(|key| **key == before) {
+                *key = after.clone();
+            }
+            self.notes.insert(after, progress);
+        } else {
+            self.shown.retain(|_, key| *key != before);
         }
     }
 
-    fn dispatch<D>(
-        &mut self,
-        vault: &VaultRoot,
-        name: &str,
-        args: Option<&Value>,
-        dispatch: &mut D,
-    ) -> (ToolResult, String)
-    where
-        D: FnMut(&str, Option<&Value>) -> ToolResult,
-    {
-        if let ("read_note", Some(args)) = (name, args) {
-            let result = self.read_page(vault, args, dispatch);
-            let text = tool_result_text(&result);
-            return (result, text);
+    /// The history of a chat holds no tool results, so the model starts each turn
+    /// with no text of the notes that it read before.
+    fn begin_turn(&mut self) {
+        self.shown.clear();
+        for progress in self.notes.values_mut() {
+            progress.read_to = 0;
         }
-        // A link must be followed before the call moves or deletes it.
-        let key = |field: &str| args.and_then(|args| note_key(vault, args, field));
-        let (before, after) = match name {
-            "rename_note" => (key("old_path"), key("new_path")),
-            "update_note" | "create_note" | "delete_note" => (key("path"), None),
-            _ => (None, None),
-        };
-        let result = dispatch(name, args);
-        if !result.is_error {
-            self.after_change(name, before, after);
+    }
+
+    /// The model no longer has the text of the result at `position`.
+    fn forget_result(&mut self, position: usize) {
+        let note = self.shown.remove(&position);
+        if let Some(progress) = note.and_then(|key| self.notes.get_mut(&key)) {
+            progress.read_to = 0;
         }
-        let text = truncate_tool_result(&tool_result_text(&result));
-        (result, text)
     }
 }
 
@@ -313,6 +389,73 @@ pub fn evict_history(history: Vec<AiMessage>) -> Vec<AiMessage> {
     kept
 }
 
+fn context_len(message: &AiMessage) -> usize {
+    let calls = message.tool_calls.iter().flatten();
+    message_char_len(message) + calls.map(|call| call.arguments.chars().count()).sum::<usize>()
+}
+
+/// Shortens the messages of one model call to `limit`, oldest first: the chat
+/// before the turn, then the tool results and the written text of the turn. The
+/// prompt, the last calls and the last result stay, and each call keeps its
+/// result. Gives the positions in `turn` of the results that were removed.
+fn fit_context(chat: &mut Vec<AiMessage>, turn: &mut [AiMessage], limit: usize) -> Vec<usize> {
+    let mut total: usize = chat.iter().chain(turn.iter()).map(context_len).sum();
+    let mut dropped = 0;
+    while let Some(message) = chat.get(dropped) {
+        let is_orphan = dropped > 0 && message.role == "tool";
+        if total <= limit && !is_orphan {
+            break;
+        }
+        total -= context_len(message);
+        dropped += 1;
+    }
+    chat.drain(..dropped);
+
+    let last_calls = turn.iter().rposition(|message| message.tool_calls.is_some());
+    let mut removed = Vec::new();
+    for position in 1..turn.len().saturating_sub(1) {
+        if total <= limit {
+            break;
+        }
+        if Some(position) == last_calls {
+            continue;
+        }
+        let message = &mut turn[position];
+        let before = context_len(message);
+        if message.role == "tool" {
+            if before <= REMOVED_RESULT.len() {
+                continue;
+            }
+            message.content = AiMessageContent::Text(REMOVED_RESULT.into());
+            removed.push(position);
+        }
+        for call in message.tool_calls.iter_mut().flatten() {
+            call.arguments = shorten_arguments(&call.arguments);
+        }
+        total = total + context_len(message) - before;
+    }
+    removed
+}
+
+fn shorten_arguments(arguments: &str) -> String {
+    let Ok(mut value) = serde_json::from_str(arguments) else {
+        return arguments.to_string();
+    };
+    shorten_texts(&mut value);
+    value.to_string()
+}
+
+fn shorten_texts(value: &mut Value) {
+    match value {
+        Value::String(text) if text.chars().nth(KEPT_ARGUMENT_CHARS).is_some() => {
+            *text = REMOVED_ARGUMENT.into();
+        }
+        Value::Array(items) => items.iter_mut().for_each(shorten_texts),
+        Value::Object(fields) => fields.values_mut().for_each(shorten_texts),
+        _ => {}
+    }
+}
+
 // Scope-aware so a narrowed surface never advertises an "edit" capability the
 // selector will refuse at dispatch. Consent is not described here: it can
 // change mid-run, and a system prompt cannot.
@@ -341,12 +484,25 @@ Only act within this vault; do not assume access to anything outside the tool ca
     )
 }
 
-fn parse_arguments(arguments: &str) -> Option<Value> {
-    let trimmed = arguments.trim();
-    if trimmed.is_empty() {
-        return None;
+/// `None` when the model sent no arguments, which some models write as `null`.
+fn parse_arguments(arguments: &str) -> Result<Option<Value>, String> {
+    if arguments.trim().is_empty() {
+        return Ok(None);
     }
-    serde_json::from_str(trimmed).ok()
+    match serde_json::from_str(arguments) {
+        Ok(Value::Null) => Ok(None),
+        Ok(value @ Value::Object(_)) => Ok(Some(value)),
+        Ok(_) => Err("expected a JSON object".into()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// A server can refuse each later request when the history has broken JSON.
+fn replayed_arguments(arguments: &str) -> &str {
+    match parse_arguments(arguments) {
+        Ok(Some(_)) => arguments,
+        _ => "{}",
+    }
 }
 
 fn summarize_arguments(arguments: &str, parsed: Option<&Value>) -> String {
@@ -395,7 +551,7 @@ fn assistant_tool_call_message(text: &str, calls: &[(String, String, String)]) -
                 .map(|(id, name, arguments)| AiToolCall {
                     id: id.clone(),
                     name: name.clone(),
-                    arguments: arguments.clone(),
+                    arguments: replayed_arguments(arguments).to_string(),
                 })
                 .collect(),
         ),
@@ -445,14 +601,53 @@ pub fn native_permission_options() -> Vec<PermissionOptionSpec> {
 
 pub const NATIVE_AGENT_ID: &str = "native";
 
+struct FinishedCall {
+    result: ToolResult,
+    was_stopped: bool,
+}
+
+/// Runs a tool on a thread that may block. Stop ends the wait for a read. It does
+/// not end a write, so the run waits for the result and reports it. `None` when
+/// the run stopped with nothing to report.
+async fn run_tool<D>(
+    dispatch: &Arc<D>,
+    name: &str,
+    args: Option<Value>,
+    mutating: bool,
+    abort_rx: &mut oneshot::Receiver<()>,
+) -> Option<FinishedCall>
+where
+    D: Fn(&str, Option<&Value>) -> ToolResult + Send + Sync + 'static,
+{
+    let mut work = tokio::task::spawn_blocking({
+        let dispatch = dispatch.clone();
+        let name = name.to_string();
+        move || dispatch(&name, args.as_ref())
+    });
+    let (joined, was_stopped) = tokio::select! {
+        biased;
+        joined = &mut work => (joined, false),
+        Ok(()) = &mut *abort_rx, if !abort_rx.is_terminated() => {
+            if !mutating {
+                return None;
+            }
+            (work.await, true)
+        }
+    };
+    let result = joined
+        .unwrap_or_else(|error| ToolResult::error(format!("Tool '{name}' failed: {error}")));
+    Some(FinishedCall { result, was_stopped })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn run_native_turn<C, D, E, A>(
     client: C,
     vault: VaultRoot,
-    mut dispatch: D,
+    dispatch: D,
+    note_reads: &mut NoteReads,
     session_id: String,
     system_prompt: String,
-    mut history: Vec<AiMessage>,
+    history: Vec<AiMessage>,
     catalog: Vec<ToolDefinition>,
     toolset: ToolSelector,
     max_iterations: u32,
@@ -462,7 +657,7 @@ pub async fn run_native_turn<C, D, E, A>(
     approval: A,
 ) where
     C: ModelClient,
-    D: FnMut(&str, Option<&Value>) -> ToolResult,
+    D: Fn(&str, Option<&Value>) -> ToolResult + Send + Sync + 'static,
     E: FnMut(AgentEvent),
     A: Fn(&PermissionRequestSpec) -> NativeGate,
 {
@@ -481,7 +676,11 @@ pub async fn run_native_turn<C, D, E, A>(
 
     let mut num_turns: u32 = 0;
     let mut stopped_at_cap = false;
-    let mut note_reads = NoteReads::default();
+    let dispatch = Arc::new(dispatch);
+    let mut chat = history;
+    // The prompt is the last message, and the turn adds its messages after it.
+    let mut turn = chat.split_off(chat.len().saturating_sub(1));
+    note_reads.begin_turn();
 
     loop {
         if abort_rx.try_recv().is_ok() {
@@ -499,9 +698,12 @@ pub async fn run_native_turn<C, D, E, A>(
         }
         num_turns += 1;
 
-        let mut messages = Vec::with_capacity(history.len() + 1);
+        for position in fit_context(&mut chat, &mut turn, client.context_max_chars()) {
+            note_reads.forget_result(position);
+        }
+        let mut messages = Vec::with_capacity(chat.len() + turn.len() + 1);
         messages.push(system_message(system_prompt.clone()));
-        messages.extend(history.iter().cloned());
+        messages.extend(chat.iter().chain(&turn).cloned());
 
         let mut stream = std::pin::pin!(client.stream_turn(messages, allowed.clone()));
         let mut assistant_text = String::new();
@@ -553,7 +755,7 @@ pub async fn run_native_turn<C, D, E, A>(
             break;
         }
 
-        history.push(assistant_tool_call_message(&assistant_text, &tool_calls));
+        turn.push(assistant_tool_call_message(&assistant_text, &tool_calls));
 
         for (id, name, arguments) in tool_calls {
             if abort_rx.try_recv().is_ok() {
@@ -563,7 +765,10 @@ pub async fn run_native_turn<C, D, E, A>(
                 return;
             }
 
-            let args_value = parse_arguments(&arguments);
+            let (args_value, argument_error) = match parse_arguments(&arguments) {
+                Ok(value) => (value, None),
+                Err(error) => (None, Some(error)),
+            };
             let input_summary = summarize_arguments(&arguments, args_value.as_ref());
             let paths = args_value
                 .as_ref()
@@ -580,10 +785,24 @@ pub async fn run_native_turn<C, D, E, A>(
                 locations: Vec::new(),
             });
 
-            if !allowed_names.contains(&name) {
-                let denial = format!(
+            let refusal = if !allowed_names.contains(&name) {
+                Some(format!(
                     "Tool '{name}' is not available on this surface and was not executed."
-                );
+                ))
+            } else if let Some(error) = argument_error {
+                Some(format!(
+                    "Tool '{name}' was not executed. Its arguments are not valid JSON: {error}. \
+                     Send the arguments again as one JSON object."
+                ))
+            } else {
+                // Ahead of the consent gate on purpose: an unattended run has nobody
+                // to prompt, so a write must be refused outright rather than parked.
+                unattended
+                    .then(|| proposal_only_refusal(&name, args_value.as_ref(), mutating))
+                    .flatten()
+                    .or_else(|| note_reads.overwrite_refusal(&vault, &name, args_value.as_ref()?))
+            };
+            if let Some(denial) = refusal {
                 emit(AgentEvent::ToolEnd {
                     id: id.clone(),
                     name: name.clone(),
@@ -594,28 +813,7 @@ pub async fn run_native_turn<C, D, E, A>(
                     edit_operations: None,
                     proposals: None,
                 });
-                history.push(tool_result_message(&id, denial));
-                continue;
-            }
-
-            // Ahead of the consent gate on purpose: an unattended run has nobody
-            // to prompt, so a write must be refused outright rather than parked.
-            if let Some(denial) = unattended
-                .then(|| proposal_only_refusal(&name, args_value.as_ref(), mutating))
-                .flatten()
-                .or_else(|| note_reads.overwrite_refusal(&vault, &name, args_value.as_ref()?))
-            {
-                emit(AgentEvent::ToolEnd {
-                    id: id.clone(),
-                    name: name.clone(),
-                    ok: false,
-                    result_summary: Some(summarize_chars(&denial, SUMMARY_MAX_CHARS)),
-                    paths,
-                    mutating,
-                    edit_operations: None,
-                    proposals: None,
-                });
-                history.push(tool_result_message(&id, denial));
+                turn.push(tool_result_message(&id, denial));
                 continue;
             }
 
@@ -679,12 +877,18 @@ pub async fn run_native_turn<C, D, E, A>(
                     edit_operations: None,
                     proposals: None,
                 });
-                history.push(tool_result_message(&id, denial));
+                turn.push(tool_result_message(&id, denial));
                 continue;
             }
 
-            let (result, text) =
-                note_reads.dispatch(&vault, &name, args_value.as_ref(), &mut dispatch);
+            let call = note_reads.prepare(&vault, &name, args_value.as_ref());
+            let finished =
+                run_tool(&dispatch, &name, call.args.clone(), mutating, &mut abort_rx).await;
+            let Some(FinishedCall { mut result, was_stopped }) = finished else {
+                emit(AgentEvent::Error { message: "aborted".into() });
+                return;
+            };
+            let text = note_reads.finish(&name, call, &mut result, turn.len());
             let ok = !result.is_error;
             emit(AgentEvent::ToolEnd {
                 id: id.clone(),
@@ -696,7 +900,11 @@ pub async fn run_native_turn<C, D, E, A>(
                     edit_operations: (!result.edit_operations.is_empty()).then(|| result.edit_operations.clone()),
                 proposals: (!result.proposals.is_empty()).then(|| result.proposals.clone()),
             });
-            history.push(tool_result_message(&id, text));
+            turn.push(tool_result_message(&id, text));
+            if was_stopped {
+                emit(AgentEvent::Error { message: "aborted".into() });
+                return;
+            }
         }
     }
 
@@ -713,11 +921,12 @@ pub async fn run_native_turn<C, D, E, A>(
 
 pub struct TransportModelClient {
     provider_config: AiProviderConfig,
+    idle_limit: Option<Duration>,
 }
 
 impl TransportModelClient {
-    pub fn new(provider_config: AiProviderConfig) -> Self {
-        Self { provider_config }
+    pub fn new(provider_config: AiProviderConfig, idle_limit: Option<Duration>) -> Self {
+        Self { provider_config, idle_limit }
     }
 }
 
@@ -725,6 +934,7 @@ async fn request_completion(
     config: AiProviderConfig,
     messages: Vec<AiMessage>,
     tools: Vec<ToolDefinition>,
+    idle_limit: Option<Duration>,
     tx: tokio::sync::mpsc::UnboundedSender<AiStreamEvent>,
 ) -> Result<(), String> {
     let AiTransport::Api {
@@ -748,29 +958,39 @@ async fn request_completion(
     if let Some(token) = auth_token {
         request = request.bearer_auth(token);
     }
-    let response = request
-        .send()
-        .await
+    let deadline = super::stream::deadline_after(idle_limit);
+    let response = super::stream::finish_by(deadline, request.send())
+        .await?
         .map_err(|e| format!("Could not reach AI server: {e}"))?;
 
-    super::stream::consume_sse_response(response, &mut |event| {
+    super::stream::consume_sse_within(response, idle_limit, &mut |event| {
         let _ = tx.send(event);
     })
     .await
 }
 
 impl ModelClient for TransportModelClient {
+    fn context_max_chars(&self) -> usize {
+        self.provider_config
+            .context_window_tokens
+            .filter(|tokens| *tokens > 0)
+            .map_or(HISTORY_MAX_CHARS, |tokens| {
+                (tokens as usize * HISTORY_CHARS_PER_WINDOW_TOKEN).min(HISTORY_MAX_CHARS)
+            })
+    }
+
     fn stream_turn(
         &self,
         messages: Vec<AiMessage>,
         tools: Vec<ToolDefinition>,
     ) -> impl Stream<Item = AiStreamEvent> + Send {
         let config = self.provider_config.clone();
+        let idle_limit = self.idle_limit;
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
             // The turn drops the receiver when it stops, which closes the request.
             tokio::select! {
-                result = request_completion(config, messages, tools, tx.clone()) => {
+                result = request_completion(config, messages, tools, idle_limit, tx.clone()) => {
                     if let Err(error) = result {
                         let _ = tx.send(AiStreamEvent::Error { error });
                     }
@@ -804,7 +1024,12 @@ pub fn spawn_native_turn(
     let max_iterations = resolve_max_iterations(spec.max_iterations, spec.unattended);
     let spec_unattended = spec.unattended;
     let session_id = request_id.clone();
-    let client = TransportModelClient::new(spec.provider_config);
+    let last_turn = spec.resume_session_id;
+    let idle_limit = spec
+        .timeout_seconds
+        .filter(|seconds| *seconds > 0)
+        .map(|seconds| Duration::from_secs(seconds.into()));
+    let client = TransportModelClient::new(spec.provider_config, idle_limit);
     let toolset = spec.toolset;
 
     let emit_app = app.clone();
@@ -833,10 +1058,13 @@ pub fn spawn_native_turn(
     let app_clone = app.clone();
     let req_id = request_id.clone();
     tokio::spawn(async move {
+        let state = app_clone.state::<AgentRunState>();
+        let mut note_reads = state.note_reads().take(last_turn.as_deref());
         run_native_turn(
             client,
             vault,
             dispatch,
+            &mut note_reads,
             session_id,
             system_prompt,
             history,
@@ -849,7 +1077,7 @@ pub fn spawn_native_turn(
             approval,
         )
         .await;
-        let state = app_clone.state::<AgentRunState>();
+        state.note_reads().keep(req_id.clone(), note_reads);
         state.remove_handle(&req_id).await;
         // A native turn IS its session; nothing outlives it that a flip could
         // still be addressed to.
