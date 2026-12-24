@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WatcherService } from "$lib/features/watcher/application/watcher_service";
 import { create_mock_watcher_port } from "../helpers/mock_ports";
-import type { VaultId } from "$lib/shared/types/ids";
+import { as_vault_id, type VaultId } from "$lib/shared/types/ids";
 
 function setup() {
   const port = create_mock_watcher_port();
@@ -420,6 +420,18 @@ describe("WatcherService", () => {
       expect(service.is_moved_away("notes/test.md")).toBe(true);
 
       vi.advanceTimersByTime(1);
+      expect(service.is_moved_away("notes/test.md")).toBe(false);
+    });
+
+    it("does not count in the next vault, where the end of the move does not arrive", async () => {
+      const { service } = setup();
+
+      await service.start(as_vault_id("first"));
+      service.begin_move("notes/test.md");
+      await service.start(as_vault_id("first"));
+      expect(service.is_moved_away("notes/test.md")).toBe(true);
+
+      await service.start(as_vault_id("second"));
       expect(service.is_moved_away("notes/test.md")).toBe(false);
     });
   });

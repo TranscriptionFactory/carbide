@@ -113,19 +113,19 @@ fn checkpoint_outcome_text_covers_created_warning_and_clean_tree() {
 }
 
 #[test]
-fn git_status_requires_vault_id() {
+fn git_status_requires_nothing() {
     let defs = git::tool_definitions();
     let def = defs.iter().find(|d| d.name == "git_status").unwrap();
-    assert!(def.input_schema.required.contains(&"vault_id".to_string()));
-    assert_eq!(def.input_schema.required.len(), 1);
+    assert!(!def.input_schema.required.contains(&"vault_id".to_string()));
+    assert_eq!(def.input_schema.required.len(), 0);
 }
 
 #[test]
-fn git_log_requires_vault_id() {
+fn git_log_requires_nothing() {
     let defs = git::tool_definitions();
     let def = defs.iter().find(|d| d.name == "git_log").unwrap();
-    assert!(def.input_schema.required.contains(&"vault_id".to_string()));
-    assert_eq!(def.input_schema.required.len(), 1);
+    assert!(!def.input_schema.required.contains(&"vault_id".to_string()));
+    assert_eq!(def.input_schema.required.len(), 0);
 }
 
 #[test]

@@ -565,3 +565,15 @@ mod ai_provider_test_request;
 
 #[path = "../../tests/toolchain_install_binary.rs"]
 mod toolchain_install_binary;
+
+#[path = "../../tests/mcp_hidden_link_targets.rs"]
+mod mcp_hidden_link_targets;
+
+#[path = "../../tests/mcp_note_lists.rs"]
+mod mcp_note_lists;
+
+#[path = "../../tests/mcp_tool_texts.rs"]
+mod mcp_tool_texts;
+
+#[path = "../../tests/mcp_move_events.rs"]
+mod mcp_move_events;

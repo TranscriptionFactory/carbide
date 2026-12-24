@@ -39,13 +39,10 @@ fn metadata_tool_definitions_count() {
 }
 
 #[test]
-fn get_note_metadata_requires_vault_id_and_path() {
+fn get_note_metadata_requires_only_path() {
     let defs = metadata::tool_definitions();
     let meta_def = defs.iter().find(|d| d.name == "get_note_metadata").unwrap();
-    assert!(meta_def
-        .input_schema
-        .required
-        .contains(&"vault_id".to_string()));
+    assert!(!meta_def.input_schema.required.contains(&"vault_id".to_string()));
     assert!(meta_def.input_schema.required.contains(&"path".to_string()));
 }
 

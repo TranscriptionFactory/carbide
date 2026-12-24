@@ -122,6 +122,7 @@ function mount_reactor(options: { is_dirty: boolean; note_path?: string }) {
     graph_service as never,
     workspace_reconcile,
     NO_DOC_SERVICE,
+    { follow_move: vi.fn() },
   );
 
   return {
@@ -577,6 +578,7 @@ describe("watcher_reactor", () => {
       graph_service as never,
       workspace_reconcile,
       NO_DOC_SERVICE,
+      { follow_move: vi.fn() },
     );
 
     await flush_effects();
@@ -774,6 +776,7 @@ describe("watcher_reactor", () => {
       graph_service as never,
       workspace_reconcile,
       NO_DOC_SERVICE,
+      { follow_move: vi.fn() },
     );
 
     await flush_effects();
@@ -838,6 +841,7 @@ describe("watcher_reactor", () => {
       graph_service as never,
       workspace_reconcile,
       NO_DOC_SERVICE,
+      { follow_move: vi.fn() },
     );
 
     await flush_effects();

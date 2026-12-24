@@ -358,3 +358,39 @@ fn a_long_pasted_text_still_finds_a_note_by_its_first_words() {
 
     assert_eq!(paths(&ask(&vault, &text)), vec!["zebra-new.md"]);
 }
+
+fn keywords(vault: &Vault, text: &str) -> Vec<HybridSearchHit> {
+    hybrid::context_keyword_search(&vault.conn, &query(text), 15, true).expect("keyword search")
+}
+
+#[test]
+fn a_keyword_search_of_an_agent_answers_a_question() {
+    let vault = vault(&[ZEBRA, ("bread.md", "What to do with flour and water")]);
+    assert_eq!(paths(&keywords(&vault, "What confuses biting flies?")), vec!["zebra-new.md"]);
+}
+
+#[test]
+fn a_keyword_search_of_an_agent_does_not_match_letters_in_sequence() {
+    let vault = vault(&[("zinc-ebola-report-archive.md", "nothing here")]);
+    assert!(keywords(&vault, "zebra").is_empty());
+}
+
+#[test]
+fn a_keyword_search_of_an_agent_ranks_whole_matches_first_with_positive_scores() {
+    let vault = vault(&[
+        ("partial.md", "flies flies flies"),
+        ("whole.md", "biting insects, for example flies"),
+    ]);
+    let hits = keywords(&vault, "biting flies");
+    assert_eq!(paths(&hits), vec!["whole.md", "partial.md"]);
+    assert!(hits[0].score > hits[1].score && hits[1].score > 0.0, "{hits:?}");
+    assert!(hits.iter().all(|hit| hit.snippet.is_some()), "{hits:?}");
+}
+
+#[test]
+fn a_keyword_search_of_an_agent_gives_the_hits_of_a_search_with_no_model() {
+    let vault = vault(&[ZEBRA, ("flies.md", "flies"), ("annual-report.md", "text")]);
+    for text in ["What confuses flies?", "annual report", "zebra stripe"] {
+        assert_eq!(paths(&keywords(&vault, text)), paths(&ask(&vault, text)), "{text}");
+    }
+}

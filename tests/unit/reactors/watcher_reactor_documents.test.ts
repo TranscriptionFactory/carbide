@@ -96,6 +96,7 @@ function mount() {
     { invalidate_cache: vi.fn().mockResolvedValue(undefined) } as never,
     vi.fn().mockResolvedValue(undefined),
     document_service,
+    { follow_move: vi.fn() },
     canvas_service,
   );
 

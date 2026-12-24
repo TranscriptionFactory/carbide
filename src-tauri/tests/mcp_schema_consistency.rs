@@ -61,8 +61,9 @@ fn check_tool<T: Serialize + Default + DeserializeOwned>(def: &ToolDefinition) {
         );
     }
 
-    // (b) A tool that describes vault_id as optional must genuinely parse
-    //     without it (and must not list it as required).
+    // (b) A tool that describes vault_id as optional must not list it as
+    //     required, and must parse the arguments that the router completes with
+    //     the vault of the session or the open vault.
     if let Some(prop) = def.input_schema.properties.get("vault_id") {
         if prop.description.as_deref() == Some(VAULT_ID_OPTIONAL_DESC) {
             assert!(
@@ -71,6 +72,9 @@ fn check_tool<T: Serialize + Default + DeserializeOwned>(def: &ToolDefinition) {
                 def.name
             );
             let args = dummy_object_excluding(&def.input_schema, "vault_id");
+            let args = McpRouter::new()
+                .arguments_with_vault(Some(&args), || Some("open".into()))
+                .expect("arguments");
             assert!(
                 serde_json::from_value::<T>(args.clone()).is_ok(),
                 "{}: is described as optional-vault but fails to parse without vault_id (args={})",

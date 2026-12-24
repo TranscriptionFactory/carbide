@@ -6,8 +6,8 @@ use git2::{Repository, Signature};
 use crate::features::mcp::cli_routes::set_task_status;
 use crate::features::mcp::shared_ops::{listable_notes, OpError};
 use crate::features::mcp::tools::git::note_version;
-use crate::features::notes::service::{build_note_meta, NoteMeta};
 use crate::features::tasks::types::TaskStatus;
+use crate::shared::vault_ignore::VaultIgnoreMatcher;
 
 const TASK: &str = "- [ ] task\n";
 
@@ -43,15 +43,8 @@ fn commit_all(root: &Path) -> String {
         .to_string()
 }
 
-fn metas(root: &Path, paths: &[&str]) -> Vec<NoteMeta> {
-    paths
-        .iter()
-        .map(|path| build_note_meta(root, path, None).expect("meta"))
-        .collect()
-}
-
-fn paths(notes: Vec<NoteMeta>) -> Vec<String> {
-    notes.into_iter().map(|note| note.path).collect()
+fn list(root: &Path, folder: Option<&str>) -> Result<Vec<String>, OpError> {
+    listable_notes(root, &VaultIgnoreMatcher::default(), folder)
 }
 
 #[test]
@@ -127,17 +120,18 @@ fn list_leaves_out_notes_that_the_note_tools_refuse() {
     let files = [".claude/x.md", "a/.hidden/b.md", "a/.c.md", "a/d.md", "e.md"];
     let vault = vault_with(&files.map(|path| (path, "body")));
 
-    let all = listable_notes(metas(vault.path(), &files), None).expect("list");
-    let in_folder = listable_notes(metas(vault.path(), &files), Some("a")).expect("list");
+    let all = list(vault.path(), None).expect("list");
+    let in_folder = list(vault.path(), Some("a")).expect("list");
 
-    assert_eq!(paths(all), ["a/d.md", "e.md"]);
-    assert_eq!(paths(in_folder), ["a/d.md"]);
+    assert_eq!(all, ["a/d.md", "e.md"]);
+    assert_eq!(in_folder, ["a/d.md"]);
 }
 
 #[test]
 fn list_refuses_a_hidden_folder() {
-    for folder in [".claude", "a/.hidden/"] {
-        let message = refusal(listable_notes(Vec::new(), Some(folder)));
+    let vault = vault_with(&[]);
+    for folder in [".claude", "a/.hidden"] {
+        let message = refusal(list(vault.path(), Some(folder)));
         assert!(message.contains(&format!("\"{folder}\"")), "{message}");
     }
 }

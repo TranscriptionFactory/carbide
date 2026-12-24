@@ -249,6 +249,29 @@ pub(crate) fn context_search_with_embedder(
     Ok(hits)
 }
 
+/// The keyword half of [`context_search`], for a caller that has no query vector
+/// and no vector index.
+pub(crate) fn context_keyword_search(
+    conn: &Connection,
+    query: &SearchQueryInput,
+    limit: usize,
+    include_linked: bool,
+) -> Result<Vec<HybridSearchHit>, String> {
+    fuse_legs(
+        conn,
+        &VectorIndex::new(0),
+        || Ok(None),
+        query,
+        limit,
+        None,
+        include_linked,
+        None,
+        true,
+        append_name_only_hits,
+    )
+    .map(|(hits, _)| hits)
+}
+
 fn attach_matched_sections(
     conn: &Connection,
     query: &SearchQueryInput,

@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::AppHandle;
 
-use crate::features::mcp::tools::{parse_args, prop};
+use crate::features::mcp::shared_ops::VAULT_ID_OPTIONAL_DESC;
+use crate::features::mcp::tools::{add_page_properties, list_page, parse_args, prop};
 use crate::features::mcp::types::{InputSchema, PropertySchema, ToolDefinition, ToolResult};
 use crate::features::search::db as search_db;
 use crate::features::search::model::{BaseFilter, BaseQuery};
@@ -31,7 +32,7 @@ pub fn dispatch(app: &AppHandle, name: &str, arguments: Option<&Value>) -> Optio
 
 fn get_backlinks_def() -> ToolDefinition {
     let mut properties = HashMap::new();
-    properties.insert("vault_id".into(), prop("string", "Vault identifier (use list_vaults to discover IDs)"));
+    properties.insert("vault_id".into(), prop("string", VAULT_ID_OPTIONAL_DESC));
     properties.insert(
         "path".into(),
         prop(
@@ -39,6 +40,7 @@ fn get_backlinks_def() -> ToolDefinition {
             "Vault-relative path to the note (e.g. 'folder/note.md')",
         ),
     );
+    add_page_properties(&mut properties);
 
     ToolDefinition {
         name: "get_backlinks".into(),
@@ -47,14 +49,14 @@ fn get_backlinks_def() -> ToolDefinition {
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
-            required: vec!["vault_id".into(), "path".into()],
+            required: vec!["path".into()],
         },
     }
 }
 
 fn get_outgoing_links_def() -> ToolDefinition {
     let mut properties = HashMap::new();
-    properties.insert("vault_id".into(), prop("string", "Vault identifier (use list_vaults to discover IDs)"));
+    properties.insert("vault_id".into(), prop("string", VAULT_ID_OPTIONAL_DESC));
     properties.insert(
         "path".into(),
         prop(
@@ -62,6 +64,7 @@ fn get_outgoing_links_def() -> ToolDefinition {
             "Vault-relative path to the note (e.g. 'folder/note.md')",
         ),
     );
+    add_page_properties(&mut properties);
 
     ToolDefinition {
         name: "get_outgoing_links".into(),
@@ -72,30 +75,31 @@ fn get_outgoing_links_def() -> ToolDefinition {
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
-            required: vec!["vault_id".into(), "path".into()],
+            required: vec!["path".into()],
         },
     }
 }
 
 fn list_properties_def() -> ToolDefinition {
     let mut properties = HashMap::new();
-    properties.insert("vault_id".into(), prop("string", "Vault identifier (use list_vaults to discover IDs)"));
+    properties.insert("vault_id".into(), prop("string", VAULT_ID_OPTIONAL_DESC));
+    add_page_properties(&mut properties);
 
     ToolDefinition {
         name: "list_properties".into(),
         mutating: false,
-        description: "List all frontmatter property names across the vault with their inferred types, occurrence counts, and sample values. Use this to discover available property names before calling query_notes_by_property.".into(),
+        description: "List all frontmatter property names across the vault with their inferred types, occurrence counts, and sample values. A sample that ends in … is cut. Use this to discover available property names before calling query_notes_by_property.".into(),
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
-            required: vec!["vault_id".into()],
+            required: vec![],
         },
     }
 }
 
 fn query_notes_by_property_def() -> ToolDefinition {
     let mut properties = HashMap::new();
-    properties.insert("vault_id".into(), prop("string", "Vault identifier (use list_vaults to discover IDs)"));
+    properties.insert("vault_id".into(), prop("string", VAULT_ID_OPTIONAL_DESC));
     properties.insert(
         "property".into(),
         prop("string", "Property name to filter on. Use list_properties to discover frontmatter names. Also accepts pseudo-properties: 'modified'/'accessed' (note mtime), 'created' (note ctime), 'tag'/'tags' (matches the note's tags), and 'content' (full-text body match)."),
@@ -143,7 +147,7 @@ fn query_notes_by_property_def() -> ToolDefinition {
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
-            required: vec!["vault_id".into(), "property".into()],
+            required: vec!["property".into()],
         },
     }
 }
@@ -152,11 +156,19 @@ fn query_notes_by_property_def() -> ToolDefinition {
 pub(crate) struct PathArgs {
     pub vault_id: String,
     pub path: String,
+    #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct VaultArgs {
     pub vault_id: String,
+    #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -188,7 +200,7 @@ fn handle_get_backlinks(app: &AppHandle, arguments: Option<&Value>) -> ToolResul
                 .iter()
                 .map(|n| format!("{}\t{}", n.path, n.title))
                 .collect();
-            ToolResult::text(lines.join("\n"))
+            ToolResult::text(list_page("get_backlinks", &lines, args.offset, args.limit))
         }
         Err(e) => ToolResult::error(e),
     }
@@ -211,7 +223,7 @@ fn handle_get_outgoing_links(app: &AppHandle, arguments: Option<&Value>) -> Tool
                 .iter()
                 .map(|n| format!("{}\t{}", n.path, n.title))
                 .collect();
-            ToolResult::text(lines.join("\n"))
+            ToolResult::text(list_page("get_outgoing_links", &lines, args.offset, args.limit))
         }
         Err(e) => ToolResult::error(e),
     }
@@ -233,26 +245,32 @@ fn handle_list_properties(app: &AppHandle, arguments: Option<&Value>) -> ToolRes
             let lines: Vec<String> = props
                 .iter()
                 .map(|p| {
-                    let values_str = p
-                        .unique_values
-                        .as_ref()
-                        .map(|vs| {
-                            if vs.is_empty() {
-                                String::new()
-                            } else {
-                                format!("\n  values: {}", vs.join(", "))
-                            }
-                        })
-                        .unwrap_or_default();
+                    let values_str = match p.unique_values.as_deref() {
+                        None | Some([]) => String::new(),
+                        Some(values) => {
+                            let samples: Vec<String> =
+                                values.iter().map(|value| sample_value(value)).collect();
+                            format!("\n  values: {}", samples.join(", "))
+                        }
+                    };
                     format!(
                         "{} ({})\t{} notes{}",
                         p.name, p.property_type, p.count, values_str
                     )
                 })
                 .collect();
-            ToolResult::text(lines.join("\n"))
+            ToolResult::text(list_page("list_properties", &lines, args.offset, args.limit))
         }
         Err(e) => ToolResult::error(e),
+    }
+}
+
+const SAMPLE_VALUE_CHARS: usize = 100;
+
+fn sample_value(value: &str) -> String {
+    match value.char_indices().nth(SAMPLE_VALUE_CHARS) {
+        Some((end, _)) => format!("{}…", &value[..end]),
+        None => value.to_string(),
     }
 }
 

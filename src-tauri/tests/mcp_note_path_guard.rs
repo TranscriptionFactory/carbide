@@ -160,25 +160,28 @@ fn metadata_refuses_hidden_and_non_note_files() {
 
 #[test]
 fn move_refuses_a_file_that_is_not_a_note() {
-    let message = refusal(ensure_move_paths("a/data.csv", "b", false));
+    let vault = tempfile::tempdir().expect("tempdir");
+    let message = refusal(ensure_move_paths(vault.path(), "a/data.csv", "b", false));
     assert!(message.contains("\"a/data.csv\""), "{message}");
 }
 
 #[test]
 fn move_refuses_hidden_sources_and_targets() {
+    let vault = tempfile::tempdir().expect("tempdir");
     for (path, to, is_folder) in [
         (".git", "b", true),
         ("a/.b.md", "b", false),
         ("a.md", ".git/hooks", false),
         ("folder", ".carbide/plugins", true),
     ] {
-        refusal(ensure_move_paths(path, to, is_folder));
+        refusal(ensure_move_paths(vault.path(), path, to, is_folder));
     }
 }
 
 #[test]
 fn move_accepts_notes_and_folders() {
-    assert!(ensure_move_paths("a.md", "", false).is_ok());
-    assert!(ensure_move_paths("a.md", "b/c", false).is_ok());
-    assert!(ensure_move_paths("folder", "b", true).is_ok());
+    let vault = tempfile::tempdir().expect("tempdir");
+    assert!(ensure_move_paths(vault.path(), "a.md", "", false).is_ok());
+    assert!(ensure_move_paths(vault.path(), "a.md", "b/c", false).is_ok());
+    assert!(ensure_move_paths(vault.path(), "folder", "b", true).is_ok());
 }

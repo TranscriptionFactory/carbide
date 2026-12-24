@@ -85,6 +85,7 @@ function mount(options: { primary_path: string; side_dirty: boolean }) {
     { invalidate_cache: vi.fn().mockResolvedValue(undefined) } as never,
     vi.fn().mockResolvedValue(undefined),
     { find_open_document: () => null, reload_document: vi.fn() } as never,
+    { follow_move: vi.fn() },
   );
   return {
     vault_id: vault.id,

@@ -7,40 +7,40 @@ fn graph_tool_definitions_count() {
 }
 
 #[test]
-fn get_backlinks_requires_vault_id_and_path() {
+fn get_backlinks_requires_only_path() {
     let defs = graph::tool_definitions();
     let def = defs.iter().find(|d| d.name == "get_backlinks").unwrap();
-    assert!(def.input_schema.required.contains(&"vault_id".to_string()));
+    assert!(!def.input_schema.required.contains(&"vault_id".to_string()));
     assert!(def.input_schema.required.contains(&"path".to_string()));
 }
 
 #[test]
-fn get_outgoing_links_requires_vault_id_and_path() {
+fn get_outgoing_links_requires_only_path() {
     let defs = graph::tool_definitions();
     let def = defs
         .iter()
         .find(|d| d.name == "get_outgoing_links")
         .unwrap();
-    assert!(def.input_schema.required.contains(&"vault_id".to_string()));
+    assert!(!def.input_schema.required.contains(&"vault_id".to_string()));
     assert!(def.input_schema.required.contains(&"path".to_string()));
 }
 
 #[test]
-fn list_properties_requires_vault_id() {
+fn list_properties_requires_nothing() {
     let defs = graph::tool_definitions();
     let def = defs.iter().find(|d| d.name == "list_properties").unwrap();
-    assert!(def.input_schema.required.contains(&"vault_id".to_string()));
-    assert_eq!(def.input_schema.required.len(), 1);
+    assert!(!def.input_schema.required.contains(&"vault_id".to_string()));
+    assert_eq!(def.input_schema.required.len(), 0);
 }
 
 #[test]
-fn query_notes_by_property_requires_vault_id_and_property() {
+fn query_notes_by_property_requires_only_property() {
     let defs = graph::tool_definitions();
     let def = defs
         .iter()
         .find(|d| d.name == "query_notes_by_property")
         .unwrap();
-    assert!(def.input_schema.required.contains(&"vault_id".to_string()));
+    assert!(!def.input_schema.required.contains(&"vault_id".to_string()));
     assert!(def.input_schema.required.contains(&"property".to_string()));
     assert!(!def.input_schema.required.contains(&"value".to_string()));
     assert!(!def.input_schema.required.contains(&"operator".to_string()));
@@ -69,18 +69,18 @@ fn references_tool_definitions_count() {
 }
 
 #[test]
-fn list_references_requires_vault_id() {
+fn list_references_requires_nothing() {
     let defs = references::tool_definitions();
     let def = defs.iter().find(|d| d.name == "list_references").unwrap();
-    assert!(def.input_schema.required.contains(&"vault_id".to_string()));
+    assert!(!def.input_schema.required.contains(&"vault_id".to_string()));
     assert!(!def.input_schema.required.contains(&"limit".to_string()));
 }
 
 #[test]
-fn search_references_requires_vault_id_and_query() {
+fn search_references_requires_only_query() {
     let defs = references::tool_definitions();
     let def = defs.iter().find(|d| d.name == "search_references").unwrap();
-    assert!(def.input_schema.required.contains(&"vault_id".to_string()));
+    assert!(!def.input_schema.required.contains(&"vault_id".to_string()));
     assert!(def.input_schema.required.contains(&"query".to_string()));
 }
 
