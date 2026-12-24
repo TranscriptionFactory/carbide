@@ -361,6 +361,7 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
       context.search_store,
       context.tab_store,
       context.document_service,
+      context.secondary_editor_manager,
     ),
     create_local_links_sync_reactor(
       context.editor_store,
