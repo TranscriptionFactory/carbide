@@ -75,6 +75,7 @@ import type {
   DslSuggestProvider,
 } from "$lib/shared/types/dsl_suggestion";
 import { error_message } from "$lib/shared/utils/error_message";
+import { compute_text_change } from "$lib/features/editor/domain/source_editor_sync";
 import { create_logger } from "$lib/shared/utils/logger";
 
 const log = create_logger("editor_service");
@@ -555,6 +556,18 @@ export class EditorService {
       as_markdown_text(markdown),
     );
     this.editor_store.set_dirty(open_note.meta.id, true);
+  }
+
+  // A save reads the source pane, which takes a store change only at the next
+  // effect run.
+  sync_source_from_markdown(markdown: string) {
+    const source_view = this.editor_store.source_view_getter?.();
+    if (!source_view) return;
+    const changes = compute_text_change(
+      source_view.state.doc.toString(),
+      markdown,
+    );
+    if (changes) source_view.dispatch({ changes });
   }
 
   private is_visual_behind_source(): boolean {

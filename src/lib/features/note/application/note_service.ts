@@ -154,6 +154,7 @@ export class NoteService {
       if (this.editor_service.get_live_markdown() !== expected) return false;
       this.editor_service.sync_visual_from_markdown_undoable(updated);
       this.editor_store.set_markdown(primary.meta.id, updated);
+      this.editor_service.sync_source_from_markdown(updated);
       this.editor_store.set_dirty(primary.meta.id, true);
       return (await this.save_note(null, false, "primary")).status === "saved";
     }
