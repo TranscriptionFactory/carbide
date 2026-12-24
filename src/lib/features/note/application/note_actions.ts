@@ -37,7 +37,10 @@ import {
   type AbsoluteLinkTarget,
 } from "$lib/features/note/domain/absolute_link_target";
 import { is_draft_note_path } from "$lib/features/note/domain/ensure_open_note";
-import type { NoteRenameResult } from "$lib/features/note/types/note_service_result";
+import type {
+  NoteRenameResult,
+  NoteSaveResult,
+} from "$lib/features/note/types/note_service_result";
 import { is_linked_note_path, type NoteMeta } from "$lib/shared/types/note";
 import {
   as_markdown_text,
@@ -61,7 +64,7 @@ import { inject_initial_frontmatter } from "$lib/features/metadata";
 import { local_date_key } from "$lib/shared/utils/local_date";
 import { is_session_link } from "$lib/features/assistant";
 import { toast } from "$lib/shared/ui/toast";
-import { toast_error } from "$lib/shared/ui/error_toast";
+import { SAVE_TOAST_ID, toast_error } from "$lib/shared/ui/error_toast";
 
 type WikiLinkPayload = {
   raw_path: string;
@@ -1184,6 +1187,45 @@ export function register_note_actions(input: ActionRegistrationInput) {
     });
   }
 
+  function shown_note() {
+    return stores.tab.active_pane === "secondary"
+      ? (services.note.secondary_open_note() ?? stores.editor.open_note)
+      : stores.editor.open_note;
+  }
+
+  function report_unwritten_save(
+    note: OpenNoteState | null,
+    result: NoteSaveResult,
+  ) {
+    if (result.status === "saved") return;
+    const path = note?.meta.path;
+    if (result.status === "conflict" && path) {
+      const has_card = stores.tab.has_conflict(path);
+      services.tab.mark_conflict(path);
+      const shows_card = !has_card && stores.tab.active_pane === "primary";
+      if (shows_card) return;
+    }
+    const reasons = {
+      conflict: "The file changed on disk or no longer exists",
+      skipped:
+        stores.op.get("note.save").error ?? "The note has no file to write to",
+      failed: result.status === "failed" ? result.error : "",
+    };
+    toast_error(
+      `Couldn't save ${note?.meta.name ?? "the note"}`,
+      reasons[result.status],
+      { id: SAVE_TOAST_ID },
+    );
+  }
+
+  async function save_shown_note() {
+    const note = shown_note();
+    report_unwritten_save(
+      note,
+      await services.note.save_note(null, true, "active"),
+    );
+  }
+
   function register_save_actions() {
     registry.register({
       id: ACTION_IDS.note_request_save,
@@ -1191,6 +1233,16 @@ export function register_note_actions(input: ActionRegistrationInput) {
       shortcut: "CmdOrCtrl+S",
       when: when_vault_open,
       execute: async (payload?: unknown) => {
+        const source = parse_save_request_payload(payload)?.source ?? "manual";
+        if (
+          source === "manual" &&
+          stores.tab.active_pane === "secondary" &&
+          services.note.secondary_open_note()
+        ) {
+          await save_shown_note();
+          return;
+        }
+
         const active_tab = stores.tab.active_tab;
         if (active_tab?.kind === "document") {
           await registry.execute(ACTION_IDS.document_save);
@@ -1206,9 +1258,8 @@ export function register_note_actions(input: ActionRegistrationInput) {
           return;
         }
 
-        const source = parse_save_request_payload(payload)?.source ?? "manual";
         if (!is_draft_note_path(open_note.meta.path)) {
-          await services.note.save_note(null, true, "active");
+          await save_shown_note();
           return;
         }
 
@@ -1248,7 +1299,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
       label: "Confirm Save Note",
       execute: async () => {
         if (!stores.ui.save_note_dialog.open) {
-          await services.note.save_note(null, true, "active");
+          await save_shown_note();
           return;
         }
 

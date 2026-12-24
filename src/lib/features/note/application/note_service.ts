@@ -30,7 +30,11 @@ import {
   create_untitled_open_note,
   is_draft_note_path,
 } from "$lib/features/note/domain/ensure_open_note";
-import { parent_folder_path } from "$lib/shared/utils/path";
+import {
+  is_path_same_or_descendant,
+  normalize_path_key,
+  parent_folder_path,
+} from "$lib/shared/utils/path";
 import { resolve_existing_note_path } from "$lib/features/note/domain/note_lookup";
 import { note_path_exists } from "$lib/features/note/domain/note_path_exists";
 import { relocate_removed_subtree } from "$lib/features/note/domain/relocate_removed_subtree";
@@ -94,6 +98,8 @@ type SavePlan =
       overwrite: boolean;
     };
 
+type NoteMove = { paths: string[]; finished: Promise<void> };
+
 type SavePlanDecision =
   | { status: "skipped" }
   | { status: "conflict" }
@@ -101,6 +107,7 @@ type SavePlanDecision =
 
 export class NoteService {
   private readonly enqueue_write = create_write_queue();
+  private readonly moves = new Set<NoteMove>();
   private open_abort: AbortController | null = null;
   private active_save_count = 0;
   private pending_save_error: string | null = null;
@@ -738,7 +745,58 @@ export class NoteService {
     }
   }
 
+  // The file has its new path before the open note has it. A save in that time
+  // would go to the old path, so it waits until the move ends.
+  async during_move<T>(paths: string[], move: () => Promise<T>): Promise<T> {
+    const running = move();
+    const settled = () => undefined;
+    const entry = { paths, finished: running.then(settled, settled) };
+    this.moves.add(entry);
+    try {
+      return await running;
+    } finally {
+      this.moves.delete(entry);
+    }
+  }
+
+  private find_move_of(note: OpenEditorNote | null | undefined) {
+    const path = note?.meta.path;
+    if (!path) return undefined;
+    return [...this.moves].find(({ paths }) =>
+      paths.some((moved) =>
+        is_path_same_or_descendant(
+          normalize_path_key(path),
+          normalize_path_key(moved),
+        ),
+      ),
+    );
+  }
+
+  // Returns false when a different note took the place of the moved one.
+  private async wait_for_move(target: SaveTarget): Promise<boolean> {
+    const shown_note = () =>
+      this.resolve_save_session(target)?.editor_store.open_note;
+    const buffer_id = shown_note()?.buffer_id;
+    let move = this.find_move_of(shown_note());
+    while (move) {
+      await move.finished;
+      if (shown_note()?.buffer_id !== buffer_id) return false;
+      move = this.find_move_of(shown_note());
+    }
+    return true;
+  }
+
   async rename_note(
+    note: NoteMeta,
+    new_path: NotePath,
+    overwrite: boolean,
+  ): Promise<NoteRenameResult> {
+    return this.during_move([note.path], () =>
+      this.run_note_rename(note, new_path, overwrite),
+    );
+  }
+
+  private async run_note_rename(
     note: NoteMeta,
     new_path: NotePath,
     overwrite: boolean,
@@ -838,6 +896,13 @@ export class NoteService {
     target: SaveTarget = "active",
     options: SaveNoteOptions = {},
   ): Promise<NoteSaveResult> {
+    if (this.moves.size > 0 && !(await this.wait_for_move(target))) {
+      return {
+        status: "failed",
+        error: "The note left the editor before it was saved",
+      };
+    }
+
     const save_context = this.resolve_save_context(target);
     if (!save_context) {
       return { status: "skipped" };
@@ -891,7 +956,7 @@ export class NoteService {
         saved_path,
       };
     } catch (error) {
-      if (this.is_mtime_conflict_error(error)) {
+      if (this.is_disk_conflict_error(error)) {
         this.finish_save_operation(null);
         return { status: "conflict" };
       }
@@ -1491,8 +1556,8 @@ export class NoteService {
     );
   }
 
-  private is_mtime_conflict_error(error: unknown): boolean {
-    return error_message(error).startsWith("conflict:mtime_mismatch");
+  private is_disk_conflict_error(error: unknown): boolean {
+    return error_message(error).startsWith("conflict:");
   }
 
   private is_note_exists_error(error: unknown): boolean {

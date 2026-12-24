@@ -51,7 +51,7 @@ export class FolderService {
     } | null,
     private readonly open_editors?: Pick<
       NoteService,
-      "repath_open_notes"
+      "repath_open_notes" | "during_move"
     > | null,
   ) {}
 
@@ -430,7 +430,29 @@ export class FolderService {
     }
   }
 
+  // The open notes get the new path before the move counts as finished, so a
+  // save that waited for it writes to the new path.
+  private during_move<T>(paths: string[], move: () => Promise<T>): Promise<T> {
+    return this.open_editors?.during_move(paths, move) ?? move();
+  }
+
   async rename_folder(
+    folder_path: string,
+    new_path: string,
+  ): Promise<FolderMutationResult> {
+    return this.during_move([folder_path], () =>
+      this.run_folder_rename(folder_path, new_path),
+    );
+  }
+
+  private repath_notes_of_folder(folder_path: string, new_path: string): void {
+    this.open_editors?.repath_open_notes({
+      old_prefix: `${folder_path}/`,
+      new_prefix: `${new_path}/`,
+    });
+  }
+
+  private async run_folder_rename(
     folder_path: string,
     new_path: string,
   ): Promise<FolderMutationResult> {
@@ -455,6 +477,7 @@ export class FolderService {
       await this.notes_port.rename_folder(vault_id, folder_path, new_path);
 
       await this.run_link_repair(vault_id, path_map);
+      this.repath_notes_of_folder(folder_path, new_path);
 
       this.succeed_operation("folder.rename");
       return { status: "success" };
@@ -493,6 +516,17 @@ export class FolderService {
   }
 
   async move_items(
+    items: MoveItem[],
+    target_folder: string,
+    on_conflict: MoveConflictPolicy,
+  ): Promise<FolderMoveResult> {
+    return this.during_move(
+      items.map(({ path }) => path),
+      () => this.run_move(items, target_folder, on_conflict),
+    );
+  }
+
+  private async run_move(
     items: MoveItem[],
     target_folder: string,
     on_conflict: MoveConflictPolicy,
@@ -572,10 +606,7 @@ export class FolderService {
 
   apply_folder_rename(folder_path: string, new_path: string): void {
     this.notes_store.rename_folder(folder_path, new_path);
-    this.open_editors?.repath_open_notes({
-      old_prefix: `${folder_path}/`,
-      new_prefix: `${new_path}/`,
-    });
+    this.repath_notes_of_folder(folder_path, new_path);
     this.notes_store.update_recent_note_path_prefix(
       `${folder_path}/`,
       `${new_path}/`,

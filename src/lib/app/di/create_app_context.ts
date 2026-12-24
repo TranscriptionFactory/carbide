@@ -686,6 +686,8 @@ export function create_app_context(input: {
     watcher_service,
     {
       repath_open_notes: (repath) => note_service?.repath_open_notes(repath),
+      during_move: (paths, move) =>
+        note_service ? note_service.during_move(paths, move) : move(),
     },
   );
 
