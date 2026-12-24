@@ -221,6 +221,7 @@ describe("ToolCallCard", () => {
         input_summary: "notes/a.md",
         result_summary: null,
       },
+      live: true,
     });
     expect(target.querySelector('[aria-label="Running"]')).not.toBeNull();
 

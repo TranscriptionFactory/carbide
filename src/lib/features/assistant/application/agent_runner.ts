@@ -95,6 +95,8 @@ type TurnCheckpoint = { anchor: string | null } | "pull_unfinished";
 
 type AgentTurn = {
   session_id: string;
+  // The reply in the transcript, once the run has said or done anything.
+  reply_id: string | null;
   vault_id: string;
   anchor: string | null;
   anchor_applied_ids: string[];
@@ -238,6 +240,7 @@ export class AgentRunner {
     );
     const turn: AgentTurn = {
       session_id: session.id,
+      reply_id: null,
       vault_id,
       anchor: checkpoint.anchor,
       anchor_applied_ids,
@@ -297,6 +300,7 @@ export class AgentRunner {
       runs: { get: () => ({ origin: { session_id } }) },
       sessions: this.chat_store.store,
       on_message_opened: (opened_in, message_id) => {
+        turn.reply_id = message_id;
         this.chat_store.show_streaming(message_id, opened_in);
       },
     });
@@ -408,7 +412,7 @@ export class AgentRunner {
     // switch during proposal production takes the refresh with it.
     if (!this.is_run_vault_active(turn.vault_id)) return;
     const restored = report ? await this.restored_notes(turn, report) : [];
-    await this.record_file_changes(turn, restored);
+    await this.record_file_changes(turn, run_id, restored);
   }
 
   // The notes whose unsaved text can stay as it is. A conflict from before the turn
@@ -602,13 +606,21 @@ export class AgentRunner {
   // denied or refused call names its paths too. A shell command names no path: the
   // watcher syncs the open notes that it wrote.
   private async record_file_changes(
-    { session_id, tool_calls }: AgentTurn,
+    { session_id, reply_id, tool_calls }: AgentTurn,
+    run_id: RunId | null,
     restored: readonly RestoredNote[],
   ): Promise<void> {
-    const has_written = tool_calls.some(is_mutating_call);
-    if (!has_written && !tool_calls.some(ran_shell_command)) return;
+    if (tool_calls.length === 0) return;
     const vault_path = String(this.vault_store.vault?.path ?? "");
     const written = rollback_files_from_tools(tool_calls, vault_path);
+    if (reply_id) {
+      this.chat_store.store.update_message(session_id, reply_id, {
+        changed_files: written,
+        ...(run_id ? { run_id } : {}),
+      });
+    }
+    const has_written = tool_calls.some(is_mutating_call);
+    if (!has_written && !tool_calls.some(ran_shell_command)) return;
     if (written.length > 0) {
       this.chat_store.add_changed_files(written, session_id);
     }

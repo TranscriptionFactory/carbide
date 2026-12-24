@@ -237,6 +237,15 @@ export function register_assistant_actions(
     execute: async (...args: unknown[]) => {
       const session_id = typeof args[0] === "string" ? args[0] : "";
       if (!session_id) return;
+      // The user can answer a chat, so it opens in the panel. The other kinds
+      // are records, which open as a transcript.
+      if (assistant_sessions.get(session_id)?.kind === "chat") {
+        await registry.execute(ACTION_IDS.rag_switch_session, session_id);
+        if (chat_store.active_id === session_id) {
+          stores.ui.show_view("assistant");
+        }
+        return;
+      }
       await ensure_assistant_session_loaded(
         assistant_sessions,
         session_service,

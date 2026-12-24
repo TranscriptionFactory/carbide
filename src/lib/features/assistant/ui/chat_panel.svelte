@@ -36,6 +36,7 @@
   } from "$lib/features/assistant/types/session";
   import { has_open_permission } from "$lib/features/assistant/domain/open_permission";
   import { follows_after_scroll } from "$lib/features/assistant/domain/transcript_follow";
+  import { message_changed_files } from "$lib/features/assistant/domain/message_changed_files";
   import { scope_phrase } from "$lib/features/assistant/domain/chat_scope";
   import {
     build_question,
@@ -51,7 +52,7 @@
       stores.ui.editor_settings.ai_default_provider_id ||
       (providers[0]?.id ?? ""),
   );
-  const sessions = $derived(rag.summaries);
+  const sessions = $derived(stores.assistant_sessions.summaries);
 
   // Coverage the pass cannot finish, said the same way in the banner above the
   // transcript and in the composer's placeholder: how much of the embeddable set
@@ -153,6 +154,13 @@
   }
 
   let show_sessions = $state(false);
+
+  // A chat can be opened from outside the panel, also the one that is open
+  // already. A delete leaves no open chat, and the list stays for the next one.
+  $effect(() => {
+    void rag.revision;
+    if (untrack(() => rag.active_id) !== null) show_sessions = false;
+  });
 
   const templates = $derived(
     resolve_questions(stores.ui.editor_settings.ai_question_recipes).map(
@@ -290,10 +298,11 @@
     );
   }
 
-  const last_assistant_id = $derived(
-    rag.messages.findLast((m) => m.role === "assistant")?.id ?? null,
+  const vault_path = $derived(String(stores.vault.vault?.path ?? ""));
+  const session_files = $derived(rag.active?.changed_files ?? []);
+  const runs_with_open_proposals = $derived(
+    new Set(stores.assistant_proposals.reviewable.map((p) => p.origin.run_id)),
   );
-  const changed_files = $derived(rag.active?.changed_files ?? []);
 
   const provider_name = $derived(
     providers.find((p) => p.id === provider_id)?.name ?? "the AI provider",
@@ -457,6 +466,7 @@
           variant="ghost"
           size="xs"
           class={show_sessions ? "bg-accent" : ""}
+          data-testid="chat-panel-history"
           onclick={() => (show_sessions = !show_sessions)}
         >
           <History class="size-3.5" />
@@ -510,7 +520,7 @@
   {#if show_sessions}
     <div class="flex-1 overflow-y-auto p-2">
       <AssistantSessionList
-        sessions={stores.assistant_sessions.summaries}
+        {sessions}
         active_id={rag.active_id}
         on_open={switch_to}
         on_rename={rename_session}
@@ -573,10 +583,14 @@
               {message}
               is_streaming={message.id === rag.streaming_id}
               on_edit={(id) => void edit_message(id)}
-              changed_files={message.id === last_assistant_id &&
-              changed_files.length > 0
-                ? changed_files
-                : undefined}
+              transcript={transcript_element}
+              changed_files={message_changed_files(
+                message,
+                session_files,
+                vault_path,
+              )}
+              has_open_proposals={message.run_id !== undefined &&
+                runs_with_open_proposals.has(message.run_id)}
             />
           {/each}
 
