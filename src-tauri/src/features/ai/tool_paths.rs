@@ -96,9 +96,11 @@ pub struct ToolTarget {
     /// Each other text of the input, at any depth. A search can take its folder
     /// under any key, so each one is a possible path.
     pub texts: Vec<String>,
-    /// Whether the input has more than a read needs, so a call that is labelled
-    /// as a read can be something else.
+    /// Whether the input has more than a call of this kind needs, so a call with
+    /// that label can be something else.
     pub exceeds_read: bool,
+    pub exceeds_search: bool,
+    pub exceeds_think: bool,
 }
 
 pub fn extract_tool_target(input: &Value) -> ToolTarget {
@@ -113,6 +115,8 @@ pub fn extract_tool_target(input: &Value) -> ToolTarget {
     ToolTarget {
         texts: other_texts(input, &own_fields),
         exceeds_read: !is_read_input(input),
+        exceeds_search: !is_search_input(input),
+        exceeds_think: !is_think_input(input),
         command_inputs: command.as_ref().and_then(|_| other_inputs(input, &used_keys)),
         command: command.map(|(_, text)| text),
         command_dir: command_dir.map(|(_, text)| text),
@@ -200,6 +204,90 @@ fn is_read_input(input: &Value) -> bool {
             || (READ_KEYS.contains(&key.as_str()) && is_flat(value))
             || (COMMAND_KEYS.contains(&key.as_str()) && value.as_str() == Some("view"))
     })
+}
+
+/// The text inputs that the search tools of the known agents take, apart from
+/// those of a read. `url` and the domain lists have a rule of their own.
+const SEARCH_TEXT_KEYS: [&str; 22] = [
+    "regex",
+    "glob",
+    "type",
+    "output_mode",
+    "include",
+    "exclude",
+    "include_pattern",
+    "exclude_pattern",
+    "includePattern",
+    "excludePattern",
+    "ignore",
+    "dir_path",
+    "directory",
+    "target_directories",
+    "cwd",
+    "workdir",
+    "working_directory",
+    "paths",
+    "description",
+    "explanation",
+    "allowed_domains",
+    "blocked_domains",
+];
+
+/// A search has many options that are flags or numbers. They cannot hold the
+/// text of a write, so only an unknown input with text counts.
+fn is_search_input(input: &Value) -> bool {
+    has_only_known_texts(input, |key, value| {
+        ((READ_KEYS.contains(&key) || SEARCH_TEXT_KEYS.contains(&key)) && is_text_or_list(value))
+            || (COMMAND_KEYS.contains(&key) && value.as_str() == Some("view"))
+    })
+}
+
+/// The text inputs of the calls that agents label as thinking: a thought, a plan,
+/// and the start of a subagent.
+const THINK_TEXT_KEYS: [&str; 14] = [
+    "thought",
+    "thoughts",
+    "thinking",
+    "reasoning",
+    "plan",
+    "todos",
+    "prompt",
+    "description",
+    "subagent_type",
+    "model",
+    "name",
+    "mode",
+    "isolation",
+    "team_name",
+];
+
+fn is_think_input(input: &Value) -> bool {
+    has_only_known_texts(input, |key, _| THINK_TEXT_KEYS.contains(&key))
+}
+
+fn has_only_known_texts(input: &Value, is_known: impl Fn(&str, &Value) -> bool) -> bool {
+    let Some(object) = input.as_object() else {
+        return input.is_null();
+    };
+    object
+        .iter()
+        .all(|(key, value)| !has_text(value) || is_known(key, value))
+}
+
+fn has_text(value: &Value) -> bool {
+    match value {
+        Value::String(_) => true,
+        Value::Array(items) => items.iter().any(has_text),
+        Value::Object(object) => object.values().any(has_text),
+        _ => false,
+    }
+}
+
+fn is_text_or_list(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().all(Value::is_string),
+        _ => value.is_string(),
+    }
 }
 
 fn is_flat(value: &Value) -> bool {

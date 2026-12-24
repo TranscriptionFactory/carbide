@@ -311,11 +311,16 @@ impl PermissionRequestSpec {
         matches!(self.kind, ToolKind::Read | ToolKind::Search)
             && (self.pattern_leaves_its_folder()
                 || (!self.is_carbide_tool()
-                    && (self.is_more_than_a_read() || self.names_a_place_outside())))
+                    && (self.exceeds_its_label() || self.names_a_place_outside())))
     }
 
-    fn is_more_than_a_read(&self) -> bool {
-        self.kind == ToolKind::Read && self.target.exceeds_read
+    fn exceeds_its_label(&self) -> bool {
+        match self.kind {
+            ToolKind::Read => self.target.exceeds_read,
+            ToolKind::Search => self.target.exceeds_search,
+            ToolKind::Think => self.target.exceeds_think,
+            _ => false,
+        }
     }
 
     /// The text that a text search or a web search looks for is not a path.
@@ -697,7 +702,8 @@ fn preset_decision(policy: &SessionPolicy, spec: &PermissionRequestSpec) -> Eval
         return Evaluation::Prompt;
     }
     match spec.kind {
-        ToolKind::Think => Evaluation::Allow,
+        ToolKind::Think if !spec.exceeds_its_label() => Evaluation::Allow,
+        ToolKind::Think => Evaluation::Prompt,
         ToolKind::Read | ToolKind::Search if spec.stays_in_vault() => Evaluation::Allow,
         // A fetch can carry vault text out in its address.
         ToolKind::Read | ToolKind::Search | ToolKind::Fetch => Evaluation::Prompt,
