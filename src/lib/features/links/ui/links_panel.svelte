@@ -44,15 +44,7 @@
     void action_registry.execute(ACTION_IDS.note_open, path);
   }
 
-  function open_planned_note(vault_path: string) {
-    void action_registry.execute(ACTION_IDS.note_open_wiki_link, {
-      raw_path: vault_path,
-      base_note_path: "",
-      source: "wiki",
-    });
-  }
-
-  function open_local_outlink(link: LocalOutlink) {
+  function open_outlink(link: LocalOutlink) {
     void action_registry.execute(
       ACTION_IDS.note_open_wiki_link,
       outlink_open_payload(link, stores.links.active_note_path ?? ""),
@@ -125,7 +117,7 @@
         <LinkItem
           title={title_from_path(link.target)}
           path={link.target}
-          onclick={() => open_local_outlink(link)}
+          onclick={() => open_outlink(link)}
         />
       {/each}
     {/if}
@@ -145,12 +137,12 @@
     {:else if orphan_links.length === 0}
       <p class="LinksPanel__empty">No planned notes</p>
     {:else}
-      {#each orphan_links as link (link.target_path)}
+      {#each orphan_links as link (`${link.source}:${link.target_path}`)}
         <LinkItem
           title={title_from_path(link.target_path)}
           path={link.target_path}
           meta={`${String(link.ref_count)} refs`}
-          onclick={() => open_planned_note(link.target_path)}
+          onclick={() => open_outlink(link)}
         />
       {/each}
     {/if}

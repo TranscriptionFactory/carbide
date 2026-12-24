@@ -1,3 +1,5 @@
+import type { OrphanLink } from "$lib/shared/types/search";
+
 export type ExternalLink = {
   url: string;
   text: string;
@@ -14,3 +16,5 @@ export type LocalOutlink = {
   target: string;
   source: "markdown" | "wiki";
 };
+
+export type PlannedLink = OrphanLink & LocalOutlink;
