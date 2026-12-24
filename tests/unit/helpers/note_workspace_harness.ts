@@ -85,6 +85,7 @@ export async function open_note_workspace(files: Record<string, string>) {
 
   return {
     app,
+    ports,
     stores,
     settle,
     source_ready,
