@@ -3,6 +3,7 @@
   import * as Switch from "$lib/components/ui/switch/index.js";
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import type { McpSetupStatus } from "$lib/features/mcp";
+  import { ACTION_IDS } from "$lib/app";
   import { toast } from "$lib/shared/ui/toast";
   import { toast_error } from "$lib/shared/ui/error_toast";
   import CheckCircle from "@lucide/svelte/icons/check-circle";
@@ -17,7 +18,7 @@
 
   let { mcp_enabled, on_toggle_mcp }: Props = $props();
 
-  const { stores, services } = use_app_context();
+  const { stores, services, action_registry } = use_app_context();
 
   // `mcp_enabled` is the draft of the settings page. The server follows the saved
   // setting.
@@ -217,6 +218,22 @@
 
   <div class="McpSettings__divider"></div>
   <h3 class="McpSettings__subheader">Client Configuration</h3>
+
+  <div class="McpSettings__row">
+    <div class="McpSettings__label-group">
+      <span class="McpSettings__label">Codex or Claude Code</span>
+      <span class="McpSettings__description">
+        Steps to connect an agent on this machine or on an SSH host
+      </span>
+    </div>
+    <Button
+      variant="outline"
+      size="sm"
+      onclick={() => void action_registry.execute(ACTION_IDS.mcp_open_connect)}
+    >
+      Connect an agent
+    </Button>
+  </div>
 
   <div class="McpSettings__row">
     <div class="McpSettings__label-group">

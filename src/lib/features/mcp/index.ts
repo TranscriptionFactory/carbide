@@ -11,3 +11,5 @@ export type {
   McpToolDefinition,
   McpToolResult,
 } from "./ports";
+export { default as AgentConnectDialog } from "./ui/agent_connect_dialog.svelte";
+export { register_mcp_actions } from "./application/mcp_actions";

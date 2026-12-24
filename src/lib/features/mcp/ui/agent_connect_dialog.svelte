@@ -3,30 +3,36 @@
   import { Button } from "$lib/components/ui/button";
   import Copy from "@lucide/svelte/icons/copy";
   import {
-    board_connect_steps,
+    agent_connect_steps,
     type AgentClient,
     type AgentHost,
-  } from "$lib/features/canvas/domain/board_connect_steps";
+  } from "$lib/features/mcp/domain/agent_connect_steps";
+  import type {
+    AgentConnectTarget,
+    AgentServerState,
+  } from "$lib/features/mcp/types/agent_connect";
 
   interface Props {
     open: boolean;
-    board_path: string | null;
-    server_running: boolean;
+    target: AgentConnectTarget;
+    server_state: AgentServerState;
     port: number | null;
     on_copy_credential: () => void;
     on_copy_command: (command: string) => void;
     on_start_server: () => void;
+    on_open_setting?: () => void;
     on_close: () => void;
   }
 
   let {
     open,
-    board_path,
-    server_running,
+    target,
+    server_state,
     port,
     on_copy_credential,
     on_copy_command,
     on_start_server,
+    on_open_setting,
     on_close,
   }: Props = $props();
 
@@ -42,9 +48,23 @@
     ["claude", "Claude Code"],
   ];
 
-  const board_name = $derived(board_path?.split("/").pop() ?? "The board");
+  const board_name = $derived(
+    (target.kind === "board" && target.path?.split("/").pop()) || "The board",
+  );
+  const secret_name = $derived(
+    target.kind === "board" ? "credential" : "token",
+  );
+  const vault_folder = $derived(
+    target.kind === "vault" && host === "local" ? target.path : null,
+  );
+  const is_already_added = $derived(
+    vault_folder !== null &&
+      target.kind === "vault" &&
+      target.claude_code_configured &&
+      client === "claude",
+  );
   const steps = $derived(
-    port === null ? null : board_connect_steps(port, host, client),
+    port === null ? null : agent_connect_steps(target.kind, port, host, client),
   );
   const shell = $derived(host === "ssh" ? "On the agent host" : "In Bash");
 </script>
@@ -93,19 +113,37 @@
     <Dialog.Header>
       <Dialog.Title>Connect an agent</Dialog.Title>
       <Dialog.Description>
-        {board_name} is shared and watch-only. The credential opens only this board.
-        Revoke it from the board toolbar when the agent is done.
+        {#if target.kind === "board"}
+          {board_name} is shared and watch-only. The credential opens only this board.
+          Revoke it from the board toolbar when the agent is done.
+        {:else}
+          The token opens every vault and every tool of Carbide. To give an
+          agent one board only, open the board and select "Share Canvas with
+          Agent".
+        {/if}
       </Dialog.Description>
     </Dialog.Header>
 
-    {#if server_running}
+    {#if server_state === "refused"}
+      <div class="flex items-center justify-between gap-2 text-sm">
+        <p role="alert">
+          Carbide refuses agents outside the app, because the MCP server setting
+          is off.
+        </p>
+        <Button size="sm" variant="outline" onclick={() => on_open_setting?.()}
+          >Open the setting</Button
+        >
+      </div>
+    {:else if server_state === "running"}
       <p class="text-sm text-muted-foreground">
         MCP server running{port === null ? "" : ` on port ${port}`}.
       </p>
     {:else}
       <div class="flex items-center justify-between gap-2 text-sm">
         <p role="alert">
-          The MCP server is off, so agents can't reach the board.
+          The MCP server is off, so agents can't reach {target.kind === "board"
+            ? "the board"
+            : "your notes"}.
         </p>
         <Button size="sm" variant="outline" onclick={on_start_server}
           >Start MCP server</Button
@@ -143,23 +181,30 @@
         <li>
           <p>
             {shell}, add the server once.
-            {#if client === "claude"}
-              It writes <code>.mcp.json</code> in the current folder with the variable
-              name, not the credential.
+            {#if is_already_added}
+              The folder <code class="break-all">{vault_folder}</code> already has
+              a Carbide entry for Claude Code, so skip this step.
+            {:else if client === "claude"}
+              {#if vault_folder}
+                Run it in <code class="break-all">{vault_folder}</code>.
+              {/if}
+              It writes <code>.mcp.json</code> in the current folder with the
+              variable name, not the {secret_name}.
             {/if}
           </p>
           {@render command("Copy add-server command", steps.add_server)}
         </li>
         <li>
           <p>
-            Start the agent, then paste the credential at the hidden prompt.
+            Start the agent{client === "claude" ? " in the same folder" : ""},
+            then paste the {secret_name} at the hidden prompt.
           </p>
           {@render command("Copy start command", steps.start_session)}
           <Button
             size="sm"
             variant="outline"
             class="mt-2"
-            onclick={on_copy_credential}>Copy credential</Button
+            onclick={on_copy_credential}>Copy {secret_name}</Button
           >
         </li>
       </ol>

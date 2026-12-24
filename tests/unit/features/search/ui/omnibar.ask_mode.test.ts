@@ -35,6 +35,8 @@ function ask_view(): OmnibarAskView {
     on_promote: vi.fn(),
     on_stop: vi.fn(),
     on_dismiss: vi.fn(),
+    on_open_path: vi.fn(),
+    on_open_url: vi.fn(),
   };
 }
 
