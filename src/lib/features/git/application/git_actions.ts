@@ -8,6 +8,7 @@ import type {
 } from "$lib/features/git/types/git";
 import { toast } from "$lib/shared/ui/toast";
 import { toast_error } from "$lib/shared/ui/error_toast";
+import { close_removed_note } from "$lib/features/tab";
 import { as_note_path } from "$lib/shared/types/ids";
 
 import type { CanvasService, CanvasStore } from "$lib/features/canvas";
@@ -195,8 +196,7 @@ export function register_git_actions(
       cleanup_if_missing: true,
     });
     if (result.status === "not_found") {
-      services.note.clear_open_note();
-      services.tab.remove_tab(note_path);
+      await close_removed_note(input, note_path);
     }
   }
 

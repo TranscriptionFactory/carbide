@@ -1,3 +1,4 @@
+import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { VaultStore } from "$lib/features/vault";
 import type { EditorStore } from "$lib/features/editor";
 import type { TabStore } from "$lib/features/tab";
@@ -372,6 +373,7 @@ export function create_watcher_reactor(
         case "clear_and_refresh":
           note_service.clear_open_note();
           tab_service.remove_tab(decision.note_path);
+          void action_registry.execute(ACTION_IDS.tab_show_active);
           break;
         case "remove_background_tab_and_refresh":
           tab_service.remove_tab(decision.note_path);

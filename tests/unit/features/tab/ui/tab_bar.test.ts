@@ -18,10 +18,12 @@ vi.mock(
 );
 
 import { ACTION_IDS } from "$lib/app";
+import { create_open_note_state } from "../../../helpers/test_fixtures";
 import {
   get_all_by_testid,
   get_by_testid,
   install_dom_stubs,
+  make_note_meta,
   make_note_tab,
   render_tab_bar,
 } from "./tab_bar_fixture";
@@ -58,6 +60,30 @@ describe("tab_bar.svelte", () => {
     expect(tabs.map((t) => t.getAttribute("data-tab-id"))).toEqual(["a", "b"]);
     expect(tabs[0]?.textContent).toContain("Alpha");
     expect(tabs[1]?.textContent).toContain("Beta");
+
+    view.cleanup();
+  });
+
+  it.each([
+    ["opens the note when the editor is empty", false],
+    ["does nothing when the editor shows the note", true],
+  ])("a click on the active tab %s", (_name, is_shown) => {
+    const view = render_tab_bar({
+      tabs: [make_note_tab("a")],
+      active_tab_id: "a",
+    });
+    if (is_shown) {
+      view.stores.editor.set_open_note(
+        create_open_note_state(make_note_meta("a.md")),
+      );
+    }
+
+    get_by_testid("tab-bar-tab")?.click();
+
+    const activated = view.execute.mock.calls.filter(
+      ([id]) => id === ACTION_IDS.tab_activate,
+    );
+    expect(activated).toEqual(is_shown ? [] : [[ACTION_IDS.tab_activate, "a"]]);
 
     view.cleanup();
   });

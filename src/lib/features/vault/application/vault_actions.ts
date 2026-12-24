@@ -9,6 +9,7 @@ import type { VaultId, VaultPath } from "$lib/shared/types/ids";
 import type { VaultOpenResult } from "$lib/features/vault/types/vault_service_result";
 import { toast } from "$lib/shared/ui/toast";
 import { toast_error } from "$lib/shared/ui/error_toast";
+import { note_name_from_path } from "$lib/shared/utils/path";
 import { announce } from "$lib/shared/a11y/live_announcer.svelte";
 
 async function apply_opened_vault(
@@ -45,7 +46,13 @@ async function apply_opened_vault(
 
   const persisted = open_tabs ?? (await input.services.tab.load_tabs());
   if (persisted && persisted.tabs.length > 0) {
-    await input.services.tab.restore_tabs(persisted);
+    const failure = await input.services.tab.restore_tabs(persisted);
+    if (failure) {
+      toast_error(
+        `Couldn't open ${note_name_from_path(failure.note_path)}`,
+        failure.error,
+      );
+    }
   }
 }
 

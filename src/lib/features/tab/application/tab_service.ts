@@ -37,7 +37,7 @@ import {
 const log = create_logger("tab_service");
 const TABS_KEY = "open_tabs";
 
-type SecondaryLoadFailure = { note_path: NotePath; error: unknown };
+type NoteLoadFailure = { note_path: NotePath; error: unknown };
 
 function persisted_active_path(
   tab: Tab | null,
@@ -233,10 +233,23 @@ export class TabService {
   }
 
   remove_tab(note_path: NotePath) {
+    this.keep_unsaved_side_note();
     this.tab_store.remove_tab_by_path(note_path);
   }
 
-  async load_secondary_note(): Promise<SecondaryLoadFailure | null> {
+  // The side pane moves to the main pane when the last main tab goes. The main
+  // editor then opens the note from the tab cache.
+  private keep_unsaved_side_note() {
+    const secondary = this.tab_store.secondary_tab;
+    if (secondary?.kind !== "note") return;
+    this.note_service.flush_secondary_note();
+    const note = this.note_service.secondary_open_note();
+    if (!note?.is_dirty || note.meta.path !== secondary.note_path) return;
+    this.tab_store.set_cached_note(secondary.id, note);
+    this.tab_store.set_dirty(secondary.id, true);
+  }
+
+  async load_secondary_note(): Promise<NoteLoadFailure | null> {
     const vault_id = this.get_active_vault_id();
     if (!vault_id) return null;
 
@@ -313,7 +326,9 @@ export class TabService {
     }
   }
 
-  async restore_tabs(persisted: PersistedTabState): Promise<void> {
+  async restore_tabs(
+    persisted: PersistedTabState,
+  ): Promise<NoteLoadFailure | null> {
     const restored_tabs: Tab[] = persisted.tabs.flatMap((t): Tab[] => {
       const pane = t.pane ?? "primary";
       if (t.kind === "graph") {
@@ -428,7 +443,7 @@ export class TabService {
     });
 
     this.vault_with_unrestored_tabs = null;
-    if (restored_tabs.length === 0) return;
+    if (restored_tabs.length === 0) return null;
 
     this.restored_note_paths = restored_tabs.flatMap((tab) =>
       tab.kind === "note" ? [tab.note_path] : [],
@@ -449,7 +464,7 @@ export class TabService {
     this.restore_cursor_snapshots(restored_tabs, persisted.tabs);
 
     const active_tab = this.tab_store.active_tab;
-    if (active_tab?.kind !== "note") return;
+    if (active_tab?.kind !== "note") return null;
 
     const result = await this.note_service.open_note(
       active_tab.note_path,
@@ -458,5 +473,8 @@ export class TabService {
     if (result.status === "not_found") {
       this.tab_store.remove_tab_by_path(active_tab.note_path);
     }
+    return result.status === "failed"
+      ? { note_path: active_tab.note_path, error: result.error }
+      : null;
   }
 }

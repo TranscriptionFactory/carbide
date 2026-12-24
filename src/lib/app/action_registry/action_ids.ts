@@ -267,6 +267,7 @@ export const ACTION_IDS = {
   tab_close_right: "tab.close_right",
   tab_close_all: "tab.close_all",
   tab_activate: "tab.activate",
+  tab_show_active: "tab.show_active",
   tab_activate_by_index: "tab.activate_by_index",
   tab_next: "tab.next",
   tab_prev: "tab.prev",

@@ -149,7 +149,7 @@ export async function capture_active_tab_snapshot(
 }
 
 function secondary_note_for(
-  input: ActionRegistrationInput,
+  input: NoteOpenInput,
   tab: Tab,
 ): OpenNoteState | null {
   if (tab.kind !== "note" || tab.pane !== "secondary") return null;
@@ -181,6 +181,7 @@ export async function capture_secondary_tab_note(
 }
 
 type NoteTab = Extract<Tab, { kind: "note" }>;
+type NoteOpenInput = Pick<ActionRegistrationInput, "stores" | "services">;
 
 type OpenNoteTabOptions = {
   cleanup_if_missing?: boolean;
@@ -190,7 +191,7 @@ type OpenNoteTabOptions = {
 
 /** Returns false when the file of the active tab could not be opened. */
 export async function open_active_tab_note(
-  input: ActionRegistrationInput,
+  input: NoteOpenInput,
 ): Promise<boolean> {
   const { stores, services } = input;
   const active_tab = stores.tab.active_tab;
@@ -215,6 +216,20 @@ export async function open_active_tab_note(
   }
   const result = await read_tab_note(input, active_tab);
   return result.status !== "failed";
+}
+
+/** For a note whose file is gone. */
+export async function close_removed_note(
+  input: NoteOpenInput,
+  note_path: NotePath,
+): Promise<void> {
+  const { stores, services } = input;
+  const shown = stores.editor.open_note?.meta.path;
+  if (shown && paths_equal_ignore_case(shown, note_path)) {
+    services.note.clear_open_note();
+  }
+  services.tab.remove_tab(note_path);
+  if (stores.tab.active_tab) await open_active_tab_note(input);
 }
 
 /** Returns null when the note has no primary tab and no unsaved side text. */
@@ -245,10 +260,7 @@ function has_unsaved_side_text(
 
 // A note can have its unsaved text only in the side pane. The primary tab then
 // opens on that text, because the file has the older text.
-function seed_from_side_pane(
-  input: ActionRegistrationInput,
-  tab: NoteTab,
-): void {
+function seed_from_side_pane(input: NoteOpenInput, tab: NoteTab): void {
   const { stores, services } = input;
   if (is_note_shown(stores, tab)) return;
   if (stores.tab.get_cached_note(tab.id)?.is_dirty) return;
@@ -301,7 +313,7 @@ function show_unsaved_note(
 // The note service reads no file for a note that the editor already shows. It
 // then only stops a slower open of a different note, which would replace it.
 async function read_tab_note(
-  input: ActionRegistrationInput,
+  input: NoteOpenInput,
   tab: NoteTab,
   options: OpenNoteTabOptions = {},
 ): Promise<NoteOpenResult> {
@@ -322,6 +334,7 @@ async function read_tab_note(
     );
   }
   if (result.status === "failed" || result.status === "not_found") {
+    services.note.keep_unsaved_open_note();
     stores.editor.clear_open_note();
     stores.outline.clear();
   }

@@ -34,6 +34,7 @@ import {
   is_path_same_or_descendant,
   normalize_path_key,
   parent_folder_path,
+  paths_equal_ignore_case,
 } from "$lib/shared/utils/path";
 import { resolve_existing_note_path } from "$lib/features/note/domain/note_lookup";
 import { note_path_exists } from "$lib/features/note/domain/note_path_exists";
@@ -109,6 +110,7 @@ export class NoteService {
   private readonly enqueue_write = create_write_queue();
   private readonly moves = new Set<NoteMove>();
   private open_abort: AbortController | null = null;
+  private readonly latest_reloads = new Map<NotePath, symbol>();
   private active_save_count = 0;
   private pending_save_error: string | null = null;
 
@@ -417,6 +419,10 @@ export class NoteService {
       return { status: "skipped" };
     }
 
+    if (options?.force_reload) {
+      return this.reload_note(vault_id, as_note_path(note_path), options);
+    }
+
     this.open_abort?.abort();
     const controller = new AbortController();
     this.open_abort = controller;
@@ -433,7 +439,7 @@ export class NoteService {
     try {
       resolved_path = this.resolve_open_note_path(note_path, create_if_missing);
 
-      if (this.should_keep_current_open_note(resolved_path, options)) {
+      if (this.editor_store.open_note?.meta.id === resolved_path) {
         this.add_open_note_to_recent();
         this.succeed_operation(op_key);
         return this.open_note_result(resolved_path);
@@ -449,16 +455,7 @@ export class NoteService {
         return { status: "skipped" };
       }
 
-      this.apply_opened_note(doc, options);
-      if (options?.force_reload) {
-        const opened_path = resolved_path;
-        if (!opened_path) {
-          throw new Error("resolved note path missing after open");
-        }
-        await this.run_index_update(() =>
-          this.index_port.upsert_note(vault_id, opened_path),
-        );
-      }
+      this.apply_opened_note(doc);
       this.succeed_operation(op_key);
       return this.open_note_result(resolved_path);
     } catch (error) {
@@ -479,6 +476,81 @@ export class NoteService {
       const message = this.fail_operation(op_key, "Open note failed", error);
       return { status: "failed", error: message };
     }
+  }
+
+  // A reload shows new text of the note in the editor. It does not stop the open
+  // of a different note, and it puts no other note in the editor.
+  private async reload_note(
+    vault_id: VaultId,
+    note_path: NotePath,
+    options: OpenNoteOptions,
+  ): Promise<NoteOpenResult> {
+    const reload = Symbol(note_path);
+    this.latest_reloads.set(note_path, reload);
+    const is_stale = () =>
+      this.latest_reloads.get(note_path) !== reload ||
+      this.get_active_vault_id() !== vault_id;
+    const op_key = `note.open:${note_path}`;
+    this.start_operation(op_key);
+    const was_unsaved = this.is_unsaved_open_note(note_path);
+    const had_tab = Boolean(this.tab_store?.active_tab_id);
+
+    try {
+      const doc = await this.notes_port.read_note(vault_id, note_path);
+      if (is_stale()) return { status: "skipped" };
+      const has_new_text = !was_unsaved && this.is_unsaved_open_note(note_path);
+      const is_shown =
+        !has_new_text && this.is_reload_shown(note_path, had_tab);
+      if (has_new_text) this.tab_store?.mark_conflict(note_path);
+      if (is_shown) {
+        this.apply_opened_note(
+          doc,
+          `${doc.meta.id}:reload:${String(this.now_ms())}`,
+        );
+      }
+      await this.run_index_update(() =>
+        this.index_port.upsert_note(vault_id, note_path),
+      );
+      this.succeed_operation(op_key);
+      return is_shown
+        ? this.open_note_result(note_path)
+        : { status: "skipped" };
+    } catch (error) {
+      if (is_stale()) return { status: "skipped" };
+      if (options.cleanup_if_missing && this.is_not_found_error(error)) {
+        await this.cleanup_missing_open_note(vault_id, note_path);
+        this.succeed_operation(op_key);
+        return { status: "not_found" };
+      }
+      const message = this.fail_operation(op_key, "Reload note failed", error);
+      return { status: "failed", error: message };
+    } finally {
+      if (this.latest_reloads.get(note_path) === reload) {
+        this.latest_reloads.delete(note_path);
+      }
+    }
+  }
+
+  private is_open_path(note_path: NotePath): boolean {
+    const open_path = this.editor_store.open_note?.meta.path;
+    return Boolean(open_path && paths_equal_ignore_case(open_path, note_path));
+  }
+
+  private is_unsaved_open_note(note_path: NotePath): boolean {
+    return (
+      this.is_open_path(note_path) &&
+      this.editor_store.open_note?.is_dirty === true
+    );
+  }
+
+  private is_reload_shown(note_path: NotePath, had_tab: boolean): boolean {
+    if (this.is_open_path(note_path)) return true;
+    const active_tab = this.tab_store?.active_tab;
+    if (!active_tab) return !had_tab;
+    return (
+      active_tab.kind === "note" &&
+      paths_equal_ignore_case(active_tab.note_path, note_path)
+    );
   }
 
   async open_wiki_link(note_path: string): Promise<NoteOpenResult> {
@@ -1013,17 +1085,6 @@ export class NoteService {
     return as_note_path(resolved_existing ?? note_path);
   }
 
-  private should_keep_current_open_note(
-    resolved_path: NotePath,
-    options?: OpenNoteOptions,
-  ): boolean {
-    if (options?.force_reload) {
-      return false;
-    }
-    const current_open_id = this.editor_store.open_note?.meta.id;
-    return current_open_id === resolved_path;
-  }
-
   private add_open_note_to_recent() {
     const open_meta = this.editor_store.open_note?.meta;
     if (!open_meta || is_draft_note_path(open_meta.path)) {
@@ -1043,7 +1104,7 @@ export class NoteService {
     return await this.notes_port.read_note(vault_id, resolved_path);
   }
 
-  private apply_opened_note(doc: NoteDoc, options?: OpenNoteOptions) {
+  private apply_opened_note(doc: NoteDoc, buffer_id?: string) {
     this.notes_store.add_note(doc.meta);
     if (!is_draft_note_path(doc.meta.path)) {
       this.notes_store.add_recent_note(doc.meta);
@@ -1053,14 +1114,8 @@ export class NoteService {
       this.keep_unsaved_open_note();
     }
 
-    const forced_buffer_id = options?.force_reload
-      ? `${doc.meta.id}:reload:${String(this.now_ms())}`
-      : undefined;
     this.editor_store.set_open_note(
-      to_open_note_state(
-        doc,
-        forced_buffer_id ? { buffer_id: forced_buffer_id } : undefined,
-      ),
+      to_open_note_state(doc, buffer_id ? { buffer_id } : undefined),
     );
   }
 
