@@ -535,3 +535,9 @@ mod atomic_write_staging;
 #[cfg(unix)]
 #[path = "../../tests/vault_config_links.rs"]
 mod vault_config_links;
+
+#[path = "../../tests/link_repair_boards.rs"]
+mod link_repair_boards;
+
+#[path = "../../tests/index_rename_after_upsert.rs"]
+mod index_rename_after_upsert;

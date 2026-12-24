@@ -25,9 +25,11 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use walkdir::WalkDir;
 
+use crate::features::canvas::board_links::{is_board, rewrite_vault_boards};
+use crate::features::canvas::watched_board::WatchedBoard;
 use crate::features::notes::edit_operation::{replacement_operations, NativeEditOperation};
 use crate::features::notes::service::{
     self as notes_service, safe_vault_abs, MoveItem, MoveItemsArgs,
@@ -819,8 +821,8 @@ pub fn move_note(
 }
 
 /// After a folder move from `old_root` → `new_root`, walk the new location
-/// and build the `old_subpath → new_subpath` map for every `.md` descendant.
-/// Backlinks point at specific note paths, so every child needs its own entry.
+/// and build the `old_subpath → new_subpath` map for every note and board.
+/// Backlinks point at specific paths, so every child needs its own entry.
 fn build_folder_move_path_map(
     vault_root: &Path,
     old_root: &str,
@@ -841,7 +843,7 @@ fn build_folder_move_path_map(
             Err(_) => continue,
         };
         let rel_str = rel.to_string_lossy().replace('\\', "/");
-        if !rel_str.ends_with(".md") {
+        if !rel_str.ends_with(".md") && !is_board(entry.path()) {
             continue;
         }
         let suffix = match rel_str.strip_prefix(&format!("{}/", new_root)) {
@@ -1217,11 +1219,28 @@ pub fn repair_links_for(
     match lookup {
         Ok((vault_root, note_paths, sources)) => {
             let links = LinkMoves::new(note_paths, path_map);
-            repair_links_in(&vault_root, &sources, path_map, &links, &mut repair);
+            let board_guard = app.state::<WatchedBoard>();
+            repair_vault_links(&vault_root, &board_guard, &sources, path_map, &links, &mut repair);
         }
         Err(error) => repair.record_problem(format!("link lookup: {error}")),
     }
     repair
+}
+
+pub(crate) fn repair_vault_links(
+    vault_root: &Path,
+    board_guard: &WatchedBoard,
+    sources: &[String],
+    path_map: &HashMap<String, String>,
+    links: &LinkMoves,
+    repair: &mut LinkRepair,
+) {
+    repair_links_in(vault_root, sources, path_map, links, repair);
+    let boards = rewrite_vault_boards(vault_root, board_guard, links);
+    repair.updated += boards.updated;
+    for problem in boards.failed.into_iter().chain(boards.skipped) {
+        repair.record_problem(problem);
+    }
 }
 
 pub(crate) fn repair_links_in(
@@ -1470,6 +1489,7 @@ mod tests {
         std::fs::write(new_root.join("b.md"), "b").expect("b.md");
         std::fs::write(new_root.join("sub/c.md"), "c").expect("sub/c.md");
         std::fs::write(new_root.join("readme.txt"), "readme").expect("readme.txt");
+        std::fs::write(new_root.join("plan.canvas"), "{}").expect("plan.canvas");
 
         let map = build_folder_move_path_map(root, "old_folder", "new_folder");
 
@@ -1485,7 +1505,11 @@ mod tests {
             map.get("old_folder/sub/c.md").map(String::as_str),
             Some("new_folder/sub/c.md")
         );
-        assert_eq!(map.len(), 3, "non-md files should be excluded");
+        assert_eq!(
+            map.get("old_folder/plan.canvas").map(String::as_str),
+            Some("new_folder/plan.canvas")
+        );
+        assert_eq!(map.len(), 4, "only notes and boards have links");
     }
 
     #[test]

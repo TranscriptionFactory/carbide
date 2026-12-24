@@ -241,6 +241,32 @@
       "input_markdown": "[t][ref] [ref]\r\n\r\n[ref]: b.md\r\n> [r2]: <b.md#x> \"t\"\r\n[^1]: b.md\r\n[r3]: b.md is text\r\n",
       "expected_markdown": "[t][ref] [ref]\r\n\r\n[ref]: ../archive/d%20e.md\r\n> [r2]: <../archive/d e.md#x> \"t\"\r\n[^1]: b.md\r\n[r3]: b.md is text\r\n",
       "expected_changed": true
+    },
+    {
+      "name": "link_around_an_image",
+      "description": "The target of a link whose text is an image changes, the image stays",
+      "old_source_path": "notes/a.md",
+      "new_source_path": "notes/a.md",
+      "target_map": {
+        "notes/b.md": "archive/d e.md"
+      },
+      "note_paths": [],
+      "input_markdown": "[![alt](a.png)](b.md) [![alt](a.png \"t\") x](<b.md#h> \"t\") [![](c.png)](other.md)",
+      "expected_markdown": "[![alt](a.png)](../archive/d%20e.md) [![alt](a.png \"t\") x](<../archive/d e.md#h> \"t\") [![](c.png)](other.md)",
+      "expected_changed": true
+    },
+    {
+      "name": "markdown_link_to_a_name_with_a_hash",
+      "description": "An encoded hash is part of the name",
+      "old_source_path": "notes/a.md",
+      "new_source_path": "notes/a.md",
+      "target_map": {
+        "notes/C# notes.md": "archive/F# notes.md"
+      },
+      "note_paths": [],
+      "input_markdown": "[x](C%23%20notes.md) [x](C%23%20notes#h)",
+      "expected_markdown": "[x](../archive/F%23%20notes.md) [x](../archive/F%23%20notes#h)",
+      "expected_changed": true
     }
   ]
 }

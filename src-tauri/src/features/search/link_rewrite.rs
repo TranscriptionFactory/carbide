@@ -11,10 +11,11 @@ use super::service::{resolve_relative_path, source_dir, RewriteLinksResult};
 const TITLE: &str =
     r#"(?:[ \t]+(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\((?:[^()\\\n]|\\.)*\)))?[ \t]*"#;
 
-// `link_repair_match.ts` reads the same forms.
+// `link_repair_match.ts` reads the same forms. The text of a link has no limit
+// here: it can be an image, which has a target of its own.
 static INLINE_LINK_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"\[[^\]\n]*\]\([ \t]*(?:<(?<angle>[^<>\n]+)>|(?<plain>[^>)\n]+?)){TITLE}\)"
+        r"\]\([ \t]*(?:<(?<angle>[^<>\n]+)>|(?<plain>[^>)\n]+?)){TITLE}\)"
     ))
     .unwrap()
 });
@@ -135,6 +136,34 @@ impl<'a> LinkMoves<'a> {
             before: NoteSet::new(before),
             after: NoteSet::new(after),
         }
+    }
+
+    /// The same result as `new` for the links in `markdown`. A link is compared
+    /// only with the notes of its name and of the names in `moves`, so the sets
+    /// stay small in a large vault.
+    pub fn for_text(
+        note_paths: impl IntoIterator<Item = String>,
+        moves: &'a HashMap<String, String>,
+        markdown: &str,
+    ) -> Self {
+        let mut names = linked_names(markdown);
+        names.extend(moves.iter().flat_map(|(old, new)| [name_key(old), name_key(new)]));
+        Self::new(note_paths.into_iter().filter(|path| names.contains(&name_key(path))), moves)
+    }
+
+    /// The new path of a file that a board shows, or `None` when it did not move.
+    pub(crate) fn moved_path_of(&self, path: &str) -> Option<&String> {
+        self.moves.get(path)
+    }
+
+    pub(crate) fn old_path_of<'p>(&'p self, new_path: &'p str) -> &'p str {
+        let old_path = self.moves.iter().find(|(_, new)| *new == new_path);
+        old_path.map_or(new_path, |(old, _)| old)
+    }
+
+    pub(crate) fn names_a_moved_note(&self, text: &str) -> bool {
+        let text = text.to_ascii_lowercase();
+        self.moves.keys().any(|path| text.contains(&name_key(path)))
     }
 
     fn new_path_of(&self, path: &str) -> String {
@@ -283,14 +312,34 @@ fn url_targets(line: &str, masked: &str) -> Vec<UrlTarget> {
         .collect()
 }
 
+fn wiki_targets(line: &str, masked: &str) -> Vec<Range<usize>> {
+    WIKI_LINK_RE
+        .captures_iter(masked)
+        .map(|caps| target_range(line, caps.get(2).expect("link text").range(), &['|', '#']))
+        .collect()
+}
+
+fn linked_names(markdown: &str) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for line in markdown.lines().filter(|line| line.contains('[')) {
+        let masked = mask_inline_code(line);
+        names.extend(wiki_targets(line, &masked).into_iter().map(|range| name_key(&line[range])));
+        names.extend(
+            url_targets(line, &masked)
+                .into_iter()
+                .map(|target| name_key(&simple_percent_decode(&line[target.range]))),
+        );
+    }
+    names
+}
+
 type TargetEdit = (Range<usize>, String);
 
 fn line_edits(line: &str, source: &Source, links: &LinkMoves) -> Vec<TargetEdit> {
     let masked = mask_inline_code(line);
     let mut edits: Vec<TargetEdit> = Vec::new();
 
-    for caps in WIKI_LINK_RE.captures_iter(&masked) {
-        let range = target_range(line, caps.get(2).expect("link text").range(), &['|', '#']);
+    for range in wiki_targets(line, &masked) {
         if let Some(target) = new_wiki_target(&line[range.clone()], source, links) {
             edits.push((range, target));
         }
@@ -350,10 +399,10 @@ pub fn rewrite_links(
 
 /// The notes that can hold a link to a moved note, without the moved notes.
 /// The names are compared here and `rewrite_links` decides on each link.
-/// `note_links` has each link as its note writes it, also an embed and a link
-/// that `outlinks` does not resolve. It has no reference definition, no link with
-/// a title after angle brackets and no link with a `>` in its title, so these
-/// come from the indexed text.
+/// `note_links` has each wikilink as its note writes it, also an embed and a link
+/// that `outlinks` does not resolve. It has no reference definition, no link around
+/// an image, and a changed target for a name with `#` or a link with a title, so
+/// the Markdown links come from the indexed text.
 pub fn find_link_sources(
     conn: &Connection,
     moves: &HashMap<String, String>,
@@ -375,7 +424,7 @@ pub fn find_link_sources(
         conn,
         "SELECT path, body FROM notes_fts
          WHERE path LIKE '%.md' AND path NOT LIKE '@linked/%'
-           AND (instr(body, ']:') OR instr(body, '](<') OR instr(body, '.md '))",
+           AND (instr(body, '](') OR instr(body, ']:'))",
         |source, body| {
             if body.lines().any(|line| has_url_to(line, &names)) {
                 sources.insert(source);

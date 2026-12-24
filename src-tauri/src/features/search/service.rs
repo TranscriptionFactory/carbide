@@ -1247,8 +1247,14 @@ fn dispatch_command(
             new_prefix,
             reply,
         } => {
+            let replaced =
+                search_db::notes_indexed_at_both_paths(conn, &old_prefix, &new_prefix)
+                    .unwrap_or_default();
             let result = search_db::rename_folder_paths(conn, &old_prefix, &new_prefix);
             if let Ok(count) = &result {
+                for path in &replaced {
+                    forget_note(path, notes_cache, note_index, block_index);
+                }
                 if *count > 0 {
                     let old_keys: Vec<String> = notes_cache
                         .keys()
@@ -1275,8 +1281,13 @@ fn dispatch_command(
             new_path,
             reply,
         } => {
+            let replaced = search_db::is_indexed_at_both_paths(conn, &old_path, &new_path)
+                .unwrap_or_default();
             let result = search_db::rename_note_path(conn, &old_path, &new_path);
             if let Ok(retitled) = result {
+                if replaced {
+                    forget_note(&old_path, notes_cache, note_index, block_index);
+                }
                 if let Some(mut meta) = notes_cache.remove(&old_path) {
                     meta.id = new_path.clone();
                     meta.path = new_path.clone();
@@ -5058,7 +5069,7 @@ pub async fn rewrite_note_links(
 ) -> Result<RewriteLinksResult, String> {
     crate::shared::blocking::blocking("rewrite_note_links", move || {
         let note_paths = with_read_conn(&app, &vault_id, link_rewrite::list_note_paths)?;
-        let links = LinkMoves::new(note_paths, &target_map);
+        let links = LinkMoves::for_text(note_paths, &target_map, &markdown);
         Ok(link_rewrite::rewrite_links(
             markdown,
             &old_source_path,
@@ -5140,8 +5151,12 @@ mod tests {
         target_map: HashMap<String, String>,
         note_paths: Vec<String>,
     ) -> RewriteLinksResult {
-        let links = LinkMoves::new(note_paths, &target_map);
-        link_rewrite::rewrite_links(markdown, &old_source_path, &new_source_path, &links)
+        let rewrite = |links: LinkMoves| {
+            link_rewrite::rewrite_links(markdown.clone(), &old_source_path, &new_source_path, &links)
+        };
+        let result = rewrite(LinkMoves::for_text(note_paths.clone(), &target_map, &markdown));
+        assert_eq!(result.markdown, rewrite(LinkMoves::new(note_paths, &target_map)).markdown);
+        result
     }
 
     fn make_target_map(entries: &[(&str, &str)]) -> HashMap<String, String> {
