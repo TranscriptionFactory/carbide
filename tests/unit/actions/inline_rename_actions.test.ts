@@ -89,6 +89,69 @@ async function start(
   await registry.execute(ACTION_IDS.file_update_inline_rename, draft);
 }
 
+const TYPED_NAMES = [
+  ["gamma", "docs/gamma.md"],
+  ["gamma.md", "docs/gamma.md"],
+  ["gamma.MD", "docs/gamma.md"],
+  ["gamma.md.md", "docs/gamma.md.md"],
+  ["v1.2", "docs/v1.2.md"],
+] as const;
+
+describe("a typed .md at the end of a new note name", () => {
+  it.each(TYPED_NAMES)(
+    "is the extension in the file tree: %s",
+    async (typed, path) => {
+      const { registry, services } = setup();
+      await start(registry, "note", NOTE_PATH, typed);
+      await registry.execute(ACTION_IDS.note_commit_inline_rename);
+
+      expect(services.note.rename_note).toHaveBeenCalledWith(
+        expect.objectContaining({ path: NOTE_PATH }),
+        path,
+        false,
+      );
+    },
+  );
+
+  it.each(TYPED_NAMES)(
+    "is the extension in the rename dialog: %s",
+    async (typed, path) => {
+      const { registry, services } = setup();
+      await registry.execute(ACTION_IDS.note_request_rename, note_meta());
+      await registry.execute(ACTION_IDS.note_update_rename_name, typed);
+      await registry.execute(ACTION_IDS.note_confirm_rename);
+
+      expect(services.note.rename_note).toHaveBeenCalledWith(
+        expect.objectContaining({ path: NOTE_PATH }),
+        path,
+        false,
+      );
+    },
+  );
+
+  it.each(["beta", "beta.md"])(
+    "closes the field of the file tree when the name stays: %s",
+    async (typed) => {
+      const { registry, stores, services } = setup();
+      await start(registry, "note", NOTE_PATH, typed);
+      await registry.execute(ACTION_IDS.note_commit_inline_rename);
+
+      expect(services.note.rename_note).not.toHaveBeenCalled();
+      expect(stores.ui.inline_rename).toBeNull();
+    },
+  );
+
+  it("closes the rename dialog when the name stays", async () => {
+    const { registry, stores, services } = setup();
+    await registry.execute(ACTION_IDS.note_request_rename, note_meta());
+    await registry.execute(ACTION_IDS.note_update_rename_name, "beta.md");
+    await registry.execute(ACTION_IDS.note_confirm_rename);
+
+    expect(services.note.rename_note).not.toHaveBeenCalled();
+    expect(stores.ui.rename_note_dialog.open).toBe(false);
+  });
+});
+
 describe("inline rename of a note", () => {
   it("renames through the note service and clears the field", async () => {
     const { registry, stores, services } = setup();

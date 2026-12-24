@@ -61,7 +61,7 @@ export function build_note_path_from_name(
   parent: string,
   name: string,
 ): NotePath {
-  const filename = `${name}.md`;
+  const filename = `${name.replace(/(.)\.md$/i, "$1")}.md`;
   return as_note_path(parent ? `${parent}/${filename}` : filename);
 }
 
