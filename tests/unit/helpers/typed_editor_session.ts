@@ -33,6 +33,7 @@ export async function start_typed_session(
   markdown: string,
   events: Partial<EditorEventHandlers> = {},
   port_args?: Parameters<typeof create_prosemirror_editor_port>[0],
+  syntax_reveal_enabled = true,
 ) {
   stub_layout();
   const root = document.createElement("div");
@@ -43,7 +44,7 @@ export async function start_typed_session(
       initial_markdown: markdown,
       note_path: "note.md",
       vault_id: null,
-      syntax_reveal_enabled: true,
+      syntax_reveal_enabled,
       events: {
         on_markdown_change: vi.fn(),
         on_dirty_state_change: vi.fn(),

@@ -32,14 +32,13 @@ export function create_emoji_prose_plugin(): Plugin {
 
         const { state } = view;
         const $from = state.doc.resolve(from);
+        const marks = state.storedMarks ?? $from.marks();
 
         if ($from.parent.type.name === "code_block") return false;
         if (
-          $from
-            .marks()
-            .some(
-              (m) => m.type.name === "code_inline" || m.type.name === "code",
-            )
+          marks.some(
+            (m) => m.type.name === "code_inline" || m.type.name === "code",
+          )
         )
           return false;
 
@@ -60,7 +59,7 @@ export function create_emoji_prose_plugin(): Plugin {
         const tr = state.tr.replaceWith(
           replace_from,
           replace_to,
-          state.schema.text(emoji),
+          state.schema.text(emoji, marks),
         );
         view.dispatch(tr);
         return true;
