@@ -7,6 +7,7 @@
 	import { cn, type WithoutChildrenOrChild } from "$lib/shared/utils/component_utils.js";
 	import type { ComponentProps } from "svelte";
 	import { create_prevent_scroll_focus_restore } from "../focus_restore";
+	import { focus_dialog_below } from "./dialog_layer";
 
 	let {
 		ref = $bindable(null),
@@ -30,6 +31,7 @@
 	}
 
 	function handle_close_auto_focus(e: Event) {
+		focus_dialog_below(ref);
 		focus_restore.handle_close(e, onCloseAutoFocus);
 	}
 </script>

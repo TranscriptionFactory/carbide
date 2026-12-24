@@ -8,5 +8,6 @@ export {
   Fragment as Footer,
   Fragment as Header,
   Fragment as Overlay,
+  Fragment as Portal,
   Fragment as Title,
 };
