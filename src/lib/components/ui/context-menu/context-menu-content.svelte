@@ -5,6 +5,7 @@
 	import type { ComponentProps } from "svelte";
 	import type { WithoutChildrenOrChild } from "$lib/shared/utils/component_utils.js";
 	import { create_prevent_scroll_focus_restore } from "../focus_restore";
+	import { create_opening_release_guard } from "./opening_release_guard";
 
 	let {
 		ref = $bindable(null),
@@ -18,12 +19,20 @@
 	} = $props();
 
 	const focus_restore = create_prevent_scroll_focus_restore();
+	const release_guard = create_opening_release_guard();
+
+	$effect(() => {
+		if (ref) release_guard.reset();
+	});
 </script>
 
 <ContextMenuPortal {...portalProps}>
 	<ContextMenuPrimitive.Content
 		bind:ref
 		data-slot="context-menu-content"
+		onpointermovecapture={release_guard.handle_move}
+		onpointerdowncapture={release_guard.handle_press}
+		onpointerupcapture={release_guard.handle_release}
 		onOpenAutoFocus={(event) => focus_restore.handle_open(event, onOpenAutoFocus)}
 		onCloseAutoFocus={(event) => focus_restore.handle_close(event, onCloseAutoFocus)}
 		class={cn(
