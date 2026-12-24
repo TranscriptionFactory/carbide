@@ -4,6 +4,7 @@ pub mod buffer;
 pub mod cache;
 pub mod constants;
 pub mod epub;
+pub mod executable_file;
 pub mod io_utils;
 pub mod live_html;
 pub mod lsp_client;

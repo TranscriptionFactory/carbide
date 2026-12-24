@@ -544,3 +544,6 @@ mod index_rename_after_upsert;
 
 #[path = "../../tests/edit_note_heading.rs"]
 mod edit_note_heading;
+
+#[path = "../../tests/toolchain_install_binary.rs"]
+mod toolchain_install_binary;
