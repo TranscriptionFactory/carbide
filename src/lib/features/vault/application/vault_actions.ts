@@ -18,6 +18,11 @@ async function apply_opened_vault(
   root_total_count: number,
   open_tabs?: PersistedTabState,
 ) {
+  // Not awaited: the discard is synchronous, and the tabs of the old vault must
+  // not stay open for one more tick.
+  if (input.stores.ui.settings_dialog.draft_loaded) {
+    void input.registry.execute(ACTION_IDS.settings_close);
+  }
   input.stores.git.reset();
   input.stores.tab.reset();
   input.stores.editor.clear_open_note();
