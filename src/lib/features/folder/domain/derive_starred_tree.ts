@@ -18,7 +18,7 @@ function is_note_path(path: string): boolean {
   return path.endsWith(".md");
 }
 
-function fallback_note_meta(path: string): NoteMeta {
+export function fallback_note_meta(path: string): NoteMeta {
   const name = (path.split("/").at(-1) ?? path).replace(/\.md$/i, "");
   return {
     id: as_note_path(path),
