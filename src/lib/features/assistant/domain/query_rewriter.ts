@@ -62,8 +62,10 @@ const WORDS_WITHOUT_SUBJECT = new Set([
   ...REQUEST_WORDS,
 ]);
 
-// "Go", "US" and "IT" are words of a request in lower case, and names here.
-const NAME_IN_REQUEST = /\S\s+(?!I\b)\p{Lu}|\b(?:in|for|with|about|of) go\b/u;
+// "Go", "US" and "IT" are words of a request in lower case, and names here. The
+// first word of a sentence or a line has a capital letter and is not a name.
+const NAME_IN_REQUEST =
+  /[\p{L}\p{N},][ \t]+(?!I\b)\p{Lu}|\b(?:in|for|with|about|of) go\b/u;
 
 const CJK =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;

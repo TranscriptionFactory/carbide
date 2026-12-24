@@ -278,6 +278,30 @@ describe("rewrite_query", () => {
     },
   );
 
+  it.each([
+    "Thanks! Tell me more",
+    "Ok. Tell me more",
+    "Sure… Go on",
+    "More details: Explain",
+    "Thanks\nTell me more",
+  ])("does not take the start of a sentence for a name: %s", (question) => {
+    expect(rewrite_query({ question, history: [boiler] }).query).toBe(
+      "How is the boiler serviced?",
+    );
+    expect(
+      rewrite_query({ question: "why?", history: [boiler, user(question)] })
+        .query,
+    ).toBe("How is the boiler serviced? why?");
+  });
+
+  it("keeps a name in the second sentence of a request for more", () => {
+    const question = "Thanks! Show me more in Go";
+
+    expect(rewrite_query({ question, history: [boiler] }).query).toBe(
+      `How is the boiler serviced? ${question}`,
+    );
+  });
+
   it("uses the first question when each question before is a follow-up", () => {
     const history = [user("What is it?"), user("why?")];
 
