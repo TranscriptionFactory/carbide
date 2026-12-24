@@ -579,3 +579,18 @@ fn an_approval_for_one_note_does_not_change_another() {
     assert!(refused.contains("auto-approve is off"), "{refused}");
     assert_eq!(call_result(&mut router, &table, &token, "update_note", &approved), DISPATCHED);
 }
+
+#[test]
+fn an_approval_with_no_stated_input_pays_only_in_the_vault_of_the_session() {
+    let table = ScopedTokenTable::default();
+    let (token, policy) = session_in_vault_a(&table);
+    let mut router = McpRouter::new();
+    let other = json!({ "path": "a.md", "content": "x", "vault_id": "vault-c" });
+    let own = json!({ "path": "a.md", "content": "x" });
+    policy.grant_ticket("update_note", None);
+
+    let refused = call_result(&mut router, &table, &token, "update_note", &other);
+    assert!(refused.contains("vault-c"), "{refused}");
+    assert_eq!(call_result(&mut router, &table, &token, "update_note", &own), DISPATCHED);
+    assert_ne!(call_result(&mut router, &table, &token, "update_note", &own), DISPATCHED);
+}

@@ -376,7 +376,7 @@ fn refuse_out_of_scope_call(
     let needs_consent = mutating || other_vault.is_some();
     if !needs_consent
         || scope.policy.auto_approve()
-        || scope.policy.consume_ticket(name, arguments)
+        || scope.policy.consume_ticket(name, arguments, other_vault.is_some())
     {
         return None;
     }

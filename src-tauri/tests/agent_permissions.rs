@@ -203,8 +203,8 @@ fn a_ticket_is_single_use() {
     let policy = off();
     policy.grant_ticket("note_write", None);
 
-    assert!(policy.consume_ticket("note_write", None));
-    assert!(!policy.consume_ticket("note_write", None));
+    assert!(policy.consume_ticket("note_write", None, false));
+    assert!(!policy.consume_ticket("note_write", None, false));
 }
 
 #[test]
@@ -212,8 +212,8 @@ fn a_ticket_does_not_answer_for_a_different_tool() {
     let policy = off();
     policy.grant_ticket("note_write", None);
 
-    assert!(!policy.consume_ticket("delete_note", None));
-    assert!(policy.consume_ticket("note_write", None));
+    assert!(!policy.consume_ticket("delete_note", None, false));
+    assert!(policy.consume_ticket("note_write", None, false));
 }
 
 #[test]
@@ -229,11 +229,11 @@ fn a_ticket_pays_only_for_the_arguments_that_the_user_approved() {
         Some(json!({ "path": "a.md" })),
         None,
     ] {
-        assert!(!policy.consume_ticket("update_note", other.as_ref()), "{other:?}");
+        assert!(!policy.consume_ticket("update_note", other.as_ref(), false), "{other:?}");
     }
     let reordered = json!({ "content": "x", "path": "a.md" });
-    assert!(policy.consume_ticket("update_note", Some(&reordered)));
-    assert!(!policy.consume_ticket("update_note", Some(&approved)));
+    assert!(policy.consume_ticket("update_note", Some(&reordered), false));
+    assert!(!policy.consume_ticket("update_note", Some(&approved), false));
 }
 
 #[test]
@@ -243,22 +243,45 @@ fn two_equal_calls_need_two_tickets() {
     policy.grant_ticket("append_note", Some(&call));
     policy.grant_ticket("append_note", Some(&call));
 
-    assert!(policy.consume_ticket("append_note", Some(&call)));
-    assert!(policy.consume_ticket("append_note", Some(&call)));
-    assert!(!policy.consume_ticket("append_note", Some(&call)));
+    assert!(policy.consume_ticket("append_note", Some(&call), false));
+    assert!(policy.consume_ticket("append_note", Some(&call), false));
+    assert!(!policy.consume_ticket("append_note", Some(&call), false));
 }
 
 #[test]
-fn absent_null_and_empty_arguments_are_the_same_call() {
+fn an_empty_object_is_a_stated_input() {
     let policy = off();
-    for (approved, called) in [
-        (None, Some(json!({}))),
-        (Some(json!({})), None),
-        (Some(json!(null)), Some(json!({}))),
-    ] {
-        policy.grant_ticket("create_checkpoint", approved.as_ref());
-        assert!(policy.consume_ticket("create_checkpoint", called.as_ref()), "{approved:?}");
+    policy.grant_ticket("create_checkpoint", Some(&json!({})));
+    let call = json!({ "message": "x" });
+    assert!(!policy.consume_ticket("create_checkpoint", Some(&call), false));
+
+    for no_arguments in [None, Some(json!(null)), Some(json!({}))] {
+        assert!(policy.consume_ticket("create_checkpoint", no_arguments.as_ref(), false));
+        policy.grant_ticket("create_checkpoint", Some(&json!({})));
     }
+}
+
+#[test]
+fn an_approval_with_no_stated_input_pays_for_one_call_in_the_vault() {
+    let policy = off();
+    let call = json!({ "path": "a.md" });
+    policy.grant_ticket("append_note", None);
+
+    assert!(!policy.consume_ticket("update_note", Some(&call), false));
+    assert!(!policy.consume_ticket("append_note", Some(&call), true));
+    assert!(policy.consume_ticket("append_note", Some(&call), false));
+    assert!(!policy.consume_ticket("append_note", Some(&call), false));
+}
+
+#[test]
+fn a_call_uses_the_approval_that_states_its_arguments_first() {
+    let policy = off();
+    let call = json!({ "path": "a.md" });
+    policy.grant_ticket("append_note", None);
+    policy.grant_ticket("append_note", Some(&call));
+
+    assert!(policy.consume_ticket("append_note", Some(&call), false));
+    assert!(policy.consume_ticket("append_note", Some(&json!({ "path": "b.md" })), false));
 }
 
 #[test]
@@ -270,8 +293,8 @@ fn unconsumed_tickets_do_not_grow_without_bound() {
 
     // The oldest are dropped, so an agent that asks and never calls cannot
     // accumulate approvals forever.
-    assert!(!policy.consume_ticket("tool_0", None));
-    assert!(policy.consume_ticket("tool_99", None));
+    assert!(!policy.consume_ticket("tool_0", None, false));
+    assert!(policy.consume_ticket("tool_99", None, false));
 }
 
 #[test]

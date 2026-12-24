@@ -82,13 +82,30 @@ impl SessionPolicy {
         if tickets.len() == MAX_TICKETS {
             tickets.pop_front();
         }
-        tickets.push_back(Ticket::new(name, arguments));
+        tickets.push_back(Ticket {
+            name: name.to_string(),
+            arguments: arguments.cloned(),
+        });
     }
 
-    pub fn consume_ticket(&self, name: &str, arguments: Option<&Value>) -> bool {
-        let call = Ticket::new(name, arguments);
+    /// `leaves_vault` is true for a call that names another vault. Only a ticket
+    /// that states the arguments pays for it, because the user saw the vault.
+    pub fn consume_ticket(
+        &self,
+        name: &str,
+        arguments: Option<&Value>,
+        leaves_vault: bool,
+    ) -> bool {
+        let no_arguments = json!({});
+        let arguments = arguments.filter(|a| !a.is_null()).unwrap_or(&no_arguments);
         let mut tickets = self.lock_tickets();
-        match tickets.iter().position(|ticket| *ticket == call) {
+        let find = |stated: Option<&Value>| {
+            tickets
+                .iter()
+                .position(|ticket| ticket.name == name && ticket.arguments.as_ref() == stated)
+        };
+        let paid = find(Some(arguments)).or_else(|| find(None).filter(|_| !leaves_vault));
+        match paid {
             Some(index) => {
                 tickets.remove(index);
                 true
@@ -124,23 +141,11 @@ impl SessionPolicy {
     }
 }
 
-#[derive(PartialEq)]
 struct Ticket {
     name: String,
-    arguments: Value,
-}
-
-impl Ticket {
-    /// A call with no arguments is the same call as one with an empty object.
-    fn new(name: &str, arguments: Option<&Value>) -> Self {
-        Self {
-            name: name.to_string(),
-            arguments: arguments
-                .filter(|arguments| !arguments.is_null())
-                .cloned()
-                .unwrap_or_else(|| json!({})),
-        }
-    }
+    /// `None` when the agent asked and did not state the input. The ticket then
+    /// pays for one call with any arguments, or the approved call is refused.
+    arguments: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
