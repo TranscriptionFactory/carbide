@@ -32,6 +32,13 @@
   const selected_count = $derived(
     proposal.hunks.filter((hunk) => hunk.selected).length,
   );
+  const accept_label = $derived.by(() => {
+    if (is_stale) return "Try again";
+    const total = proposal.hunks.length;
+    return selected_count === 0 || selected_count === total
+      ? "Accept all"
+      : `Accept ${String(selected_count)} of ${String(total)}`;
+  });
 </script>
 
 <div
@@ -114,9 +121,10 @@
     <Button
       size="xs"
       data-testid="assistant-proposal-accept-all"
+      disabled={selected_count === 0}
       onclick={() => on_accept_all(proposal.id)}
     >
-      {is_stale ? "Try again" : "Accept all"}
+      {accept_label}
     </Button>
     <Button
       variant="ghost"
