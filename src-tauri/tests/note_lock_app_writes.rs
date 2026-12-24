@@ -15,6 +15,7 @@ use crate::features::notes::service::{
     file_meta, move_items_in_vault, save_and_queue, save_if_unchanged, write_vault_text,
     MoveConflictPolicy, MoveItem, MoveItemsArgs,
 };
+use crate::features::search::service::queue_text_on_disk;
 use crate::features::reference::service::write_annotation_note;
 use crate::features::tasks::service::{
     add_task_to_file, update_task_due_date_in_file, update_task_state_in_file,
@@ -167,6 +168,42 @@ fn a_property_change_queues_its_text_before_a_note_tool_can_write() {
     .unwrap();
 
     on_append.recv_timeout(LIMIT).unwrap();
+}
+
+#[test]
+fn a_text_that_is_queued_late_is_the_newest_text_of_the_note() {
+    let (dir, path) = vault();
+    let (opened, on_open) = channel();
+    let (queued, on_queue) = channel();
+
+    save_and_queue(&path, None, || atomic_write(&path, "first\n"), |_| {
+        let (note, root) = (path.clone(), dir.path().to_path_buf());
+        std::thread::spawn(move || {
+            on_open.recv().unwrap();
+            let on_append = queue_text_on_disk(&note, |text, mtime_ms| {
+                assert_eq!(file_meta(&note).unwrap().0, mtime_ms);
+                assert_eq!(text, "second\n");
+                Ok(wait_with_a_tool_write(&root))
+            });
+            let _ = queued.send(on_append);
+        });
+    })
+    .unwrap();
+    save_and_queue(&path, None, || atomic_write(&path, "second\n"), |_| ()).unwrap();
+    opened.send(()).unwrap();
+
+    let on_append = on_queue.recv_timeout(LIMIT).unwrap().unwrap();
+    on_append.recv_timeout(LIMIT).unwrap();
+}
+
+#[test]
+fn a_late_text_of_a_note_that_is_gone_is_not_queued() {
+    let (_dir, path) = vault();
+    std::fs::remove_file(&path).unwrap();
+
+    let queued = queue_text_on_disk(&path, |_, _| -> Result<(), String> { panic!("no text") });
+
+    assert!(queued.unwrap_err().contains("note.md"));
 }
 
 #[test]

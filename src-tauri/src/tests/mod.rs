@@ -595,3 +595,6 @@ pub(crate) mod fake_key_store;
 
 #[path = "../../tests/key_store_failures.rs"]
 mod key_store_failures;
+
+#[path = "../../tests/search_index_repair.rs"]
+mod search_index_repair;

@@ -1174,6 +1174,43 @@ fn schema_version(conn: &Connection) -> i32 {
 }
 
 fn init_schema(conn: &Connection) -> Result<(), String> {
+    prepare_tables(conn)?;
+    update_text_index(conn)?;
+    update_indexed_rows(conn)
+}
+
+/// With a full disk or a damaged text index the older text index stays, so that names,
+/// vectors and saves work. The schema version stays too, and the next open tries again.
+fn init_schema_for_open(conn: &Connection) -> Result<(), String> {
+    prepare_tables(conn)?;
+    if let Err(e) = update_text_index(conn) {
+        log::warn!("the search index keeps its older text index: {e}");
+        return Ok(());
+    }
+    update_indexed_rows(conn)
+}
+
+fn update_text_index(conn: &Connection) -> Result<(), String> {
+    if fts_tokenizer_needs_migration(conn) {
+        rebuild_fts_with_current_tokenizer(conn)?;
+    }
+    Ok(())
+}
+
+fn update_indexed_rows(conn: &Connection) -> Result<(), String> {
+    if schema_version(conn) < BLANK_PROPERTIES_VERSION {
+        add_missing_properties(conn)?;
+    }
+    if schema_version(conn) < RESOLVED_LINKS_VERSION {
+        relink_notes(conn)?;
+    }
+    if schema_version(conn) < SCHEMA_VERSION {
+        let _ = conn.pragma_update(None, "user_version", SCHEMA_VERSION);
+    }
+    Ok(())
+}
+
+fn prepare_tables(conn: &Connection) -> Result<(), String> {
     cjk_tokenizer::register(conn)?;
 
     // Every connection open used to replay the whole schema: ~35 `ALTER TABLE
@@ -1188,13 +1225,8 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
     let sections_drifted = sections_schema_needs_migration(conn);
     let tags_drifted = tags_schema_needs_migration(conn);
     let drifted = fts_drifted || tasks_drifted || sections_drifted || tags_drifted;
-    let tokenizer_drifted = !fts_drifted && fts_tokenizer_needs_migration(conn);
-    if !drifted && !tokenizer_drifted && schema_version(conn) >= SCHEMA_VERSION {
+    if !drifted && schema_version(conn) >= SCHEMA_VERSION {
         return Ok(());
-    }
-
-    if tokenizer_drifted {
-        rebuild_fts_with_current_tokenizer(conn)?;
     }
 
     if fts_drifted {
@@ -1386,15 +1418,6 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
 
     migrate_linked_paths(conn);
 
-    if schema_version(conn) < BLANK_PROPERTIES_VERSION {
-        add_missing_properties(conn)?;
-    }
-    if schema_version(conn) < RESOLVED_LINKS_VERSION {
-        relink_notes(conn)?;
-    }
-
-    let _ = conn.pragma_update(None, "user_version", SCHEMA_VERSION);
-
     Ok(())
 }
 
@@ -1450,8 +1473,96 @@ pub fn open_search_db_at_path(path: &Path) -> Result<Connection, String> {
     conn.busy_timeout(BUSY_TIMEOUT)
         .map_err(|e| e.to_string())?;
     apply_connection_pragmas(&conn)?;
-    init_schema(&conn)?;
+    init_schema_for_open(&conn)?;
     Ok(conn)
+}
+
+/// True only when SQLite reads the file and finds damage. A file that is in use or
+/// cannot be opened gives false, because it must not be moved.
+pub(crate) fn is_damaged(path: &Path) -> bool {
+    match quick_check(path) {
+        Ok(result) => result != "ok",
+        Err(e) => {
+            log::warn!("{}: check the search index: {e}", path.display());
+            e.sqlite_error_code().is_some_and(is_damage)
+        }
+    }
+}
+
+/// `Unknown` is the general SQLite error. The check gives it for a text index with a
+/// part that is gone.
+fn is_damage(code: rusqlite::ErrorCode) -> bool {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase, Unknown};
+    matches!(code, DatabaseCorrupt | NotADatabase | Unknown)
+}
+
+fn quick_check(path: &Path) -> rusqlite::Result<String> {
+    let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    cjk_tokenizer::register(&conn).map_err(rusqlite::Error::InvalidParameterName)?;
+    conn.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))
+}
+
+/// Moves the database to `<vault>.damaged.db` and makes a new one with the vectors
+/// that can be read. The caller closes each connection first. The storage settings
+/// list the moved file as a database with no vault, so the user can remove it there.
+pub(crate) fn replace_damaged_db(path: &Path) -> Result<(), String> {
+    let aside = path.with_extension("damaged.db");
+    for suffix in ["", "-wal", "-shm"] {
+        move_or_clear(&with_suffix(path, suffix), &with_suffix(&aside, suffix))?;
+    }
+    let conn = open_search_db_at_path(path)?;
+    if let Err(e) = copy_vectors(&conn, &aside) {
+        log::warn!("{}: the vectors are not kept: {e}", aside.display());
+    }
+    Ok(())
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+/// A log file that stays from an earlier move would be read as part of the new one.
+fn move_or_clear(from: &Path, to: &Path) -> Result<(), String> {
+    let result = if from.exists() {
+        std::fs::rename(from, to)
+    } else if to.exists() {
+        std::fs::remove_file(to)
+    } else {
+        Ok(())
+    };
+    result.map_err(|e| format!("move {} to {}: {e}", from.display(), to.display()))
+}
+
+/// Vectors with no known model must not be kept: a search compares them with the
+/// vectors of the current model.
+fn copy_vectors(conn: &Connection, damaged: &Path) -> Result<(), String> {
+    vector_db::init_vector_schema(conn)?;
+    conn.execute("ATTACH DATABASE ?1 AS damaged", [damaged.to_string_lossy()])
+        .map_err(|e| e.to_string())?;
+    let model: String = conn
+        .query_row(
+            "SELECT value FROM damaged.embedding_meta WHERE key = 'model_version'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| format!("read the model name: {e}"))?;
+    vector_db::set_model_version(conn, &model)?;
+    for (table, columns) in [
+        ("note_embeddings", "path, embedding"),
+        ("block_embeddings", "path, heading_id, window_index, embedding, content_hash"),
+    ] {
+        let copied = conn.execute(
+            &format!("INSERT INTO main.{table} ({columns}) SELECT {columns} FROM damaged.{table}"),
+            [],
+        );
+        if let Err(e) = copied {
+            log::warn!("{}: {table} is not kept: {e}", damaged.display());
+        }
+    }
+    Ok(())
 }
 
 fn apply_connection_pragmas(conn: &Connection) -> Result<(), String> {
@@ -2617,6 +2728,8 @@ pub fn rebuild_index(
     )
     .map_err(|e| e.to_string())?;
 
+    init_schema(conn)?;
+
     let paths = list_indexable_files(app, vault_id, vault_root)?;
     let total = paths.len();
     on_progress(0, total);
@@ -3425,6 +3538,8 @@ const MATCH_CLOSE: char = '\u{2}';
 /// best match: the verbatim phrase first, then the most distinct query words,
 /// then the most matches, then the earliest. FTS marks the matches itself, so a
 /// section matches by the same case, accent and prefix rules as the note did.
+/// Matches with no text between them get one pair of marks, as the parts of a Chinese
+/// or Japanese question do.
 pub fn matched_sections(
     conn: &Connection,
     query: &str,
@@ -3516,31 +3631,38 @@ fn best_matched_section(
 ) -> Option<LineRange> {
     let mut best: Option<((bool, usize, usize), LineRange)> = None;
     for section in sections {
-        let words: Vec<Vec<String>> = matches
+        let found: Vec<Vec<String>> = matches
             .iter()
             .filter(|(line, _)| (section.start_line..=section.end_line).contains(line))
-            .map(|(_, text)| fts_terms(&text.to_lowercase()))
+            .map(|(_, text)| matched_terms(&text.to_lowercase(), terms))
             .collect();
-        if words.is_empty() {
+        if found.is_empty() {
             continue;
         }
-        let has_phrase = terms.len() > 1 && words.iter().any(|w| w.len() >= terms.len());
-        let distinct: HashSet<&str> = words
-            .iter()
-            .flatten()
-            .map(|word| {
-                terms
-                    .iter()
-                    .find(|term| word.starts_with(term.as_str()))
-                    .map_or(word.as_str(), String::as_str)
-            })
-            .collect();
-        let score = (has_phrase, distinct.len(), words.len());
+        let has_phrase = terms.len() > 1 && found.iter().any(|f| f.len() >= terms.len());
+        let distinct: HashSet<&String> = found.iter().flatten().collect();
+        let score = (has_phrase, distinct.len(), found.len());
         if best.map_or(true, |(top, _)| score > top) {
             best = Some((score, *section));
         }
     }
     best.map(|(_, section)| section)
+}
+
+/// The query terms in one marked text. A run of Chinese or Japanese has no spaces, so
+/// it can hold more than one term. Another word holds the term that it starts with.
+fn matched_terms(marked: &str, terms: &[String]) -> Vec<String> {
+    fts_terms(marked)
+        .into_iter()
+        .flat_map(|word| {
+            let in_run = |term: &&String| term.chars().any(is_cjk) && word.contains(term.as_str());
+            let mut held: Vec<String> = terms.iter().filter(in_run).cloned().collect();
+            held.extend(terms.iter().find(|term| {
+                !term.chars().any(is_cjk) && word.starts_with(term.as_str())
+            }).cloned());
+            if held.is_empty() { vec![word] } else { held }
+        })
+        .collect()
 }
 
 fn like_contains_pattern(query: &str) -> String {
@@ -4896,6 +5018,36 @@ more text").expect("note");
         assert!(!fts_tokenizer_needs_migration(&reopened));
         assert_eq!(count_table(&reopened, "notes_fts"), 200);
         assert_eq!(count_table(&reopened, "sqlite_master WHERE name LIKE 'notes_fts_next%'"), 0);
+    }
+
+    #[test]
+    fn a_full_disk_opens_the_index_with_the_older_text_index() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let conn = open_search_db_at_path(&tmp.path().join("search.db")).expect("open");
+        conn.execute_batch(
+            "DROP TABLE notes_fts;
+             CREATE VIRTUAL TABLE notes_fts USING fts5(
+                 title, name, path, body, tokenize='unicode61 remove_diacritics 2'
+             );
+             PRAGMA user_version = 2;",
+        )
+        .expect("older table");
+        for n in 0..200 {
+            conn.execute(
+                "INSERT INTO notes_fts VALUES ('t', 'n', ?1, ?2)",
+                params![format!("{n}.md"), "older words ".repeat(500)],
+            )
+            .expect("row");
+        }
+        let pages: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0)).expect("pages");
+        conn.query_row(&format!("PRAGMA max_page_count = {}", pages + 20), [], |_| Ok(()))
+            .expect("limit");
+
+        init_schema_for_open(&conn).expect("the index opens");
+
+        assert!(fts_tokenizer_needs_migration(&conn));
+        assert_eq!(count_table(&conn, "notes_fts WHERE notes_fts MATCH 'older'"), 200);
+        assert_eq!(schema_version(&conn), 2, "the next open tries again");
     }
 
     #[test]
