@@ -103,4 +103,18 @@ describe("strip_mention", () => {
       "read and @alphabet",
     );
   });
+
+  it.each([
+    ["the start", "@spec please", "please"],
+    ["the end", "read @spec", "read"],
+    ["a place used twice", "@spec and @spec @spec again", "and again"],
+    [
+      "indented text",
+      "fix @spec:\n    if x:\n        y  = 1\n",
+      "fix:\n    if x:\n        y  = 1\n",
+    ],
+    ["an indented line", "a\n    @spec b", "a\n    b"],
+  ])("changes no other space (%s)", (_place, text, expected) => {
+    expect(strip_mention(text, "spec")).toBe(expected);
+  });
 });

@@ -9,10 +9,15 @@
 
   let copied = $state(false);
 
-  async function copy_detail() {
-    await action_registry.execute(ACTION_IDS.rag_copy_error_detail, detail);
-    copied = true;
-    setTimeout(() => (copied = false), 2000);
+  function copy_detail() {
+    void action_registry.execute(
+      ACTION_IDS.rag_copy_error_detail,
+      detail,
+      () => {
+        copied = true;
+        setTimeout(() => (copied = false), 2000);
+      },
+    );
   }
 </script>
 

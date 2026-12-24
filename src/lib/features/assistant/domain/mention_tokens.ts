@@ -1,4 +1,6 @@
 const MENTION_RE = /@\[([^\]\n]+)\]|@([A-Za-z0-9/_.-]+)/g;
+// One space on each side, so a removed mention takes only the space it needed.
+const SPACED_MENTION_RE = new RegExp(`( ?)(?:${MENTION_RE.source})( ?)`, "g");
 const BARE_MENTION_RE = /^[A-Za-z0-9/_.-]+$/;
 
 export type ParsedMentions = {
@@ -24,12 +26,17 @@ export function format_mention_token(target: string): string {
 }
 
 export function strip_mention(question: string, mention: string): string {
-  return question
-    .replace(
-      MENTION_RE,
-      (match, delimited: string | undefined, bare: string | undefined) =>
-        (delimited ?? bare ?? "").trim() === mention ? "" : match,
-    )
-    .replace(/ {2,}/g, " ")
-    .trim();
+  return question.replace(
+    SPACED_MENTION_RE,
+    (
+      match,
+      before: string,
+      delimited: string | undefined,
+      bare: string | undefined,
+      after: string,
+    ) => {
+      if ((delimited ?? bare ?? "").trim() !== mention) return match;
+      return before && after ? " " : "";
+    },
+  );
 }

@@ -751,6 +751,33 @@ describe("register_chat_actions", () => {
     expect(toast.error).toHaveBeenCalledWith("Failed to copy message");
   });
 
+  it.each(["message", "error detail"])(
+    "copy %s: calls back only when the text was copied",
+    async (what) => {
+      const { registry, chat_store, services } = create_harness();
+      await registry.execute(ACTION_IDS.rag_ask, "what is it?");
+      const copy = async () => {
+        const on_copied = vi.fn();
+        await (what === "message"
+          ? registry.execute(
+              ACTION_IDS.rag_copy_message,
+              chat_store.messages[1]?.id,
+              on_copied,
+            )
+          : registry.execute(
+              ACTION_IDS.rag_copy_error_detail,
+              "raw",
+              on_copied,
+            ));
+        return on_copied.mock.calls.length;
+      };
+
+      expect(await copy()).toBe(1);
+      services.clipboard.copy_text.mockRejectedValueOnce(new Error("denied"));
+      expect(await copy()).toBe(0);
+    },
+  );
+
   it("regenerate: cuts the reply and re-asks the same question without duplicating it", async () => {
     const { registry, chat_store, chat_service } = create_harness();
     await registry.execute(ACTION_IDS.rag_ask, "what is it?");

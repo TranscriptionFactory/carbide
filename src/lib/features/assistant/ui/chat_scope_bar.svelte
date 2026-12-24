@@ -152,7 +152,10 @@
     if (!show_dropdown) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      selected_index = Math.min(selected_index + 1, flat.length - 1);
+      selected_index = Math.max(
+        0,
+        Math.min(selected_index + 1, flat.length - 1),
+      );
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
       selected_index = Math.max(selected_index - 1, 0);
@@ -167,6 +170,15 @@
       show_dropdown = false;
     }
   }
+
+  let dropdown_element = $state<HTMLElement>();
+
+  $effect(() => {
+    void selected_index;
+    dropdown_element
+      ?.querySelector(".ScopeBar__item--selected")
+      ?.scrollIntoView?.({ block: "nearest" });
+  });
 
   function on_blur() {
     setTimeout(() => {
@@ -284,7 +296,7 @@
       onblur={on_blur}
     />
     {#if show_dropdown && flat.length > 0}
-      <div class="ScopeBar__dropdown">
+      <div class="ScopeBar__dropdown" bind:this={dropdown_element}>
         {#each entries as entry, index (entry.item.kind + entry.item.value)}
           {#if entry.section}
             <div class="ScopeBar__section">{entry.section}</div>
