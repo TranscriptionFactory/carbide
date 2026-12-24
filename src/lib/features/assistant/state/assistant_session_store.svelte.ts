@@ -175,6 +175,13 @@ export class AssistantSessionStore {
     }));
   }
 
+  // Puts a deleted session back, with its body and its time of last use.
+  restore(session: AssistantSession): void {
+    if (this.get(session.id)) return;
+    this.sessions = [session, ...this.sessions];
+    this.loaded_ids.add(session.id);
+  }
+
   delete_session(id: string): void {
     this.sessions = this.sessions.filter((session) => session.id !== id);
   }

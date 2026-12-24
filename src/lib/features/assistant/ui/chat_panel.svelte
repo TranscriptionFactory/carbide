@@ -20,6 +20,10 @@
   import ChatQueue from "$lib/features/assistant/ui/chat_queue.svelte";
   import { agent_open_note_path } from "$lib/features/assistant/domain/agent_open_note";
   import { chat_op_key } from "$lib/features/assistant/domain/chat_op_key";
+  import ChatFollowToggle from "$lib/features/assistant/ui/chat_follow_toggle.svelte";
+  import { searchable_text } from "$lib/features/assistant/domain/session_search";
+  import { session_run_states } from "$lib/features/assistant/domain/session_run_state";
+  import type { Proposal } from "$lib/features/assistant/types/proposal";
   import ChatModeToggle from "$lib/features/assistant/ui/chat_mode_toggle.svelte";
   import ChatWaitIndicator from "$lib/features/assistant/ui/chat_wait_indicator.svelte";
   import ChatErrorDetail from "$lib/features/assistant/ui/chat_error_detail.svelte";
@@ -303,9 +307,15 @@
 
   const vault_path = $derived(String(stores.vault.vault?.path ?? ""));
   const session_files = $derived(rag.active?.changed_files ?? []);
-  const runs_with_open_proposals = $derived(
-    new Set(stores.assistant_proposals.reviewable.map((p) => p.origin.run_id)),
-  );
+  const proposals_by_run = $derived.by(() => {
+    const by_run = new Map<RunId, Proposal[]>();
+    for (const proposal of stores.assistant_proposals.proposals) {
+      const { run_id } = proposal.origin;
+      if (run_id === null) continue;
+      by_run.set(run_id, [...(by_run.get(run_id) ?? []), proposal]);
+    }
+    return by_run;
+  });
 
   const provider_name = $derived(
     providers.find((p) => p.id === provider_id)?.name ?? "the AI provider",
@@ -436,6 +446,14 @@
     void action_registry.execute(ACTION_IDS.rag_delete_session, id);
   }
 
+  function read_session_text(id: string): Promise<string | null> {
+    const loaded = stores.assistant_sessions.get_loaded(id);
+    if (loaded) return Promise.resolve(searchable_text(loaded.messages));
+    const { vault_id } = stores.assistant_sessions;
+    if (!vault_id) return Promise.resolve(null);
+    return services.assistant_sessions.read_text(vault_id, id);
+  }
+
   function rename_session(id: string, title: string) {
     void action_registry.execute(ACTION_IDS.rag_rename_session, id, title);
   }
@@ -563,6 +581,8 @@
         on_open={switch_to}
         on_rename={rename_session}
         on_delete={remove_session}
+        read_text={read_session_text}
+        run_states={session_run_states(stores.assistant_runs.all)}
       />
     </div>
   {:else}
@@ -627,8 +647,8 @@
                 session_files,
                 vault_path,
               )}
-              has_open_proposals={message.run_id !== undefined &&
-                runs_with_open_proposals.has(message.run_id)}
+              standing_grants={rag.standing_grants}
+              proposals={proposals_by_run.get(message.run_id ?? "") ?? []}
             />
           {/each}
 
@@ -718,6 +738,13 @@
     on_set_mode={set_mode}
     on_set_auto_approve={set_auto_approve}
   />
+
+  {#if rag.mode === "agent"}
+    <ChatFollowToggle
+      enabled={rag.follow_edits}
+      on_change={(enabled) => (rag.follow_edits = enabled)}
+    />
+  {/if}
 
   <ChatInput
     bind:this={composer}

@@ -30,18 +30,23 @@ export function render_chat_panel(
   chat: AssistantChatStore = create_chat(),
   settings: Record<string, unknown> = {},
   proposals: AssistantProposalStore = new AssistantProposalStore(),
-  options: { vault_id?: string; folder_paths?: string[] } = {},
+  options: {
+    vault_id?: string;
+    folder_paths?: string[];
+    read_text?: (vault_id: string, id: string) => Promise<string | null>;
+  } = {},
 ) {
   const execute = vi.fn((..._args: unknown[]) => Promise.resolve());
   const save_session = vi.fn();
   const op = new OpStore();
+  const runs = new AssistantRunStore();
   const rendered = render_with_app_context(ChatPanel, {
     app_context: {
       stores: {
         op,
         assistant_chat: chat,
         assistant_sessions: chat.store,
-        assistant_runs: new AssistantRunStore(),
+        assistant_runs: runs,
         assistant_proposals: proposals,
         editor: { open_note: null },
         vault: {
@@ -64,7 +69,10 @@ export function render_chat_panel(
       services: {
         document: { get_document_edit_target: () => null },
         search: { suggest_wiki_links: () => Promise.resolve({ results: [] }) },
-        assistant_sessions: { save_session },
+        assistant_sessions: {
+          save_session,
+          read_text: options.read_text ?? (() => Promise.resolve(null)),
+        },
       },
       action_registry: { execute },
     } as unknown as Partial<AppContext>,
@@ -78,6 +86,7 @@ export function render_chat_panel(
     chat,
     execute,
     op,
+    runs,
     save_session,
     target: rendered.target,
     cleanup: () => {

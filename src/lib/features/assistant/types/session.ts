@@ -126,6 +126,9 @@ export type AssistantMessage = {
   // other status field, and reusing it here would re-merge the two states the
   // run stream exists to keep apart (C1 amendment D1-4).
   stopped?: boolean;
+  // How long the turn took, from the question to its end. Absent in sessions
+  // saved before it existed.
+  duration_ms?: number;
   // On the reply of an agent run: the run, and the files that it wrote.
   run_id?: string;
   changed_files?: string[];

@@ -88,7 +88,7 @@ function render_panel(error_detail: string | null): HTMLElement {
         },
         assistant_sessions: { summaries: [] },
         assistant_runs: { all: [] },
-        assistant_proposals: { reviewable: [] },
+        assistant_proposals: { proposals: [], reviewable: [] },
         editor: { open_note: null },
         vault: { vault: { id: "vault-1", path: "/vault/root" } },
         tab: { active_tab: null, tabs: [] },

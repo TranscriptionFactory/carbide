@@ -59,6 +59,9 @@
       | ((request_id: string, response: PermissionResponse) => void)
       | undefined;
     on_allow_everything?: (() => void) | undefined;
+    on_manage_permissions?: (() => void) | undefined;
+    // Set while the "Always allow" that answered this call still stands.
+    on_undo_always_allow?: (() => void) | undefined;
     // A prompt on a freshly loaded transcript is an orphan — nothing is
     // parked behind it — and renders as "no longer active" instead of live
     // buttons.
@@ -70,6 +73,8 @@
     on_open_path,
     on_permission_respond = undefined,
     on_allow_everything = undefined,
+    on_manage_permissions = undefined,
+    on_undo_always_allow = undefined,
     live = false,
   }: Props = $props();
 
@@ -182,6 +187,20 @@
       {@render row()}
     </div>
   {/if}
+  {#if on_undo_always_allow}
+    <div
+      class="flex items-center gap-1 px-2 pb-1 text-muted-foreground"
+      data-testid="tool-call-always-allowed"
+    >
+      Always allowed ·
+      <button
+        type="button"
+        class="rounded text-primary hover:underline"
+        aria-label="Undo Always allow for {event.name}"
+        onclick={on_undo_always_allow}>Undo</button
+      >
+    </div>
+  {/if}
   {#if expanded}
     <div class="flex select-text flex-col gap-1.5 border-t px-2 py-1.5">
       {#if input.fields.length > 0}
@@ -207,6 +226,7 @@
               on_respond={(choice) =>
                 on_permission_respond?.(permission.request_id, choice)}
               {on_allow_everything}
+              on_manage={on_manage_permissions}
               is_plan={event.kind === "switch_mode"}
             />
           </div>

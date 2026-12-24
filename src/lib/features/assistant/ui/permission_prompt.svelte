@@ -15,6 +15,8 @@
     // here is what answers this request: the backend decides every prompt the
     // session has parked, so there is nothing left for this button to resolve.
     on_allow_everything?: (() => void) | undefined;
+    // Shows the standing permissions. It does not answer the request.
+    on_manage?: (() => void) | undefined;
     // A plan's options are different ways to go on, so each one is shown. Only
     // the user's own choice answers it, so the session-wide switch is not.
     is_plan?: boolean;
@@ -24,6 +26,7 @@
     options,
     on_respond,
     on_allow_everything = undefined,
+    on_manage = undefined,
     is_plan = false,
   }: Props = $props();
 
@@ -159,6 +162,17 @@
               onclick={allow_everything}
             >
               Allow everything for this session
+            </Button>
+          {/if}
+          {#if on_manage}
+            <Button
+              variant="link"
+              size="sm"
+              class="w-full justify-start text-xs"
+              data-testid="permission-manage"
+              onclick={on_manage}
+            >
+              Manage standing permissions
             </Button>
           {/if}
         </Popover.Content>

@@ -8,6 +8,7 @@
     type ProposalHunkId,
     type ProposalId,
   } from "$lib/features/assistant/types/proposal";
+  import { describe_conflict } from "$lib/features/assistant/domain/describe_conflict";
   import { describe_stale_proposal } from "$lib/features/assistant/domain/describe_stale_proposal";
 
   interface Props {
@@ -19,14 +20,24 @@
       hunk_id: ProposalHunkId,
       selected: boolean,
     ) => void;
+    on_open_path?: ((path: string) => void) | undefined;
+    // The review center starts folded: it is a list of proposals, and each diff
+    // at once would bury the provenance groups that it exists to show.
+    starts_open?: boolean;
   }
 
-  let { proposal, on_accept_all, on_reject, on_toggle_hunk }: Props = $props();
+  let {
+    proposal,
+    on_accept_all,
+    on_reject,
+    on_toggle_hunk,
+    on_open_path = undefined,
+    starts_open = false,
+  }: Props = $props();
 
-  // Collapsed by default: the review center is a list of proposals, unlike
-  // the panel's single-card mockup context, so showing every diff at once
-  // would bury the provenance groups this tab exists to surface.
-  let expanded = $state(false);
+  let user_expanded = $state<boolean | null>(null);
+  const expanded = $derived(user_expanded ?? starts_open);
+  const path = $derived(proposal_path(proposal.target));
 
   const is_stale = $derived(proposal.status === "stale");
   const selected_count = $derived(
@@ -58,7 +69,12 @@
       >
     {/if}
     <span data-testid="assistant-proposal-note-path"
-      >{proposal_path(proposal.target)} · {proposal.hunks.length}
+      >{#if on_open_path}<button
+          type="button"
+          class="rounded text-left text-primary hover:underline"
+          data-testid="assistant-proposal-open"
+          onclick={() => on_open_path(path)}>{path}</button
+        >{:else}{path}{/if} · {proposal.hunks.length}
       {proposal.hunks.length === 1 ? "hunk" : "hunks"}</span
     >
     <span
@@ -75,8 +91,7 @@
   {/if}
   {#if proposal.conflict}
     <p class="mt-2 text-xs text-destructive">
-      Conflicting span {proposal.conflict.start}–{proposal.conflict.end}: {proposal
-        .conflict.reason}
+      {describe_conflict(proposal)}
     </p>
   {:else if is_stale}
     <p
@@ -92,7 +107,7 @@
     class="mt-2 flex w-full items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
     data-testid="assistant-proposal-review-hunks"
     aria-expanded={expanded}
-    onclick={() => (expanded = !expanded)}
+    onclick={() => (user_expanded = !expanded)}
   >
     {#if expanded}
       <ChevronDown class="size-3.5 shrink-0" />

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { toast_error } from "$lib/shared/ui/error_toast";
   import { Button } from "$lib/components/ui/button";
   import type { AssistantPermissionPort } from "$lib/features/assistant";
@@ -18,11 +19,15 @@
   async function load_permission_grants() {
     try {
       permission_grants = await permissions.grants();
+      permission_grants_loaded = true;
     } catch (e) {
       toast_error("Could not load agent permission grants", e);
     }
-    permission_grants_loaded = true;
   }
+
+  onMount(() => {
+    void load_permission_grants();
+  });
 
   async function revoke_permission_grant(grant: Grant) {
     try {
@@ -46,7 +51,7 @@
       size="sm"
       onclick={() => void load_permission_grants()}
     >
-      {permission_grants_loaded ? "Refresh" : "Load"}
+      Refresh
     </Button>
   </div>
   {#if permission_grants_loaded}

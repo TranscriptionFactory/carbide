@@ -58,6 +58,7 @@ import { create_session_links_reactor } from "$lib/reactors/session_links.reacto
 import { create_assistant_sessions_load_reactor } from "$lib/reactors/assistant_sessions_load.reactor.svelte";
 import { create_assistant_session_tab_bodies_reactor } from "$lib/reactors/assistant_session_tab_bodies.reactor.svelte";
 import { create_assistant_readiness_reactor } from "$lib/reactors/assistant_readiness.reactor.svelte";
+import { create_assistant_follow_edits_reactor } from "$lib/reactors/assistant_follow_edits.reactor.svelte";
 import { create_assistant_proposals_sync_reactor } from "$lib/reactors/assistant_proposals_sync.reactor.svelte";
 import { create_assistant_chat_mcp_bridge_reactor } from "$lib/reactors/assistant_chat_mcp_bridge.reactor.svelte";
 import { create_visual_editor_diagnostics_reactor } from "$lib/reactors/visual_editor_diagnostics.reactor.svelte";
@@ -580,6 +581,12 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
       context.vault_store,
       context.bases_store,
       context.search_store,
+      context.action_registry,
+    ),
+    create_assistant_follow_edits_reactor(
+      context.assistant_chat_store,
+      context.tab_store,
+      context.vault_store,
       context.action_registry,
     ),
     create_assistant_proposals_sync_reactor(

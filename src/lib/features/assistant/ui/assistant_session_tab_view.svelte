@@ -4,6 +4,7 @@
   import AssistantMarkdown from "$lib/features/assistant/ui/assistant_markdown.svelte";
   import ToolCallCard from "$lib/features/assistant/ui/tool_call_card.svelte";
   import { message_changed_files } from "$lib/features/assistant/domain/message_changed_files";
+  import { turn_end_line } from "$lib/features/assistant/domain/turn_end_line";
   import type { AssistantSession } from "$lib/features/assistant/types/session";
 
   interface Props {
@@ -36,6 +37,7 @@
           session?.changed_files ?? [],
           vault?.path ?? "",
         ),
+        end_line: turn_end_line(message),
       })),
   );
   const live_message_id = $derived(
@@ -73,7 +75,7 @@
       />
     {:else}
       <ol class="AssistantSessionTabView__transcript">
-        {#each visible_messages as { message, citations, files } (message.id)}
+        {#each visible_messages as { message, citations, files, end_line } (message.id)}
           <li
             class="AssistantSessionTabView__message"
             data-testid="assistant-session-message"
@@ -102,11 +104,6 @@
                 {on_open_path}
                 {on_open_url}
               />
-              {#if message.stopped}
-                <span class="text-xs text-muted-foreground"
-                  >Stopped before the end</span
-                >
-              {/if}
               {#if message.error}
                 <span class="select-text text-xs text-destructive"
                   >Failed: {message.error}</span
@@ -115,6 +112,12 @@
                   <pre
                     class="max-h-48 select-text overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-2 font-mono text-xs text-muted-foreground">{message.error_detail}</pre>
                 {/if}
+              {/if}
+              {#if end_line && message.id !== live_message_id}
+                <span
+                  class="text-xs text-muted-foreground"
+                  data-testid="chat-message-turn-end">{end_line}</span
+                >
               {/if}
               {#if files.length > 0}
                 <span class="text-xs font-medium text-muted-foreground"

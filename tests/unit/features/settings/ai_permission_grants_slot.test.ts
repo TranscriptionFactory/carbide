@@ -49,7 +49,6 @@ async function render_loaded(grants: Grant[]) {
     target.remove();
   };
   flushSync();
-  target.querySelector("button")?.click();
   await vi.waitFor(() => {
     flushSync();
     expect(target.querySelectorAll("button").length).toBe(grants.length + 1);
@@ -63,6 +62,12 @@ afterEach(() => {
 });
 
 describe("ai_permission_grants_slot.svelte", () => {
+  it("shows the grants with no click", async () => {
+    const { permissions } = await render_loaded(GRANTS);
+
+    expect(permissions.grants).toHaveBeenCalledOnce();
+  });
+
   it("prints the scope sentence of each grant in full", async () => {
     const { target } = await render_loaded(GRANTS);
 
