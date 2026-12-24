@@ -270,6 +270,12 @@ impl PermissionRequestSpec {
         let mut common: Option<PathBuf> = None;
         for path in &self.paths {
             let resolved = self.vault.resolve(path)?;
+            let is_ambiguous = self
+                .below_start_dirs(path)
+                .any(|other| self.vault.resolve(&other).as_ref() != Some(&resolved));
+            if is_ambiguous {
+                return None;
+            }
             let folder = resolved.parent()?;
             common = Some(match common {
                 None => folder.to_path_buf(),
@@ -323,14 +329,27 @@ impl PermissionRequestSpec {
             .texts
             .iter()
             .chain(query)
-            .filter(|text| !self.paths.contains(text))
+            .chain(&self.paths)
             .any(|text| {
-                if has_wildcard(text) {
-                    !self.bounds_pattern(text)
-                } else {
-                    !self.vault.contains(text)
+                let is_path = self.paths.contains(text);
+                if has_wildcard(text) && !is_path {
+                    return !self.bounds_pattern(text);
                 }
+                (!is_path && !self.vault.contains(text))
+                    || self
+                        .below_start_dirs(text)
+                        .any(|path| !self.vault.contains(&path))
             })
+    }
+
+    /// The places that a relative path names if the tool starts in a folder of
+    /// the call and not in the vault.
+    fn below_start_dirs<'a>(&'a self, path: &'a str) -> impl Iterator<Item = String> + 'a {
+        self.target
+            .start_dirs
+            .iter()
+            .filter(move |dir| !is_absolute(path) && *dir != path)
+            .map(move |dir| Path::new(dir).join(path).to_string_lossy().into_owned())
     }
 
     /// A file pattern can name a place of its own, such as `/etc/*`, whatever
@@ -353,11 +372,12 @@ impl PermissionRequestSpec {
             .iter()
             .filter(|text| !is_absolute(pattern) && !has_wildcard(text));
         (!self.paths.is_empty() || self.vault.bounds_pattern(None, pattern))
-            && self
-                .paths
-                .iter()
-                .chain(folders)
-                .all(|dir| self.vault.bounds_pattern(Some(dir), pattern))
+            && self.paths.iter().chain(folders).all(|dir| {
+                self.vault.bounds_pattern(Some(dir), pattern)
+                    && self
+                        .below_start_dirs(dir)
+                        .all(|dir| self.vault.bounds_pattern(Some(&dir), pattern))
+            })
     }
 
     /// An agent asks to leave its plan mode with a mode switch.

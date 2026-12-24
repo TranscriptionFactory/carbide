@@ -13,6 +13,7 @@ import { liftTarget } from "prosemirror-transform";
 import { wrapInList, liftListItem } from "prosemirror-schema-list";
 import {
   CALLOUT_DIRECTIVE_RE,
+  escape_directive_text,
   parse_callout_directive,
 } from "$lib/features/editor/domain/callout";
 import { code_block_from_block } from "./inline_source_text";
@@ -277,11 +278,14 @@ function has_checked_items(node: ProseNode): boolean {
   return found;
 }
 
-// Select-all resolves at the top of the document, outside every list.
+// Select-all resolves at the top of the document, outside every list. A
+// selected block with no text, such as a divider, has no text ends: the search
+// then finds the text next to it.
 function text_ends(selection: Selection): Selection {
-  return selection.$from.depth > 0
-    ? selection
-    : TextSelection.between(selection.$from, selection.$to);
+  if (selection.$from.depth > 0) return selection;
+  const text = TextSelection.between(selection.$from, selection.$to);
+  const is_inside = text.from >= selection.from && text.to <= selection.to;
+  return is_inside ? text : selection;
 }
 
 function selected_list_range(selection: Selection): NodeRange | null {
@@ -593,8 +597,8 @@ export function callout_from_quote(
   const folded = data.default_folded;
   const callout = schema.nodes.callout.create(
     {
-      callout_type: data.callout_type,
-      callout_color: data.metadata,
+      callout_type: escape_directive_text(data.callout_type),
+      callout_color: data.metadata && escape_directive_text(data.metadata),
       foldable: data.foldable,
       default_folded: folded,
       folded,

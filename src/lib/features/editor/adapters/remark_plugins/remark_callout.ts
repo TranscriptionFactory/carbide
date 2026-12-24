@@ -11,8 +11,10 @@ import type { Plugin } from "unified";
 import {
   CALLOUT_DIRECTIVE_RE,
   default_callout_title,
+  escape_directive_text,
   format_callout_directive,
   parse_callout_directive,
+  unescape_markdown,
 } from "$lib/features/editor/domain/callout";
 
 function is_blockquote_callout(node: RootContent): node is Blockquote {
@@ -32,7 +34,43 @@ function is_blockquote_callout(node: RootContent): node is Blockquote {
 
 type MdastNode = Record<string, unknown> & { type: string };
 
-function transform_blockquote_to_callout(bq: Blockquote): MdastNode {
+type DirectiveHead = { callout_type: string; metadata: string | null };
+
+function source_directive_head(
+  text: Text,
+  source: string,
+): DirectiveHead | null {
+  const start = text.position?.start.offset;
+  if (start === undefined) return null;
+  const line = /^.*/.exec(source.slice(start))?.[0] ?? "";
+  return parse_callout_directive(line);
+}
+
+// The offsets of a node below a transformed block can belong to another string,
+// so the source counts only when it reads as the parsed text.
+function directive_head_source(
+  text: Text,
+  parsed: DirectiveHead,
+  source: string,
+): DirectiveHead {
+  const head = source_directive_head(text, source);
+  const matches =
+    head !== null &&
+    unescape_markdown(head.callout_type) === parsed.callout_type &&
+    (head.metadata === null ? null : unescape_markdown(head.metadata)) ===
+      parsed.metadata;
+  if (matches) return head;
+  return {
+    callout_type: escape_directive_text(parsed.callout_type),
+    metadata:
+      parsed.metadata === null ? null : escape_directive_text(parsed.metadata),
+  };
+}
+
+function transform_blockquote_to_callout(
+  bq: Blockquote,
+  source: string,
+): MdastNode {
   const first_block = bq.children[0] as Paragraph | Heading;
   const first_text = first_block.children[0] as Text;
   const lines = first_text.value.split("\n");
@@ -40,6 +78,7 @@ function transform_blockquote_to_callout(bq: Blockquote): MdastNode {
 
   const data = parse_callout_directive(directive_line);
   if (!data) return bq as unknown as MdastNode;
+  const head = directive_head_source(first_text, data, source);
 
   const after_directive = first_block.children.slice(1);
   const title_line =
@@ -88,9 +127,9 @@ function transform_blockquote_to_callout(bq: Blockquote): MdastNode {
   return {
     type: "callout",
     data: {
-      callout_type: data.callout_type,
+      callout_type: head.callout_type,
       title: data.title,
-      color: data.metadata,
+      color: head.metadata,
       foldable: data.foldable,
       default_folded: data.default_folded,
     },
@@ -178,14 +217,20 @@ export function descend_block_container<T extends { type: string }, C>(
   return { ...node, children: transform(children as C[]) };
 }
 
-function transform_children(nodes: RootContent[]): RootContent[] {
+function transform_children(
+  nodes: RootContent[],
+  source: string,
+): RootContent[] {
   return nodes.map((node) => {
     // Descending first is safe: a blockquote's callout-ness depends only on its
     // first paragraph/heading child, which is never itself a block container.
-    const descended = descend_block_container(node, transform_children);
+    const descended = descend_block_container(node, (children: RootContent[]) =>
+      transform_children(children, source),
+    );
     if (is_blockquote_callout(descended)) {
       return transform_blockquote_to_callout(
         descended,
+        source,
       ) as unknown as RootContent;
     }
     return descended;
@@ -193,8 +238,8 @@ function transform_children(nodes: RootContent[]): RootContent[] {
 }
 
 export const remark_callout: Plugin<[], Root> = () => {
-  return (tree: Root) => {
-    tree.children = transform_children(tree.children);
+  return (tree: Root, file) => {
+    tree.children = transform_children(tree.children, String(file));
   };
 };
 

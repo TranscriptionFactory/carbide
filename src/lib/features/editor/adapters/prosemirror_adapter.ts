@@ -776,15 +776,24 @@ export function create_prosemirror_editor_port(args?: {
         view.updateState(view.state.apply(mark_remote_replay(tr)));
       }
 
-      function adopt_shared_baseline(saved: string) {
+      function take_markdown_of_same_doc(markdown: string, doc: ProseNode) {
+        // A source edit that is still pending makes this document different.
+        config.source_surface?.flush_pending();
+        if (!view?.state.doc.eq(doc)) return;
+        if (pending_doc === null && current_markdown === markdown) return;
+        cancel_pending_serialize();
+        current_markdown = markdown;
+        is_large_note = is_large_markdown(markdown);
+        on_markdown_change(markdown);
+      }
+
+      function adopt_shared_baseline(saved: string, saved_doc?: ProseNode) {
         if (!view) return;
         saved_markdown = saved;
-        const now_dirty = get_current_markdown() !== saved_markdown;
-        if (!now_dirty) dispatch_mark_clean(view);
-        if (now_dirty !== current_is_dirty) {
-          current_is_dirty = now_dirty;
-          on_dirty_state_change(now_dirty);
-        }
+        if (saved_doc) take_markdown_of_same_doc(saved, saved_doc);
+        get_current_markdown();
+        reconcile_dirty();
+        if (!current_is_dirty) dispatch_mark_clean(view);
       }
 
       function share_doc_changes(transactions: readonly Transaction[]) {
@@ -1029,10 +1038,12 @@ export function create_prosemirror_editor_port(args?: {
           current_is_dirty = false;
           on_dirty_state_change(false);
         }
+        const holds_saved_text = get_current_markdown() === saved_markdown;
         document_hub.broadcast_baseline(
           current_note_path,
           document_member,
           saved_markdown,
+          holds_saved_text ? view?.state.doc : undefined,
         );
       }
 

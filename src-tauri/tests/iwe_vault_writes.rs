@@ -293,3 +293,118 @@ async fn an_edit_of_the_server_in_the_vault_is_applied() {
     assert!(vault.join("linked.md").symlink_metadata().is_err());
     assert_eq!(read(&outside), "one\n");
 }
+
+fn replace_one(path: &Path) -> serde_json::Value {
+    json!({"textDocument": {"uri": uri(path)}, "edits": [{
+        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}},
+        "newText": "two"
+    }]})
+}
+
+#[tokio::test]
+async fn an_edit_with_one_refused_path_changes_nothing() {
+    let setup = setup();
+    let vault = setup.vault();
+    let outside = setup.outside("note.md");
+    std::fs::write(&outside, "one\n").unwrap();
+    symlink("../home", vault.join("work")).unwrap();
+    std::fs::write(vault.join("index.md"), "one\n").unwrap();
+    std::fs::write(vault.join("own.md"), "own\n").unwrap();
+    let linked = vault.join("work/note.md");
+
+    for refused in [
+        json!({"kind": "delete", "uri": uri(&linked)}),
+        json!({"kind": "create", "uri": uri(&vault.join("work/new.md"))}),
+        json!({"kind": "rename", "oldUri": uri(&linked), "newUri": uri(&vault.join("in.md"))}),
+        json!({"kind": "rename", "oldUri": uri(&vault.join("own.md")), "newUri": uri(&vault.join("work/own.md"))}),
+        replace_one(&linked),
+    ] {
+        let edit = json!({"documentChanges": [
+            replace_one(&vault.join("index.md")),
+            {"kind": "create", "uri": uri(&vault.join("new.md"))},
+            {"kind": "delete", "uri": uri(&vault.join("own.md"))},
+            refused,
+        ]});
+        let result = apply_workspace_edit(&vault, &edit).await.unwrap();
+
+        assert_eq!(result.errors.len(), 1, "{refused}: {:?}", result.errors);
+        assert!(result.errors[0].contains("/vault/work"), "{:?}", result.errors);
+        assert!(result.files_modified.is_empty(), "{refused}");
+        assert!(result.files_created.is_empty(), "{refused}");
+        assert!(result.files_deleted.is_empty(), "{refused}");
+        assert_eq!(read(&vault.join("index.md")), "one\n", "{refused}");
+        assert_eq!(read(&vault.join("own.md")), "own\n", "{refused}");
+        assert!(!vault.join("new.md").exists(), "{refused}");
+        assert_eq!(read(&outside), "one\n", "{refused}");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_path_in_the_changes_map_stops_the_full_edit() {
+    let setup = setup();
+    let vault = setup.vault();
+    std::fs::write(setup.outside("note.md"), "one\n").unwrap();
+    symlink("../home", vault.join("work")).unwrap();
+    std::fs::write(vault.join("index.md"), "one\n").unwrap();
+    let edits = &replace_one(&vault.join("index.md"))["edits"];
+
+    let result = apply_workspace_edit(
+        &vault,
+        &json!({
+            "documentChanges": [replace_one(&vault.join("index.md"))],
+            "changes": { uri(&vault.join("work/note.md")): edits },
+        }),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.errors.len(), 1);
+    assert!(result.files_modified.is_empty());
+    assert_eq!(read(&vault.join("index.md")), "one\n");
+}
+
+#[tokio::test]
+async fn an_edit_after_a_rename_of_a_link_out_of_the_vault_changes_nothing() {
+    let setup = setup();
+    let vault = setup.vault();
+    let outside = setup.outside("note.md");
+    std::fs::write(&outside, "one\n").unwrap();
+    symlink(&outside, vault.join("linked.md")).unwrap();
+    std::fs::write(vault.join("index.md"), "one\n").unwrap();
+
+    let result = apply_workspace_edit(
+        &vault,
+        &json!({"documentChanges": [
+            replace_one(&vault.join("index.md")),
+            {"kind": "rename", "oldUri": uri(&vault.join("linked.md")), "newUri": uri(&vault.join("moved.md"))},
+            replace_one(&vault.join("moved.md")),
+        ]}),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.errors.len(), 1);
+    assert_eq!(read(&vault.join("index.md")), "one\n");
+    assert!(vault.join("linked.md").symlink_metadata().is_ok());
+    assert_eq!(read(&outside), "one\n");
+}
+
+#[tokio::test]
+async fn a_rename_and_an_edit_of_the_new_name_are_applied() {
+    let setup = setup();
+    let vault = setup.vault();
+    std::fs::write(vault.join("old.md"), "one\n").unwrap();
+
+    let result = apply_workspace_edit(
+        &vault,
+        &json!({"documentChanges": [
+            {"kind": "rename", "oldUri": uri(&vault.join("old.md")), "newUri": uri(&vault.join("a/new.md"))},
+            replace_one(&vault.join("a/new.md")),
+        ]}),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.errors, Vec::<String>::new());
+    assert_eq!(read(&vault.join("a/new.md")), "two\n");
+}
