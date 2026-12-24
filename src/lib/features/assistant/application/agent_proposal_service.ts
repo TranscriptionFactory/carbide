@@ -262,7 +262,6 @@ export class AgentProposalService implements AgentTurnProposalProducer {
         request,
         note_path,
         request.anchor,
-        request.expected_mtimes[note_path],
         triage.renames,
         report,
       );
@@ -270,10 +269,10 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       if (restored.status !== "restored") {
         report.failed.push({
           note_path,
-          error:
-            restored.status === "stale"
-              ? STALE_ERROR
-              : "could not restore deleted note from the checkpoint",
+          error: restore_error(
+            restored.status,
+            "could not restore deleted note from the checkpoint",
+          ),
         });
         continue;
       }
@@ -305,7 +304,6 @@ export class AgentProposalService implements AgentTurnProposalProducer {
         request,
         file.note_path,
         request.anchor,
-        request.expected_mtimes[file.note_path],
         triage.renames,
         report,
       );
@@ -315,10 +313,10 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       if (restored.status !== "restored") {
         report.failed.push({
           note_path: file.note_path,
-          error:
-            restored.status === "stale"
-              ? STALE_ERROR
-              : "could not roll the note back to the checkpoint",
+          error: restore_error(
+            restored.status,
+            "could not roll the note back to the checkpoint",
+          ),
         });
         continue;
       }
@@ -338,10 +336,10 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       if (rolled_back.status !== "restored") {
         report.failed.push({
           note_path: edit.to,
-          error:
-            rolled_back.status === "stale"
-              ? STALE_ERROR
-              : "could not roll the note back to its checkpoint text",
+          error: restore_error(
+            rolled_back.status,
+            "could not roll the note back to its checkpoint text",
+          ),
         });
         continue;
       }
@@ -493,12 +491,9 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     const written = await this.write_restored(
       request,
       to,
-      content,
-      request.expected_mtimes[to],
+      { content, at_checkpoint },
+      report,
     );
-    if (written.status === "restored" && content === at_checkpoint) {
-      report.restored.push({ note_path: to, content });
-    }
     return written.status === "restored"
       ? { ...written, edited_content }
       : written;
@@ -538,7 +533,6 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     request: AgentTurnProposalRequest,
     note_path: string,
     anchor: string,
-    expected_mtime: number | undefined,
     renames: readonly NoteRename[],
     report: AgentTurnProposalReport,
   ): Promise<RestoreOutcome> {
@@ -553,16 +547,12 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       renames,
     );
     if (content === null) return { status: "failed" };
-    const written = await this.write_restored(
+    return this.write_restored(
       request,
       note_path,
-      content,
-      expected_mtime,
+      { content, at_checkpoint },
+      report,
     );
-    if (written.status === "restored" && content === at_checkpoint) {
-      report.restored.push({ note_path, content });
-    }
-    return written;
   }
 
   private async read_at_anchor(
@@ -583,15 +573,19 @@ export class AgentProposalService implements AgentTurnProposalProducer {
   private async write_restored(
     request: AgentTurnProposalRequest,
     note_path: string,
-    content: string,
-    expected_mtime: number | undefined,
+    { content, at_checkpoint }: { content: string; at_checkpoint: string },
+    report: AgentTurnProposalReport,
   ): Promise<RestoreOutcome> {
     // The checkpoint read is the last await before the write, and the write is
     // the point of no return: it lands on whichever vault is open now.
     if (this.vault_changed(request)) return { status: "vault_changed" };
 
     try {
-      await this.notes.write_note(note_path, content, expected_mtime);
+      await this.notes.write_note(
+        note_path,
+        content,
+        request.expected_mtimes[note_path],
+      );
     } catch (err) {
       const message = error_message(err);
       if (message.startsWith(CONFLICT_PREFIX)) {
@@ -606,6 +600,14 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       });
       return { status: "failed" };
     }
+    if (content === at_checkpoint) report.restored.push({ note_path, content });
     return { status: "restored", content };
   }
+}
+
+function restore_error(
+  status: "stale" | "failed",
+  failed_error: string,
+): string {
+  return status === "stale" ? STALE_ERROR : failed_error;
 }
