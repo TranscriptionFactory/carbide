@@ -195,16 +195,16 @@ export async function open_active_tab_note(
 ): Promise<boolean> {
   const { stores, services } = input;
   const active_tab = stores.tab.active_tab;
-  if (active_tab?.kind !== "note" || !is_note_shown(stores, active_tab)) {
-    services.note.keep_unsaved_open_note();
+  if (active_tab?.kind === "note" && is_note_shown(stores, active_tab)) {
+    return true;
   }
-  if (!active_tab || active_tab.kind !== "note") {
+
+  services.note.keep_unsaved_open_note();
+  if (active_tab?.kind !== "note") {
     stores.editor.clear_open_note();
     stores.outline.clear();
     return true;
   }
-
-  if (is_note_shown(stores, active_tab)) return true;
 
   stores.ui.clear_selected_items();
   seed_from_side_pane(input, active_tab);
