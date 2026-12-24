@@ -43,6 +43,8 @@ export type RetrievedNote = {
   score: number;
   source_tag: string;
   sections: { start_line: number; end_line: number }[];
+  // The lines of `markdown` that the search matched, the best match first.
+  matched_lines: { start_line: number; end_line: number }[];
 };
 
 // The time of writing that the question asks for. `applied` is false when no

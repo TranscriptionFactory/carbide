@@ -118,6 +118,7 @@ export function create_assistant_run_harness(
               title: "n",
               markdown: "some note text",
               sections: [],
+              matched_lines: [],
               score: 1,
               source_tag: "fts",
             },

@@ -47,7 +47,9 @@ export function create_chat_seam(input: {
     input.search as never,
     input.notes as never,
     vault_store,
-    (input.tag ?? { get_notes_for_tag: () => Promise.resolve([]) }) as never,
+    (input.tag ?? {
+      get_notes_for_tag_prefix: () => Promise.resolve([]),
+    }) as never,
     (input.bases ?? {
       load_view: () => Promise.resolve({}),
       query: () => Promise.resolve({ rows: [], total: 0 }),

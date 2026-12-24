@@ -76,6 +76,32 @@ describe("parse_mentions", () => {
     expect(parse_mentions(question).mentions).toEqual(mentions);
   });
 
+  it.each([
+    ["an accented name", "Compare @Café and @Über", ["Café", "Über"]],
+    ["an accent in its own code point", "read @Cafe\u0301 now", ["Cafe\u0301"]],
+    ["a Cyrillic name", "что в @план?", ["план"]],
+    ["a CJK name", "总结 @会议纪要 的内容", ["会议纪要"]],
+    ["a name before CJK text", "@note的内容是什么", ["note"]],
+    [
+      "a name before a period",
+      "Read @spec. Then @notes/a.md.",
+      ["spec", "notes/a.md"],
+    ],
+    ["a name with ] in it", "read @[notes/a\\]b.md]", ["notes/a]b.md"]],
+    ["a name that ends with a backslash", "read @[a\\] now", ["a\\"]],
+  ])("reads %s whole", (_name, question, mentions) => {
+    expect(parse_mentions(question).mentions).toEqual(mentions);
+  });
+
+  it("does not read an email address with an accent as a mention", () => {
+    const question = "Did josé@example.com or иван@почта.рф reply?";
+
+    expect(parse_mentions(question)).toEqual({
+      mentions: [],
+      cleaned_question: question,
+    });
+  });
+
   it("does not treat an unclosed bracket as a mention", () => {
     const result = parse_mentions("read @[unclosed now");
     expect(result.mentions).toEqual([]);
@@ -96,6 +122,34 @@ describe("format_mention_token", () => {
 
   it("uses the delimited form for any character outside the bare charset", () => {
     expect(format_mention_token("q&a")).toBe("@[q&a]");
+  });
+});
+
+describe("a picked note", () => {
+  const paths = [
+    "notes/spec.md",
+    "notes/a]b.md",
+    "notes/[a] b.md",
+    "notes/a\\b].md",
+    "notes/ends with\\",
+    "Ends with a dot.",
+    "ends.",
+    "@linked/papers/a.pdf",
+    "ビール/メモ.md",
+    "会议/note.md",
+    "note的内容.md",
+    "Café/Über.md",
+    "Cafe\u0301.md",
+  ];
+
+  it.each(paths)("comes back from its token: %s", (path) => {
+    const question = `read ${format_mention_token(path)} now`;
+
+    expect(parse_mentions(question)).toEqual({
+      mentions: [path],
+      cleaned_question: `read ${path} now`,
+    });
+    expect(strip_mention(question, path)).toBe("read now");
   });
 });
 
