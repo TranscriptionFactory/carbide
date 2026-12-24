@@ -1,4 +1,4 @@
-use crate::features::notes::proposal_mutations::{prepare_rename, apply_mutations, apply_mutations_with, anchor_mutations, ProposalMutation};
+use crate::features::notes::proposal_mutations::{prepare_rename, apply_mutations, apply_mutations_with, anchor_mutations, put_back, ProposalMutation};
 use crate::features::notes::edit_operation::{replacement_operations, note_revision};
 
 #[test]
@@ -134,6 +134,36 @@ fn rollback_of_a_removed_note_keeps_a_file_that_came_back() {
 }
 
 #[test]
+fn rollback_of_a_removed_note_accepts_a_file_that_came_back_with_the_same_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let error = fail_after_removed_note_returns(dir.path(), "old");
+    assert_eq!(error, "injected write failure");
+    assert_eq!(std::fs::read_to_string(dir.path().join("a.md")).unwrap(), "old");
+}
+
+#[test]
+fn rollback_never_replaces_a_file_that_arrives_in_its_last_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let (note, backup) = (dir.path().join("a.md"), dir.path().join("0"));
+    std::fs::write(&backup, "old").unwrap();
+    std::fs::write(&note, "from sync").unwrap();
+    assert!(put_back(&note, &backup).is_err());
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "from sync");
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), "old");
+}
+
+#[test]
+fn rollback_of_a_removed_note_keeps_its_file_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let (note, backup) = (dir.path().join("a.md"), dir.path().join("0"));
+    std::fs::write(&backup, "old").unwrap();
+    let before = std::fs::metadata(&backup).unwrap().modified().unwrap();
+    put_back(&note, &backup).unwrap();
+    assert_eq!(std::fs::metadata(&note).unwrap().modified().unwrap(), before);
+    assert!(!backup.exists());
+}
+
+#[test]
 fn rollback_of_a_removed_note_restores_it_when_its_path_is_free() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a.md"), "old").unwrap();
@@ -185,9 +215,9 @@ fn all_four_native_operation_variants_prepare_proposals_without_writes() {
     use serde_json::json;
     for input in [json!({"kind":"replace_span", "start":0,"end":4,"text":"new"}), json!({"kind":"insert_at_heading","heading":"Intro","text":"new"}), json!({"kind":"set_frontmatter","key":"memory","value":true}), json!({"kind":"rename_with_repair","to_path":"renamed.md"})] {
         let operation: StructuredEditOperation = serde_json::from_value(input).unwrap();
-        let proposal = prepare_native_proposal("vault-1".into(), "a.md".into(), "body".into(), vec![operation]).unwrap();
-        assert_eq!(proposal.operations[0].base_revision, note_revision("body"));
-        assert_eq!(proposal.base_content, "body");
+        let proposal = prepare_native_proposal("vault-1".into(), "a.md".into(), "# Intro\nbody".into(), vec![operation]).unwrap();
+        assert_eq!(proposal.operations[0].base_revision, note_revision("# Intro\nbody"));
+        assert_eq!(proposal.base_content, "# Intro\nbody");
         assert!(!proposal.operations[0].hunk_id.is_empty());
     }
     assert!(serde_json::from_value::<StructuredEditOperation>(json!({"kind":"unknown"})).is_err());
