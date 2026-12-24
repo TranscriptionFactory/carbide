@@ -108,50 +108,26 @@ describe("WatcherService", () => {
     expect(service.is_suppressed("notes/test.md")).toBe(true);
   });
 
-  it("suppresses the atomic-write .tmp sibling of a suppressed path", () => {
+  it.each(["notes/test.md.tmp", "notes/test.md.TMP"])(
+    "does not hide a change to the user file %s next to a saved note",
+    (path) => {
+      const { service } = setup();
+
+      service.suppress_next("Notes/Test.md");
+
+      expect(service.is_suppressed(path)).toBe(false);
+      expect(service.is_suppressed("notes/test.md")).toBe(true);
+    },
+  );
+
+  it("hides both note_added events of one save", () => {
     const { service } = setup();
+    const observed = { kind: "change", mtime_ms: 5_000 } as const;
 
     service.suppress_next("notes/test.md");
-
-    expect(service.is_suppressed("notes/test.md.tmp")).toBe(true);
-  });
-
-  it("matches .tmp siblings case-insensitively", () => {
-    const { service } = setup();
-
-    service.suppress_next("Notes/Test.md");
-
-    expect(service.is_suppressed("notes/test.md.TMP")).toBe(true);
-  });
-
-  it("does not suppress .tmp siblings of unsuppressed paths", () => {
-    const { service } = setup();
-
-    service.suppress_next("notes/test.md");
-
-    expect(service.is_suppressed("notes/other.md.tmp")).toBe(false);
-  });
-
-  it(".tmp sibling suppression expires with the window", () => {
-    vi.useFakeTimers();
-    const { service } = setup();
-
-    service.suppress_next("notes/test.md");
-    vi.advanceTimersByTime(2_001);
-
-    expect(service.is_suppressed("notes/test.md.tmp")).toBe(false);
-    vi.useRealTimers();
-  });
-
-  // The staging event precedes the real one, so it must not eat the arming.
-  it(".tmp sibling hit leaves the arming intact for the target path", () => {
-    const { service } = setup();
-
-    service.suppress_next("notes/test.md");
-
-    expect(service.is_suppressed("notes/test.md.tmp")).toBe(true);
-    expect(service.is_suppressed("notes/test.md")).toBe(true);
-    expect(service.is_suppressed("notes/test.md")).toBe(false);
+    expect(service.peek_suppressed("notes/test.md", observed)).toBe(true);
+    service.record_self_write("notes/test.md", 5_000);
+    expect(service.peek_suppressed("notes/test.md", observed)).toBe(true);
   });
 
   // The Create for a rename-into-place precedes the Modify, so it must not
