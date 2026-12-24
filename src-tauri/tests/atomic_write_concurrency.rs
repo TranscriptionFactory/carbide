@@ -32,7 +32,11 @@ fn concurrent_writes_to_one_path_all_succeed_and_leave_no_staging_file() {
     assert!(failures.is_empty(), "writes failed: {failures:?}");
     let content = std::fs::read_to_string(&*target).unwrap();
     assert!(content.ends_with(&format!("-{}", ROUNDS - 1)), "torn content: {content}");
-    assert!(!dir.path().join("index.json.tmp").exists());
+    let names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["index.json"]);
 }
 
 #[test]

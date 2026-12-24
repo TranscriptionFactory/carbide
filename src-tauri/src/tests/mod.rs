@@ -528,3 +528,6 @@ mod mcp_note_paged_reads;
 
 #[path = "../../tests/iwe_vault_writes.rs"]
 mod iwe_vault_writes;
+
+#[path = "../../tests/atomic_write_staging.rs"]
+mod atomic_write_staging;

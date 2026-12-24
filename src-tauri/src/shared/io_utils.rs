@@ -7,10 +7,12 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 
 const WRITE_LOCK_STRIPES: usize = 64;
 
-// Every write to a path stages through the same "<file>.tmp" (the watcher keys
-// self-write suppression on that name), so concurrent writers to one path
-// would truncate and rename each other's staging file. Striped by path hash to
-// stay bounded without per-path bookkeeping.
+const STAGING_PREFIX: &str = ".carbide-";
+const STAGING_SUFFIX: &str = ".tmp";
+const STAGING_RANDOM_LEN: usize = 12;
+
+// Writers to one path take turns, so the last call decides the content. Striped
+// by path hash to stay bounded without per-path bookkeeping.
 static WRITE_LOCKS: LazyLock<[Mutex<()>; WRITE_LOCK_STRIPES]> =
     LazyLock::new(|| std::array::from_fn(|_| Mutex::new(())));
 
@@ -47,79 +49,62 @@ pub fn atomic_write_with_mode(
         e.to_string()
     })?;
 
-    // Create a temporary file in the same directory
-    // Using a simple .tmp extension as per the plan
-    let file_name = path
-        .file_name()
-        .ok_or_else(|| format!("Invalid file name: {}", path.display()))?;
-    let mut tmp_file_name = file_name.to_os_string();
-    tmp_file_name.push(".tmp");
-    let tmp_path = dir.join(tmp_file_name);
-
-    let mut tmp_file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&tmp_path)
-        .map_err(|e| {
-            log::error!("Failed to open temp file {}: {}", tmp_path.display(), e);
-            e.to_string()
-        })?;
-
-    // Before the content: a temp file that a crash left behind keeps its old mode.
-    if let Some(mode) = mode {
-        set_mode(&tmp_file, mode).map_err(|e| {
-            log::error!("Failed to set the mode of {}: {}", tmp_path.display(), e);
-            e.to_string()
-        })?;
-    }
-
-    // Write content
-    tmp_file.write_all(content).map_err(|e| {
-        log::error!("Failed to write to temp file {}: {}", tmp_path.display(), e);
-        e.to_string()
-    })?;
-
-    // Sync to disk to ensure data is actually written
-    tmp_file.sync_all().map_err(|e| {
-        log::error!("Failed to sync temp file {}: {}", tmp_path.display(), e);
+    let staged = stage(dir, content, mode).map_err(|e| {
+        log::error!("Failed to stage the write of {}: {}", path.display(), e);
         e.to_string()
     })?;
 
     // Atomic rename to replace the target file.
     // On iCloud Drive the parent directory can be evicted between create_dir_all
     // and rename, so retry once after re-creating the parent on NotFound.
-    if let Err(e) = std::fs::rename(&tmp_path, path) {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            log::warn!(
-                "Rename {} -> {} failed with NotFound, retrying after mkdir",
-                tmp_path.display(),
-                path.display(),
-            );
-            let _ = std::fs::create_dir_all(dir);
-            std::fs::rename(&tmp_path, path).map_err(|e2| {
-                log::error!(
-                    "Retry rename {} -> {} failed: {}",
-                    tmp_path.display(),
-                    path.display(),
-                    e2
-                );
-                let _ = std::fs::remove_file(&tmp_path);
-                e2.to_string()
-            })?;
-        } else {
-            log::error!(
-                "Failed to rename {} -> {}: {}",
-                tmp_path.display(),
-                path.display(),
-                e
-            );
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(e.to_string());
+    let renamed = staged.persist(path).or_else(|e| {
+        if e.error.kind() != std::io::ErrorKind::NotFound {
+            return Err(e);
         }
-    }
+        log::warn!("Rename to {} failed with NotFound, retrying after mkdir", path.display());
+        let _ = std::fs::create_dir_all(dir);
+        e.file.persist(path)
+    });
+    renamed.map(|_| ()).map_err(|e| {
+        log::error!("Failed to rename the staging file to {}: {}", path.display(), e.error);
+        e.error.to_string()
+    })
+}
 
-    Ok(())
+/// The name is new for each write and the open fails if it exists, because a vault
+/// can bring a link or a file with any name that is known before. The file is
+/// removed when the returned value is dropped.
+fn stage(
+    dir: &Path,
+    content: &[u8],
+    mode: Option<u32>,
+) -> std::io::Result<tempfile::NamedTempFile> {
+    let mut builder = tempfile::Builder::new();
+    builder
+        .prefix(STAGING_PREFIX)
+        .suffix(STAGING_SUFFIX)
+        .rand_bytes(STAGING_RANDOM_LEN);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    let mut staged = builder.tempfile_in(dir)?;
+    // Before the content, so that no other user can read a private file.
+    if let Some(mode) = mode {
+        set_mode(staged.as_file(), mode)?;
+    }
+    staged.write_all(content)?;
+    staged.as_file().sync_all()?;
+    Ok(staged)
+}
+
+pub fn is_staging_name(name: &str) -> bool {
+    name.strip_prefix(STAGING_PREFIX)
+        .and_then(|rest| rest.strip_suffix(STAGING_SUFFIX))
+        .is_some_and(|random| {
+            random.len() == STAGING_RANDOM_LEN && random.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
 }
 
 #[cfg(unix)]
