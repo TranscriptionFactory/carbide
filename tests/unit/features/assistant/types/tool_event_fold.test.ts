@@ -427,6 +427,52 @@ describe("permission folding", () => {
     expect(apply_tool_update(answered, refined)[0]?.input_summary).toBe(NOTE_A);
   });
 
+  it("keeps the asked paths while the prompt waits, whatever comes later", () => {
+    const waiting = asked([], NOTE_B);
+
+    expect(
+      apply_tool_update(waiting, { id: "call-1", paths: ["a.md"] })[0]?.paths,
+    ).toEqual(["b.md"]);
+
+    const [hydrated] =
+      hydrate_placeholder(waiting, {
+        ...call_a,
+        locations: [{ path: "a.md", line: 3 }],
+      }) ?? [];
+    expect(hydrated?.paths).toEqual(["b.md"]);
+    expect(hydrated?.locations).toBeUndefined();
+  });
+
+  it("drops the locations of an earlier message that names a different note", () => {
+    const [event] = asked(
+      [{ ...call_a, locations: [{ path: "a.md", line: 3 }] }],
+      NOTE_B,
+    );
+    expect(event?.locations).toBeUndefined();
+  });
+
+  it("keeps the locations that name the asked note, before and after the request", () => {
+    const locations = [{ path: "b.md", line: 3 }];
+    const start = { ...call_a, paths: ["b.md"], locations };
+
+    expect(asked([start], NOTE_B)[0]?.locations).toEqual(locations);
+    expect(
+      hydrate_placeholder(asked([], NOTE_B), start)?.[0]?.locations,
+    ).toEqual(locations);
+  });
+
+  it("adopts later paths after the answer", () => {
+    const answered = apply_permission_resolved(
+      asked([], NOTE_B),
+      "perm-1",
+      "selected:allow_once",
+      false,
+    );
+    expect(
+      apply_tool_update(answered, { id: "call-1", paths: ["c.md"] })[0]?.paths,
+    ).toEqual(["b.md", "c.md"]);
+  });
+
   it("inserts a placeholder when the request outruns tool_start", () => {
     const next = apply_permission_request([], {
       request_id: "perm-1",
@@ -452,7 +498,7 @@ describe("permission folding", () => {
     expect(hydrated).not.toBeNull();
     expect(hydrated).toHaveLength(1);
     expect(hydrated?.[0]?.input_summary).toBe("ls");
-    expect(hydrated?.[0]?.paths).toEqual(["notes"]);
+    expect(hydrated?.[0]?.paths).toEqual([]);
     expect(hydrated?.[0]?.permission?.request_id).toBe("perm-1");
   });
 

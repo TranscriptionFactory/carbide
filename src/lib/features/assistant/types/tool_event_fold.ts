@@ -90,6 +90,22 @@ export function is_placeholder_summary(
   return trimmed === "" || trimmed === "{}";
 }
 
+// The card shows the locations in place of the paths, so they must agree.
+function with_paths(
+  event: AssistantToolEvent,
+  paths: string[] | undefined,
+): AssistantToolEvent {
+  const { locations, paths: _replaced, ...rest } = event;
+  const agrees =
+    locations?.length === paths?.length &&
+    locations?.every(({ path }) => paths?.includes(path));
+  return {
+    ...rest,
+    ...(paths ? { paths } : {}),
+    ...(locations && agrees ? { locations } : {}),
+  };
+}
+
 // The user answers for the input and the tool that the request states, so no
 // later message of the agent replaces them while the prompt waits.
 function is_waiting_for_answer(event: AssistantToolEvent): boolean {
@@ -120,7 +136,9 @@ export function apply_tool_update(
         ...(update.content && update.content.length > 0
           ? { content: cap_tool_content(update.content, event.kind) }
           : {}),
-        ...(update.paths && update.paths.length > 0
+        ...(update.paths &&
+        update.paths.length > 0 &&
+        !is_waiting_for_answer(event)
           ? { paths: merge_paths(event.paths, update.paths) }
           : {}),
         ...(update.input_summary &&
@@ -211,11 +229,13 @@ export function apply_permission_request(
       events,
       (event) => event.id === request.tool_call_id,
       (event) => ({
-        ...event,
-        permission,
         ...(is_placeholder_summary(request.input_summary)
-          ? {}
-          : { input_summary: request.input_summary, paths: request.paths }),
+          ? event
+          : {
+              ...with_paths(event, request.paths),
+              input_summary: request.input_summary,
+            }),
+        permission,
         ...(is_other_carbide_tool(request.name, event.name)
           ? { name: request.name }
           : {}),
@@ -247,7 +267,9 @@ export function hydrate_placeholder(
     events,
     (event) => event.id === start.id && event.permission !== undefined,
     (event) => ({
-      ...start,
+      ...(is_waiting_for_answer(event)
+        ? with_paths(start, event.paths)
+        : start),
       ...(event.permission ? { permission: event.permission } : {}),
       ...(is_waiting_for_answer(event)
         ? { name: event.name, input_summary: event.input_summary }
