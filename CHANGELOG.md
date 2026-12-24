@@ -1,5 +1,16 @@
 # carbide
 
+## 2.51.5
+
+### Patch Changes
+
+- d956099: "Cancel this pull" no longer loses an edit that you staged in a terminal. Carbide now refuses and names the note. Before, the edit was removed with no warning.
+- d956099: A backtick or another delimiter typed on a selection no longer deletes text. Before, a backtick on a selection across paragraphs removed the parts of those paragraphs beside the selection. After Select All, one delimiter replaced the full note.
+- d956099: A note that already has a tab now opens with the unsaved text of that tab. Before, Carbide could read the file again, and the unsaved text was lost. Text that you type while a different note loads stays with its note, and unsaved text stays when you open a PDF, a graph or another tab that is not a note. Text typed just before you add a property, or insert a citation, a link or an image, is no longer lost. A save that writes nothing now shows a message. Each vault keeps its own open tabs; before, a change of vault could save the tabs of the old vault under the new one.
+- d956099: Split view now shows and saves the note of the active tab. Before, a click on a different note could leave the first note in the two panes, so text that you typed went into the wrong note. Split view also keeps each space that you type, and a change that a different part of the app makes to the open note.
+- d956099: Security: the clean-up of old trash items can no longer delete files outside the vault. Before, if the trash folder of a vault was a link to a different folder, Carbide deleted the folders older than 7 days in that folder when the vault opened, with no question. If the trash folder leads out of the vault, Delete now stops with an error that names the path. A delete that stops in the middle now keeps the full copy in the trash and says where it is. Before, that copy was removed, and files could be lost.
+- d956099: Security: a note that is itself a link, the lint settings and the Markdown language server can no longer replace a file outside the vault. Before, a vault from another person could contain such links and change a file elsewhere on your computer. An edit from the language server that would change a file outside the vault is refused in full, and a message says why. The language server also can no longer replace a note that exists when it creates or renames a file.
+
 ## 2.51.4
 
 ### Patch Changes
