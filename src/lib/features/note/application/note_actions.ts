@@ -3,6 +3,7 @@ import type { ActionRegistrationInput } from "$lib/app/action_registry/action_re
 import {
   capture_active_tab_snapshot,
   ensure_tab_capacity,
+  open_existing_note_tab,
   open_note_in_secondary,
   try_open_tab,
 } from "$lib/features/tab";
@@ -206,6 +207,14 @@ export function register_note_actions(input: ActionRegistrationInput) {
       return;
     }
     stores.tab.set_cached_note(tab_id, open_note);
+  }
+
+  function scroll_to_place(
+    fragment: string | null | undefined,
+    line: number | undefined,
+  ) {
+    if (fragment) services.editor.scroll_to_heading_fragment(fragment);
+    if (line !== undefined) services.editor.scroll_to_line(line);
   }
 
   async function open_note_by_path(
@@ -659,29 +668,21 @@ export function register_note_actions(input: ActionRegistrationInput) {
 
         if (await try_open_in_secondary_pane(note_path)) return;
 
-        const existing_tab = stores.tab.find_tab_in_pane(
-          "primary",
+        const existing = await open_existing_note_tab(
+          input,
           note_path as NotePath,
+          {
+            cleanup_if_missing: parsed.cleanup_if_missing,
+            opens_at_place:
+              Boolean(initial_fragment) || parsed.line !== undefined,
+          },
         );
-        if (existing_tab) {
-          if (stores.tab.active_tab_id !== existing_tab.id) {
-            await capture_active_tab_snapshot(input);
-            stores.tab.activate_tab(existing_tab.id);
+        if (existing) {
+          if (existing.status === "opened") {
+            scroll_to_place(initial_fragment, parsed.line);
           }
-          const result = await open_note_by_path(
-            note_path,
-            parsed.cleanup_if_missing,
-          );
-          if (result.status === "failed") {
-            stores.editor.clear_open_note();
-            stores.outline.clear();
-            return;
-          }
-          if (initial_fragment) {
-            services.editor.scroll_to_heading_fragment(initial_fragment);
-          }
-          if (parsed.line !== undefined) {
-            services.editor.scroll_to_line(parsed.line);
+          if (existing.status === "not_found") {
+            toast.error("Note no longer exists");
           }
           return;
         }
@@ -700,12 +701,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
           const title = note_name_from_path(note_path);
           const tab = stores.tab.open_tab(note_path as NotePath, title);
           cache_open_note_for_tab(tab.id);
-          if (initial_fragment) {
-            services.editor.scroll_to_heading_fragment(initial_fragment);
-          }
-          if (parsed.line !== undefined) {
-            services.editor.scroll_to_line(parsed.line);
-          }
+          scroll_to_place(initial_fragment, parsed.line);
         }
         if (result.status === "not_found") {
           toast.error("Note no longer exists");
@@ -773,11 +769,22 @@ export function register_note_actions(input: ActionRegistrationInput) {
 
         if (await try_open_in_secondary_pane(resolved)) return;
 
-        const existing_tab = stores.tab.find_tab_in_pane(
-          "primary",
+        const existing = await open_existing_note_tab(
+          input,
           resolved as NotePath,
+          {
+            opens_at_place:
+              Boolean(suffix.fragment) || parsed.line !== undefined,
+          },
         );
-        if (!existing_tab && !can_open_more_tabs()) {
+        if (existing) {
+          if (existing.status === "opened") {
+            scroll_to_place(suffix.fragment, parsed.line);
+          }
+          return;
+        }
+
+        if (!can_open_more_tabs()) {
           return;
         }
 
@@ -794,12 +801,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
           stores.ui.set_selected_folder_path(result.selected_folder_path);
           clear_folder_filetree_state(input, result.selected_folder_path);
           cache_open_note_for_tab(tab.id);
-          if (suffix.fragment) {
-            services.editor.scroll_to_heading_fragment(suffix.fragment);
-          }
-          if (parsed.line !== undefined) {
-            services.editor.scroll_to_line(parsed.line);
-          }
+          scroll_to_place(suffix.fragment, parsed.line);
         }
         if (result.status === "failed") {
           toast_error("Couldn't open the linked note", result.error);
