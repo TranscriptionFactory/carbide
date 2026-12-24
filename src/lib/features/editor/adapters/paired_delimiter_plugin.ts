@@ -1,7 +1,14 @@
 import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
 import { toggleMark } from "prosemirror-commands";
-import type { MarkType } from "prosemirror-model";
+import { Fragment } from "prosemirror-model";
+import type {
+  MarkType,
+  Node as ProseNode,
+  NodeType,
+  ResolvedPos,
+} from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
+import { code_block_from_blocks } from "./inline_source_text";
 import { schema } from "./schema";
 
 type BracketedSelection = { from: number; to: number };
@@ -156,31 +163,107 @@ function double_brackets(
   return true;
 }
 
+// Markdown keeps a space at the edge of a paragraph only as an entity, so a cut
+// goes past the spaces beside it. A block with no text left is not cut.
+function outside_block_start($pos: ResolvedPos, depth: number): number {
+  const text = $pos.parent.textBetween(0, $pos.parentOffset, "", "\ufffc");
+  const kept = text.replace(/ +$/, "").length;
+  if (kept > 0) return $pos.start() + kept;
+  let block_depth = $pos.depth;
+  while (block_depth > depth + 1 && $pos.index(block_depth - 1) === 0) {
+    block_depth -= 1;
+  }
+  return $pos.before(block_depth);
+}
+
+function outside_block_end($pos: ResolvedPos, depth: number): number {
+  const text = $pos.parent.textBetween(
+    $pos.parentOffset,
+    $pos.parent.content.size,
+    "",
+    "\ufffc",
+  );
+  const kept = text.replace(/^ +/, "").length;
+  if (kept > 0) return $pos.end() - kept;
+  let block_depth = $pos.depth;
+  while (
+    block_depth > depth + 1 &&
+    $pos.indexAfter(block_depth - 1) === $pos.node(block_depth - 1).childCount
+  ) {
+    block_depth -= 1;
+  }
+  return $pos.after(block_depth);
+}
+
+function code_block_depth($from: ResolvedPos, to: number, type: NodeType) {
+  for (let depth = $from.sharedDepth(to); depth >= 0; depth -= 1) {
+    const index = $from.index(depth);
+    const end = $from.doc.resolve(to).indexAfter(depth);
+    if ($from.node(depth).canReplaceWith(index, end, type)) return depth;
+  }
+  return null;
+}
+
+function can_stand_alone(node: ProseNode): boolean {
+  if (node.isTextblock || node.isAtom) return true;
+  if (!node.type.validContent(node.content)) return false;
+  let valid = true;
+  node.forEach((child) => {
+    valid &&= can_stand_alone(child);
+  });
+  return valid;
+}
+
+function is_in_table($pos: ResolvedPos, depth: number): boolean {
+  for (let level = $pos.depth; level > depth; level -= 1) {
+    if ($pos.node(level).type.name === "table") return true;
+  }
+  return false;
+}
+
+// The selected text becomes the code block. The text of the same blocks before
+// and after it stays in blocks of its own. A selection that cuts a table or
+// another block that cannot be cut changes nothing.
 function wrap_selection_in_code_block(
   view: EditorView,
   from: number,
   to: number,
 ): boolean {
   const { state } = view;
-  const text = state.doc.textBetween(from, to, "\n", "\n");
   const code_block_type = state.schema.nodes["code_block"];
   if (!code_block_type) return false;
 
   const $from = state.doc.resolve(from);
   const $to = state.doc.resolve(to);
-  const range_start = $from.before($from.depth);
-  const range_end = $to.after($to.depth);
+  const depth = code_block_depth($from, to, code_block_type);
+  if (depth === null) return true;
 
-  const code_block = code_block_type.create(
-    { language: "" },
-    text ? state.schema.text(text) : undefined,
+  const { content } = $from.node(depth);
+  const origin = $from.start(depth);
+  const range_start = $from.before(depth + 1);
+  const range_end = $to.after(depth + 1);
+  const cut = (start: number, end: number) =>
+    start < end ? content.cut(start - origin, end - origin) : Fragment.empty;
+  const before = cut(range_start, outside_block_start($from, depth));
+  const after = cut(outside_block_end($to, depth), range_end);
+  const rest = [...before.content, ...after.content];
+  const cuts_table =
+    (before.size > 0 && is_in_table($from, depth)) ||
+    (after.size > 0 && is_in_table($to, depth));
+  if (cuts_table || !rest.every(can_stand_alone)) return true;
+
+  const code_block = code_block_from_blocks(code_block_type, cut(from, to));
+  const code_start = range_start + before.size + 1;
+  const tr = state.tr.replaceWith(
+    range_start,
+    range_end,
+    before.addToEnd(code_block).append(after),
   );
-  const tr = state.tr.replaceWith(range_start, range_end, code_block);
   tr.setSelection(
     TextSelection.create(
       tr.doc,
-      range_start + 1,
-      range_start + 1 + text.length,
+      code_start,
+      code_start + code_block.content.size,
     ),
   );
   view.dispatch(tr.scrollIntoView());
