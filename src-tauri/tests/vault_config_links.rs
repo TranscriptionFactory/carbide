@@ -1,14 +1,19 @@
 use crate::features::git::service::git_init_repo_inner;
 use crate::features::lint::config::{config_path, write_default_config, write_merged_config};
 use crate::features::notes::trash::{move_to_trash, restore_from_trash};
+use crate::features::vault::link_approval::open_question;
+use crate::shared::vault_approvals::VaultApprovals;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use tempfile::TempDir;
 
+const VAULT_ID: &str = "vault-a";
+
 struct Setup {
     vault: TempDir,
     outside: TempDir,
+    app: TempDir,
 }
 
 impl Setup {
@@ -16,6 +21,7 @@ impl Setup {
         let setup = Self {
             vault: tempfile::tempdir().unwrap(),
             outside: tempfile::tempdir().unwrap(),
+            app: tempfile::tempdir().unwrap(),
         };
         fs::create_dir(setup.in_vault(".carbide")).unwrap();
         setup
@@ -23,6 +29,20 @@ impl Setup {
 
     fn in_vault(&self, path: &str) -> PathBuf {
         self.vault.path().join(path)
+    }
+
+    fn approvals(&self) -> VaultApprovals {
+        VaultApprovals::new(self.app.path().join("approvals.json"))
+    }
+
+    fn approve_links(&self) {
+        let question = open_question(&self.approvals(), VAULT_ID, self.vault.path()).unwrap();
+        self.approvals().approve(VAULT_ID, &question.unwrap().links_hash).unwrap();
+    }
+
+    fn write_lint_overrides(&self) -> Result<(), String> {
+        write_merged_config(&self.approvals(), VAULT_ID, self.vault.path(), "[MD001]")
+            .map_err(|e| e.to_string())
     }
 
     fn foreign(&self) -> PathBuf {
@@ -52,7 +72,7 @@ fn a_lint_config_with_overrides_does_not_go_through_a_link_out_of_the_vault() {
         }
         symlink(setup.foreign(), &config).unwrap();
 
-        let error = write_merged_config(setup.vault.path(), "[MD001]").unwrap_err().to_string();
+        let error = setup.write_lint_overrides().unwrap_err();
 
         assert!(error.contains(config.to_str().unwrap()), "{error}");
         let foreign = fs::read_to_string(setup.foreign()).ok();
@@ -67,7 +87,7 @@ fn a_lint_config_link_in_the_vault_stays_a_link() {
     fs::write(setup.in_vault("rumdl.toml"), "old").unwrap();
     symlink("../rumdl.toml", &config).unwrap();
 
-    write_merged_config(setup.vault.path(), "[MD001]").unwrap();
+    setup.write_lint_overrides().unwrap();
 
     assert!(config.is_symlink());
     let content = fs::read_to_string(setup.in_vault("rumdl.toml")).unwrap();
@@ -75,16 +95,69 @@ fn a_lint_config_link_in_the_vault_stays_a_link() {
 }
 
 #[test]
-fn a_linked_app_folder_still_gets_the_lint_config() {
+fn a_lint_config_with_overrides_does_not_replace_a_file_in_a_linked_app_folder() {
+    for foreign in [Some("foreign"), None] {
+        let setup = Setup::new();
+        let target = setup.outside.path().join(".rumdl.toml");
+        if let Some(text) = foreign {
+            fs::write(&target, text).unwrap();
+        }
+        fs::remove_dir(setup.in_vault(".carbide")).unwrap();
+        symlink(setup.outside.path(), setup.in_vault(".carbide")).unwrap();
+
+        let error = setup.write_lint_overrides().unwrap_err();
+
+        assert!(error.contains(setup.in_vault(".carbide").to_str().unwrap()), "{error}");
+        assert_eq!(fs::read_to_string(&target).ok().as_deref(), foreign);
+    }
+}
+
+#[test]
+fn a_lint_config_with_overrides_goes_through_a_link_that_the_user_approved() {
+    for linked in [".carbide", ".carbide/.rumdl.toml"] {
+        let setup = Setup::new();
+        let target = setup.outside.path().join(".rumdl.toml");
+        fs::write(&target, "old").unwrap();
+        if linked == ".carbide" {
+            fs::remove_dir(setup.in_vault(linked)).unwrap();
+            symlink(setup.outside.path(), setup.in_vault(linked)).unwrap();
+        } else {
+            symlink(&target, setup.in_vault(linked)).unwrap();
+        }
+        setup.approve_links();
+
+        setup.write_lint_overrides().unwrap();
+
+        assert!(setup.in_vault(linked).is_symlink(), "{linked}");
+        let content = fs::read_to_string(&target).unwrap();
+        assert!(content.contains("[MD001]"), "{linked}: {content}");
+    }
+}
+
+#[test]
+fn an_approval_does_not_cover_a_lint_config_link_that_changed_later() {
     let setup = Setup::new();
+    fs::write(setup.foreign(), "foreign").unwrap();
+    symlink(setup.outside.path().join("approved"), setup.in_vault(".carbide/other")).unwrap();
+    setup.approve_links();
+    symlink(setup.foreign(), config_path(setup.vault.path())).unwrap();
+
+    setup.write_lint_overrides().unwrap_err();
+
+    assert_eq!(fs::read_to_string(setup.foreign()).unwrap(), "foreign");
+}
+
+#[test]
+fn the_default_lint_config_does_not_replace_a_file_in_a_linked_app_folder() {
+    let setup = Setup::new();
+    let target = setup.outside.path().join(".rumdl.toml");
+    fs::write(&target, "foreign").unwrap();
     fs::remove_dir(setup.in_vault(".carbide")).unwrap();
     symlink(setup.outside.path(), setup.in_vault(".carbide")).unwrap();
 
     write_default_config(setup.vault.path()).unwrap();
-    write_merged_config(setup.vault.path(), "[MD001]").unwrap();
 
-    let content = fs::read_to_string(setup.outside.path().join(".rumdl.toml")).unwrap();
-    assert!(content.contains("[MD001]"), "{content}");
+    assert_eq!(fs::read_to_string(target).unwrap(), "foreign");
 }
 
 #[test]
