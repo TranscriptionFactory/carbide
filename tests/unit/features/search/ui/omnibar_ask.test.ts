@@ -52,6 +52,8 @@ function render(
     on_promote: vi.fn(),
     on_stop: vi.fn(),
     on_dismiss: vi.fn(),
+    on_open_path: vi.fn(),
+    on_open_url: vi.fn(),
   };
 
   const target = document.createElement("div");
@@ -179,6 +181,117 @@ describe("OmnibarAsk — rendering the answer", () => {
       render({ session: answered(), can_insert: false }).target.textContent,
     ).not.toContain("Insert at cursor");
   });
+});
+
+describe("OmnibarAsk — Markdown and sources", () => {
+  function click(target: HTMLElement, selector: string): MouseEvent {
+    const element = target.querySelector(selector);
+    if (!element) throw new Error(`the answer renders no "${selector}"`);
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+    element.dispatchEvent(event);
+    return event;
+  }
+
+  it("renders the Markdown of the answer", () => {
+    const { target } = render({
+      session: answered("**k=60** was fixed.\n\n- first\n- second"),
+    });
+
+    expect(target.querySelector("strong")?.textContent).toBe("k=60");
+    expect(
+      target.querySelectorAll('[data-testid="omnibar-ask-answer"] li'),
+    ).toHaveLength(2);
+    expect(target.textContent).not.toContain("**");
+  });
+
+  it("shows HTML of the model as text", () => {
+    const { target } = render({
+      session: answered(
+        '<img src=x onerror="alert(1)"><script>alert(1)</script> [x](javascript:alert(1))',
+      ),
+    });
+
+    const answer = target.querySelector('[data-testid="omnibar-ask-answer"]');
+    expect(answer?.querySelector("img, script, a")).toBeNull();
+    expect(answer?.textContent).toContain("<img src=x");
+  });
+
+  it("shows HTML in the title of a source as text", () => {
+    const session = answered("fact [1]");
+    const reply = session.messages[1];
+    if (!reply) throw new Error("no reply");
+    reply.citations = [
+      { index: 1, note_path: "a.md", title: '"><img src=x onerror=alert(1)>' },
+    ];
+    const { target } = render({ session });
+
+    expect(target.querySelector("img")).toBeNull();
+    expect(target.textContent).toContain('"><img src=x');
+  });
+
+  it("opens the note of a marker in the answer", () => {
+    const view = render({ session: answered("Fixed [1].") });
+
+    click(view.target, "[data-citation-index]");
+
+    expect(view.on_open_path).toHaveBeenCalledExactlyOnceWith(
+      "experiments/rrf-weights.md",
+    );
+    expect(view.called()).toEqual(["on_open_path"]);
+  });
+
+  it("opens the note of a row in the source list", () => {
+    const view = render({ session: answered() });
+
+    click(view.target, '[data-testid="omnibar-ask-citations"] button');
+
+    expect(view.on_open_path).toHaveBeenCalledExactlyOnceWith(
+      "experiments/rrf-weights.md",
+    );
+  });
+
+  it("leaves a marker with no source as text", () => {
+    const view = render({ session: answered("Fixed [7].") });
+
+    expect(view.target.querySelector("[data-citation-index]")).toBeNull();
+    expect(view.target.textContent).toContain("[7]");
+  });
+
+  it("reports a link and does not navigate the webview", () => {
+    const view = render({ session: answered("[site](https://e.com)") });
+
+    const event = click(view.target, "a");
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(view.on_open_url).toHaveBeenCalledExactlyOnceWith("https://e.com");
+  });
+
+  it.each([
+    ["idle", "on_dismiss"],
+    ["running", "on_stop"],
+  ] as const)(
+    "handles esc on a source as esc in the input (%s)",
+    (status, handler) => {
+      const view = render({ session: answered(), status });
+      const source = view.target.querySelector<HTMLElement>(
+        '[data-testid="omnibar-ask-citations"] button',
+      );
+      if (!source) throw new Error("no source button");
+      const reached_document = vi.fn();
+      document.addEventListener("keydown", reached_document);
+      source.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      document.removeEventListener("keydown", reached_document);
+
+      expect(view.called()).toEqual([handler]);
+      expect(reached_document).not.toHaveBeenCalled();
+    },
+  );
 });
 
 describe("OmnibarAsk — keymap", () => {

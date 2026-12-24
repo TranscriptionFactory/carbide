@@ -22,6 +22,7 @@
   import { ClipWebPageDialog } from "$lib/features/clip";
   import type { ClipFormats } from "$lib/features/clip";
   import { Omnibar, type OmnibarAskStatus } from "$lib/features/search";
+  import { to_vault_relative_path } from "$lib/features/assistant";
   import { TabCloseConfirmDialog } from "$lib/features/tab";
   import {
     CheckpointDialog,
@@ -90,6 +91,15 @@
     ask_session_id = null;
     ask_status = "idle";
     ask_error = null;
+  }
+
+  function open_ask_path(path: string) {
+    const note_path = to_vault_relative_path(
+      String(stores.vault.vault?.path ?? ""),
+      path,
+    );
+    dismiss_ask();
+    void action_registry.execute(ACTION_IDS.rag_open_citation, note_path);
   }
 
   const has_vault = $derived(stores.vault.vault !== null);
@@ -513,6 +523,9 @@
     },
     on_stop: () => omnibar_ask.stop(),
     on_dismiss: dismiss_ask,
+    on_open_path: open_ask_path,
+    on_open_url: (href: string) =>
+      void action_registry.execute(ACTION_IDS.shell_open_url, href),
   }}
   recent_notes={recent_notes_for_display}
   recent_command_ids={stores.ui.recent_command_ids}
