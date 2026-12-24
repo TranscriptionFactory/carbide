@@ -2,7 +2,7 @@ import { create_logger } from "$lib/shared/utils/logger";
 import { error_message } from "$lib/shared/utils/error_message";
 import type { AiImagePart } from "$lib/features/ai";
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
-import type { HitSource } from "$lib/shared/types/search";
+import type { HitSource, KeywordOnlyReason } from "$lib/shared/types/search";
 import type {
   MemoryIndexPort,
   RetrievalPort,
@@ -36,7 +36,11 @@ import { build_citation_map } from "$lib/features/assistant/domain/chat_citation
 import { ChatStreamParser } from "$lib/features/assistant/domain/chat_stream_parser";
 import { rewrite_query } from "$lib/features/assistant/domain/query_rewriter";
 import { parse_mentions } from "$lib/features/assistant/domain/mention_tokens";
-import { to_retrieval_scope } from "$lib/features/assistant/domain/chat_scope";
+import {
+  scope_phrase,
+  to_retrieval_scope,
+} from "$lib/features/assistant/domain/chat_scope";
+import { KEYWORD_ONLY_CAUSES } from "$lib/features/assistant/domain/keyword_only_causes";
 import type { AssistantCitation } from "$lib/features/assistant/types/session";
 
 const log = create_logger("assistant_chat_service");
@@ -49,8 +53,6 @@ const MEMORY_SOURCE = "memory";
 const RETRIEVED_SOURCE = "retrieved";
 const VAULT_DEDUP_GROUP = "vault";
 
-const NO_RESULTS_MESSAGE =
-  "I couldn't find anything in your vault that answers that.";
 const SCOPE_FILTERED_MESSAGE =
   "I found matching notes, but your active scope filtered them all out. Try widening or clearing the scope.";
 
@@ -94,7 +96,24 @@ function dropped_mention_titles(
     .map((block) => block.title);
 }
 
-function with_dropped_mentions(text: string, titles: string[]): string {
+function no_results_message(scope: AssistantScope | undefined): string {
+  const is_scoped = Object.values(scope ?? {}).some(
+    (values) => values.length > 0,
+  );
+  const place = scope && is_scoped ? scope_phrase(scope) : "your vault";
+  return `I couldn't find anything in ${place} that answers that.`;
+}
+
+function with_keyword_only_cause(
+  text: string,
+  reason: KeywordOnlyReason | undefined,
+): string {
+  if (!reason) return text;
+  const cause = KEYWORD_ONLY_CAUSES[reason];
+  return `${text} Only a keyword search ran: ${cause.charAt(0).toLowerCase()}${cause.slice(1)}`;
+}
+
+function with_dropped_mentions(text: string, titles: string[] = []): string {
   return titles.length === 0
     ? text
     : `${text}\n\nMentioned but not sent: ${titles.join(", ")}.`;
@@ -217,12 +236,18 @@ export class AssistantChatService {
     // With an attachment, a retrieval non-result no longer ends the turn:
     // the question runs on the attachment alone.
     if (outcome.status === "scope_filtered" && !input.attachment) {
-      yield { type: "text", text: SCOPE_FILTERED_MESSAGE };
+      yield {
+        type: "text",
+        text: with_dropped_mentions(
+          SCOPE_FILTERED_MESSAGE,
+          outcome.unread_mentions,
+        ),
+      };
       yield { type: "done" };
       return;
     }
     if (outcome.status === "empty" && !input.attachment) {
-      yield* this.no_results();
+      yield* this.no_results(outcome, input.scope);
       return;
     }
 
@@ -239,7 +264,7 @@ export class AssistantChatService {
           0 &&
         !input.attachment
       ) {
-        yield* this.no_results(outcome.unread_mentions);
+        yield* this.no_results(outcome, input.scope);
         return;
       }
 
@@ -300,6 +325,17 @@ export class AssistantChatService {
           truncated: c.truncated === true,
           pinned: pinned_paths.has(c.note_path),
         })),
+      };
+    } else if (outcome.unread_mentions) {
+      yield {
+        type: "sources",
+        stats: {
+          retrieved: 0,
+          used: 0,
+          truncated: 0,
+          dropped_mentions: outcome.unread_mentions,
+        },
+        sources: [],
       };
     }
 
@@ -406,14 +442,24 @@ export class AssistantChatService {
   }
 
   private async *no_results(
-    unread_mentions: string[] = [],
+    outcome: {
+      unread_mentions?: string[];
+      keyword_only?: KeywordOnlyReason | undefined;
+    },
+    scope: AssistantScope | undefined,
   ): AsyncGenerator<AssistantChatStreamEvent> {
     const readiness = await this.check_readiness();
     const text =
       readiness.state === "indexing"
         ? `I couldn't find anything yet — your vault is still being indexed (${readiness.embedded} of ${readiness.total} notes). Try again once indexing finishes.`
-        : NO_RESULTS_MESSAGE;
-    yield { type: "text", text: with_dropped_mentions(text, unread_mentions) };
+        : no_results_message(scope);
+    yield {
+      type: "text",
+      text: with_dropped_mentions(
+        with_keyword_only_cause(text, outcome.keyword_only),
+        outcome.unread_mentions,
+      ),
+    };
     yield { type: "done" };
   }
 }

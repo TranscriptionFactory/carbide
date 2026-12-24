@@ -21,13 +21,13 @@
     AssistantMessage,
     AssistantToolEvent,
   } from "$lib/features/assistant/types/session";
-  import type { KeywordOnlyReason } from "$lib/shared/types/search";
   import type { PermissionResponse } from "$lib/features/assistant/domain/permission_outcome";
   import { citations_from_tools } from "$lib/features/assistant/domain/agent_citations";
   import {
     has_open_permission,
     is_open_permission,
   } from "$lib/features/assistant/domain/open_permission";
+  import { KEYWORD_ONLY_CAUSES } from "$lib/features/assistant/domain/keyword_only_causes";
   import { to_vault_relative_path } from "$lib/features/assistant/domain/agent_file_ops";
 
   type Props = {
@@ -71,11 +71,6 @@
     return stats.used < stats.retrieved || stats.truncated > 0;
   });
 
-  const KEYWORD_ONLY_CAUSES: Record<KeywordOnlyReason, string> = {
-    model_loading: "The search model is still loading.",
-    embeddings_disabled: "Embeddings are off.",
-    model_failed: "The search model did not load.",
-  };
   const keyword_only_cause = $derived(
     stats?.keyword_only ? KEYWORD_ONLY_CAUSES[stats.keyword_only] : null,
   );

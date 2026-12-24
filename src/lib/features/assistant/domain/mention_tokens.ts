@@ -1,4 +1,5 @@
-const MENTION_RE = /@\[([^\]\n]+)\]|@([A-Za-z0-9/_.-]+)/g;
+// A bare "@" after a word character belongs to an email address.
+const MENTION_RE = /@\[([^\]\n]+)\]|(?<!\w)@([A-Za-z0-9/_.-]+)/g;
 const BARE_MENTION_RE = /^[A-Za-z0-9/_.-]+$/;
 
 export type ParsedMentions = {
