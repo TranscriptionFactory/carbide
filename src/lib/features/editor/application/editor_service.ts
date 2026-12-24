@@ -302,6 +302,14 @@ export class EditorService {
   get_live_markdown(): MarkdownText | null {
     const open_note = this.editor_store.open_note;
     if (!open_note) return null;
+    if (this.is_source_only()) {
+      this.editor_store.source_pending_flush?.();
+      return this.editor_store.open_note?.markdown ?? open_note.markdown;
+    }
+    this.flush_pending_source_edit();
+    if (this.active_note?.meta.id !== open_note.meta.id) {
+      return open_note.markdown;
+    }
     return as_markdown_text(this.session?.get_markdown() ?? open_note.markdown);
   }
 

@@ -105,8 +105,10 @@ export class MetadataService {
     const open_note = this.editor_store.open_note;
     if (!open_note) return;
 
-    const new_markdown = transform(open_note.markdown);
-    if (new_markdown === open_note.markdown) return;
+    const markdown = this.editor_service.get_live_markdown();
+    if (markdown === null) return;
+    const new_markdown = transform(markdown);
+    if (new_markdown === markdown) return;
 
     const note_id = open_note.meta.id;
     this.editor_service.sync_visual_from_markdown_undoable(new_markdown);

@@ -48,6 +48,7 @@ function create_harness(open_note_path: string | null, markdown: string = "") {
   const sync_visual = vi.fn();
   const editor_service = {
     sync_visual_from_markdown_undoable: sync_visual,
+    get_live_markdown: () => editor_store.open_note?.markdown ?? null,
   } as unknown as EditorService;
   const update_property = vi.fn().mockResolvedValue(undefined);
   const port: MetadataPort = {
