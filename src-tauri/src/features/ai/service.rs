@@ -1,13 +1,12 @@
 use super::cli_model::with_model_flag;
+use super::run_registry::RunRegistry;
 use super::stream::stderr_detail;
 use super::text_run_lockdown::{restrict_text_run_args, restrict_text_run_env};
 use crate::features::pipeline::service as pipeline;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::collections::HashMap;
 use std::path::{Component, PathBuf};
 use tempfile::tempdir;
-use tokio::sync::Mutex;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct AiExecutionResult {
@@ -59,37 +58,22 @@ pub struct AiProviderConfig {
     pub is_preset: Option<bool>,
 }
 
-struct ExecHandle {
-    abort_tx: tokio::sync::oneshot::Sender<()>,
-}
-
 #[derive(Default)]
 pub struct AiExecState {
-    handles: Mutex<HashMap<String, ExecHandle>>,
+    runs: RunRegistry,
 }
 
 impl AiExecState {
-    async fn register(&self, request_id: &str) -> tokio::sync::oneshot::Receiver<()> {
-        let (abort_tx, abort_rx) = tokio::sync::oneshot::channel();
-        self.handles
-            .lock()
-            .await
-            .insert(request_id.to_string(), ExecHandle { abort_tx });
-        abort_rx
-    }
-
-    async fn release(&self, request_id: &str) {
-        self.handles.lock().await.remove(request_id);
-    }
-
     pub async fn abort(&self, request_id: &str) {
-        if let Some(handle) = self.handles.lock().await.remove(request_id) {
-            let _ = handle.abort_tx.send(());
-        }
+        self.runs.abort(request_id);
     }
 
     pub async fn active_count(&self) -> usize {
-        self.handles.lock().await.len()
+        self.runs.active_count()
+    }
+
+    pub async fn shutdown(&self) {
+        self.runs.shutdown().await;
     }
 }
 
@@ -216,6 +200,7 @@ pub async fn execute_cli(
     timeout_seconds: Option<u64>,
     request_id: Option<String>,
 ) -> Result<AiExecutionResult, String> {
+    let (_run, abort_rx) = state.runs.register(request_id.as_deref());
     validate_note_path(&vault_path, &note_path)?;
 
     match &provider_config.transport {
@@ -249,11 +234,6 @@ pub async fn execute_cli(
                 None
             };
 
-            let abort_rx = match &request_id {
-                Some(id) => Some(state.register(id).await),
-                None => None,
-            };
-
             let res = pipeline::execute_pipeline(
                 command.clone(),
                 restrict_text_run_args(command, &final_args),
@@ -261,14 +241,10 @@ pub async fn execute_cli(
                 vault_path,
                 timeout_seconds,
                 output_path,
-                abort_rx,
+                Some(abort_rx),
                 Some(restrict_text_run_env),
             )
             .await;
-
-            if let Some(id) = &request_id {
-                state.release(id).await;
-            }
 
             let mut ai_res: AiExecutionResult = res?.into();
             if !ai_res.success {

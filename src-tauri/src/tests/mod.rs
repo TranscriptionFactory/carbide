@@ -545,6 +545,9 @@ mod index_rename_after_upsert;
 #[path = "../../tests/edit_note_heading.rs"]
 mod edit_note_heading;
 
+#[path = "../../tests/cli_run_lifecycle.rs"]
+mod cli_run_lifecycle;
+
 #[path = "../../tests/ai_provider_test_request.rs"]
 mod ai_provider_test_request;
 
