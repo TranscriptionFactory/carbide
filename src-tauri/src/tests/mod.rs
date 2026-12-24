@@ -275,9 +275,9 @@ mod specta_export {
                 crate::features::ai::permissions::agent_permission_grants,
                 crate::features::ai::permissions::agent_permission_revoke,
                 crate::features::ai::agent_handoff::open_vault_in_agent,
-                crate::features::ai::secrets::ai_set_api_key,
-                crate::features::ai::secrets::ai_delete_api_key,
-                crate::features::ai::secrets::ai_has_api_key,
+                crate::features::ai::key_store::ai_set_api_key,
+                crate::features::ai::key_store::ai_delete_api_key,
+                crate::features::ai::key_store::ai_has_api_key,
                 // Canvas commands (4)
                 crate::features::canvas::extract_canvas_links,
                 crate::features::canvas::extract_canvas_text,

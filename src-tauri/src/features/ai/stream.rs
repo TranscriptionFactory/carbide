@@ -503,7 +503,7 @@ async fn resolve_api_key(
     provider_id: String,
     api_key_env: Option<String>,
 ) -> Result<Option<String>, String> {
-    spawn_blocking(move || super::secrets::resolve_api_key(&provider_id, api_key_env.as_deref()))
+    spawn_blocking(move || super::key_store::resolve_api_key(&provider_id, api_key_env.as_deref()))
         .await
         .map_err(|e| e.to_string())
 }
@@ -1086,7 +1086,7 @@ pub async fn ai_test_provider(provider_config: AiProviderConfig) -> Result<Strin
             }];
             let body = build_chat_request_body("", &messages, &model, false, None);
             let auth_token =
-                super::secrets::resolve_api_key(&provider_config.id, api_key_env.as_deref());
+                super::key_store::resolve_api_key(&provider_config.id, api_key_env.as_deref());
             test_chat_model(&url, body, auth_token).await
         }
     }

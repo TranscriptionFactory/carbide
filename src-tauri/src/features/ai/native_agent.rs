@@ -949,7 +949,7 @@ async fn request_completion(
     let url = super::stream::chat_completions_url(base_url);
     let model = config.model.clone().unwrap_or_default();
     let body = super::stream::build_chat_request_body("", &messages, &model, true, Some(&tools));
-    let auth_token = super::secrets::resolve_api_key(&config.id, api_key_env.as_deref());
+    let auth_token = super::key_store::resolve_api_key(&config.id, api_key_env.as_deref());
 
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
