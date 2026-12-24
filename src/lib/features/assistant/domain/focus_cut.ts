@@ -49,6 +49,19 @@ function render(text: string, windows: CharWindow[]): string {
   ].join("");
 }
 
+// A window in the middle of the text adds a marker on each side.
+function start_that_fits(
+  text: string,
+  { start, end }: CharWindow,
+  room: number,
+): CharWindow | null {
+  const kept = take_start(
+    text.slice(start, end),
+    room - 2 * GAP_MARKER.length,
+  ).length;
+  return kept > GAP_MARKER.length ? { start, end: start + kept } : null;
+}
+
 function windows_that_fit(
   text: string,
   focus: CharWindow[],
@@ -58,21 +71,13 @@ function windows_that_fit(
   for (const window of focus) {
     if (text_cost(render(text, [...kept, window])) <= max_cost) {
       kept.push(window);
+      continue;
     }
+    const room = max_cost - text_cost(render(text, kept));
+    const start = start_that_fits(text, window, room);
+    if (start) kept.push(start);
   }
   return kept;
-}
-
-function start_of(
-  text: string,
-  { start, end }: CharWindow,
-  max_cost: number,
-): CharWindow {
-  const room = Math.max(0, max_cost - 2 * GAP_MARKER.length);
-  return {
-    start,
-    end: start + take_start(text.slice(start, end), room).length,
-  };
 }
 
 function grow(
@@ -96,17 +101,12 @@ function grow(
   return grown_by(fits);
 }
 
-// Keeps each focus that has room, the most important first, and then as much of
-// the text around the first one as the budget holds.
+// Keeps each focus that has room, the most important first, and the start of one
+// that is too long. The rest of the budget goes to the text around the first.
 export function cut_around_focus(
   text: string,
   focus: CharWindow[],
   max_cost: number,
 ): string {
-  const kept = windows_that_fit(text, focus, max_cost);
-  const [first] = focus;
-  if (first && kept[0] !== first) {
-    return render(text, [start_of(text, first, max_cost)]);
-  }
-  return grow(text, kept, max_cost);
+  return grow(text, windows_that_fit(text, focus, max_cost), max_cost);
 }
