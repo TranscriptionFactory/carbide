@@ -6,6 +6,7 @@ export type { NotePlace } from "$lib/features/tab/application/secondary_editor_m
 export {
   capture_active_tab_snapshot,
   open_active_tab_note,
+  close_removed_note,
   ensure_tab_capacity,
   try_open_tab,
   open_note_in_secondary,

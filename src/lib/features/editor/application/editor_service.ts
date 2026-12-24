@@ -269,6 +269,11 @@ type EditorFlushResult = {
 
 type EditorSessionEvents = Parameters<EditorPort["start_session"]>[0]["events"];
 
+type SidePane = {
+  get_editor: () => EditorService | null;
+  is_focused: () => boolean;
+};
+
 export class EditorService {
   private session: EditorSession | null = null;
   private source_find: SourceFind | null = null;
@@ -283,6 +288,7 @@ export class EditorService {
   private native_wiki_suggest_enabled = true;
   private native_link_click_enabled = true;
   private toolbar_visibility: ToolbarVisibility | null = null;
+  private side_pane: SidePane | null = null;
 
   constructor(
     private readonly editor_port: EditorPort,
@@ -299,6 +305,25 @@ export class EditorService {
     private readonly notes_store?: NotesStore,
     private readonly bases_store?: BasesStore,
   ) {}
+
+  set_side_pane(side_pane: SidePane) {
+    this.side_pane = side_pane;
+  }
+
+  focused_editor(): EditorService {
+    const side_editor = this.side_pane?.get_editor();
+    return side_editor && this.side_pane?.is_focused() ? side_editor : this;
+  }
+
+  private editor_showing(note_id: NoteId): EditorService | null | undefined {
+    return [this.focused_editor(), this, this.side_pane?.get_editor()].find(
+      (editor) => editor?.get_open_note()?.meta.id === note_id,
+    );
+  }
+
+  get_open_note(): OpenNoteState | null {
+    return this.editor_store.open_note;
+  }
 
   get_live_markdown(): MarkdownText | null {
     const open_note = this.editor_store.open_note;
@@ -402,7 +427,15 @@ export class EditorService {
     this.editor_store.update_open_note_path(new_note_path);
   }
 
-  insert_text(text: string) {
+  // Without a note the text goes to the pane that has the focus.
+  insert_text(text: string, note_id?: NoteId) {
+    const editor = note_id
+      ? this.editor_showing(note_id)
+      : this.focused_editor();
+    editor?.insert_text_here(text);
+  }
+
+  private insert_text_here(text: string) {
     const open_note = this.editor_store.open_note;
     if (!open_note) return;
     const source_view = this.source_view_for_insert();
@@ -562,6 +595,7 @@ export class EditorService {
       open_note.meta.id,
       as_markdown_text(markdown),
     );
+    this.sync_source_from_markdown(markdown);
     this.editor_store.set_dirty(open_note.meta.id, true);
   }
 

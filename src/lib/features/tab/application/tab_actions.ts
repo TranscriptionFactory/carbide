@@ -155,6 +155,15 @@ export function register_tab_actions(input: ActionRegistrationInput) {
   });
 
   registry.register({
+    id: ACTION_IDS.tab_show_active,
+    label: "Show Active Tab",
+    when: () => stores.tab.active_tab !== null,
+    execute: async () => {
+      await open_active_tab_note(input);
+    },
+  });
+
+  registry.register({
     id: ACTION_IDS.tab_close_other,
     label: "Close Other Tabs",
     when: () => stores.tab.tabs.length > 1,

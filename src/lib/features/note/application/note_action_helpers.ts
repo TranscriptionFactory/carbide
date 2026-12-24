@@ -128,6 +128,16 @@ export function parse_note_open_input(input: unknown): {
   };
 }
 
+export function is_shown_note(
+  { stores, services }: ActionRegistrationInput,
+  note_id: NoteId,
+): boolean {
+  return (
+    stores.editor.open_note?.meta.id === note_id ||
+    services.note.secondary_open_note()?.meta.id === note_id
+  );
+}
+
 const EMBEDDABLE_EXTENSIONS = new Set([
   "pdf",
   "mp3",
@@ -154,7 +164,7 @@ export async function save_and_insert_file(
   file: PastedImagePayload,
   options?: AttachmentSaveOptions,
 ): Promise<void> {
-  const { stores, services } = input;
+  const { services } = input;
 
   const write_result = await services.note.save_pasted_image(
     note_path,
@@ -163,8 +173,7 @@ export async function save_and_insert_file(
   );
   if (write_result.status !== "saved") return;
 
-  const latest_open_note = stores.editor.open_note;
-  if (!latest_open_note || latest_open_note.meta.id !== note_id) return;
+  if (!is_shown_note(input, note_id)) return;
 
   const target = to_markdown_asset_target(note_path, write_result.asset_path);
   const ext = file_extension(file.file_name);
@@ -180,7 +189,7 @@ export async function save_and_insert_file(
     syntax = `[${name}](${target})`;
   }
 
-  services.editor.insert_text(syntax);
+  services.editor.insert_text(syntax, note_id);
 }
 
 export async function save_and_insert_image(
@@ -190,7 +199,7 @@ export async function save_and_insert_image(
   image: PastedImagePayload,
   options?: AttachmentSaveOptions,
 ): Promise<void> {
-  const { stores, services } = input;
+  const { services } = input;
 
   const write_result = await services.note.save_pasted_image(
     note_path,
@@ -199,12 +208,11 @@ export async function save_and_insert_image(
   );
   if (write_result.status !== "saved") return;
 
-  const latest_open_note = stores.editor.open_note;
-  if (!latest_open_note || latest_open_note.meta.id !== note_id) return;
+  if (!is_shown_note(input, note_id)) return;
 
   const target = to_markdown_asset_target(note_path, write_result.asset_path);
   const alt = image_alt_text(image.file_name);
-  services.editor.insert_text(`![${alt}](${target})`);
+  services.editor.insert_text(`![${alt}](${target})`, note_id);
 }
 
 export function build_file_path_from_name(path: string, name: string): string {

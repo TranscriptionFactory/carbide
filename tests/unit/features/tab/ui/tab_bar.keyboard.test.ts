@@ -17,9 +17,11 @@ vi.mock(
 );
 
 import { ACTION_IDS } from "$lib/app";
+import { create_open_note_state } from "../../../helpers/test_fixtures";
 import {
   get_all_by_testid,
   install_dom_stubs,
+  make_note_meta,
   make_note_tab,
   render_tab_bar,
 } from "./tab_bar_fixture";
@@ -183,6 +185,9 @@ describe("tab_bar.svelte keyboard", () => {
       tabs: [make_note_tab("a")],
       active_tab_id: "a",
     });
+    view.stores.editor.set_open_note(
+      create_open_note_state(make_note_meta("a.md")),
+    );
 
     const tabs = get_all_by_testid("tab-bar-tab");
     if (!tabs[0]) throw new Error("expected tab");

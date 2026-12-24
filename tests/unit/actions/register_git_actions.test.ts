@@ -686,6 +686,13 @@ describe("register_git_actions", () => {
     services.note.open_note.mockResolvedValue({ status: "not_found" });
     stores.ui.discard_changes_dialog = { open: true, paths: ["notes/new.md"] };
     stores.tab.open_tab(as_note_path("notes/new.md"), "new");
+    stores.editor.set_open_note(
+      create_open_note_state(create_test_note("notes/new", "new")),
+    );
+    services.tab.remove_tab.mockImplementation(
+      (path: ReturnType<typeof as_note_path>) =>
+        stores.tab.remove_tab_by_path(path),
+    );
 
     await registry.execute(ACTION_IDS.git_confirm_discard);
 

@@ -131,6 +131,9 @@ export class LintService {
 
     this.op_store.start("lint.format_file", Date.now());
     try {
+      // The server formats the text that it has, and the edits apply to the
+      // text of the caller, so the two must be the same text.
+      await this.notify_file_changed(path, content);
       const edits = await this.port.format_file(
         vault_id,
         path,

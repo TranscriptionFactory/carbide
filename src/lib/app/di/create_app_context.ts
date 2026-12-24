@@ -687,6 +687,8 @@ export function create_app_context(input: {
     watcher_service,
     {
       repath_open_notes: (repath) => note_service?.repath_open_notes(repath),
+      during_move: (paths, move) =>
+        note_service ? note_service.during_move(paths, move) : move(),
     },
   );
 
@@ -744,6 +746,10 @@ export function create_app_context(input: {
     stores.tab,
     editor_callbacks,
   );
+  editor_service.set_side_pane({
+    get_editor: () => secondary_editor_manager.get_editor(),
+    is_focused: () => stores.tab.active_pane === "secondary",
+  });
 
   note_service = new NoteService(
     input.ports.notes,
@@ -1843,7 +1849,7 @@ export function create_app_context(input: {
     insert_at_cursor: (text) => {
       editor_service.insert_text(text);
     },
-    can_insert: () => stores.editor.open_note !== null,
+    can_insert: () => editor_service.focused_editor().get_open_note() !== null,
     open_session: (session_id) => {
       void action_registry.execute(
         ACTION_IDS.assistant_open_session,

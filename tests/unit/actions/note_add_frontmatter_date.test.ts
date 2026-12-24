@@ -23,6 +23,7 @@ import {
   create_test_note,
   create_test_vault,
 } from "../helpers/test_fixtures";
+import { as_markdown_text } from "$lib/shared/types/ids";
 import { TEST_TIME_ZONES, use_time_zone } from "../helpers/time_zone";
 
 vi.mock("svelte-sonner", () => ({
@@ -59,7 +60,15 @@ function create_harness() {
   stores.ui.set_editor_settings({ ...DEFAULT_EDITOR_SETTINGS });
   stores.vault.set_vault(create_test_vault());
 
-  const editor = { sync_visual_from_markdown_undoable: vi.fn() };
+  const editor = {
+    get_live_markdown: () => stores.editor.open_note?.markdown ?? null,
+    replace_markdown_undoable: (markdown: string) => {
+      const note = stores.editor.open_note;
+      if (note) {
+        stores.editor.set_markdown(note.meta.id, as_markdown_text(markdown));
+      }
+    },
+  };
 
   const services = {
     reference: {},

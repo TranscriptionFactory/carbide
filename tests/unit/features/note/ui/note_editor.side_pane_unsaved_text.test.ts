@@ -44,6 +44,7 @@ it("keeps the last typed text of a side note at a switch and back", async () => 
 it("keeps the typed text of the two panes when a link is inserted", async () => {
   const ws = await side_by_side("b.md");
   await type_in_side(ws, "SIDE ");
+  ws.stores.tab.set_active_pane("primary");
   ws.type_in_visual_pane("MAIN ");
   await ws.run(ACTION_IDS.links_insert_suggested_link, "Other");
   await ws.settle();

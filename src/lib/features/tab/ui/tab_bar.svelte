@@ -113,7 +113,11 @@
   }
 
   function activate(tab_id: TabId) {
-    if (tab_id === active_tab_id) {
+    const is_empty_editor =
+      pane === "primary" &&
+      stores.tab.active_tab?.kind === "note" &&
+      !stores.editor.open_note;
+    if (tab_id === active_tab_id && !is_empty_editor) {
       if (stores.tab.active_pane !== pane) {
         void action_registry.execute(ACTION_IDS.tab_set_active_pane, pane);
       }

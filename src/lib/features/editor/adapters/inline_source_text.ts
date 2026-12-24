@@ -77,9 +77,13 @@ function block_source_text(block: PmNode): string {
     return block_markdown(block);
   }
   if (block.isTextblock) return inline_source_text(block.content);
+  return blocks_source_text(block.content);
+}
+
+function blocks_source_text(blocks: Fragment): string {
   const lines: string[] = [];
-  block.forEach((child) => {
-    lines.push(block_source_text(child));
+  blocks.forEach((block) => {
+    lines.push(block_source_text(block));
   });
   return lines.join("\n");
 }
@@ -100,4 +104,11 @@ export function code_block_from_inline(
 
 export function code_block_from_block(block: PmNode): PmNode {
   return code_block(schema.nodes.code_block, "", block_source_text(block));
+}
+
+export function code_block_from_blocks(
+  code_type: NodeType,
+  blocks: Fragment,
+): PmNode {
+  return code_block(code_type, "", blocks_source_text(blocks));
 }

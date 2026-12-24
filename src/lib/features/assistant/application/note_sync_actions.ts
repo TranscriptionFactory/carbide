@@ -3,6 +3,7 @@ import {
   resolve_agent_note_sync,
   type RestoredNote,
 } from "$lib/features/assistant/domain/agent_note_sync";
+import { close_removed_note } from "$lib/features/tab";
 import { as_note_path, type NotePath } from "$lib/shared/types/ids";
 import { paths_equal_ignore_case } from "$lib/shared/utils/path";
 
@@ -24,8 +25,7 @@ async function reload_open_note(input: NoteSyncInput, note_path: NotePath) {
     cleanup_if_missing: true,
   });
   if (result.status === "not_found") {
-    services.note.clear_open_note();
-    services.tab.remove_tab(note_path);
+    await close_removed_note(input, note_path);
   }
 }
 

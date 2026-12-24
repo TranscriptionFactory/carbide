@@ -248,7 +248,7 @@ describe("restore_tabs for assistant_session tabs", () => {
           },
         ]),
       ),
-    ).resolves.toBeUndefined();
+    ).resolves.toBeNull();
 
     expect(tab_store.tabs).toHaveLength(1);
     expect(tab_store.tabs[0]).toMatchObject({
