@@ -201,7 +201,8 @@
   .RelatedPanel {
     height: 100%;
     overflow-y: auto;
-    padding: 0.75rem 0.5rem;
+    /* WebKitGTK lays a 21px scrollbar over the content, and it takes the clicks. */
+    padding: 0.75rem 1.5rem 0.75rem 0.5rem;
     display: flex;
     flex-direction: column;
     gap: 0.75rem;
