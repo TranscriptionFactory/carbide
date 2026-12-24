@@ -3668,15 +3668,13 @@ impl NoteTextIndex {
         mut self,
         markdown: String,
         mtime_ms: Option<i64>,
-    ) -> Result<Receiver<Result<(), String>>, String> {
+    ) -> Receiver<Result<(), String>> {
         let (reply, on_reply) = mpsc::sync_channel(1);
-        match self.sender.take() {
-            Some(sender) => self.send(&sender, markdown, mtime_ms, reply)?,
-            None => {
-                std::thread::spawn(move || self.queue_when_open(reply));
-            }
+        let command = self.upsert(markdown, mtime_ms, reply.clone());
+        if !is_sent(self.sender.take(), command) {
+            std::thread::spawn(move || self.queue_when_open(reply));
         }
-        Ok(on_reply)
+        on_reply
     }
 
     fn queue_when_open(self, reply: IndexReply) {
@@ -3684,7 +3682,9 @@ impl NoteTextIndex {
         let queued = write_sender(&self.app, &self.vault_id).and_then(|sender| {
             let abs = notes_service::safe_vault_abs(&self.vault_root, &self.note_id)?;
             queue_text_on_disk(&abs, |markdown, mtime_ms| {
-                self.send(&sender, markdown, Some(mtime_ms), reply.clone())
+                sender
+                    .send(self.upsert(markdown, Some(mtime_ms), reply.clone()))
+                    .map_err(|e| e.to_string())
             })
         });
         if let Err(e) = queued {
@@ -3693,25 +3693,23 @@ impl NoteTextIndex {
         }
     }
 
-    fn send(
-        self,
-        sender: &Sender<DbCommand>,
-        markdown: String,
-        mtime_ms: Option<i64>,
-        reply: IndexReply,
-    ) -> Result<(), String> {
-        sender
-            .send(DbCommand::UpsertNoteWithContent {
-                vault_root: self.vault_root,
-                vault_id: self.vault_id,
-                note_id: self.note_id,
-                markdown,
-                mtime_ms,
-                app_handle: self.app,
-                reply,
-            })
-            .map_err(|e| e.to_string())
+    fn upsert(&self, markdown: String, mtime_ms: Option<i64>, reply: IndexReply) -> DbCommand {
+        DbCommand::UpsertNoteWithContent {
+            vault_root: self.vault_root.clone(),
+            vault_id: self.vault_id.clone(),
+            note_id: self.note_id.clone(),
+            markdown,
+            mtime_ms,
+            app_handle: self.app.clone(),
+            reply,
+        }
     }
+}
+
+/// False also when the worker stopped after its queue was taken: a rebuild of the
+/// index or a close of the vault can stop it while a note is written.
+fn is_sent(sender: Option<Sender<DbCommand>>, command: DbCommand) -> bool {
+    sender.is_some_and(|sender| sender.send(command).is_ok())
 }
 
 /// For a text that gets to the queue after its save. A later save can be in the queue
@@ -5250,6 +5248,18 @@ mod tests {
         drop(opening);
 
         assert_eq!(answer, Ok(true));
+    }
+
+    #[test]
+    fn a_text_is_not_sent_to_an_index_that_is_closed_or_stopped() {
+        let (open, on_command) = mpsc::channel();
+        let (stopped, receiver) = mpsc::channel();
+        drop(receiver);
+
+        assert!(is_sent(Some(open), DbCommand::Shutdown));
+        assert!(on_command.try_recv().is_ok());
+        assert!(!is_sent(Some(stopped), DbCommand::Shutdown));
+        assert!(!is_sent(None, DbCommand::Shutdown));
     }
 
     #[test]

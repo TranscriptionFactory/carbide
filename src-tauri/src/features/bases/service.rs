@@ -508,11 +508,11 @@ pub fn bases_update_property_inner(
     value: String,
 ) -> Result<(), String> {
     let root = storage::vault_path(&app, &vault_id)?;
-    let index = search_service::NoteTextIndex::open(&app, &vault_id, &note_path);
-    let queued = write_note_property(&root, &note_path, &key, &value, |updated| {
-        index?.queue(updated, None)
+    let index = search_service::NoteTextIndex::open(&app, &vault_id, &note_path)?;
+    let index_reply = write_note_property(&root, &note_path, &key, &value, |updated| {
+        index.queue(updated, None)
     })?;
-    queued?.recv().map_err(|e| e.to_string())?
+    index_reply.recv().map_err(|e| e.to_string())?
 }
 
 /// `queue` gets the new text under the note lock, as in `save_and_queue`.
