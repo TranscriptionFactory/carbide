@@ -450,6 +450,7 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
     ),
     create_menu_action_reactor(
       (action_id) => void context.action_registry.execute(action_id),
+      context.ui_store,
     ),
     create_menu_accelerators_reactor(context.ui_store, context.hotkey_service),
     create_window_close_reactor(

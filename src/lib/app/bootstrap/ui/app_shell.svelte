@@ -20,6 +20,7 @@
   import { use_app_context } from "$lib/app/context/app_context.svelte";
   import LiveRegion from "$lib/shared/a11y/live_region.svelte";
   import { ACTION_IDS } from "$lib/app";
+  import { is_blocking_dialog_open } from "$lib/app/orchestration/blocking_dialog";
   import type { VaultId } from "$lib/shared/types/ids";
 
   type Props = {
@@ -55,12 +56,6 @@
     return () => document.body.classList.remove("macos-drag-strip");
   });
 
-  // Every bits-ui dialog carries these attributes, so a new dialog holds the
-  // global hotkeys with no entry here. The native file dialog has no element.
-  const is_blocking_dialog_open = () =>
-    stores.ui.system_dialog_open ||
-    document.querySelector('[aria-modal="true"][data-state="open"]') !== null;
-
   const vault_selection_loading = $derived(
     stores.ui.startup.status === "loading" || stores.ui.change_vault.is_loading,
   );
@@ -68,7 +63,7 @@
   const keyboard = use_keyboard_shortcuts({
     hotkeys_config: () => stores.ui.hotkeys_config,
     is_enabled: () => has_vault,
-    is_blocked: () => omnibar_open || is_blocking_dialog_open(),
+    is_blocked: () => omnibar_open || is_blocking_dialog_open(stores.ui),
     is_omnibar_open: () => omnibar_open,
     is_hotkey_recorder_open: () => stores.ui.hotkey_recorder.open,
     is_vault_switcher_open: () => stores.ui.change_vault.open,
