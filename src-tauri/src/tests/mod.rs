@@ -574,3 +574,6 @@ mod search_hit_line;
 
 #[path = "../../tests/model_load_reason.rs"]
 mod model_load_reason;
+
+#[path = "../../tests/search_index_repair.rs"]
+mod search_index_repair;

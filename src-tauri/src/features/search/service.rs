@@ -3420,6 +3420,7 @@ pub async fn index_rebuild(app: AppHandle, vault_id: String) -> Result<(), Strin
 
 pub fn index_rebuild_inner(app: AppHandle, vault_id: String) -> Result<(), String> {
     log::info!("Rebuilding index vault_id={}", vault_id);
+    replace_damaged_index(&app, &vault_id)?;
     enqueue_index_command(
         &app,
         &vault_id,
@@ -3430,6 +3431,28 @@ pub fn index_rebuild_inner(app: AppHandle, vault_id: String) -> Result<(), Strin
             vault_id,
         },
     )
+}
+
+/// The worker map stays locked from the second check to the new file, so that no
+/// worker opens the file in that time and a second call finds a healthy index.
+fn replace_damaged_index(app: &AppHandle, vault_id: &str) -> Result<(), String> {
+    let path = search_db::db_path(app, vault_id)?;
+    if !search_db::is_damaged(&path) {
+        return Ok(());
+    }
+    log::warn!("{}: the search index is damaged, making a new one", path.display());
+    let state = app.state::<SearchDbState>();
+    loop {
+        shutdown_worker_internal(app, vault_id)?;
+        let map = state.workers.lock().map_err(|e| e.to_string())?;
+        if map.contains_key(vault_id) {
+            continue;
+        }
+        if search_db::is_damaged(&path) {
+            search_db::replace_damaged_db(&path)?;
+        }
+        return Ok(());
+    }
 }
 
 #[tauri::command]
