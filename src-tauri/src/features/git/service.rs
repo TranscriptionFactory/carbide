@@ -1822,13 +1822,15 @@ fn unstage_edits(vault_path: &str, step: &git2::Tree<'_>, edits: &[String]) -> R
 }
 
 fn commits_to_replay(repo: &Repository) -> Result<Vec<String>, String> {
+    let apply_dir = repo.path().join("rebase-apply");
+    if apply_dir.exists() {
+        return commits_in_patches(&apply_dir);
+    }
     let todo = repo.path().join("rebase-merge/git-rebase-todo");
     if !todo.exists() {
         return Ok(Vec::new());
     }
-    let steps = std::fs::read_to_string(&todo)
-        .map_err(|e| format!("failed to read {}: {}", todo.display(), e))?;
-    Ok(steps
+    Ok(read_rebase_file(&todo)?
         .lines()
         .filter_map(|line| {
             let mut words = line.split_whitespace();
@@ -1836,6 +1838,35 @@ fn commits_to_replay(repo: &Repository) -> Result<Vec<String>, String> {
         })
         .map(str::to_string)
         .collect())
+}
+
+// The apply backend keeps one numbered patch for each commit. `next` is the
+// stopped one, and the first line of a patch is `From <commit> <date>`.
+fn commits_in_patches(apply_dir: &Path) -> Result<Vec<String>, String> {
+    let patch_number = |name: &str| -> Result<usize, String> {
+        let file = apply_dir.join(name);
+        read_rebase_file(&file)?
+            .trim()
+            .parse()
+            .map_err(|e| format!("{}: not a patch number: {}", file.display(), e))
+    };
+    let (stopped, last) = (patch_number("next")?, patch_number("last")?);
+    (stopped + 1..=last)
+        .map(|number| {
+            let patch = apply_dir.join(format!("{:04}", number));
+            read_rebase_file(&patch)?
+                .strip_prefix("From ")
+                .and_then(|rest| rest.split_whitespace().next())
+                .map(str::to_string)
+                .ok_or_else(|| format!("{}: the patch names no commit", patch.display()))
+        })
+        .collect()
+}
+
+fn read_rebase_file(file: &Path) -> Result<String, String> {
+    std::fs::read(file)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .map_err(|e| format!("failed to read {}: {}", file.display(), e))
 }
 
 fn paths_to_replay(repo: &Repository, vault_path: &str) -> Result<BTreeSet<String>, String> {
