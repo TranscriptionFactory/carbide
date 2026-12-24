@@ -1,4 +1,5 @@
 use crate::shared::constants;
+use crate::shared::io_utils::is_staging_name;
 use crate::shared::storage;
 use crate::shared::vault_ignore;
 use notify::event::{CreateKind, ModifyKind, RemoveKind, RenameMode};
@@ -80,6 +81,10 @@ fn rel_path(root: &Path, abs: &Path) -> Option<String> {
         if rel == *excluded || rel.starts_with(&format!("{}/", excluded)) {
             return None;
         }
+    }
+    let name = rel.rsplit('/').next().unwrap_or(&rel);
+    if is_staging_name(name) {
+        return None;
     }
 
     Some(rel)
@@ -744,5 +749,74 @@ mod tests {
         assert!(matches!(event, VaultFsEvent::AssetChanged { .. }));
         assert_eq!(stored_first_seen, first_seen);
         assert_eq!(last_seen, now);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn classify_path(kind: &EventKind, index: usize, abs: &Path, rel: &str) -> Option<VaultFsEvent> {
+        let is_markdown = rel.ends_with(".md");
+        let kind = match kind {
+            EventKind::Modify(ModifyKind::Name(mode)) if is_markdown => {
+                rename_kind(mode, index, abs.exists())?
+            }
+            kind => *kind,
+        };
+        classify_event(&kind, "v1", rel.to_string(), is_markdown, false, None)
+    }
+
+    // Reads the events of the real watcher. A marker file closes the list.
+    #[cfg(target_os = "linux")]
+    fn changed_paths(root: &Path, change: impl FnOnce()) -> Vec<String> {
+        let (tx, rx) = mpsc::channel::<Result<notify::Event, notify::Error>>();
+        let mut watcher = RecommendedWatcher::new(tx, Config::default()).unwrap();
+        watcher.watch(root, RecursiveMode::Recursive).unwrap();
+        change();
+        std::fs::write(root.join("marker"), "").unwrap();
+
+        let mut changed = Vec::new();
+        loop {
+            let event = rx.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+            for (index, path) in event.paths.iter().enumerate() {
+                let Some(rel) = rel_path(root, path) else {
+                    continue;
+                };
+                if rel == "marker" {
+                    return changed;
+                }
+                match classify_path(&event.kind, index, path, &rel) {
+                    Some(VaultFsEvent::NoteAdded { .. }) => changed.push(format!("added {rel}")),
+                    Some(_) => changed.push(format!("changed {rel}")),
+                    None => {}
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_save_reports_two_events_of_the_note_and_none_of_its_temporary_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let note = root.join("note.md");
+        std::fs::write(&note, "old").unwrap();
+
+        let changed = changed_paths(&root, || {
+            crate::shared::io_utils::atomic_write(&note, "one").unwrap();
+            crate::shared::io_utils::atomic_write(&note, "two").unwrap();
+        });
+
+        assert_eq!(changed, ["added note.md"; 4]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_user_file_with_the_tmp_suffix_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+
+        let changed = changed_paths(&root, || {
+            std::fs::write(root.join("note.md.tmp"), "mine").unwrap();
+        });
+
+        assert!(changed.contains(&"changed note.md.tmp".to_string()), "{changed:?}");
     }
 }

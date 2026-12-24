@@ -486,3 +486,6 @@ mod note_text_guard;
 
 #[path = "../../tests/trash_links.rs"]
 mod trash_links;
+
+#[path = "../../tests/atomic_write_staging.rs"]
+mod atomic_write_staging;
