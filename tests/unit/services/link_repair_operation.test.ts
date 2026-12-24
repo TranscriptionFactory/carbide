@@ -26,12 +26,18 @@ describe("run_link_repair_operation", () => {
     ]);
   });
 
-  it("gives the count of the changed notes", async () => {
-    const result = { scanned: 5, rewritten: 3, failed: [] };
-    expect(await messages_for(() => Promise.resolve(result))).toEqual([
-      ["success", "Link repair complete: 3/5 notes updated"],
-    ]);
-  });
+  it.each([
+    [3, "Link repair complete: 3 notes updated"],
+    [1, "Link repair complete: 1 note updated"],
+  ])(
+    "counts only the notes that needed a change: %i of 5",
+    async (rewritten, message) => {
+      const result = { scanned: 5, rewritten, failed: [] };
+      expect(await messages_for(() => Promise.resolve(result))).toEqual([
+        ["success", message],
+      ]);
+    },
+  );
 
   it.each([
     [["a.md"], "1 note not updated: a.md"],

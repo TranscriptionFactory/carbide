@@ -9,7 +9,8 @@ export function build_link_repair_success_message(
   result: LinkRepairResult,
 ): string | null {
   if (result.rewritten === 0) return null;
-  return `Link repair complete: ${String(result.rewritten)}/${String(result.scanned)} notes updated`;
+  const noun = result.rewritten === 1 ? "note" : "notes";
+  return `Link repair complete: ${String(result.rewritten)} ${noun} updated`;
 }
 
 const MAX_NAMED_FAILURES = 3;
