@@ -325,6 +325,34 @@ async fn a_run_ends_when_the_holder_of_the_output_left_the_process_group() {
     assert_eq!(output, "answer");
 }
 
+/// The system can give the id of a reaped process, and of its empty group, to
+/// another process.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_id_of_the_cli_stays_reserved_until_its_group_is_killed() {
+    let body = "echo $$ > cli.pid; setsid sh -c 'echo $$ > child.pid; exec sleep 60' &\n\
+                while [ ! -s child.pid ]; do sleep 0.05; done";
+    let state_of = |cli: &Cli| {
+        let pid = std::fs::read_to_string(cli.file("cli.pid")).unwrap();
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).ok()?;
+        Some(stat.rsplit_once(") ")?.1.chars().next()?)
+    };
+
+    for is_stopped in [false, true] {
+        let cli = Cli::new(body);
+        let state = AiStreamState::default();
+        let events = cli.stream(&state, LONG);
+        let _child = cli.child().await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert_eq!(state_of(&cli), Some('Z'), "the CLI was reaped before the kill");
+        if is_stopped {
+            state.abort(RUN_ID).await;
+        }
+        events.finish().await.1.unwrap_or_else(|error| assert!(is_stopped, "{error}"));
+        assert!(poll_until(|| state_of(&cli).is_none()).await, "the CLI was never reaped");
+    }
+}
+
 #[tokio::test]
 async fn a_finished_run_leaves_a_background_process_that_holds_no_output() {
     let body = "sleep 60 </dev/null >/dev/null 2>&1 & echo $! > child.pid; echo answer";

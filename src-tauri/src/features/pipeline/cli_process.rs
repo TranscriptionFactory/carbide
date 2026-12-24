@@ -1,4 +1,4 @@
-use crate::shared::process_tree::{kill_process_tree, start_process_group};
+use crate::shared::process_tree::{kill_process_tree, start_process_group, wait_for_exit};
 use futures_util::future::{FutureExt, Shared};
 use std::future::Future;
 use std::io::{self, ErrorKind};
@@ -17,7 +17,6 @@ type OutputEnd = Shared<oneshot::Receiver<()>>;
 /// A CLI and the processes that it starts.
 pub struct CliProcess {
     child: Child,
-    group: Option<u32>,
     end_output: Option<oneshot::Sender<()>>,
     output_end: OutputEnd,
 }
@@ -26,11 +25,9 @@ impl CliProcess {
     pub fn spawn(mut cmd: Command) -> io::Result<Self> {
         start_process_group(&mut cmd);
         let child = cmd.spawn()?;
-        let group = child.id();
         let (end_output, output_end) = oneshot::channel();
         Ok(Self {
             child,
-            group,
             end_output: Some(end_output),
             output_end: output_end.shared(),
         })
@@ -56,22 +53,23 @@ impl CliProcess {
     pub async fn finish<T>(&mut self, read: impl Future<Output = T>) -> io::Result<(ExitStatus, T)> {
         let mut read = pin!(read);
         let exited = async {
-            let status = self.child.wait().await;
+            let exit = wait_for_exit(&mut self.child).await;
             tokio::time::sleep(OUTPUT_GRACE).await;
-            status
+            exit
         };
         tokio::select! {
             output = &mut read => Ok((self.child.wait().await?, output)),
-            status = exited => {
+            exit = exited => {
                 self.kill().await;
                 self.end_output.take();
-                Ok((status?, read.await))
+                exit?;
+                Ok((self.child.wait().await?, read.await))
             }
         }
     }
 
     pub async fn kill(&mut self) {
-        kill_process_tree(&mut self.child, self.group).await;
+        kill_process_tree(&mut self.child).await;
     }
 }
 
