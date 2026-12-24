@@ -81,6 +81,13 @@ type SaveSession = {
 // unformatted and formatting retries on the next save.
 const FORMAT_ON_SAVE_TIMEOUT_MS = 2_000;
 
+function is_under(path: string, ancestor: string): boolean {
+  return is_path_same_or_descendant(
+    normalize_path_key(path),
+    normalize_path_key(ancestor),
+  );
+}
+
 // on_applied fires only when the formatted text was actually adopted by the
 // editor — a timed-out or superseded format result must leave no trace.
 export type FormatOnSaveHook = {
@@ -100,7 +107,7 @@ type SavePlan =
       overwrite: boolean;
     };
 
-type NoteMove = { paths: string[]; finished: Promise<void> };
+type PathWork = { paths: string[]; finished: Promise<void> };
 
 type SavePlanDecision =
   | { status: "skipped" }
@@ -109,7 +116,8 @@ type SavePlanDecision =
 
 export class NoteService {
   private readonly enqueue_write = create_write_queue();
-  private readonly moves = new Set<NoteMove>();
+  private readonly moves = new Set<PathWork>();
+  private readonly writes = new Set<PathWork>();
   private open_abort: AbortController | null = null;
   private readonly latest_reloads = new Map<NotePath, symbol>();
   private active_save_count = 0;
@@ -858,58 +866,59 @@ export class NoteService {
     }
   }
 
-  // The file has its new path before the open note has it. A save in that time
-  // would go to the old path, so it waits until the move ends.
-  async during_move<T>(paths: string[], move: () => Promise<T>): Promise<T> {
-    const running = move();
+  private async track<T>(
+    works: Set<PathWork>,
+    paths: string[],
+    running: Promise<T>,
+  ): Promise<T> {
     const settled = () => undefined;
-    const entry = { paths, finished: running.then(settled, settled) };
-    this.moves.add(entry);
+    const work = { paths, finished: running.then(settled, settled) };
+    works.add(work);
     try {
       return await running;
     } finally {
-      this.moves.delete(entry);
+      works.delete(work);
     }
+  }
+
+  // The file has its new path before the open note has it. A save in that time
+  // would go to the old path, so it waits until the move ends. A write that runs
+  // already ends first. The move must not wait for the index: that can take
+  // minutes, and the save waits with it.
+  async during_move<T>(paths: string[], move: () => Promise<T>): Promise<T> {
+    const writes = [...this.writes].filter((write) =>
+      paths.some((moved) => write.paths.some((path) => is_under(path, moved))),
+    );
+    const running =
+      writes.length > 0
+        ? Promise.all(writes.map(({ finished }) => finished)).then(move)
+        : move();
+    return this.track(this.moves, paths, running);
   }
 
   private find_move_of(note: OpenEditorNote | null | undefined) {
     const path = note?.meta.path;
     if (!path) return undefined;
     return [...this.moves].find(({ paths }) =>
-      paths.some((moved) =>
-        is_path_same_or_descendant(
-          normalize_path_key(path),
-          normalize_path_key(moved),
-        ),
-      ),
+      paths.some((moved) => is_under(path, moved)),
     );
   }
 
-  // Returns false when a different note took the place of the moved one.
-  private async wait_for_move(target: SaveTarget): Promise<boolean> {
+  private async wait_for_move(target: SaveSession["target"]): Promise<void> {
     const shown_note = () =>
       this.resolve_save_session(target)?.editor_store.open_note;
     const buffer_id = shown_note()?.buffer_id;
     let move = this.find_move_of(shown_note());
     while (move) {
       await move.finished;
-      if (shown_note()?.buffer_id !== buffer_id) return false;
+      if (shown_note()?.buffer_id !== buffer_id) {
+        throw new Error("The note left the editor before it was saved");
+      }
       move = this.find_move_of(shown_note());
     }
-    return true;
   }
 
   async rename_note(
-    note: NoteMeta,
-    new_path: NotePath,
-    overwrite: boolean,
-  ): Promise<NoteRenameResult> {
-    return this.during_move([note.path], () =>
-      this.run_note_rename(note, new_path, overwrite),
-    );
-  }
-
-  private async run_note_rename(
     note: NoteMeta,
     new_path: NotePath,
     overwrite: boolean,
@@ -931,35 +940,33 @@ export class NoteService {
     this.start_operation("note.rename");
 
     try {
-      this.on_file_written?.(note.path, { kind: "move_start" });
-      try {
-        await this.rename_note_with_overwrite_if_needed(
-          vault_id,
-          note.path,
-          new_path,
-          overwrite,
-        );
-      } finally {
-        this.on_file_written?.(note.path, { kind: "move_end" });
-      }
-      await this.run_index_update(() =>
+      let target_removal = Promise.resolve();
+      await this.during_move([note.path], async () => {
+        this.on_file_written?.(note.path, { kind: "move_start" });
+        try {
+          await this.rename_note_with_overwrite_if_needed(
+            vault_id,
+            note.path,
+            new_path,
+            overwrite,
+            () => {
+              target_removal = this.update_index_after_rename(new_path, () =>
+                this.index_port.remove_note(vault_id, new_path),
+              );
+            },
+          );
+        } finally {
+          this.on_file_written?.(note.path, { kind: "move_end" });
+        }
+        this.show_new_note_path(note, new_path);
+      });
+
+      await target_removal;
+      await this.update_index_after_rename(new_path, () =>
         this.index_port.rename_note_path(vault_id, note.id, new_path),
       );
-
       const path_map = new Map([[note.id as string, new_path as string]]);
       await this.run_link_repair(vault_id, path_map);
-
-      this.notes_store.rename_note(note.path, new_path);
-      const updated_note = this.notes_store.notes.find(
-        (entry) => entry.id === new_path,
-      );
-      if (updated_note) {
-        this.notes_store.rename_recent_note(note.id, updated_note);
-      } else {
-        this.notes_store.remove_recent_note(note.id);
-      }
-
-      this.repath_open_notes({ old_path: note.path, new_path });
 
       this.succeed_operation("note.rename");
       return { status: "renamed" };
@@ -976,6 +983,36 @@ export class NoteService {
         status: "failed",
         error: message,
       };
+    }
+  }
+
+  private show_new_note_path(note: NoteMeta, new_path: NotePath): void {
+    this.notes_store.rename_note(note.path, new_path);
+    const updated_note = this.notes_store.notes.find(
+      (entry) => entry.id === new_path,
+    );
+    if (updated_note) {
+      this.notes_store.rename_recent_note(note.id, updated_note);
+    } else {
+      this.notes_store.remove_recent_note(note.id);
+    }
+    this.repath_open_notes({ old_path: note.path, new_path });
+    this.tab_store?.update_tab_path(note.path, new_path);
+  }
+
+  // The file has its new name already, so an index error is no failure of the
+  // rename.
+  private async update_index_after_rename(
+    path: NotePath,
+    update: () => Promise<void>,
+  ): Promise<void> {
+    try {
+      await this.run_index_update(update);
+    } catch (error) {
+      log.error("Index update after rename failed", {
+        path: String(path),
+        error: error_message(error),
+      });
     }
   }
 
@@ -1009,14 +1046,18 @@ export class NoteService {
     target: SaveTarget = "active",
     options: SaveNoteOptions = {},
   ): Promise<NoteSaveResult> {
-    if (this.moves.size > 0 && !(await this.wait_for_move(target))) {
-      return {
-        status: "failed",
-        error: "The note left the editor before it was saved",
-      };
+    // The focus can go to the other pane during a wait.
+    const pane = this.resolve_save_session(target)?.target;
+    if (!pane) return { status: "skipped" };
+    if (this.moves.size > 0) {
+      try {
+        await this.wait_for_move(pane);
+      } catch (error) {
+        return { status: "failed", error: error_message(error) };
+      }
     }
 
-    const save_context = this.resolve_save_context(target);
+    const save_context = this.resolve_save_context(pane);
     if (!save_context) {
       return { status: "skipped" };
     }
@@ -1364,6 +1405,7 @@ export class NoteService {
     await this.enqueue_write(
       `note.save:${plan.open_note.meta.id}`,
       async () => {
+        if (this.moves.size > 0) await this.wait_for_move(session.target);
         const refreshed_plan = this.refresh_save_plan(session, plan);
         written.markdown = refreshed_plan.open_note.markdown;
         if (refreshed_plan.kind === "save_untitled") {
@@ -1376,11 +1418,15 @@ export class NoteService {
           );
           return;
         }
-        await this.write_existing_note(
-          vault_id,
-          session,
-          refreshed_plan.open_note,
-          options,
+        await this.track(
+          this.writes,
+          [refreshed_plan.open_note.meta.path],
+          this.write_existing_note(
+            vault_id,
+            session,
+            refreshed_plan.open_note,
+            options,
+          ),
         );
       },
     );
@@ -1393,10 +1439,10 @@ export class NoteService {
       return plan;
     }
 
-    if (
-      plan.kind === "save_existing" &&
-      current_open_note.meta.id === plan.open_note.meta.id
-    ) {
+    const is_same_note =
+      current_open_note.meta.id === plan.open_note.meta.id ||
+      current_open_note.buffer_id === plan.open_note.buffer_id;
+    if (plan.kind === "save_existing" && is_same_note) {
       return {
         ...plan,
         open_note: current_open_note,
@@ -1610,6 +1656,7 @@ export class NoteService {
     from_path: NotePath,
     to_path: NotePath,
     overwrite: boolean,
+    on_target_deleted: () => void,
   ) {
     // A rename is a removal at one path and a creation at the other, and both
     // sides reach the watcher as self-writes that nothing armed before now.
@@ -1634,9 +1681,7 @@ export class NoteService {
 
     this.on_file_written?.(to_path, { kind: "removal" });
     await this.notes_port.delete_note(vault_id, to_path);
-    await this.run_index_update(() =>
-      this.index_port.remove_note(vault_id, to_path),
-    );
+    on_target_deleted();
     this.notes_store.remove_note(to_path);
     this.notes_store.remove_recent_note(to_path);
     await this.notes_port.rename_note(vault_id, from_path, to_path);

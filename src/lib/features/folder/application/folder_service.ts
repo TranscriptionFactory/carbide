@@ -248,11 +248,7 @@ export class FolderService {
     result: Pick<MoveItemResult, "path" | "new_path">,
   ): void {
     if (item.is_folder) {
-      this.apply_folder_rename(result.path, result.new_path);
-      this.tab_store.update_tab_path_prefix(
-        `${result.path}/`,
-        `${result.new_path}/`,
-      );
+      this.show_new_folder_path(result.path, result.new_path);
       return;
     }
 
@@ -449,22 +445,6 @@ export class FolderService {
     folder_path: string,
     new_path: string,
   ): Promise<FolderMutationResult> {
-    return this.during_move([folder_path], () =>
-      this.run_folder_rename(folder_path, new_path),
-    );
-  }
-
-  private repath_notes_of_folder(folder_path: string, new_path: string): void {
-    this.open_editors?.repath_open_notes({
-      old_prefix: `${folder_path}/`,
-      new_prefix: `${new_path}/`,
-    });
-  }
-
-  private async run_folder_rename(
-    folder_path: string,
-    new_path: string,
-  ): Promise<FolderMutationResult> {
     const vault_id = this.get_active_vault_id();
     if (!vault_id || !folder_path || !new_path) {
       return { status: "skipped" };
@@ -483,10 +463,12 @@ export class FolderService {
         ),
       );
 
-      await this.notes_port.rename_folder(vault_id, folder_path, new_path);
+      await this.during_move([folder_path], async () => {
+        await this.notes_port.rename_folder(vault_id, folder_path, new_path);
+        this.show_new_folder_path(folder_path, new_path);
+      });
 
       await this.run_link_repair(vault_id, path_map);
-      this.repath_notes_of_folder(folder_path, new_path);
 
       this.succeed_operation("folder.rename");
       return { status: "success" };
@@ -503,6 +485,13 @@ export class FolderService {
     } finally {
       this.watcher_service?.resume_tree_refresh();
     }
+  }
+
+  private repath_notes_of_folder(folder_path: string, new_path: string): void {
+    this.open_editors?.repath_open_notes({
+      old_prefix: `${folder_path}/`,
+      new_prefix: `${new_path}/`,
+    });
   }
 
   private async move_files(
@@ -529,17 +518,6 @@ export class FolderService {
     target_folder: string,
     on_conflict: MoveConflictPolicy,
   ): Promise<FolderMoveResult> {
-    return this.during_move(
-      items.map(({ path }) => path),
-      () => this.run_move(items, target_folder, on_conflict),
-    );
-  }
-
-  private async run_move(
-    items: MoveItem[],
-    target_folder: string,
-    on_conflict: MoveConflictPolicy,
-  ): Promise<FolderMoveResult> {
     const vault_id = this.get_active_vault_id();
     if (!vault_id || items.length === 0) {
       return { status: "skipped" };
@@ -554,24 +532,39 @@ export class FolderService {
         vault_id,
         items,
       );
-      const results = await this.move_files(
-        vault_id,
-        items,
-        target_folder,
-        on_conflict,
-      );
-
       const items_by_path = new Map(
         items.map((item) => [item.path, item] as const),
       );
-      for (const result of results) {
-        if (!result.replaced_trash_id) continue;
-        await this.remove_replaced_target(
-          vault_id,
-          this.find_stored_path(result.new_path),
-          items_by_path.get(result.path)?.is_folder ?? false,
-        );
-      }
+      const target_removals: Promise<void>[] = [];
+      const results = await this.during_move(
+        items.map(({ path }) => path),
+        async () => {
+          const moved = await this.move_files(
+            vault_id,
+            items,
+            target_folder,
+            on_conflict,
+          );
+          for (const result of moved) {
+            if (!result.replaced_trash_id) continue;
+            target_removals.push(
+              this.remove_replaced_target(
+                vault_id,
+                this.find_stored_path(result.new_path),
+                items_by_path.get(result.path)?.is_folder ?? false,
+              ),
+            );
+          }
+          for (const result of moved) {
+            const item = items_by_path.get(result.path);
+            if (item && result.success)
+              this.apply_move_result_sync(item, result);
+          }
+          return moved;
+        },
+      );
+
+      await Promise.all(target_removals);
       const path_map = this.build_move_path_map(
         results,
         items_by_path,
@@ -585,7 +578,6 @@ export class FolderService {
         if (!result.success) continue;
         const item = items_by_path.get(result.path);
         if (!item) continue;
-        this.apply_move_result_sync(item, result);
         index_promises.push(
           this.update_index_after_move(
             result.new_path,
@@ -611,6 +603,11 @@ export class FolderService {
     } finally {
       this.watcher_service?.resume_tree_refresh();
     }
+  }
+
+  private show_new_folder_path(folder_path: string, new_path: string): void {
+    this.apply_folder_rename(folder_path, new_path);
+    this.tab_store.update_tab_path_prefix(`${folder_path}/`, `${new_path}/`);
   }
 
   apply_folder_rename(folder_path: string, new_path: string): void {

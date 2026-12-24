@@ -153,14 +153,22 @@ describe("Ctrl+S while the open note moves", () => {
     await ws.open("docs/b.md");
     ws.type_in_visual_pane("not saved ");
     await ws.open("a.md");
-    const repair = hold_link_repair(ws);
+    const rename_file = ws.ports.notes.rename_note.bind(ws.ports.notes);
+    const { release, released } = deferred();
+    const rename = vi.fn<typeof rename_file>(async (...args) => {
+      await rename_file(...args);
+      await released;
+    });
+    ws.ports.notes.rename_note = rename;
     const moved = MOVES[0]?.[3](ws);
-    await repair.started();
+    await vi.waitFor(() => {
+      expect(rename).toHaveBeenCalled();
+    });
     ws.type_in_visual_pane("two ");
     const saved = press_save(ws);
     await ws.open("docs/b.md");
 
-    repair.release();
+    release();
     await Promise.all([moved, saved]);
 
     expect(disk.text("docs/b.md")).toBe("b text\n");
