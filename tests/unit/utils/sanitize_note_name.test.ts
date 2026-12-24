@@ -40,9 +40,22 @@ describe("sanitize_note_name", () => {
     expect(sanitize_note_name("my-note")).toBe("my-note.md");
   });
 
-  it("strips any existing extension and adds .md", () => {
-    expect(sanitize_note_name("my-note.txt")).toBe("my-note.md");
-    expect(sanitize_note_name("my-note.md")).toBe("my-note.md");
-    expect(sanitize_note_name("my-note.MD")).toBe("my-note.md");
+  it.each([
+    ["my-note.md", "my-note.md"],
+    ["my-note.MD", "my-note.md"],
+    ["a.md.md", "a.md.md"],
+  ])("takes one typed .md as the extension: %s", (typed, name) => {
+    expect(sanitize_note_name(typed)).toBe(name);
+  });
+
+  it.each([
+    ["v1.2", "v1.2.md"],
+    ["v1.2.md", "v1.2.md"],
+    ["v1.", "v1..md"],
+    ["Dr. Smith", "Dr. Smith.md"],
+    ["2026.12.23", "2026.12.23.md"],
+    ["my-note.txt", "my-note.txt.md"],
+  ])("keeps other text after a dot: %s", (typed, name) => {
+    expect(sanitize_note_name(typed)).toBe(name);
   });
 });
