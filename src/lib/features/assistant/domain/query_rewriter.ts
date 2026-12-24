@@ -22,6 +22,9 @@ const WH_LEADS = new Set([
 const PRONOUNS = "it|its|that|this|they|them|those|these|he|she|him|her";
 // Not \b, which also sees a word end next to a letter such as "ö" in "Höhe".
 const PRONOUN = new RegExp(`(?<![^ ])(?:${PRONOUNS})(?![^ '])`);
+// In a long question, "that" and "this" mostly start a clause or select a noun.
+const PERSONAL_PRONOUN =
+  /(?<![^ ])(?:it|its|they|them|he|she|him|her)(?![^ '])/;
 // "This week" is a date, "is it possible to" has no referent, and "one" refers
 // to something only after a word that selects it.
 const NOT_A_REFERENCE =
@@ -49,6 +52,7 @@ const REQUEST_WORDS = [
   ),
   ..."of in to for about with is are was were do does did be".split(" "),
   ..."yes no ok okay sure thanks often many much long far".split(" "),
+  ..."next happened exactly".split(" "),
   ..."und aber mehr weiter bitte y e et ma più más plus encore".split(" "),
 ];
 // A question of only these words has no subject to search for.
@@ -57,6 +61,9 @@ const WORDS_WITHOUT_SUBJECT = new Set([
   ...QUESTION_WORDS,
   ...REQUEST_WORDS,
 ]);
+
+// "Go", "US" and "IT" are words of a request in lower case, and names here.
+const NAME_IN_REQUEST = /\S\s+(?!I\b)\p{Lu}|\b(?:in|for|with|about|of) go\b/u;
 
 const CJK =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
@@ -98,15 +105,12 @@ function refers_back(tokens: string[]): boolean {
   if (tokens.length <= MAX_DEPENDENT_WORDS && SELECTED_ONE.test(text)) {
     return true;
   }
-  const pronoun = PRONOUN.exec(text);
-  if (!pronoun) return false;
-  return (
-    tokens.length <= MAX_DEPENDENT_WORDS ||
-    !has_subject(words(text.slice(0, pronoun.index)))
-  );
+  if (tokens.length <= MAX_DEPENDENT_WORDS) return PRONOUN.test(text);
+  const pronoun = PERSONAL_PRONOUN.exec(text);
+  return pronoun !== null && !has_subject(words(text.slice(0, pronoun.index)));
 }
 
-function is_dependent(question: string): boolean {
+function continues_subject(question: string): boolean {
   const tokens = words(question);
   const [first] = tokens;
   if (first === undefined) return false;
@@ -117,11 +121,29 @@ function is_dependent(question: string): boolean {
   }
   if (refers_back(tokens) || WHAT_ABOUT.test(tokens.join(" "))) return true;
   if (tokens.length > MAX_DEPENDENT_WORDS) return false;
+  return !has_subject(tokens) || CONTINUATION_LEADS.has(first);
+}
+
+function is_short_wh_question(question: string): boolean {
+  const tokens = words(question);
+  return WH_LEADS.has(tokens[0] ?? "") && tokens.length <= MAX_ELLIPTICAL_WORDS;
+}
+
+function is_dependent(question: string): boolean {
+  return continues_subject(question) || is_short_wh_question(question);
+}
+
+// "What is OAuth?" names a subject. "Which valve?" only narrows the earlier one.
+function names_subject(question: string): boolean {
   return (
-    !has_subject(tokens) ||
-    CONTINUATION_LEADS.has(first) ||
-    (WH_LEADS.has(first) && tokens.length <= MAX_ELLIPTICAL_WORDS)
+    !continues_subject(question) &&
+    (!is_short_wh_question(question) ||
+      words(question).length === MAX_ELLIPTICAL_WORDS)
   );
+}
+
+function adds_to_subject(question: string): boolean {
+  return has_subject(words(question)) || NAME_IN_REQUEST.test(question);
 }
 
 // "Tell me more" asks for the same subject again, so its words are not searched.
@@ -129,7 +151,7 @@ function is_request_for_more(question: string): boolean {
   const tokens = words(question);
   return (
     LATIN.test(question) &&
-    !has_subject(tokens) &&
+    !adds_to_subject(question) &&
     !tokens.some((token) => QUESTION_WORDS.includes(token))
   );
 }
@@ -141,15 +163,10 @@ function subject_of(history: AssistantMessage[]): string | null {
     .filter((message) => message.role === "user")
     .map((message) => message.content.trim())
     .filter((content) => content !== "");
-  const base_index = Math.max(
-    0,
-    questions.findLastIndex((question) => !is_dependent(question)),
-  );
+  const base_index = Math.max(0, questions.findLastIndex(names_subject));
   const base = questions[base_index];
   if (base === undefined) return null;
-  const links = questions
-    .slice(base_index + 1)
-    .filter((question) => has_subject(words(question)));
+  const links = questions.slice(base_index + 1).filter(adds_to_subject);
   return [base, ...links.slice(-MAX_CHAIN_LINKS)].join(" ");
 }
 
