@@ -1,6 +1,7 @@
-use crate::shared::io_utils::atomic_write;
+use crate::shared::io_utils::{atomic_write, remove_old_staging_files};
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, SystemTime};
 
 fn names(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir)
@@ -75,4 +76,27 @@ fn a_new_file_gets_the_default_mode_of_the_process() {
     atomic_write(vault.path().join("note.md"), "saved").unwrap();
 
     assert_eq!(mode(&vault.path().join("note.md")), mode(&plain));
+}
+
+#[cfg(unix)]
+#[test]
+fn only_old_staging_files_of_a_crash_are_removed() {
+    let old = SystemTime::now() + Duration::from_secs(25 * 60 * 60);
+    let vault = tempfile::tempdir().unwrap();
+    let folder = vault.path().join("notes");
+    fs::create_dir(&folder).unwrap();
+    fs::create_dir(folder.join(".carbide-dddddddddddd.tmp")).unwrap();
+    let kept = ["note.md.tmp", ".carbide-short.tmp", ".carbide-aaaaaaaaaaa_.tmp", ".carbide-aaaaaaaaaaaa.md"];
+    for name in kept {
+        fs::write(folder.join(name), "mine").unwrap();
+    }
+    fs::write(folder.join(".carbide-aaaaaaaaaaaa.tmp"), "staged").unwrap();
+    std::os::unix::fs::symlink("note.md.tmp", folder.join(".carbide-bbbbbbbbbbbb.tmp")).unwrap();
+
+    assert_eq!(remove_old_staging_files(vault.path(), SystemTime::now()), 0);
+    assert_eq!(remove_old_staging_files(vault.path(), old), 1);
+
+    let left = names(&folder);
+    assert!(!left.contains(&".carbide-aaaaaaaaaaaa.tmp".to_string()), "{left:?}");
+    assert_eq!(left.len(), kept.len() + 2, "{left:?}");
 }

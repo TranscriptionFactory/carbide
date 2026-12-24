@@ -4,12 +4,18 @@ use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime};
+
+use walkdir::WalkDir;
+
+use crate::shared::constants;
 
 const WRITE_LOCK_STRIPES: usize = 64;
 
 const STAGING_PREFIX: &str = ".carbide-";
 const STAGING_SUFFIX: &str = ".tmp";
 const STAGING_RANDOM_LEN: usize = 12;
+const STAGING_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 
 // Writers to one path take turns, so the last call decides the content. Striped
 // by path hash to stay bounded without per-path bookkeeping.
@@ -104,6 +110,36 @@ pub fn is_staging_name(name: &str) -> bool {
         .and_then(|rest| rest.strip_suffix(STAGING_SUFFIX))
         .is_some_and(|random| {
             random.len() == STAGING_RANDOM_LEN && random.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+}
+
+/// Removes the staging files that a crash left in a vault. An app that runs can
+/// have a newer one in use.
+pub fn remove_old_staging_files(root: &Path, now: SystemTime) -> usize {
+    WalkDir::new(root)
+        .max_depth(constants::MAX_VAULT_WALK_DEPTH)
+        .into_iter()
+        .filter_entry(|entry| !constants::is_excluded_folder(&entry.file_name().to_string_lossy()))
+        .flatten()
+        .filter(|entry| {
+            entry.file_type().is_file() && is_staging_name(&entry.file_name().to_string_lossy())
+        })
+        .filter(|entry| is_old_staging_file(entry.path(), now))
+        .filter(|entry| match std::fs::remove_file(entry.path()) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("Failed to remove {}: {}", entry.path().display(), e);
+                false
+            }
+        })
+        .count()
+}
+
+fn is_old_staging_file(path: &Path, now: SystemTime) -> bool {
+    std::fs::symlink_metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .is_ok_and(|modified| {
+            now.duration_since(modified).is_ok_and(|age| age > STAGING_MAX_AGE)
         })
 }
 

@@ -2139,7 +2139,10 @@ fn restore_trashed_entry_inner(
 #[specta::specta]
 pub async fn purge_expired_trash(app: AppHandle, vault_id: String) -> Result<usize, String> {
     crate::shared::blocking::blocking("purge_expired_trash", move || {
-        let (_, trash_root) = vault_and_trash_roots(&app, &vault_id)?;
+        let (root, trash_root) = vault_and_trash_roots(&app, &vault_id)?;
+        if storage::vault_mode_for_id(&app, &vault_id)? == storage::VaultMode::Vault {
+            io_utils::remove_old_staging_files(&root, std::time::SystemTime::now());
+        }
         trash::purge_expired(&trash_root, storage::now_ms())
     })
     .await
