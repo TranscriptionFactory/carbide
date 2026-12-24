@@ -556,7 +556,11 @@ fn searches_find_words_and_finished_sections_while_the_pass_runs() {
     );
 
     assert!(words > 2, "{words}");
-    assert!(sections > 0 && sections >= words - 5, "{sections} of {words}");
+    let turns_of_the_first_three_notes = 6;
+    assert!(
+        sections > 0 && sections >= words - turns_of_the_first_three_notes,
+        "{sections} of {words}"
+    );
 }
 
 #[test]

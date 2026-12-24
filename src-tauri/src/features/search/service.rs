@@ -5,8 +5,9 @@ use crate::features::search::embed_scope::{
 };
 use crate::features::search::embedding_model;
 use crate::features::search::embeddings::{
-    self, embed_with_singles_fallback, estimated_chunk_count, is_cancellation,
-    usable_query_vector, EmbeddingService, EmbeddingServiceState,
+    self, embed_with_singles_fallback, estimated_chunk_count, estimated_token_count,
+    is_cancellation, usable_query_vector, EmbeddingService, EmbeddingServiceState,
+    MAX_SEQUENCE_TOKENS,
 };
 use crate::features::search::graph_cache::{
     update_if_resident, GraphCache, GraphKind, GraphSlot, ResidentGraph, BLOCK_IDLE,
@@ -1871,10 +1872,10 @@ fn evict_note_from_indices(
 }
 
 /// CPU yield between embedding batches. The worker runs at background QoS, so a
-/// small slice of the batch time keeps the UI responsive; the cap stops a few
-/// slow batches from stalling the whole pass on proportional idle sleep.
-fn yield_sleep_ms(batch_elapsed: std::time::Duration) -> u64 {
-    (batch_elapsed.as_millis() as u64 / 4).min(50)
+/// small slice of the batch time keeps the UI responsive; the cap keeps the idle
+/// time of a batch of one full window near 5%.
+pub(crate) fn yield_sleep_ms(batch_elapsed: std::time::Duration) -> u64 {
+    (batch_elapsed.as_millis() as u64 / 4).min(10)
 }
 
 fn extract_title(markdown: &str) -> Option<String> {
@@ -2342,31 +2343,60 @@ pub(crate) fn note_embed_text(title: &str, body: &str) -> Option<String> {
         .then(|| embedding_model::embed_input(title, &[], embeddings::pretruncate(body)))
 }
 
+/// A caller that writes many notes in a row sends each write after the reply to the
+/// one before it. The pass waits this long for the next one, so that such a row does
+/// not wait for an encoder batch at each note.
+const NEXT_WRITE_WAIT: Duration = Duration::from_millis(100);
+
+/// The most time that writes get between two encoder batches, so that the pass ends
+/// also when they do not stop.
+const MAX_WRITE_TURN: Duration = Duration::from_secs(1);
+
+/// Applies the commands that wait, and those that come in the next `pause`. `apply`
+/// returns whether the command was a write.
+pub(crate) fn serve_writes<T>(
+    rx: &Receiver<T>,
+    pause: Duration,
+    mut apply: impl FnMut(T) -> bool,
+) {
+    let turn = Instant::now();
+    let mut wait = pause;
+    while turn.elapsed() < MAX_WRITE_TURN {
+        let Ok(cmd) = rx.recv_timeout(wait) else { return };
+        if apply(cmd) {
+            wait = NEXT_WRITE_WAIT;
+        }
+    }
+}
+
 /// Drains commands that queued up while an embedding pass held the writer
 /// thread. Anything that would re-enter the pass is deferred to the end of it;
 /// everything else is applied now, so a save made mid-pass is not delayed by
 /// the rest of the vault.
-fn drain_pending_commands(
+pub(crate) fn drain_pending_commands(
     conn: &Connection,
     rx: &Receiver<DbCommand>,
     notes_cache: &mut BTreeMap<String, IndexNoteMeta>,
     note_index: &GraphSlot,
     block_index: &GraphSlot,
     deferred: &mut Vec<DbCommand>,
+    pause: Duration,
 ) {
-    while let Ok(cmd) = rx.try_recv() {
-        match cmd {
-            DbCommand::Rebuild { .. }
-            | DbCommand::Sync { .. }
-            | DbCommand::SyncPaths { .. }
-            | DbCommand::EmbedBatch { .. }
-            | DbCommand::RebuildEmbeddings { .. }
-            | DbCommand::Shutdown => deferred.push(cmd),
-            _ => {
-                dispatch_command(conn, cmd, notes_cache, rx, note_index, block_index);
-            }
+    serve_writes(rx, pause, |cmd| match cmd {
+        DbCommand::Rebuild { .. }
+        | DbCommand::Sync { .. }
+        | DbCommand::SyncPaths { .. }
+        | DbCommand::EmbedBatch { .. }
+        | DbCommand::RebuildEmbeddings { .. }
+        | DbCommand::Shutdown => {
+            deferred.push(cmd);
+            false
         }
-    }
+        _ => {
+            dispatch_command(conn, cmd, notes_cache, rx, note_index, block_index);
+            true
+        }
+    });
 }
 
 /// Writes a composed or directly-embedded note vector to both SQLite and the
@@ -2602,7 +2632,9 @@ fn handle_embed_batch(
     // and invalidated its rows. Apply it now, with the model resident so it
     // embeds inline, before the facts/section snapshot is taken.
     let mut deferred: Vec<DbCommand> = Vec::new();
-    drain_pending_commands(conn, rx, notes_cache, note_index, block_index, &mut deferred);
+    drain_pending_commands(
+        conn, rx, notes_cache, note_index, block_index, &mut deferred, Duration::ZERO,
+    );
 
     // The pass makes its own plan: the saves applied above (and `clear_first`'s
     // wipe) moved the work on since the pre-load gate.
@@ -2621,11 +2653,10 @@ fn handle_embed_batch(
             let _ = app_handle.emit("embedding_progress", event);
         },
         between_batches: &mut |batch_time| {
-            // Yield CPU to the foreground without halving indexing throughput:
-            // the worker already runs at background QoS, so a short fraction of
-            // the batch time is enough to stay responsive.
-            std::thread::sleep(Duration::from_millis(yield_sleep_ms(batch_time)));
-            drain_pending_commands(conn, rx, notes_cache, note_index, block_index, &mut deferred);
+            let pause = Duration::from_millis(yield_sleep_ms(batch_time));
+            drain_pending_commands(
+                conn, rx, notes_cache, note_index, block_index, &mut deferred, pause,
+            );
         },
         changes: 0,
         embedded_units: 0,
@@ -2674,6 +2705,10 @@ fn dispatch_deferred(
 pub(crate) trait WindowEncoder {
     fn split(&self, text: &str) -> Vec<String>;
     fn encode(&self, windows: &[&str], cancel: &AtomicBool) -> Result<Vec<Vec<f32>>, String>;
+    /// The most tokens of one batch, with the padding.
+    fn max_batch_tokens(&self) -> usize {
+        MAX_SEQUENCE_TOKENS
+    }
 }
 
 impl WindowEncoder for EmbeddingService {
@@ -2684,6 +2719,34 @@ impl WindowEncoder for EmbeddingService {
     fn encode(&self, windows: &[&str], cancel: &AtomicBool) -> Result<Vec<Vec<f32>>, String> {
         self.embed_documents(windows, Some(cancel))
     }
+
+    fn max_batch_tokens(&self) -> usize {
+        self.max_batch_tokens()
+    }
+}
+
+/// Cuts `windows` into encoder batches of at most `max_tokens`. The encoder pads each
+/// row to the longest one, and each write waits until the batch ends.
+fn encoder_batches<'a, 't>(
+    windows: &'a [&'t str],
+    max_tokens: usize,
+) -> impl Iterator<Item = &'a [&'t str]> {
+    let mut rest = windows;
+    std::iter::from_fn(move || {
+        let mut longest = 0;
+        let width = rest
+            .iter()
+            .take(EMBED_BATCH_SIZE)
+            .enumerate()
+            .take_while(|(row, window)| {
+                longest = longest.max(estimated_token_count(window));
+                *row == 0 || (row + 1) * longest <= max_tokens
+            })
+            .count();
+        let (batch, after) = rest.split_at(width);
+        rest = after;
+        (width > 0).then_some(batch)
+    })
 }
 
 struct PendingUnit {
@@ -2739,13 +2802,13 @@ impl EmbedPass<'_> {
     /// encoder failed.
     fn encode_windows(&mut self, windows: &[String]) -> Option<Vec<Vec<f32>>> {
         let mut vectors = Vec::with_capacity(windows.len());
-        for batch in windows.chunks(EMBED_BATCH_SIZE) {
+        let windows: Vec<&str> = windows.iter().map(String::as_str).collect();
+        for batch in encoder_batches(&windows, self.encoder.max_batch_tokens()) {
             if self.cancel.load(Ordering::Relaxed) {
                 return None;
             }
             let started = Instant::now();
-            let batch: Vec<&str> = batch.iter().map(String::as_str).collect();
-            match self.encoder.encode(&batch, self.cancel) {
+            match self.encoder.encode(batch, self.cancel) {
                 Ok(encoded) if encoded.len() == batch.len() => vectors.extend(encoded),
                 Ok(encoded) => {
                     log::warn!(
@@ -2846,22 +2909,28 @@ impl EmbedPass<'_> {
             .filter_map(|path| embed_text_for_note(self.conn, path).map(|text| (*path, text)))
             .filter(|(_, text)| !embeddings::is_unusable_content(text))
             .collect();
-        if texts.is_empty() {
-            return Ok(());
-        }
-        // Per-note error semantics have to survive batching: these notes' rows were
-        // already invalidated, so a whole batch lost to one bad text would stay
-        // unembedded.
+        let read_at = self.changes;
         let refs: Vec<&str> = texts.iter().map(|(_, text)| text.as_str()).collect();
-        let vectors =
-            embed_with_singles_fallback(&refs, |batch| self.encoder.encode(batch, self.cancel))?;
-        for ((path, text), vector) in texts.iter().zip(vectors) {
-            let Some(vector) = vector else { continue };
-            if store_note_embedding(self.conn, self.note_index, path, vector) {
-                self.embedded_notes += 1;
-            } else {
-                embeddings::mark_unusable_content(text);
+        let mut rows = texts.iter();
+        for batch in encoder_batches(&refs, self.encoder.max_batch_tokens()) {
+            let started = Instant::now();
+            // Per-note error semantics have to survive batching: these notes' rows were
+            // already invalidated, so a whole batch lost to one bad text would stay
+            // unembedded.
+            let vectors =
+                embed_with_singles_fallback(batch, |batch| self.encoder.encode(batch, self.cancel))?;
+            for (vector, (path, text)) in vectors.into_iter().zip(rows.by_ref()) {
+                let is_current = read_at == self.changes
+                    || (!vector_db::has_embedding(self.conn, path)
+                        && embed_text_for_note(self.conn, path).as_ref() == Some(text));
+                let Some(vector) = vector.filter(|_| is_current) else { continue };
+                if store_note_embedding(self.conn, self.note_index, path, vector) {
+                    self.embedded_notes += 1;
+                } else {
+                    embeddings::mark_unusable_content(text);
+                }
             }
+            self.yield_after_batch(started.elapsed());
         }
         Ok(())
     }
@@ -2931,11 +3000,18 @@ pub(crate) fn run_embed_pass(mut pass: EmbedPass) -> Result<usize, String> {
         let vault_id = pass.vault_id.to_string();
         (pass.emit)(EmbeddingProgressEvent::Started { vault_id, total });
     }
+    let mut have_files_waited = false;
     loop {
-        let planned_at = pass.changes;
+        let mut planned_at = pass.changes;
         let facts = search_db::note_embed_facts(conn)?;
         embed_missing_units(&mut pass, &facts, EmbedGroup::Notes, planned_at);
         pass.embed_missing_notes(&facts, EmbedGroup::Notes);
+        // The files wait for the notes one time in a row, or saves that do not stop
+        // would keep them out for ever.
+        if have_files_waited {
+            planned_at = pass.changes;
+        }
+        have_files_waited = pass.changes != planned_at;
         let is_complete = embed_missing_units(&mut pass, &facts, EmbedGroup::Files, planned_at);
         if is_complete || pass.cancel.load(Ordering::Relaxed) {
             pass.embed_missing_notes(&facts, EmbedGroup::Files);
@@ -5461,11 +5537,11 @@ mod tests {
     }
 
     #[test]
-    fn yield_sleep_is_quarter_batch_capped_at_50ms() {
+    fn yield_sleep_is_quarter_batch_capped_at_10ms() {
         use std::time::Duration;
-        assert_eq!(yield_sleep_ms(Duration::from_millis(40)), 10);
-        assert_eq!(yield_sleep_ms(Duration::from_millis(200)), 50);
-        assert_eq!(yield_sleep_ms(Duration::from_secs(2)), 50);
+        assert_eq!(yield_sleep_ms(Duration::from_millis(20)), 5);
+        assert_eq!(yield_sleep_ms(Duration::from_millis(200)), 10);
+        assert_eq!(yield_sleep_ms(Duration::from_secs(2)), 10);
     }
 
     #[test]
