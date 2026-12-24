@@ -547,3 +547,12 @@ mod edit_note_heading;
 
 #[path = "../../tests/native_agent_run_limits.rs"]
 mod native_agent_run_limits;
+
+#[path = "../../tests/context_search_errors.rs"]
+mod context_search_errors;
+
+#[path = "../../tests/blank_properties.rs"]
+mod blank_properties;
+
+#[path = "../../tests/cjk_search.rs"]
+mod cjk_search;

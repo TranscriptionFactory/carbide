@@ -1,5 +1,6 @@
 use crate::features::git::service::has_held_edits;
 use crate::features::notes::service as notes_service;
+use crate::features::search::cjk_tokenizer::{self, is_cjk};
 use crate::features::search::model::{IndexNoteMeta, LineRange, ScopeFilter, SearchHit, SearchScope};
 use crate::features::search::embed_scope::NoteEmbedFacts;
 use crate::features::search::embedding_model;
@@ -302,7 +303,7 @@ pub(crate) fn extract_frontmatter_properties(markdown: &str) -> Vec<(String, Str
     let mut current_key: Option<String> = None;
     let mut array_values: Vec<String> = Vec::new();
 
-    let flush_array =
+    let flush_key =
         |key: &str, arr: &mut Vec<String>, out: &mut Vec<(String, String, String)>| {
             if !arr.is_empty() {
                 let json = format!(
@@ -314,18 +315,20 @@ pub(crate) fn extract_frontmatter_properties(markdown: &str) -> Vec<(String, Str
                 );
                 out.push((key.to_string(), json, "array".to_string()));
                 arr.clear();
+            } else {
+                out.push((key.to_string(), String::new(), "string".to_string()));
             }
         };
 
     for line in lines {
         if line.trim() == "---" {
             if let Some(ref key) = current_key.take() {
-                flush_array(key, &mut array_values, &mut props);
+                flush_key(key, &mut array_values, &mut props);
             }
             break;
         }
 
-        if line.starts_with("  - ") || line.starts_with("\t- ") {
+        if line.starts_with("- ") || line.starts_with("  - ") || line.starts_with("\t- ") {
             let item = line
                 .trim_start_matches(|c: char| c == ' ' || c == '\t')
                 .trim_start_matches("- ")
@@ -337,7 +340,7 @@ pub(crate) fn extract_frontmatter_properties(markdown: &str) -> Vec<(String, Str
         }
 
         if let Some(ref key) = current_key.take() {
-            flush_array(key, &mut array_values, &mut props);
+            flush_key(key, &mut array_values, &mut props);
         }
 
         if let Some(colon_pos) = line.find(':') {
@@ -1053,6 +1056,53 @@ fn fts_schema_needs_migration(conn: &Connection) -> bool {
     }
 }
 
+fn fts_tokenizer_needs_migration(conn: &Connection) -> bool {
+    let sql = "SELECT sql FROM sqlite_master WHERE type='table' AND name='notes_fts'";
+    match conn.query_row(sql, [], |row| row.get::<_, String>(0)) {
+        Ok(ddl) => !ddl.contains(cjk_tokenizer::TOKENIZER_NAME),
+        Err(_) => false,
+    }
+}
+
+fn create_fts_table(name: &str) -> String {
+    format!(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS {name} USING fts5(
+            {EXPECTED_FTS_COLUMNS},
+            tokenize='{} remove_diacritics 2'
+        );",
+        cjk_tokenizer::TOKENIZER_NAME
+    )
+}
+
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(5000);
+const TOKENIZER_MIGRATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Builds the text index again from its own text. The note rows and the vectors
+/// stay, so nothing is read from the vault or embedded again. One transaction
+/// holds all of it: a stop leaves the old table, and the next open starts again.
+/// A second connection waits for the first and then finds the work done.
+fn rebuild_fts_with_current_tokenizer(conn: &Connection) -> Result<(), String> {
+    conn.busy_timeout(TOKENIZER_MIGRATION_TIMEOUT).map_err(|e| e.to_string())?;
+    let result = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())
+        .and_then(|tx| {
+            if fts_tokenizer_needs_migration(&tx) {
+                tx.execute_batch(&format!(
+                    "{}
+                     INSERT INTO notes_fts_next ({EXPECTED_FTS_COLUMNS})
+                         SELECT {EXPECTED_FTS_COLUMNS} FROM notes_fts;
+                     DROP TABLE notes_fts;
+                     ALTER TABLE notes_fts_next RENAME TO notes_fts;",
+                    create_fts_table("notes_fts_next")
+                ))
+                .map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())
+        });
+    conn.busy_timeout(BUSY_TIMEOUT).map_err(|e| e.to_string())?;
+    result.map_err(|e| format!("rebuild the text index: {e}"))
+}
+
 fn tasks_schema_needs_migration(conn: &Connection) -> bool {
     let sql = "SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'";
     match conn.query_row(sql, [], |row| row.get::<_, String>(0)) {
@@ -1092,7 +1142,10 @@ fn tags_schema_needs_migration(conn: &Connection) -> bool {
 /// while the pragma is behind, so the bump is what makes an addition run once per
 /// database instead of once per connection open. The `*_schema_needs_migration`
 /// content repairs are probed before that guard and need no bump. (ref: R5)
-const SCHEMA_VERSION: i32 = 2;
+const SCHEMA_VERSION: i32 = 3;
+
+/// The first schema revision whose property index holds the keys with no value.
+const BLANK_PROPERTIES_VERSION: i32 = 3;
 
 fn schema_version(conn: &Connection) -> i32 {
     conn.pragma_query_value(None, "user_version", |row| row.get(0))
@@ -1100,6 +1153,8 @@ fn schema_version(conn: &Connection) -> i32 {
 }
 
 fn init_schema(conn: &Connection) -> Result<(), String> {
+    cjk_tokenizer::register(conn)?;
+
     // Every connection open used to replay the whole schema: ~35 `ALTER TABLE
     // notes ADD COLUMN` attempts that fail one by one once the columns exist,
     // plus the CREATE TABLE/INDEX batch. The pragma makes that a header read on
@@ -1112,8 +1167,13 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
     let sections_drifted = sections_schema_needs_migration(conn);
     let tags_drifted = tags_schema_needs_migration(conn);
     let drifted = fts_drifted || tasks_drifted || sections_drifted || tags_drifted;
-    if !drifted && schema_version(conn) >= SCHEMA_VERSION {
+    let tokenizer_drifted = !fts_drifted && fts_tokenizer_needs_migration(conn);
+    if !drifted && !tokenizer_drifted && schema_version(conn) >= SCHEMA_VERSION {
         return Ok(());
+    }
+
+    if tokenizer_drifted {
+        rebuild_fts_with_current_tokenizer(conn)?;
     }
 
     if fts_drifted {
@@ -1155,10 +1215,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
             size_bytes INTEGER NOT NULL
         );
 
-        CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
-            {EXPECTED_FTS_COLUMNS},
-            tokenize='unicode61 remove_diacritics 2'
-        );
+        {}
 
         CREATE TABLE IF NOT EXISTS outlinks (
             source_path TEXT NOT NULL,
@@ -1259,7 +1316,8 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
         );
-        "
+        ",
+        create_fts_table("notes_fts")
     ))
     .map_err(|e| e.to_string())?;
 
@@ -1307,9 +1365,39 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
 
     migrate_linked_paths(conn);
 
+    if schema_version(conn) < BLANK_PROPERTIES_VERSION {
+        add_missing_properties(conn)?;
+    }
+
     let _ = conn.pragma_update(None, "user_version", SCHEMA_VERSION);
 
     Ok(())
+}
+
+/// Reads the frontmatter again from the indexed text. A scan visits only changed
+/// files, so it would leave the keys out of the notes that nobody edits.
+fn add_missing_properties(conn: &Connection) -> Result<(), String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let notes: Vec<(String, String)> = tx
+        .prepare(
+            "SELECT path, body FROM notes_fts
+             WHERE path LIKE '%.md' AND path NOT LIKE '@linked/%' AND body LIKE '---%'",
+        )
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
+        })
+        .map_err(|e| e.to_string())?;
+    for (path, body) in notes {
+        for (key, value, typ) in extract_frontmatter_properties(&body) {
+            tx.execute(
+                "INSERT INTO note_properties (path, key, value, type) SELECT ?1, ?2, ?3, ?4
+                 WHERE NOT EXISTS (SELECT 1 FROM note_properties WHERE path = ?1 AND key = ?2)",
+                params![path, key, value, typ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    tx.commit().map_err(|e| e.to_string())
 }
 
 pub fn open_search_db(app: &AppHandle, vault_id: &str) -> Result<Connection, String> {
@@ -1330,7 +1418,7 @@ fn try_init_vector_tables(conn: &Connection) {
 
 pub fn open_search_db_at_path(path: &Path) -> Result<Connection, String> {
     let conn = Connection::open(path).map_err(|e| e.to_string())?;
-    conn.busy_timeout(std::time::Duration::from_millis(5000))
+    conn.busy_timeout(BUSY_TIMEOUT)
         .map_err(|e| e.to_string())?;
     apply_connection_pragmas(&conn)?;
     init_schema(&conn)?;
@@ -2169,7 +2257,7 @@ pub fn get_cached_note_meta(
 
     let prop_sql = format!(
         "SELECT path, key, value FROM note_properties \
-         WHERE path IN ({}) AND key IN ('color','icon','type')",
+         WHERE path IN ({}) AND key IN ('color','icon','type') AND value != ''",
         placeholders
     );
     let mut prop_stmt = conn.prepare(&prop_sql).map_err(|e| e.to_string())?;
@@ -3206,11 +3294,28 @@ fn content_terms(query: &str) -> Vec<String> {
         .split(|c: char| !c.is_alphanumeric() && c != '\'')
         .filter(|word| !word.to_lowercase().ends_with("n't"))
         .flat_map(fts_terms)
+        .flat_map(|term| split_cjk_pairs(&term))
         .filter(|term| {
             let word = term.to_lowercase();
             !FUNCTION_WORDS.contains(&word.as_str()) && seen.insert(word)
         })
         .take(MAX_CONTENT_TERMS)
+        .collect()
+}
+
+/// Chinese and Japanese have no spaces to tell the words of a question apart, so
+/// each two characters in sequence are a term. Most words have two or more.
+fn split_cjk_pairs(term: &str) -> Vec<String> {
+    let chars: Vec<char> = term.chars().collect();
+    chars
+        .chunk_by(|a, b| is_cjk(*a) == is_cjk(*b))
+        .flat_map(|run| {
+            if is_cjk(run[0]) && run.len() > 2 {
+                run.windows(2).map(String::from_iter).collect()
+            } else {
+                vec![String::from_iter(run)]
+            }
+        })
         .collect()
 }
 
@@ -4165,6 +4270,23 @@ pub(crate) fn embeddable_sections(body: &str, title: &str) -> Vec<EmbeddableSect
         .collect()
 }
 
+/// The section at `range` with the context the encoder sees, also when it is too
+/// short to have a vector.
+pub(crate) fn section_text_with_context(
+    body: &str,
+    title: &str,
+    range: LineRange,
+) -> Option<String> {
+    let (_, _, sections) = extract_markdown_structure(body, "");
+    let lines: Vec<&str> = body.lines().collect();
+    let (section, ancestors) = sections
+        .iter()
+        .zip(section_ancestors(&sections))
+        .find(|(s, _)| s.start_line == i64::from(range.start_line))?;
+    let text = slice_section_text(&lines, section.start_line, section.end_line)?;
+    Some(embedding_model::embed_input(title, &ancestors, &text))
+}
+
 /// Maps `heading_id -> content_hash` for a note's current embeddable sections.
 /// This is the ground truth the stored block hashes are compared against.
 pub(crate) fn embeddable_section_hashes(raw: &str, title: &str) -> HashMap<String, String> {
@@ -4690,6 +4812,62 @@ more text").expect("note");
             word_count INTEGER NOT NULL,
             PRIMARY KEY (path, heading_id)
         );";
+
+    #[test]
+    fn a_text_index_rebuild_that_stops_leaves_the_old_table_for_the_next_open() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let path = tmp.path().join("search.db");
+        let conn = open_search_db_at_path(&path).expect("open");
+        conn.execute_batch(
+            "DROP TABLE notes_fts;
+             CREATE VIRTUAL TABLE notes_fts USING fts5(
+                 title, name, path, body, tokenize='unicode61 remove_diacritics 2'
+             );",
+        )
+        .expect("older table");
+        for n in 0..200 {
+            conn.execute(
+                "INSERT INTO notes_fts VALUES ('t', 'n', ?1, ?2)",
+                params![format!("{n}.md"), "学习 words ".repeat(500)],
+            )
+            .expect("row");
+        }
+        let pages: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0)).expect("pages");
+        conn.query_row(&format!("PRAGMA max_page_count = {}", pages + 20), [], |_| Ok(()))
+            .expect("limit");
+
+        let error = init_schema(&conn).expect_err("the disk is full");
+
+        assert!(error.contains("full"), "{error}");
+        assert!(fts_tokenizer_needs_migration(&conn));
+        assert_eq!(count_table(&conn, "notes_fts"), 200);
+        drop(conn);
+
+        let reopened = open_search_db_at_path(&path).expect("the next open repairs it");
+        assert!(!fts_tokenizer_needs_migration(&reopened));
+        assert_eq!(count_table(&reopened, "notes_fts"), 200);
+        assert_eq!(count_table(&reopened, "sqlite_master WHERE name LIKE 'notes_fts_next%'"), 0);
+    }
+
+    #[test]
+    fn a_connection_without_the_tokenizer_reports_it_and_does_not_crash() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let path = tmp.path().join("search.db");
+        drop(open_search_db_at_path(&path).expect("open"));
+
+        let older_app = Connection::open(&path).expect("raw open");
+
+        let error = older_app
+            .query_row("SELECT COUNT(*) FROM notes_fts", [], |row| row.get::<_, i64>(0))
+            .expect_err("no tokenizer");
+        assert!(error.to_string().contains("no such tokenizer"), "{error}");
+        assert_eq!(note_count(&older_app), 0);
+    }
+
+    fn count_table(conn: &Connection, table: &str) -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+            .expect("count")
+    }
 
     fn seed_note(conn: &Connection) {
         conn.execute(
@@ -7200,8 +7378,8 @@ pub fn rebuild_property_registry(conn: &Connection) -> Result<(), String> {
     conn.execute(
         "INSERT INTO property_registry (key, inferred_type, note_count)
          SELECT key,
-                (SELECT type FROM note_properties np2 WHERE np2.key = np.key
-                 GROUP BY type ORDER BY COUNT(*) DESC LIMIT 1) AS inferred_type,
+                COALESCE((SELECT type FROM note_properties np2 WHERE np2.key = np.key AND np2.value != ''
+                 GROUP BY type ORDER BY COUNT(*) DESC LIMIT 1), 'string') AS inferred_type,
                 COUNT(DISTINCT path) AS note_count
          FROM note_properties np
          GROUP BY key",
@@ -7376,39 +7554,44 @@ pub fn list_all_properties(
 ) -> Result<Vec<crate::features::search::model::PropertyInfo>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT key, type, COUNT(*)
+            "SELECT key, type, value = '' AS blank, COUNT(*)
              FROM note_properties
-             GROUP BY key, type
-             ORDER BY key ASC",
+             GROUP BY key, blank, type
+             ORDER BY key ASC, blank ASC, type ASC",
         )
         .map_err(|e| e.to_string())?;
+    let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
 
-    let rows = stmt
-        .query_map([], |row| {
-            Ok(crate::features::search::model::PropertyInfo {
-                name: row.get(0)?,
-                property_type: row.get(1)?,
-                count: row.get(2)?,
+    // A key with no value has no type of its own, so it counts under a type
+    // that the values of the same key have.
+    let mut props: Vec<crate::features::search::model::PropertyInfo> = Vec::new();
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let read = || -> rusqlite::Result<(String, String, bool, usize)> {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        };
+        let (name, property_type, blank, count) = read().map_err(|e| e.to_string())?;
+        match props.last_mut().filter(|last| blank && last.name == name) {
+            Some(last) => last.count += count,
+            None => props.push(crate::features::search::model::PropertyInfo {
+                name,
+                property_type,
+                count,
                 unique_values: None,
-            })
-        })
-        .map_err(|e| e.to_string())?;
-
-    let mut props: Vec<_> = rows
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())?;
+            }),
+        }
+    }
 
     let mut uv_stmt = conn
         .prepare(
             "SELECT value FROM (
                  SELECT value, ROW_NUMBER() OVER (ORDER BY value) AS rn
-                 FROM (SELECT DISTINCT value FROM note_properties WHERE key = ?1)
+                 FROM (SELECT DISTINCT value FROM note_properties WHERE key = ?1 AND value != '')
              ) WHERE rn <= 20",
         )
         .map_err(|e| e.to_string())?;
 
     let mut count_stmt = conn
-        .prepare("SELECT COUNT(DISTINCT value) FROM note_properties WHERE key = ?1")
+        .prepare("SELECT COUNT(DISTINCT value) FROM note_properties WHERE key = ?1 AND value != ''")
         .map_err(|e| e.to_string())?;
 
     for prop in props.iter_mut() {
@@ -7434,7 +7617,7 @@ pub fn list_types(conn: &Connection) -> Result<Vec<TypeCount>, String> {
         .prepare(
             "SELECT value AS name, COUNT(*) AS count
              FROM note_properties
-             WHERE key = 'type'
+             WHERE key = 'type' AND value != ''
              GROUP BY value
              ORDER BY name ASC",
         )
@@ -7541,7 +7724,7 @@ pub fn query_bases(
             )
         } else {
             format!(
-                "ORDER BY (SELECT value FROM note_properties WHERE path = notes.path AND key = ?{}) {} NULLS LAST",
+                "ORDER BY (SELECT NULLIF(value, '') FROM note_properties WHERE path = notes.path AND key = ?{}) {} NULLS LAST",
                 params.len() + 1,
                 if sort.descending { "DESC" } else { "ASC" }
             )
@@ -7833,7 +8016,7 @@ fn build_bases_where(
             let numeric_ops = matches!(filter.operator.as_str(), "gt" | "lt" | "gte" | "lte");
             if numeric_ops {
                 where_clauses.push(format!(
-                    "notes.path IN (SELECT path FROM note_properties WHERE key = ?{} AND CAST(value AS REAL) {} CAST(?{} AS REAL))",
+                    "notes.path IN (SELECT path FROM note_properties WHERE key = ?{} AND value != '' AND CAST(value AS REAL) {} CAST(?{} AS REAL))",
                     params.len() + 1,
                     op,
                     params.len() + 2

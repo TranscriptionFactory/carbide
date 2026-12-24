@@ -1,8 +1,9 @@
-use crate::features::search::db as search_db;
+use crate::features::search::cjk_tokenizer::is_cjk;
+use crate::features::search::db::{self as search_db, KeywordRule};
 use crate::features::search::embeddings::{usable_query_vector, EmbeddingService};
 use crate::features::search::hnsw_index::VectorIndex;
 use crate::features::search::hybrid;
-use crate::features::search::model::{HybridSearchHit, ScopeFilter};
+use crate::features::search::model::{HybridSearchHit, LineRange, ScopeFilter};
 use crate::features::search::service::{note_embed_text, SearchQueryInput};
 use crate::features::search::vector_db::nearest_block_window;
 use rusqlite::Connection;
@@ -32,6 +33,7 @@ pub struct PassageSource {
     title: String,
     body: Option<String>,
     window: Option<(String, usize)>,
+    matched_section: Option<LineRange>,
 }
 
 pub struct RerankCandidates {
@@ -49,7 +51,7 @@ impl RerankCandidates {
         split: impl Fn(&str) -> Vec<String>,
         limit: usize,
     ) -> Vec<HybridSearchHit> {
-        let passages = passage_texts(&self.sources, split);
+        let passages = passage_texts(query, &self.sources, split);
         rerank(query, self.hits, &passages, Some(scorer), limit)
     }
 }
@@ -86,8 +88,9 @@ pub fn rerank_candidates(
     Ok(RerankCandidates { hits, sources })
 }
 
-/// One source per hit in the rerank window, in hit order: the note's body and
-/// its section window nearest the query, if it has section vectors.
+/// One source per hit in the rerank window, in hit order: the note's body, its
+/// section window nearest the query, if it has section vectors, and the section
+/// that holds the words of the query, if a text match has one.
 pub fn passage_sources(
     conn: &Connection,
     query_vec: Option<&[f32]>,
@@ -105,32 +108,98 @@ pub fn passage_sources(
                 title: hit.note.title.clone(),
                 body: search_db::get_fts_body(conn, &hit.note.path),
                 window,
+                matched_section: hit.matched_section,
             })
         })
         .collect()
 }
 
-/// The text each source is scored as: its matched section window, exactly as
-/// it was embedded, or the whole-note embed text, or the bare title.
+/// The text each source is scored as: the better of its nearest section window
+/// and its matched section, or the whole-note embed text, or the bare title.
 pub fn passage_texts(
+    query: &str,
     sources: &[PassageSource],
     split: impl Fn(&str) -> Vec<String>,
 ) -> Vec<String> {
+    let words = QueryWords::new(query);
     sources
         .iter()
         .map(|source| {
             let body = source.body.as_deref();
-            body.zip(source.window.as_ref())
-                .and_then(|(body, (heading_id, window_index))| {
-                    let section = search_db::embeddable_sections(body, &source.title)
-                        .into_iter()
-                        .find(|s| s.heading_id == *heading_id)?;
-                    split(&section.text).into_iter().nth(*window_index)
-                })
-                .or_else(|| body.and_then(|b| note_embed_text(&source.title, b)))
-                .unwrap_or_else(|| source.title.clone())
+            body.and_then(|body| {
+                let nearest = nearest_passage(source, body, &split);
+                let matched = matched_passage(source, body, &split, &words);
+                better_passage(nearest, matched, &words)
+            })
+            .or_else(|| body.and_then(|b| note_embed_text(&source.title, b)))
+            .unwrap_or_else(|| source.title.clone())
         })
         .collect()
+}
+
+/// The window exactly as it was embedded.
+fn nearest_passage(
+    source: &PassageSource,
+    body: &str,
+    split: impl Fn(&str) -> Vec<String>,
+) -> Option<String> {
+    let (heading_id, window_index) = source.window.as_ref()?;
+    let section = search_db::embeddable_sections(body, &source.title)
+        .into_iter()
+        .find(|s| s.heading_id == *heading_id)?;
+    split(&section.text).into_iter().nth(*window_index)
+}
+
+/// The scorer reads one window of a long section, so this is the first one that
+/// holds the most words of the query.
+fn matched_passage(
+    source: &PassageSource,
+    body: &str,
+    split: impl Fn(&str) -> Vec<String>,
+    words: &QueryWords,
+) -> Option<String> {
+    let section = search_db::section_text_with_context(body, &source.title, source.matched_section?)?;
+    split(&section)
+        .into_iter()
+        .rev()
+        .max_by_key(|window| words.count_in(window))
+}
+
+// Most of the query words must be in the matched section. One shared word is
+// weaker evidence than the nearest vector, which can match a paraphrase.
+fn better_passage(
+    nearest: Option<String>,
+    matched: Option<String>,
+    words: &QueryWords,
+) -> Option<String> {
+    let (Some(nearest), Some(matched)) = (&nearest, &matched) else {
+        return nearest.or(matched);
+    };
+    let count = words.count_in(matched);
+    let matched_wins = count > words.count_in(nearest) && count * 2 > words.0.len();
+    Some(if matched_wins { matched } else { nearest }.clone())
+}
+
+struct QueryWords(Vec<String>);
+
+impl QueryWords {
+    fn new(query: &str) -> Self {
+        let words = KeywordRule::AnyContentWord.terms(query);
+        Self(words.iter().map(|word| word.to_lowercase()).collect())
+    }
+
+    fn count_in(&self, passage: &str) -> usize {
+        let passage = passage.to_lowercase();
+        let starts: Vec<&str> =
+            passage.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        self.0
+            .iter()
+            .filter(|word| {
+                let in_run_of_text = word.chars().any(is_cjk) && passage.contains(word.as_str());
+                in_run_of_text || starts.iter().any(|s| s.starts_with(word.as_str()))
+            })
+            .count()
+    }
 }
 
 /// RRF constant for blending the fused order with the reranker's (ref: DL-007).
