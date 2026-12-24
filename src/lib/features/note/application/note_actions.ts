@@ -181,6 +181,17 @@ function parse_internal_link_suffix(raw_target: string): InternalLinkSuffix {
   };
 }
 
+// A file name can hold "#", so a heading starts only after the note extension.
+function split_heading_link(target: string): {
+  note_path: string;
+  heading: string | null;
+} {
+  const [, note_path, heading] = target.match(/^(.+?\.md)#(.*)$/i) ?? [];
+  return note_path === undefined || is_note_file(filename_from_path(target))
+    ? { note_path: target, heading: null }
+    : { note_path, heading: heading || null };
+}
+
 function parse_pdf_page_suffix(suffix: InternalLinkSuffix): number | undefined {
   const fragment_match = suffix.fragment?.match(/^page=(\d+)$/i);
   if (fragment_match?.[1]) {
@@ -655,15 +666,17 @@ export function register_note_actions(input: ActionRegistrationInput) {
         const suffix = parse_internal_link_suffix(
           absolute_target?.suffix ?? "",
         );
+        const link = split_heading_link(parsed.note_path);
         const note_path = absolute_target
           ? await resolve_absolute_link(absolute_target, {
               source: "markdown",
               base_note_path: "",
               allow_new_note: false,
             })
-          : parsed.note_path;
+          : link.note_path;
         if (note_path === null) return;
-        const initial_fragment = parsed.initial_fragment ?? suffix.fragment;
+        const initial_fragment =
+          parsed.initial_fragment ?? suffix.fragment ?? link.heading;
 
         if (is_linked_note_path(note_path)) {
           await open_linked_note(note_path);

@@ -167,3 +167,51 @@ describe("a note that opens at a place", () => {
     expect(ws.app.services.editor.get_cursor_markdown_offset()).toBe(0);
   });
 });
+
+describe("a link of an answer to a heading", () => {
+  const link = (ws: NoteWorkspace, note_path: string) =>
+    ws.run(ACTION_IDS.rag_open_citation, note_path);
+  const tab_ids = (ws: NoteWorkspace) => ws.stores.tab.tabs.map(({ id }) => id);
+
+  it.each(["long.md#deep-part", "long.md#Deep part"])(
+    "shows the heading of %s when the app has no tab",
+    async (target) => {
+      const ws = await start();
+      await link(ws, target);
+      await expect_heading_shown(ws);
+      expect(tab_ids(ws)).toEqual(["long.md"]);
+    },
+  );
+
+  it("shows the heading in the tab that has the note", async () => {
+    const ws = await start();
+    await ws.open("long.md");
+    await ws.open("small.md");
+    await link(ws, "long.md#deep-part");
+    await expect_heading_shown(ws);
+    expect(tab_ids(ws)).toEqual(["long.md", "small.md"]);
+    expect(ws.stores.tab.active_tab_id).toBe("long.md");
+  });
+
+  it("opens the note for a heading that it does not have", async () => {
+    const ws = await start();
+    await link(ws, "long.md#gone");
+    await ws.settle();
+    expect(tab_ids(ws)).toEqual(["long.md"]);
+    expect(ws.stores.editor.open_note?.meta.path).toBe(as_note_path("long.md"));
+  });
+
+  it("opens a note with # in its name", async () => {
+    workspace = await open_note_workspace({ "C#.md": "sharp\n" });
+    await link(workspace, "C#.md");
+    await workspace.settle();
+    expect(tab_ids(workspace)).toEqual(["C#.md"]);
+  });
+
+  it("shows the heading of a note with # in its name", async () => {
+    workspace = await open_note_workspace({ "C#.md": LONG_NOTE });
+    await link(workspace, "C#.md#deep-part");
+    await expect_heading_shown(workspace);
+    expect(tab_ids(workspace)).toEqual(["C#.md"]);
+  });
+});
