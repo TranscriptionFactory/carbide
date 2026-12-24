@@ -39,7 +39,11 @@ import {
   type LinkRepairService,
 } from "$lib/features/links";
 import type { EditorService } from "$lib/features/editor";
-import type { SecondaryEditorManager, TabStore } from "$lib/features/tab";
+import type {
+  NotePlace,
+  SecondaryEditorManager,
+  TabStore,
+} from "$lib/features/tab";
 import type { ParsedNoteCache } from "$lib/features/note/state/parsed_note_cache.svelte";
 import type { DiagnosticsStore } from "$lib/features/diagnostics";
 import {
@@ -920,6 +924,10 @@ export class NoteService {
 
   flush_secondary_note() {
     this.secondary_editor_manager?.get_editor()?.flush();
+  }
+
+  scroll_secondary_to_place(note_path: NotePath, place: NotePlace) {
+    this.secondary_editor_manager?.scroll_to_place(note_path, place);
   }
 
   private resolve_open_note_path(

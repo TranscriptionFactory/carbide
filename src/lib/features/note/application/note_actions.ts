@@ -7,6 +7,7 @@ import {
   open_existing_note_tab,
   open_note_in_secondary,
   try_open_tab,
+  type NotePlace,
 } from "$lib/features/tab";
 import type { NoteOpenResult } from "$lib/features/note/types/note_service_result";
 import {
@@ -562,17 +563,21 @@ export function register_note_actions(input: ActionRegistrationInput) {
 
   async function try_open_in_secondary_pane(
     note_path: string,
+    place: NotePlace,
   ): Promise<boolean> {
     const opens_there =
       stores.tab.active_pane === "secondary" &&
       note_path.endsWith(".md") &&
       stores.notes.notes.some((note) => note.path === note_path);
     if (!opens_there) return false;
-    await open_note_in_secondary(
+    const tab = await open_note_in_secondary(
       input,
       note_path as NotePath,
       note_name_from_path(note_path),
     );
+    if (tab && (place.fragment || place.line !== undefined)) {
+      services.note.scroll_secondary_to_place(note_path as NotePath, place);
+    }
     return true;
   }
 
@@ -685,7 +690,8 @@ export function register_note_actions(input: ActionRegistrationInput) {
           return;
         }
 
-        if (await try_open_in_secondary_pane(note_path)) return;
+        const place = { fragment: initial_fragment, line: parsed.line };
+        if (await try_open_in_secondary_pane(note_path, place)) return;
 
         const existing = await open_existing_note_tab(
           input,
@@ -786,7 +792,8 @@ export function register_note_actions(input: ActionRegistrationInput) {
           return;
         }
 
-        if (await try_open_in_secondary_pane(resolved)) return;
+        const place = { fragment: suffix.fragment, line: parsed.line };
+        if (await try_open_in_secondary_pane(resolved, place)) return;
 
         const existing = await open_existing_note_tab(
           input,

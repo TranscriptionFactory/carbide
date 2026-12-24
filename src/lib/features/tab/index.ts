@@ -2,6 +2,7 @@ export { register_tab_actions } from "$lib/features/tab/application/tab_actions"
 export { register_navigation_history_actions } from "$lib/features/tab/application/navigation_history_actions";
 export { TabService } from "$lib/features/tab/application/tab_service";
 export { SecondaryEditorManager } from "$lib/features/tab/application/secondary_editor_manager.svelte";
+export type { NotePlace } from "$lib/features/tab/application/secondary_editor_manager.svelte";
 export {
   capture_active_tab_snapshot,
   open_active_tab_note,

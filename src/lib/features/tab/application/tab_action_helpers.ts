@@ -206,6 +206,7 @@ export async function open_active_tab_note(
   if (is_note_shown(stores, active_tab)) return true;
 
   stores.ui.clear_selected_items();
+  seed_from_side_pane(input, active_tab);
   if (show_unsaved_note(stores, active_tab)) {
     stores.ui.set_selected_folder_path(
       parent_folder_path(active_tab.note_path),
@@ -216,19 +217,21 @@ export async function open_active_tab_note(
   return result.status !== "failed";
 }
 
-/** Returns null when the note has no tab in the primary pane. */
+/** Returns null when the note has no primary tab and no unsaved side text. */
 export async function open_existing_note_tab(
   input: ActionRegistrationInput,
   note_path: NotePath,
   options: OpenNoteTabOptions = {},
 ): Promise<NoteOpenResult | null> {
   const { stores } = input;
-  const tab = stores.tab.find_tab_in_pane("primary", note_path);
-  if (tab?.kind !== "note") return null;
-  if (stores.tab.active_tab_id !== tab.id) {
+  let tab = stores.tab.find_tab_in_pane("primary", note_path);
+  if (!tab && !has_unsaved_side_text(stores, note_path)) return null;
+  if (!tab || stores.tab.active_tab_id !== tab.id) {
     await capture_active_tab_snapshot(input);
   }
-  stores.tab.activate_tab(tab.id);
+  tab = try_open_tab(input, note_path, note_name_from_path(note_path));
+  if (tab?.kind !== "note") return { status: "skipped" };
+  seed_from_side_pane(input, tab);
   if (!is_note_shown(stores, tab)) show_unsaved_note(stores, tab, options);
   return read_tab_note(input, tab, options);
 }
