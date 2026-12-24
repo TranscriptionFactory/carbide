@@ -22,8 +22,11 @@
   class="ThemePreview"
   class:ThemePreview--interactive={interactive}
   onclick={handle_click}
-  onkeydown={(e) =>
-    e.key === "Enter" && handle_click(e as unknown as MouseEvent)}
+  onkeydown={(e) => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    handle_click(e as unknown as MouseEvent);
+  }}
   role={interactive ? "button" : undefined}
   tabindex={interactive ? 0 : undefined}
 >
