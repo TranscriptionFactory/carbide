@@ -18,6 +18,7 @@ use super::translate::{collect_paths, has_diff, is_mutating_kind, stated_kind};
 // PermissionEngine; this module only translates wire shapes.
 
 const INPUT_SUMMARY_CHARS: usize = 200;
+const NO_STATED_INPUT: &str = "The agent did not state the input of this call.";
 
 pub fn build_request_spec(
     agent_id: &str,
@@ -31,7 +32,7 @@ pub fn build_request_spec(
         .title
         .clone()
         .unwrap_or_else(|| tool_call_id.clone());
-    let raw_input = fields.raw_input.as_ref();
+    let raw_input = fields.raw_input.as_ref().filter(|input| !input.is_null());
     let target = raw_input.map(extract_tool_target).unwrap_or_default();
     let is_write = raw_input.is_some_and(is_write_input)
         || fields.content.as_deref().is_some_and(has_diff);
@@ -61,7 +62,8 @@ pub fn build_request_spec(
         kind,
         input_summary: raw_input
             .map(|input| summarize_json(input, INPUT_SUMMARY_CHARS))
-            .unwrap_or_default(),
+            .unwrap_or_else(|| NO_STATED_INPUT.to_string()),
+        arguments: raw_input.cloned(),
         paths,
         target,
         vault: vault.clone(),

@@ -199,6 +199,5 @@ fn dispatch_unknown_tool_returns_error() {
         id: Some(JsonRpcId::Number(1)),
     };
     let resp = router.handle_request(&req).unwrap();
-    let result = resp.result.unwrap();
-    assert!(result["isError"].as_bool().unwrap_or(false));
+    assert_eq!(resp.error.expect("an error").code, INVALID_PARAMS);
 }

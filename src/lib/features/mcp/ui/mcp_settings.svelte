@@ -19,7 +19,11 @@
 
   const { stores, services } = use_app_context();
 
-  const mcp_status = $derived(mcp_enabled ? stores.mcp.status : "off");
+  // `mcp_enabled` is the draft of the settings page. The server follows the saved
+  // setting.
+  const mcp_status = $derived(
+    stores.ui.editor_settings.mcp_enabled ? stores.mcp.status : "off",
+  );
   const setup_status = $derived(stores.mcp.setup_status);
 
   let setup_loading = $state<string | null>(null);

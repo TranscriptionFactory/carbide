@@ -105,6 +105,10 @@ pub const INTERNAL_ERROR: i32 = -32603;
 
 // --- MCP Protocol Types ---
 
+/// The newest one comes first. A client gets the version that it asks for when
+/// it is in this list, and the newest one when it is not.
+pub const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerInfo {
     pub name: String,

@@ -247,7 +247,7 @@ async fn a_ticket_lets_exactly_one_approved_mutating_call_through() {
     let table = Arc::new(ScopedTokenTable::default());
     let (token, policy) = chat_session(&table);
 
-    policy.grant_ticket(MUTATING_TOOL);
+    policy.grant_ticket(MUTATING_TOOL, None);
 
     let (_, json) = post_mcp(table.clone(), &token, &tools_call_body(MUTATING_TOOL)).await;
     assert!(
@@ -268,7 +268,7 @@ async fn a_ticket_for_one_tool_does_not_unblock_another() {
     let table = Arc::new(ScopedTokenTable::default());
     let (token, policy) = chat_session(&table);
 
-    policy.grant_ticket("delete_note");
+    policy.grant_ticket("delete_note", None);
 
     let (_, json) = post_mcp(table, &token, &tools_call_body(MUTATING_TOOL)).await;
     assert!(is_refusal(&json));
@@ -385,7 +385,7 @@ fn arguments_seen_by_the_tool(
     }))
     .unwrap();
     let mut router = McpRouter::new();
-    scope.policy.grant_ticket("append_note");
+    scope.policy.grant_ticket("append_note", arguments.as_ref());
     handle_scoped_request(&mut router, &request, &scope).unwrap();
     router.arguments_with_vault(arguments.as_ref(), || Some(vault_id_for_path("/vault-b")))
 }
@@ -493,9 +493,9 @@ fn a_call_to_another_vault_that_the_user_approved_still_runs() {
         policy.clone(),
         Some(vault_id_for_path("/vault-a")),
     );
-    policy.grant_ticket("update_note");
-
     let other = json!({ "path": "a.md", "vault_id": "vault-c" });
+    policy.grant_ticket("update_note", Some(&other));
+
     let result = call_result(&mut McpRouter::new(), &table, &token, "update_note", &other);
 
     assert_eq!(result, DISPATCHED);
@@ -525,4 +525,72 @@ fn a_change_of_auto_approve_applies_to_the_next_call_of_a_running_session() {
 
         assert_eq!(text != DISPATCHED, refused, "{auto_approve}: {text}");
     }
+}
+
+fn session_in_vault_a(table: &ScopedTokenTable) -> (String, Arc<SessionPolicy>) {
+    let policy = Arc::new(SessionPolicy::default());
+    let vault = Some(vault_id_for_path("/vault-a"));
+    (table.mint_scoped_token(ToolSelector::Full, policy.clone(), vault), policy)
+}
+
+#[test]
+fn with_auto_approve_off_a_read_of_another_vault_needs_an_approval() {
+    let table = ScopedTokenTable::default();
+    let (token, policy) = session_in_vault_a(&table);
+    let mut router = McpRouter::new();
+    let other = json!({ "path": "a.md", "vault_id": "vault-c" });
+
+    for tool in ["read_note", "search_notes", "list_notes", "git_log", "query_tasks"] {
+        let refused = call_result(&mut router, &table, &token, tool, &other);
+        assert!(refused.contains("vault-c") && refused.contains(tool), "{tool}: {refused}");
+
+        policy.grant_ticket(tool, Some(&other));
+        assert_eq!(call_result(&mut router, &table, &token, tool, &other), DISPATCHED, "{tool}");
+        assert_ne!(call_result(&mut router, &table, &token, tool, &other), DISPATCHED, "{tool}");
+    }
+}
+
+#[test]
+fn with_auto_approve_off_a_read_in_the_vault_of_the_session_needs_no_approval() {
+    let table = ScopedTokenTable::default();
+    let (token, _policy) = session_in_vault_a(&table);
+
+    for own in [
+        json!({ "path": "a.md" }),
+        json!({ "path": "a.md", "vault_id": vault_id_for_path("/vault-a") }),
+        json!({ "path": "a.md", "vault_id": null }),
+        json!({ "path": "a.md", "vault_id": "  " }),
+    ] {
+        let result = call_result(&mut McpRouter::new(), &table, &token, "read_note", &own);
+        assert_eq!(result, DISPATCHED, "{own}");
+    }
+}
+
+#[test]
+fn an_approval_for_one_note_does_not_change_another() {
+    let table = ScopedTokenTable::default();
+    let (token, policy) = session_in_vault_a(&table);
+    let mut router = McpRouter::new();
+    let approved = json!({ "path": "a.md", "content": "x" });
+    policy.grant_ticket("update_note", Some(&approved));
+
+    let other = json!({ "path": "b.md", "content": "x" });
+    let refused = call_result(&mut router, &table, &token, "update_note", &other);
+    assert!(refused.contains("auto-approve is off"), "{refused}");
+    assert_eq!(call_result(&mut router, &table, &token, "update_note", &approved), DISPATCHED);
+}
+
+#[test]
+fn an_approval_with_no_stated_input_pays_only_in_the_vault_of_the_session() {
+    let table = ScopedTokenTable::default();
+    let (token, policy) = session_in_vault_a(&table);
+    let mut router = McpRouter::new();
+    let other = json!({ "path": "a.md", "content": "x", "vault_id": "vault-c" });
+    let own = json!({ "path": "a.md", "content": "x" });
+    policy.grant_ticket("update_note", None);
+
+    let refused = call_result(&mut router, &table, &token, "update_note", &other);
+    assert!(refused.contains("vault-c"), "{refused}");
+    assert_eq!(call_result(&mut router, &table, &token, "update_note", &own), DISPATCHED);
+    assert_ne!(call_result(&mut router, &table, &token, "update_note", &own), DISPATCHED);
 }

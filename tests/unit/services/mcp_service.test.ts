@@ -98,6 +98,25 @@ describe("McpService", () => {
     expect(store.error).toBeNull();
   });
 
+  it("start shows the cause with no command prefix", async () => {
+    const store = new McpStore();
+    const port = create_mock_port({
+      start: vi
+        .fn()
+        .mockRejectedValue(
+          new Error(
+            "tauri invoke failed: http_server_start: The MCP server could not use port 3457: Address already in use (os error 98).",
+          ),
+        ),
+    });
+
+    await new McpService(port, store).start();
+
+    expect(store.error).toBe(
+      "The MCP server could not use port 3457: Address already in use (os error 98).",
+    );
+  });
+
   it("stop resets store even when port throws", async () => {
     const store = new McpStore();
     const port = create_mock_port({

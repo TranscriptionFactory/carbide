@@ -11,6 +11,7 @@ use crate::features::mcp::types::{
     method, InitializeParams, InitializeResult, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
     ResourcesCapability, ResourcesReadParams, ServerCapabilities, ServerInfo, ToolCallParams,
     ToolDefinition, ToolResult, ToolsCapability, INTERNAL_ERROR, INVALID_PARAMS, METHOD_NOT_FOUND,
+    PROTOCOL_VERSIONS,
 };
 
 pub struct McpRouter {
@@ -97,7 +98,7 @@ impl McpRouter {
     }
 
     fn handle_initialize(&mut self, params: Option<&Value>) -> Result<Value, JsonRpcError> {
-        let _init_params: InitializeParams = params
+        let init_params: InitializeParams = params
             .map(|p| serde_json::from_value(p.clone()))
             .transpose()
             .map_err(|e| JsonRpcError {
@@ -114,7 +115,7 @@ impl McpRouter {
         self.initialized = true;
 
         let result = InitializeResult {
-            protocol_version: "2024-11-05".into(),
+            protocol_version: negotiate_version(&init_params.protocol_version).into(),
             capabilities: ServerCapabilities {
                 tools: Some(ToolsCapability {
                     list_changed: false,
@@ -160,6 +161,14 @@ impl McpRouter {
                 message: "tools/call requires params with name".into(),
                 data: None,
             })?;
+
+        if !self
+            .get_tool_definitions()
+            .iter()
+            .any(|tool| tool.name == call_params.name)
+        {
+            return Err(unknown_tool(&call_params.name));
+        }
 
         let arguments = call_params.arguments.as_ref();
         let result = tools::notes::refuse_typed_operation(&call_params.name, arguments)
@@ -272,9 +281,8 @@ impl McpRouter {
     /// session, and the review of the turn does not cover the other vault.
     fn refuse_other_vault(&self, name: &str, arguments: Option<&Value>) -> Option<ToolResult> {
         let session_vault = self.session_vault.as_deref()?;
-        let named = arguments?.get("vault_id")?.as_str()?;
-        let is_other = !named.trim().is_empty() && named != session_vault;
-        (is_other && self.session_policy.auto_approve()).then(|| {
+        let named = named_other_vault(session_vault, arguments)?;
+        self.session_policy.auto_approve().then(|| {
             ToolResult::error(format!(
                 "Tool `{name}` was not executed. The call names the vault `{named}`, which is \
 different from the vault of this session (`{session_vault}`). While Auto-approve is on, only the \
@@ -323,6 +331,31 @@ impl Default for McpRouter {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn negotiate_version(requested: &str) -> &'static str {
+    PROTOCOL_VERSIONS
+        .into_iter()
+        .find(|version| *version == requested)
+        .unwrap_or(PROTOCOL_VERSIONS[0])
+}
+
+pub(crate) fn unknown_tool(name: &str) -> JsonRpcError {
+    JsonRpcError {
+        code: INVALID_PARAMS,
+        message: format!("Unknown tool: {name}"),
+        data: None,
+    }
+}
+
+/// The vault that a call names, if it is not the vault of its session. A blank
+/// `vault_id` counts as absent.
+pub(crate) fn named_other_vault<'a>(
+    session_vault: &str,
+    arguments: Option<&'a Value>,
+) -> Option<&'a str> {
+    let named = arguments?.get("vault_id")?.as_str()?;
+    (!named.trim().is_empty() && named != session_vault).then_some(named)
 }
 
 fn resource_error_to_jsonrpc(error: ResourceError) -> JsonRpcError {

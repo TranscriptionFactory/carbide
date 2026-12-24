@@ -15,7 +15,7 @@ use crate::features::mcp::auth;
 use crate::features::mcp::http::{HttpAppState, DEFAULT_PORT};
 use crate::features::mcp::resources::{self, ResourceError};
 use crate::features::mcp::router::McpRouter;
-use crate::features::mcp::types::ResourcesReadParams;
+use crate::features::mcp::types::{ResourcesReadParams, PROTOCOL_VERSIONS};
 use crate::features::mcp::shared_ops::{
     self, CreateNoteArgs as SharedCreateArgs, CreateResult, OpError,
 };
@@ -808,10 +808,12 @@ pub(crate) fn set_task_status(
     path: &str,
     line_number: usize,
     status: TaskStatus,
+    index: impl FnOnce(&str),
 ) -> Result<std::path::PathBuf, OpError> {
     let abs_path = shared_ops::resolve_note_abs(root, path)?;
     tasks_service::update_task_state_in_file(&abs_path, line_number, status)
         .map_err(OpError::Internal)?;
+    index(path);
     Ok(abs_path)
 }
 
@@ -829,6 +831,7 @@ async fn cli_tasks_update(
         &params.path,
         params.line_number,
         params.status,
+        |path| shared_ops::index_note(state.app(), &params.vault_id, path),
     ) {
         Ok(a) => a,
         Err(e) => return op_err_to_response(e),
@@ -915,7 +918,7 @@ async fn cli_mcp_inspect() -> axum::response::Response {
         "server": {
             "name": "carbide",
             "version": env!("CARGO_PKG_VERSION"),
-            "protocol_version": "2024-11-05"
+            "protocol_version": PROTOCOL_VERSIONS[0]
         },
         "transport": {
             "http_url": format!("http://127.0.0.1:{}/mcp", DEFAULT_PORT),

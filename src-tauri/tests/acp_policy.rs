@@ -166,14 +166,14 @@ fn checkpoint_approval_issues_one_http_ticket_but_rejection_issues_none() {
             })).unwrap();
             let spec = build_spec("claude", &request);
             assert_eq!(engine.evaluate(&policy, &spec), Evaluation::Prompt);
-            assert!(!policy.consume_ticket("create_checkpoint"));
+            assert!(!policy.consume_ticket("create_checkpoint", None, false));
             let answer = settle_prompt(&Arc::new(Mutex::new(None)), "request-1", &policy, &spec,
                 ParkOutcome::Selected { option_id: "choice".into(), kind: choice, auto: false });
             assert_eq!(answer.as_deref(), Some("choice"));
-            assert!(!policy.consume_ticket("rename_note"));
-            assert_eq!(policy.consume_ticket("create_checkpoint"),
+            assert!(!policy.consume_ticket("rename_note", None, false));
+            assert_eq!(policy.consume_ticket("create_checkpoint", None, false),
                 matches!(choice, PermissionOptionKind::AllowOnce | PermissionOptionKind::AllowAlways));
-            assert!(!policy.consume_ticket("create_checkpoint"));
+            assert!(!policy.consume_ticket("create_checkpoint", None, false));
         }
     }
 }
@@ -194,7 +194,7 @@ fn unrelated_explicit_kinds_and_read_only_tools_keep_their_behavior() {
         if !mutating {
             let policy = SessionPolicy::default();
             policy.grant_for(&spec);
-            assert!(!policy.consume_ticket(name.trim_start_matches("mcp__carbide__")));
+            assert!(!policy.consume_ticket(name.trim_start_matches("mcp__carbide__"), spec.arguments.as_ref(), false));
         }
     }
 }
@@ -1054,4 +1054,71 @@ fn a_relative_path_next_to_a_folder_gets_no_folder_grant() {
     ] {
         assert!(always_label(&edit(input.clone())).is_some(), "{input}");
     }
+}
+
+#[test]
+fn an_approval_pays_for_the_arguments_of_the_request_only() {
+    let input = json!({ "path": "a.md", "content": "x".repeat(5000) });
+    let request = tool_call(json!({ "title": "mcp__carbide__save_memory", "kind": "other", "rawInput": input }));
+    let policy = SessionPolicy::default();
+    policy.grant_for(&build_spec("claude", &request));
+
+    let other = json!({ "path": "b.md", "content": "x".repeat(5000) });
+    assert!(!policy.consume_ticket("save_memory", Some(&other), false));
+    assert!(policy.consume_ticket("save_memory", Some(&input), false));
+}
+
+#[test]
+fn an_approved_read_of_another_vault_gives_a_ticket() {
+    for name in ["mcp__carbide__read_note", "read_note"] {
+        let input = json!({ "path": "a.md", "vault_id": "vault-c" });
+        let request = tool_call(json!({ "title": name, "kind": "other", "rawInput": input }));
+        assert_eq!(evaluate(&request), Evaluation::Prompt, "{name}");
+        let policy = SessionPolicy::default();
+        policy.grant_for(&build_spec("claude", &request));
+
+        let other = json!({ "path": "b.md", "vault_id": "vault-c" });
+        assert!(!policy.consume_ticket("read_note", Some(&other), false), "{name}");
+        assert!(policy.consume_ticket("read_note", Some(&input), false), "{name}");
+    }
+}
+
+#[test]
+fn a_read_in_the_vault_of_the_session_gives_no_ticket() {
+    let own = VaultRoot::new("/vault").id().to_string();
+    for input in [json!({ "path": "a.md" }), json!({ "path": "a.md", "vault_id": own })] {
+        let request = tool_call(json!({ "title": "mcp__carbide__read_note", "kind": "other", "rawInput": input }));
+        let policy = SessionPolicy::default();
+        policy.grant_for(&build_spec("claude", &request));
+
+        assert!(!policy.consume_ticket("read_note", Some(&input), false), "{input}");
+    }
+}
+
+#[test]
+fn a_request_with_no_input_says_so_and_pays_for_one_call_with_arguments() {
+    for call in [
+        json!({ "title": "mcp__carbide__save_memory", "kind": "other" }),
+        json!({ "title": "mcp__carbide__save_memory", "kind": "edit", "rawInput": null }),
+    ] {
+        let spec = build_spec("custom", &tool_call(call.clone()));
+        assert!(spec.input_summary.contains("did not state the input"), "{call}");
+        let policy = SessionPolicy::default();
+        policy.grant_for(&spec);
+
+        let input = json!({ "content": "x" });
+        assert!(policy.consume_ticket("save_memory", Some(&input), false), "{call}");
+        assert!(!policy.consume_ticket("save_memory", Some(&input), false), "{call}");
+    }
+}
+
+#[test]
+fn a_request_with_an_empty_input_is_shown_and_paid_as_stated() {
+    let request = tool_call(json!({ "title": "mcp__carbide__save_memory", "kind": "other", "rawInput": {} }));
+    let spec = build_spec("custom", &request);
+    assert_eq!(spec.input_summary, "{}");
+    let policy = SessionPolicy::default();
+    policy.grant_for(&spec);
+
+    assert!(!policy.consume_ticket("save_memory", Some(&json!({ "content": "x" })), false));
 }
