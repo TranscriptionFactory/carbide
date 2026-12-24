@@ -67,6 +67,8 @@ function setup() {
         store.set_markdown(note.meta.id, as_markdown_text(text));
       return { note_id: note.meta.id, markdown: note.markdown };
     },
+    flush_shared_document: () => {},
+    mark_clean: () => {},
     sync_visual_from_markdown_undoable: vi.fn((markdown: string) => {
       live[pane] = markdown;
     }),
@@ -91,13 +93,13 @@ function setup() {
     create_mock_index_port(),
     primary_store,
     tab_store,
-    () => 1,
     () => {},
     on_file_written,
     () => ({
       primary: editor(primary_store, "primary"),
       secondary,
       secondary_store,
+      is_vault_open: () => true,
     }),
   );
   return {

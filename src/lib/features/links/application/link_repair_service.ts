@@ -1,7 +1,9 @@
+import { tick } from "svelte";
 import type { NotesPort } from "$lib/features/note";
 import type { SearchPort, WorkspaceIndexPort } from "$lib/features/search";
 import type { EditorService, EditorStore } from "$lib/features/editor";
-import type { TabStore } from "$lib/features/tab";
+import type { Pane, TabStore } from "$lib/features/tab";
+import type { OpenNoteState } from "$lib/shared/types/editor";
 import {
   as_markdown_text,
   as_note_path,
@@ -28,13 +30,17 @@ export type LinkRepairProgress = {
 
 type RepairEditor = Pick<
   EditorService,
-  "flush" | "sync_visual_from_markdown_undoable"
+  | "flush"
+  | "flush_shared_document"
+  | "mark_clean"
+  | "sync_visual_from_markdown_undoable"
 >;
 
 type RepairEditors = {
   primary: RepairEditor | null;
   secondary: RepairEditor | null;
   secondary_store: EditorStore | null;
+  is_vault_open: (vault_id: VaultId) => boolean;
 };
 
 type RewriteTarget = {
@@ -47,12 +53,37 @@ type RewriteTarget = {
 
 type RewriteStatus = "unchanged" | "rewritten" | "failed";
 
-type UnsavedText = {
-  read: () => MarkdownText | null;
-  replace: (markdown: MarkdownText) => void;
+type RewriteAttempt = RewriteStatus | "text_changed";
+
+type OpenPane = {
+  pane: Pane;
+  note: OpenNoteState;
+  store: EditorStore;
+  editor: RepairEditor | null;
 };
 
-const MAX_REWRITES_WHILE_TYPING = 5;
+type OpenCopy = {
+  place: string;
+  note: OpenNoteState;
+  show_unsaved: (markdown: MarkdownText) => void;
+};
+
+const MAX_ATTEMPTS = 3;
+
+function same_copies(before: OpenCopy[], after: OpenCopy[]): boolean {
+  return (
+    before.length === after.length &&
+    before.every(({ place, note }, index) => {
+      const other = after[index];
+      return (
+        other?.place === place &&
+        other.note.markdown === note.markdown &&
+        other.note.is_dirty === note.is_dirty &&
+        other.note.meta.mtime_ms === note.meta.mtime_ms
+      );
+    })
+  );
+}
 
 export class LinkRepairService {
   constructor(
@@ -61,7 +92,6 @@ export class LinkRepairService {
     private readonly index_port: WorkspaceIndexPort,
     private readonly editor_store: EditorStore,
     private readonly tab_store: TabStore,
-    private readonly now_ms: () => number,
     private readonly close_editor_buffer: (path: NotePath) => void = () => {},
     private readonly on_file_written: (
       path: string,
@@ -71,116 +101,96 @@ export class LinkRepairService {
       primary: null,
       secondary: null,
       secondary_store: null,
+      is_vault_open: () => true,
     }),
   ) {}
 
-  private find_matching_open_note(
-    note_path: NotePath,
-    old_source_path: string,
-    new_source_path: string,
-  ) {
-    const open_note = this.editor_store.open_note;
-    if (!open_note) return null;
-    if (open_note.meta.id === note_path) return open_note;
-    if (
-      old_source_path !== new_source_path &&
-      String(open_note.meta.id) === old_source_path
-    ) {
-      return open_note;
-    }
-    return null;
+  // Until the tabs follow a move, a note is open at its old path. A path that
+  // the same move takes from a different note still shows that other note.
+  private is_target(target: RewriteTarget, path: string): boolean {
+    if (path === target.old_source_path) return true;
+    return path === String(target.note_path) && !(path in target.target_map);
   }
 
-  private show_in_primary_editor(markdown: MarkdownText): void {
-    const open_note = this.editor_store.open_note;
-    if (!open_note) return;
-    this.editor_store.set_open_note({
-      ...open_note,
-      markdown,
-      buffer_id: `${open_note.buffer_id}:repair-links:${String(this.now_ms())}`,
+  private open_panes(target: RewriteTarget): OpenPane[] {
+    const { primary, secondary, secondary_store, is_vault_open } =
+      this.get_editors();
+    if (!is_vault_open(target.vault_id)) return [];
+    const panes = [
+      { pane: "primary", editor: primary, store: this.editor_store },
+      { pane: "secondary", editor: secondary, store: secondary_store },
+    ] as const;
+    return panes.flatMap(({ pane, editor, store }) => {
+      const note = store?.open_note;
+      if (!store || !note || !this.is_target(target, note.meta.id)) return [];
+      return [{ pane, editor, store, note }];
     });
   }
 
-  // Text that is only in an editor or in a tab gets its links there: a write
-  // to disk below it makes the next save a conflict or drops the text.
-  private find_unsaved_text(target: RewriteTarget): UnsavedText | null {
-    const is_target = (path: string) =>
-      path === String(target.note_path) || path === target.old_source_path;
-    const editors = this.get_editors();
-
-    const primary_note = this.editor_store.open_note;
-    if (primary_note && is_target(primary_note.meta.id)) {
-      if (!primary_note.is_dirty) return null;
-      return {
-        read: () => {
-          editors.primary?.flush();
-          return this.editor_store.open_note?.markdown ?? null;
-        },
-        replace: (markdown) => {
-          this.show_in_primary_editor(markdown);
-        },
-      };
+  private open_copies(target: RewriteTarget): OpenCopy[] {
+    const panes = this.open_panes(target);
+    if (panes.some(({ note }) => note.is_dirty)) {
+      for (const { editor } of panes) editor?.flush_shared_document();
+      for (const { editor } of panes) editor?.flush();
     }
-
-    const { secondary, secondary_store } = editors;
-    const secondary_note = secondary_store?.open_note;
-    if (
-      secondary &&
-      secondary_note?.is_dirty &&
-      is_target(secondary_note.meta.id)
-    ) {
-      return {
-        read: () => {
-          secondary.flush();
-          return secondary_store?.open_note?.markdown ?? null;
+    return [
+      ...this.open_panes(target).map((pane) => ({
+        place: pane.pane,
+        note: pane.note,
+        show_unsaved: (markdown: MarkdownText) => {
+          this.show_unsaved(pane, markdown);
         },
-        replace: (markdown) => {
-          secondary.sync_visual_from_markdown_undoable(markdown);
-          secondary_store?.set_markdown(secondary_note.meta.id, markdown);
-        },
-      };
-    }
-
-    return this.find_unsaved_cached_text(is_target);
+      })),
+      ...this.unsaved_background_tabs(target),
+    ];
   }
 
-  private find_unsaved_cached_text(
-    is_target: (path: string) => boolean,
-  ): UnsavedText | null {
-    const tab = this.tab_store.tabs.find(
-      (entry) =>
-        entry.kind === "note" &&
-        is_target(entry.note_path) &&
-        this.tab_store.get_cached_note(entry.id)?.is_dirty,
-    );
-    if (!tab) return null;
-    return {
-      read: () => this.tab_store.get_cached_note(tab.id)?.markdown ?? null,
-      replace: (markdown) => {
-        const cached = this.tab_store.get_cached_note(tab.id);
-        if (cached) {
-          this.tab_store.set_cached_note(tab.id, { ...cached, markdown });
-        }
-      },
-    };
+  // The cached text of a tab that a pane shows is older than the pane.
+  private unsaved_background_tabs(target: RewriteTarget): OpenCopy[] {
+    if (!this.get_editors().is_vault_open(target.vault_id)) return [];
+    const shown = this.open_panes(target);
+    return this.tab_store.tabs.flatMap((tab) => {
+      if (tab.kind !== "note" || !this.is_target(target, tab.note_path)) {
+        return [];
+      }
+      const note = this.tab_store.get_cached_note(tab.id);
+      if (!note?.is_dirty) return [];
+      const is_shown = shown.some(
+        (open) => open.pane === tab.pane && open.note.meta.id === tab.note_path,
+      );
+      if (is_shown) return [];
+      return [
+        {
+          place: tab.id,
+          note,
+          show_unsaved: (markdown: MarkdownText) => {
+            this.tab_store.set_cached_note(tab.id, { ...note, markdown });
+          },
+        },
+      ];
+    });
   }
 
-  // The user can type while the rewrite runs, so a rewrite counts only when
-  // the text it started from is still the current text.
-  private async rewrite_unsaved_text(
-    target: RewriteTarget,
-    unsaved: UnsavedText,
-  ): Promise<RewriteStatus> {
-    for (let count = 0; count < MAX_REWRITES_WHILE_TYPING; count += 1) {
-      const markdown = unsaved.read();
-      if (markdown === null) return "failed";
-      const result = await this.rewrite(target, markdown);
-      if (unsaved.read() !== markdown) continue;
-      if (!result.changed) return "unchanged";
-      unsaved.replace(as_markdown_text(result.markdown));
-      return "rewritten";
+  private show_unsaved(open: OpenPane, markdown: MarkdownText): void {
+    const { editor, store, note } = open;
+    // An editor that did not follow a switch of the note yet holds the text of
+    // the note before it. The store is then the source of its next document.
+    if (editor?.flush()?.note_id === note.meta.id) {
+      editor.sync_visual_from_markdown_undoable(markdown);
     }
-    return "failed";
+    store.set_markdown(note.meta.id, markdown);
+    store.set_dirty(note.meta.id, true);
+    this.refresh_tab_cache(open);
+  }
+
+  private refresh_tab_cache({ pane, store }: OpenPane): void {
+    const note = store.open_note;
+    if (!note) return;
+    const tab = this.tab_store.find_tab_in_pane(pane, note.meta.path);
+    if (tab?.kind !== "note" || tab.note_path !== note.meta.path) return;
+    if (this.tab_store.get_cached_note(tab.id)) {
+      this.tab_store.set_cached_note(tab.id, note);
+    }
   }
 
   private rewrite(target: RewriteTarget, markdown: MarkdownText) {
@@ -193,75 +203,168 @@ export class LinkRepairService {
     );
   }
 
-  private async rewrite_open_note(
-    target: RewriteTarget,
-    open_note: NonNullable<EditorStore["open_note"]>,
-  ): Promise<RewriteStatus> {
-    const result = await this.rewrite(target, open_note.markdown);
-    if (!result.changed) return "unchanged";
-    if (this.editor_store.open_note?.markdown !== open_note.markdown) {
-      return this.rewrite_note_text(target);
-    }
-    if (this.editor_store.open_note.is_dirty) {
-      return this.rewrite_note_text(target);
-    }
-
-    const rewritten = as_markdown_text(result.markdown);
-    this.show_in_primary_editor(rewritten);
-    const new_mtime = await this.write_guarded(
-      target.vault_id,
-      target.note_path,
-      rewritten,
-      open_note.meta.mtime_ms,
-    );
-    if (new_mtime === null) return "failed";
-    this.editor_store.update_mtime(open_note.meta.id, new_mtime);
-    await this.index_port.upsert_note(target.vault_id, target.note_path);
-    return "rewritten";
-  }
-
-  private async rewrite_closed_note(
-    target: RewriteTarget,
-  ): Promise<RewriteStatus> {
-    const { vault_id, note_path, old_source_path, new_source_path } = target;
-    const doc = await this.notes_port.read_note(vault_id, note_path);
-    const result = await this.rewrite(target, doc.markdown);
-    if (!result.changed) return "unchanged";
-
-    const new_mtime = await this.write_guarded(
-      vault_id,
-      note_path,
-      as_markdown_text(result.markdown),
-      doc.meta.mtime_ms,
-    );
-    if (new_mtime === null) return "failed";
-
-    await this.index_port.upsert_note(vault_id, note_path);
-    this.tab_store.invalidate_cache_by_path(note_path);
-
-    if (old_source_path !== new_source_path) {
-      const old_note_path = as_note_path(old_source_path);
-      this.tab_store.invalidate_cache_by_path(old_note_path);
-      this.close_editor_buffer(old_note_path);
-    }
-
-    this.close_editor_buffer(note_path);
-    return "rewritten";
-  }
-
+  // The user can type, save or change notes during each await, so a rewrite
+  // counts only when the text it started from is still the current text.
   private async rewrite_note_text(
     target: RewriteTarget,
   ): Promise<RewriteStatus> {
-    const unsaved = this.find_unsaved_text(target);
-    if (unsaved) return this.rewrite_unsaved_text(target, unsaved);
+    let is_file_rewritten = false;
+    for (let count = 0; count < MAX_ATTEMPTS; count += 1) {
+      const copies = this.open_copies(target);
+      const has_unsaved_text = copies.some(({ note }) => note.is_dirty);
+      const attempt = has_unsaved_text
+        ? await this.rewrite_unsaved_text(target, copies)
+        : await this.rewrite_saved_note(target, copies, () => {
+            is_file_rewritten = true;
+          });
+      if (attempt === "text_changed") continue;
+      return attempt === "unchanged" && is_file_rewritten
+        ? "rewritten"
+        : attempt;
+    }
+    return "failed";
+  }
 
-    const open_note = this.find_matching_open_note(
-      target.note_path,
-      target.old_source_path,
-      target.new_source_path,
+  // Text that is only in an editor or in a tab gets its links there: a write
+  // to disk below it makes the next save a conflict or drops the text.
+  private async rewrite_unsaved_text(
+    target: RewriteTarget,
+    copies: OpenCopy[],
+  ): Promise<RewriteAttempt> {
+    const results = await Promise.all(
+      copies.map(({ note }) => this.rewrite(target, note.markdown)),
     );
-    if (open_note) return this.rewrite_open_note(target, open_note);
-    return this.rewrite_closed_note(target);
+    if (!same_copies(copies, this.open_copies(target))) return "text_changed";
+    if (!results.some(({ changed }) => changed)) return "unchanged";
+    copies.forEach((copy, index) => {
+      const result = results[index];
+      if (result?.changed) {
+        copy.show_unsaved(as_markdown_text(result.markdown));
+      }
+    });
+    return "rewritten";
+  }
+
+  private async rewrite_saved_note(
+    target: RewriteTarget,
+    copies: OpenCopy[],
+    on_file_rewritten: () => void,
+  ): Promise<RewriteAttempt> {
+    const { vault_id, note_path } = target;
+    const source =
+      copies.find(({ place }) => place === "primary")?.note ??
+      (await this.notes_port.read_note(vault_id, note_path));
+    const result = await this.rewrite(target, source.markdown);
+    if (!same_copies(copies, this.open_copies(target))) return "text_changed";
+    if (!result.changed) return "unchanged";
+
+    const markdown = as_markdown_text(result.markdown);
+    const mtime_ms = await this.write_guarded(
+      vault_id,
+      note_path,
+      markdown,
+      source.meta.mtime_ms,
+    );
+    if (mtime_ms === null) {
+      if (!same_copies(copies, this.open_copies(target))) return "text_changed";
+      if (this.get_editors().is_vault_open(vault_id)) {
+        this.tab_store.mark_conflict(note_path);
+      }
+      return "failed";
+    }
+    on_file_rewritten();
+    this.accept_write_below_unsaved_text(
+      target,
+      source.meta.mtime_ms,
+      mtime_ms,
+    );
+    await this.show_written_text(target, markdown, mtime_ms);
+    await this.index_port.upsert_note(vault_id, note_path);
+    const has_unsaved_text = this.open_copies(target).some(
+      ({ note }) => note.is_dirty,
+    );
+    return has_unsaved_text ? "text_changed" : "rewritten";
+  }
+
+  // Unsaved text that started from the file before the rewrite can be saved
+  // over it. Text from an older file keeps its time, so its save is a conflict.
+  private accept_write_below_unsaved_text(
+    target: RewriteTarget,
+    previous_mtime_ms: number,
+    mtime_ms: number,
+  ): void {
+    for (const { store, note } of this.open_panes(target)) {
+      if (note.is_dirty && note.meta.mtime_ms === previous_mtime_ms) {
+        store.update_mtime(note.meta.id, mtime_ms);
+      }
+    }
+    for (const { place, note } of this.unsaved_background_tabs(target)) {
+      if (note.meta.mtime_ms !== previous_mtime_ms) continue;
+      this.tab_store.set_cached_note(place, {
+        ...note,
+        meta: { ...note.meta, mtime_ms },
+      });
+    }
+  }
+
+  private async show_written_text(
+    target: RewriteTarget,
+    markdown: MarkdownText,
+    mtime_ms: number,
+  ): Promise<void> {
+    this.close_unused_buffers(target);
+    const panes = this.open_panes(target);
+    if (panes.some(({ note }) => note.is_dirty)) return;
+
+    for (const { store, note } of panes) {
+      store.update_mtime(note.meta.id, mtime_ms);
+    }
+    this.refresh_saved_tabs(target, markdown, mtime_ms);
+    for (const pane of panes) this.show_unsaved(pane, markdown);
+    // The source editor takes the text of the store in an effect, and
+    // mark_clean compares with the text of that editor.
+    await tick();
+    for (const { place } of this.open_copies(target)) {
+      const pane = this.open_panes(target).find((open) => open.pane === place);
+      if (pane?.note.markdown !== markdown) continue;
+      pane.store.mark_clean(pane.note.meta.id, mtime_ms);
+      pane.editor?.mark_clean(markdown);
+      this.refresh_tab_cache(pane);
+    }
+  }
+
+  // The second pane exists only while its tab has a cached note, and a moved
+  // note is not at the path of its tab yet: that cache gets the new text.
+  private refresh_saved_tabs(
+    target: RewriteTarget,
+    markdown: MarkdownText,
+    mtime_ms: number,
+  ): void {
+    if (!this.get_editors().is_vault_open(target.vault_id)) return;
+    for (const tab of this.tab_store.tabs) {
+      if (tab.kind !== "note" || !this.is_target(target, tab.note_path)) {
+        continue;
+      }
+      const cached = this.tab_store.get_cached_note(tab.id);
+      if (!cached || cached.is_dirty) continue;
+      if (tab.id === this.tab_store.secondary_tab?.id) {
+        this.tab_store.set_cached_note(tab.id, {
+          ...cached,
+          markdown,
+          meta: { ...cached.meta, mtime_ms },
+        });
+      } else {
+        this.tab_store.clear_cached_note(tab.id);
+      }
+    }
+  }
+
+  private close_unused_buffers(target: RewriteTarget): void {
+    const open_path = this.editor_store.open_note?.meta.id;
+    const paths = new Set([target.old_source_path, String(target.note_path)]);
+    for (const path of paths) {
+      if (path !== open_path) this.close_editor_buffer(as_note_path(path));
+    }
   }
 
   // Link repair has no user to prompt, so a note that moved under the rewrite
@@ -284,7 +387,6 @@ export class LinkRepairService {
       this.on_file_written(note_path, new_mtime);
       return new_mtime;
     } catch (error) {
-      this.tab_store.mark_conflict(note_path);
       log.warn("Link rewrite skipped: the note was not written", {
         note_path,
         error: error_message(error),

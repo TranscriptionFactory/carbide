@@ -658,7 +658,6 @@ export function create_app_context(input: {
     input.ports.index,
     stores.editor,
     stores.tab,
-    now_ms,
     (path) => {
       editor_service.close_buffer(path);
     },
@@ -670,6 +669,7 @@ export function create_app_context(input: {
       primary: editor_service,
       secondary: secondary_editor_manager.get_editor(),
       secondary_store: secondary_editor_manager.get_editor_store(),
+      is_vault_open: (vault_id) => stores.vault.vault?.id === vault_id,
     }),
   );
 
