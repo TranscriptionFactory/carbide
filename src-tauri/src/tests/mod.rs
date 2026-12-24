@@ -547,3 +547,6 @@ mod context_search_errors;
 
 #[path = "../../tests/blank_properties.rs"]
 mod blank_properties;
+
+#[path = "../../tests/cjk_search.rs"]
+mod cjk_search;

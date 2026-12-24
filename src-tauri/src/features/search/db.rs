@@ -1,5 +1,6 @@
 use crate::features::git::service::has_held_edits;
 use crate::features::notes::service as notes_service;
+use crate::features::search::cjk_tokenizer::{self, is_cjk};
 use crate::features::search::model::{IndexNoteMeta, LineRange, ScopeFilter, SearchHit, SearchScope};
 use crate::features::search::embed_scope::NoteEmbedFacts;
 use crate::features::search::embedding_model;
@@ -1055,6 +1056,53 @@ fn fts_schema_needs_migration(conn: &Connection) -> bool {
     }
 }
 
+fn fts_tokenizer_needs_migration(conn: &Connection) -> bool {
+    let sql = "SELECT sql FROM sqlite_master WHERE type='table' AND name='notes_fts'";
+    match conn.query_row(sql, [], |row| row.get::<_, String>(0)) {
+        Ok(ddl) => !ddl.contains(cjk_tokenizer::TOKENIZER_NAME),
+        Err(_) => false,
+    }
+}
+
+fn create_fts_table(name: &str) -> String {
+    format!(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS {name} USING fts5(
+            {EXPECTED_FTS_COLUMNS},
+            tokenize='{} remove_diacritics 2'
+        );",
+        cjk_tokenizer::TOKENIZER_NAME
+    )
+}
+
+const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(5000);
+const TOKENIZER_MIGRATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Builds the text index again from its own text. The note rows and the vectors
+/// stay, so nothing is read from the vault or embedded again. One transaction
+/// holds all of it: a stop leaves the old table, and the next open starts again.
+/// A second connection waits for the first and then finds the work done.
+fn rebuild_fts_with_current_tokenizer(conn: &Connection) -> Result<(), String> {
+    conn.busy_timeout(TOKENIZER_MIGRATION_TIMEOUT).map_err(|e| e.to_string())?;
+    let result = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())
+        .and_then(|tx| {
+            if fts_tokenizer_needs_migration(&tx) {
+                tx.execute_batch(&format!(
+                    "{}
+                     INSERT INTO notes_fts_next ({EXPECTED_FTS_COLUMNS})
+                         SELECT {EXPECTED_FTS_COLUMNS} FROM notes_fts;
+                     DROP TABLE notes_fts;
+                     ALTER TABLE notes_fts_next RENAME TO notes_fts;",
+                    create_fts_table("notes_fts_next")
+                ))
+                .map_err(|e| e.to_string())?;
+            }
+            tx.commit().map_err(|e| e.to_string())
+        });
+    conn.busy_timeout(BUSY_TIMEOUT).map_err(|e| e.to_string())?;
+    result.map_err(|e| format!("rebuild the text index: {e}"))
+}
+
 fn tasks_schema_needs_migration(conn: &Connection) -> bool {
     let sql = "SELECT sql FROM sqlite_master WHERE type='table' AND name='tasks'";
     match conn.query_row(sql, [], |row| row.get::<_, String>(0)) {
@@ -1105,6 +1153,8 @@ fn schema_version(conn: &Connection) -> i32 {
 }
 
 fn init_schema(conn: &Connection) -> Result<(), String> {
+    cjk_tokenizer::register(conn)?;
+
     // Every connection open used to replay the whole schema: ~35 `ALTER TABLE
     // notes ADD COLUMN` attempts that fail one by one once the columns exist,
     // plus the CREATE TABLE/INDEX batch. The pragma makes that a header read on
@@ -1117,8 +1167,13 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
     let sections_drifted = sections_schema_needs_migration(conn);
     let tags_drifted = tags_schema_needs_migration(conn);
     let drifted = fts_drifted || tasks_drifted || sections_drifted || tags_drifted;
-    if !drifted && schema_version(conn) >= SCHEMA_VERSION {
+    let tokenizer_drifted = !fts_drifted && fts_tokenizer_needs_migration(conn);
+    if !drifted && !tokenizer_drifted && schema_version(conn) >= SCHEMA_VERSION {
         return Ok(());
+    }
+
+    if tokenizer_drifted {
+        rebuild_fts_with_current_tokenizer(conn)?;
     }
 
     if fts_drifted {
@@ -1160,10 +1215,7 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
             size_bytes INTEGER NOT NULL
         );
 
-        CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
-            {EXPECTED_FTS_COLUMNS},
-            tokenize='unicode61 remove_diacritics 2'
-        );
+        {}
 
         CREATE TABLE IF NOT EXISTS outlinks (
             source_path TEXT NOT NULL,
@@ -1264,7 +1316,8 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
         );
-        "
+        ",
+        create_fts_table("notes_fts")
     ))
     .map_err(|e| e.to_string())?;
 
@@ -1365,7 +1418,7 @@ fn try_init_vector_tables(conn: &Connection) {
 
 pub fn open_search_db_at_path(path: &Path) -> Result<Connection, String> {
     let conn = Connection::open(path).map_err(|e| e.to_string())?;
-    conn.busy_timeout(std::time::Duration::from_millis(5000))
+    conn.busy_timeout(BUSY_TIMEOUT)
         .map_err(|e| e.to_string())?;
     apply_connection_pragmas(&conn)?;
     init_schema(&conn)?;
@@ -3241,11 +3294,28 @@ fn content_terms(query: &str) -> Vec<String> {
         .split(|c: char| !c.is_alphanumeric() && c != '\'')
         .filter(|word| !word.to_lowercase().ends_with("n't"))
         .flat_map(fts_terms)
+        .flat_map(|term| split_cjk_pairs(&term))
         .filter(|term| {
             let word = term.to_lowercase();
             !FUNCTION_WORDS.contains(&word.as_str()) && seen.insert(word)
         })
         .take(MAX_CONTENT_TERMS)
+        .collect()
+}
+
+/// Chinese and Japanese have no spaces to tell the words of a question apart, so
+/// each two characters in sequence are a term. Most words have two or more.
+fn split_cjk_pairs(term: &str) -> Vec<String> {
+    let chars: Vec<char> = term.chars().collect();
+    chars
+        .chunk_by(|a, b| is_cjk(*a) == is_cjk(*b))
+        .flat_map(|run| {
+            if is_cjk(run[0]) && run.len() > 2 {
+                run.windows(2).map(String::from_iter).collect()
+            } else {
+                vec![String::from_iter(run)]
+            }
+        })
         .collect()
 }
 
@@ -4742,6 +4812,62 @@ more text").expect("note");
             word_count INTEGER NOT NULL,
             PRIMARY KEY (path, heading_id)
         );";
+
+    #[test]
+    fn a_text_index_rebuild_that_stops_leaves_the_old_table_for_the_next_open() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let path = tmp.path().join("search.db");
+        let conn = open_search_db_at_path(&path).expect("open");
+        conn.execute_batch(
+            "DROP TABLE notes_fts;
+             CREATE VIRTUAL TABLE notes_fts USING fts5(
+                 title, name, path, body, tokenize='unicode61 remove_diacritics 2'
+             );",
+        )
+        .expect("older table");
+        for n in 0..200 {
+            conn.execute(
+                "INSERT INTO notes_fts VALUES ('t', 'n', ?1, ?2)",
+                params![format!("{n}.md"), "学习 words ".repeat(500)],
+            )
+            .expect("row");
+        }
+        let pages: i64 = conn.query_row("PRAGMA page_count", [], |row| row.get(0)).expect("pages");
+        conn.query_row(&format!("PRAGMA max_page_count = {}", pages + 20), [], |_| Ok(()))
+            .expect("limit");
+
+        let error = init_schema(&conn).expect_err("the disk is full");
+
+        assert!(error.contains("full"), "{error}");
+        assert!(fts_tokenizer_needs_migration(&conn));
+        assert_eq!(count_table(&conn, "notes_fts"), 200);
+        drop(conn);
+
+        let reopened = open_search_db_at_path(&path).expect("the next open repairs it");
+        assert!(!fts_tokenizer_needs_migration(&reopened));
+        assert_eq!(count_table(&reopened, "notes_fts"), 200);
+        assert_eq!(count_table(&reopened, "sqlite_master WHERE name LIKE 'notes_fts_next%'"), 0);
+    }
+
+    #[test]
+    fn a_connection_without_the_tokenizer_reports_it_and_does_not_crash() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let path = tmp.path().join("search.db");
+        drop(open_search_db_at_path(&path).expect("open"));
+
+        let older_app = Connection::open(&path).expect("raw open");
+
+        let error = older_app
+            .query_row("SELECT COUNT(*) FROM notes_fts", [], |row| row.get::<_, i64>(0))
+            .expect_err("no tokenizer");
+        assert!(error.to_string().contains("no such tokenizer"), "{error}");
+        assert_eq!(note_count(&older_app), 0);
+    }
+
+    fn count_table(conn: &Connection, table: &str) -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+            .expect("count")
+    }
 
     fn seed_note(conn: &Connection) {
         conn.execute(

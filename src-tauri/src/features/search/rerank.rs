@@ -1,3 +1,4 @@
+use crate::features::search::cjk_tokenizer::is_cjk;
 use crate::features::search::db::{self as search_db, KeywordRule};
 use crate::features::search::embeddings::{usable_query_vector, EmbeddingService};
 use crate::features::search::hnsw_index::VectorIndex;
@@ -191,7 +192,13 @@ impl QueryWords {
         let passage = passage.to_lowercase();
         let starts: Vec<&str> =
             passage.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-        self.0.iter().filter(|word| starts.iter().any(|s| s.starts_with(word.as_str()))).count()
+        self.0
+            .iter()
+            .filter(|word| {
+                let in_run_of_text = word.chars().any(is_cjk) && passage.contains(word.as_str());
+                in_run_of_text || starts.iter().any(|s| s.starts_with(word.as_str()))
+            })
+            .count()
     }
 }
 

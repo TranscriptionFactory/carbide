@@ -1,3 +1,4 @@
+pub(crate) mod cjk_tokenizer;
 pub mod cross_encoder;
 pub mod db;
 pub mod embed_scope;
