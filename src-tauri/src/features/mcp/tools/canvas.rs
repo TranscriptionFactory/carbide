@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 
 use crate::features::canvas::watched_board::WatchedBoard;
-use crate::features::mcp::router::McpRouter;
+use crate::features::mcp::router::{unknown_tool, McpRouter};
 use crate::features::mcp::types::{
     method, JsonRpcError, JsonRpcRequest, JsonRpcResponse, ToolCallParams, INVALID_PARAMS,
     METHOD_NOT_FOUND,
@@ -25,6 +25,12 @@ fn operation_schema(op: &str, fields: &[&str]) -> Value {
         properties["label"] = json!({"type":"string","description":"Omit to preserve an existing label. An explicit label must match on replay."});
     }
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
+}
+
+fn is_board_tool(name: &str) -> bool {
+    catalog()["tools"]
+        .as_array()
+        .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == name))
 }
 
 fn catalog() -> Value {
@@ -63,7 +69,6 @@ pub async fn handle(
             let mut response = McpRouter::new().handle_request(request)?;
             if let Some(result) = response.result.as_mut() {
                 result["capabilities"] = json!({"tools":{}});
-                result["protocolVersion"] = json!("2025-03-26");
             }
             return Some(response);
         }
@@ -81,6 +86,9 @@ pub async fn handle(
                     },
                 ));
             };
+            if !is_board_tool(&call.name) {
+                return Some(JsonRpcResponse::error(id, unknown_tool(&call.name)));
+            }
             let result = blocking("watched_board_call", move || {
                 board.call(
                     &token,
