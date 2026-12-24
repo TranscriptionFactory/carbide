@@ -128,9 +128,31 @@ export class FolderService {
     return path_map;
   }
 
+  private async list_indexed_notes_of_folders(
+    vault_id: VaultId,
+    items: MoveItem[],
+  ): Promise<Map<string, string[]>> {
+    const folders = items.filter((item) => item.is_folder);
+    return new Map(
+      await Promise.all(
+        folders.map(
+          async ({ path }) =>
+            [
+              path,
+              await this.index_port.list_note_paths_by_prefix(
+                vault_id,
+                `${path}/`,
+              ),
+            ] as const,
+        ),
+      ),
+    );
+  }
+
   private build_move_path_map(
     results: MoveItemResult[],
     items_by_path: Map<string, MoveItem>,
+    notes_by_folder: Map<string, string[]>,
   ): Map<string, string> {
     const path_map = new Map<string, string>();
 
@@ -152,7 +174,7 @@ export class FolderService {
       const folder_path_map = this.build_note_path_map_for_prefix_move(
         `${result.path}/`,
         `${result.new_path}/`,
-        this.notes_store.notes.map((note) => note.path),
+        notes_by_folder.get(result.path) ?? [],
       );
       for (const [old_note_path, new_note_path] of folder_path_map) {
         path_map.set(old_note_path, new_note_path);
@@ -463,6 +485,11 @@ export class FolderService {
 
     this.watcher_service?.suppress_tree_refresh();
     try {
+      // The watcher can take the old paths out of the index after the move.
+      const notes_by_folder = await this.list_indexed_notes_of_folders(
+        vault_id,
+        items,
+      );
       const results = await this.notes_port.move_items(
         vault_id,
         items,
@@ -481,7 +508,11 @@ export class FolderService {
           items_by_path.get(result.path)?.is_folder ?? false,
         );
       }
-      const path_map = this.build_move_path_map(results, items_by_path);
+      const path_map = this.build_move_path_map(
+        results,
+        items_by_path,
+        notes_by_folder,
+      );
 
       await this.run_link_repair(vault_id, path_map);
 
