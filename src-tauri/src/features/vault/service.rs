@@ -2,8 +2,8 @@ use crate::shared::storage;
 use crate::shared::storage::{Vault, VaultEntry, VaultMode, VaultStore};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use std::path::PathBuf;
-use tauri::AppHandle;
+use std::path::{Path, PathBuf};
+use tauri::{AppHandle, Manager};
 use walkdir::WalkDir;
 
 fn canonicalize_path(path: &str) -> Result<String, String> {
@@ -329,21 +329,31 @@ pub fn open_folder_inner(app: AppHandle, args: OpenVaultArgs) -> Result<Vault, S
     log::info!("Opening folder path={}", args.vault_path);
     let resolved = resolve_open_path(&args)?;
 
-    let mode = folder_mode(&resolved.vault_path, &storage::load_store(&app)?);
+    let mode = folder_mode(&resolved.vault_path, home_dir(&app).as_deref(), &storage::load_store(&app)?);
     let reuse_note_count = mode == VaultMode::Vault;
 
     finish_open(&app, resolved, mode, reuse_note_count)
 }
 
-pub(crate) fn folder_mode(canonical_path: &str, store: &VaultStore) -> VaultMode {
+fn home_dir(app: &AppHandle) -> Option<PathBuf> {
+    app.path().home_dir().ok()?.canonicalize().ok()
+}
+
+pub(crate) fn folder_mode(
+    canonical_path: &str,
+    home: Option<&Path>,
+    store: &VaultStore,
+) -> VaultMode {
     let id = storage::vault_id_for_path(canonical_path);
     let is_registered_vault = store
         .vaults
         .iter()
         .any(|entry| entry.vault.id == id && entry.vault.mode == VaultMode::Vault);
-    let has_carbide_dir = PathBuf::from(canonical_path).join(".carbide").is_dir();
+    // The app keeps its own files in the `.carbide` folder of the home folder.
+    let path = Path::new(canonical_path);
+    let has_vault_data = home != Some(path) && path.join(".carbide").is_dir();
 
-    if is_registered_vault || has_carbide_dir {
+    if is_registered_vault || has_vault_data {
         VaultMode::Vault
     } else {
         VaultMode::Browse
@@ -359,7 +369,7 @@ pub async fn is_vault_folder(app: AppHandle, args: OpenVaultArgs) -> Result<bool
 
 pub fn is_vault_folder_inner(app: AppHandle, args: OpenVaultArgs) -> Result<bool, String> {
     let resolved = resolve_open_path(&args)?;
-    let mode = folder_mode(&resolved.vault_path, &storage::load_store(&app)?);
+    let mode = folder_mode(&resolved.vault_path, home_dir(&app).as_deref(), &storage::load_store(&app)?);
     Ok(mode == VaultMode::Vault)
 }
 
@@ -441,23 +451,17 @@ pub fn resolve_file_to_vault_inner(
 ) -> Result<Option<FileVaultResolution>, String> {
     log::info!("Resolving file to vault: {}", file_path);
     let canonical = canonicalize_path(&file_path)?;
-    let store = storage::load_store(&app)?;
+    Ok(vault_of_file(&canonical, &storage::load_store(&app)?))
+}
 
-    for entry in &store.vaults {
-        let vault_path = &entry.vault.path;
-        if canonical.starts_with(vault_path) {
-            let relative = canonical
-                .strip_prefix(vault_path)
-                .unwrap_or(&canonical)
-                .trim_start_matches('/')
-                .to_string();
-            return Ok(Some(FileVaultResolution {
-                vault_id: entry.vault.id.clone(),
-                vault_path: vault_path.clone(),
-                relative_path: relative,
-            }));
-        }
-    }
-
-    Ok(None)
+pub(crate) fn vault_of_file(canonical: &str, store: &VaultStore) -> Option<FileVaultResolution> {
+    store.vaults.iter().find_map(|entry| {
+        let vault = &entry.vault;
+        let relative = Path::new(canonical).strip_prefix(&vault.path).ok()?;
+        Some(FileVaultResolution {
+            vault_id: vault.id.clone(),
+            vault_path: vault.path.clone(),
+            relative_path: relative.to_string_lossy().into_owned(),
+        })
+    })
 }
