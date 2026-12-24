@@ -120,6 +120,27 @@ describe("daily notes calendar", () => {
     vi.useRealTimers();
   });
 
+  it("moves the mark of today at midnight, also after the computer sleeps", async () => {
+    vi.setSystemTime(new Date(2026, 11, 22, 23, 59, 30));
+    const { ui, target } = create_harness({ v1: [] });
+    ui.show_view(SIDEBAR_VIEWS.daily_notes);
+    flushSync();
+    const today = () =>
+      [...target.querySelectorAll(".DailyNotesCalendar__day--today")].map(
+        (day) => day.textContent.trim(),
+      );
+    expect(today()).toEqual(["22"]);
+
+    await vi.advanceTimersByTimeAsync(90_000);
+    flushSync();
+    expect(today()).toEqual(["23"]);
+
+    vi.setSystemTime(new Date(2026, 11, 25, 8, 0));
+    await vi.advanceTimersByTimeAsync(60_000);
+    flushSync();
+    expect(today()).toEqual(["25"]);
+  });
+
   it("marks each daily note of a folder that the tree did not load", async () => {
     const { ui, target } = create_harness({
       v1: ["Journal/2026-12-01.md", "Journal/2026-12-15.md", "Other/a.md"],

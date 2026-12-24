@@ -74,8 +74,10 @@ export function create_tab_persist_reactor(
       const _active = tab_store.active_tab_id;
       const _secondary_active = tab_store.secondary_active_tab_id;
 
+      // The stores already belong to the new vault here. The vault actions save
+      // the tabs of the old vault before they change it.
       if (vault_id !== active_vault_id) {
-        flush_current();
+        persist.clear_pending();
         active_vault_id = vault_id;
         persist.reset_saved();
       }

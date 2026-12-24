@@ -1771,17 +1771,32 @@ fn resolved_paths(vault_path: &str) -> Result<BTreeSet<String>, String> {
 }
 
 // Git stages the changes that it merges, so HEAD does not separate them from an
-// edit that the user staged. `AUTO_MERGE` is the tree of that merge, and a commit
-// removes it.
-fn tree_of_the_stopped_step(repo: &Repository) -> Result<git2::Tree<'_>, String> {
+// edit that the user staged. `AUTO_MERGE` is the tree of that merge. A commit
+// removes it, and a git without the `ort` merge does not write it.
+fn tree_of_the_stopped_pull(
+    repo: &Repository,
+    pull: GitPullKind,
+) -> Result<git2::Tree<'_>, String> {
     match repo.find_reference("AUTO_MERGE") {
         Ok(merged) => merged.peel_to_tree(),
-        Err(e) if e.code() == git2::ErrorCode::NotFound => {
-            repo.head().and_then(|head| head.peel_to_tree())
-        }
+        Err(e) if e.code() == git2::ErrorCode::NotFound => match pull {
+            GitPullKind::Merge => merged_tree_without_conflicts(repo),
+            GitPullKind::Rebase => repo.head().and_then(|head| head.peel_to_tree()),
+        },
         Err(e) => Err(e),
     }
-    .map_err(|e| format!("failed to read the tree of the stopped rebase step: {}", e))
+    .map_err(|e| format!("failed to read the tree of the stopped pull: {}", e))
+}
+
+fn merged_tree_without_conflicts(repo: &Repository) -> Result<git2::Tree<'_>, git2::Error> {
+    let local = repo.head()?.peel_to_commit()?;
+    let remote = repo.find_reference("MERGE_HEAD")?.peel_to_commit()?;
+    let mut merged = repo.merge_commits(&local, &remote, None)?;
+    let conflicts = merged.conflicts()?.collect::<Result<Vec<_>, _>>()?;
+    for entry in conflicts.into_iter().filter_map(|c| c.our.or(c.their).or(c.ancestor)) {
+        merged.conflict_remove(Path::new(&*String::from_utf8_lossy(&entry.path)))?;
+    }
+    repo.find_tree(merged.write_tree_to(repo)?)
 }
 
 fn staged_edits(
@@ -1807,13 +1822,15 @@ fn unstage_edits(vault_path: &str, step: &git2::Tree<'_>, edits: &[String]) -> R
 }
 
 fn commits_to_replay(repo: &Repository) -> Result<Vec<String>, String> {
+    let apply_dir = repo.path().join("rebase-apply");
+    if apply_dir.exists() {
+        return commits_in_patches(&apply_dir);
+    }
     let todo = repo.path().join("rebase-merge/git-rebase-todo");
     if !todo.exists() {
         return Ok(Vec::new());
     }
-    let steps = std::fs::read_to_string(&todo)
-        .map_err(|e| format!("failed to read {}: {}", todo.display(), e))?;
-    Ok(steps
+    Ok(read_rebase_file(&todo)?
         .lines()
         .filter_map(|line| {
             let mut words = line.split_whitespace();
@@ -1821,6 +1838,35 @@ fn commits_to_replay(repo: &Repository) -> Result<Vec<String>, String> {
         })
         .map(str::to_string)
         .collect())
+}
+
+// The apply backend keeps one numbered patch for each commit. `next` is the
+// stopped one, and the first line of a patch is `From <commit> <date>`.
+fn commits_in_patches(apply_dir: &Path) -> Result<Vec<String>, String> {
+    let patch_number = |name: &str| -> Result<usize, String> {
+        let file = apply_dir.join(name);
+        read_rebase_file(&file)?
+            .trim()
+            .parse()
+            .map_err(|e| format!("{}: not a patch number: {}", file.display(), e))
+    };
+    let (stopped, last) = (patch_number("next")?, patch_number("last")?);
+    (stopped + 1..=last)
+        .map(|number| {
+            let patch = apply_dir.join(format!("{:04}", number));
+            read_rebase_file(&patch)?
+                .strip_prefix("From ")
+                .and_then(|rest| rest.split_whitespace().next())
+                .map(str::to_string)
+                .ok_or_else(|| format!("{}: the patch names no commit", patch.display()))
+        })
+        .collect()
+}
+
+fn read_rebase_file(file: &Path) -> Result<String, String> {
+    std::fs::read(file)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .map_err(|e| format!("failed to read {}: {}", file.display(), e))
 }
 
 fn paths_to_replay(repo: &Repository, vault_path: &str) -> Result<BTreeSet<String>, String> {
@@ -1938,7 +1984,7 @@ fn release_held_edits(repo: &Repository, vault_path: &str) -> Result<(), String>
 // other edit stays on disk, outside the replayed commit.
 fn continue_rebase(repo: &Repository, vault_path: &str) -> Result<(), String> {
     let resolved = resolved_paths(vault_path)?;
-    let step = tree_of_the_stopped_step(repo)?;
+    let step = tree_of_the_stopped_pull(repo, GitPullKind::Rebase)?;
     let staged = staged_edits(repo, &step, &resolved)?;
     let is_resolution = |path: &String| resolved.contains(path);
     let (resolutions, unstaged): (Vec<String>, Vec<String>) =
@@ -1997,25 +2043,33 @@ pub async fn git_cancel_pull(vault_path: String) -> Result<(), String> {
 pub fn git_cancel_pull_inner(vault_path: String) -> Result<(), String> {
     let repo = open_repo(&vault_path)?;
     release_held_edits(&repo, &vault_path)?;
-    match unfinished_pull(&repo).ok_or(NO_PULL_TO_FINISH)? {
-        GitPullKind::Merge => run_git_step(&vault_path, &["merge", "--abort"]),
-        GitPullKind::Rebase => abort_rebase(&repo, &vault_path),
-    }
-}
-
-// `merge --abort` refuses when it would lose an edit. `rebase --abort` resets
-// every tracked file and every staged file without a check.
-fn abort_rebase(repo: &Repository, vault_path: &str) -> Result<(), String> {
-    let step = tree_of_the_stopped_step(repo)?;
-    let mut edits = unstaged_edits(repo)?;
-    edits.extend(staged_edits(repo, &step, &resolved_paths(vault_path)?)?);
-    if let Some(path) = edits.first() {
+    let pull = unfinished_pull(&repo).ok_or(NO_PULL_TO_FINISH)?;
+    if let Some(path) = edits_that_cancel_loses(&repo, &vault_path, pull)?.first() {
         return Err(format!(
             "{} changed after the pull started. Finish the pull to keep that change.",
             path
         ));
     }
-    run_git_step(vault_path, &["rebase", "--abort"])
+    let command = match pull {
+        GitPullKind::Merge => "merge",
+        GitPullKind::Rebase => "rebase",
+    };
+    run_git_step(&vault_path, &[command, "--abort"])
+}
+
+// The two aborts reset every staged file without a check. `merge --abort` keeps
+// an unstaged edit or refuses, and `rebase --abort` resets every tracked file.
+fn edits_that_cancel_loses(
+    repo: &Repository,
+    vault_path: &str,
+    pull: GitPullKind,
+) -> Result<Vec<String>, String> {
+    let step = tree_of_the_stopped_pull(repo, pull)?;
+    let mut edits = staged_edits(repo, &step, &resolved_paths(vault_path)?)?;
+    if pull == GitPullKind::Rebase {
+        edits.extend(unstaged_edits(repo)?);
+    }
+    Ok(edits)
 }
 
 #[tauri::command]

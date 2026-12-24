@@ -1,4 +1,8 @@
-import type { NoteLinksSnapshot, SearchPort } from "$lib/features/search";
+import type {
+  NoteLinksSnapshot,
+  SearchPort,
+  WorkspaceIndexPort,
+} from "$lib/features/search";
 import type { VaultStore } from "$lib/features/vault";
 import type { PlannedLink } from "$lib/features/links/types/link";
 import type { LinksStore } from "$lib/features/links/state/links_store.svelte";
@@ -48,6 +52,7 @@ function uri_to_relative_path(uri: string, vault_path: string): string | null {
 
 export class LinksService {
   private active_revision = 0;
+  private folder_notes_revision = 0;
   private last_local_note_path: string | null = null;
   private last_local_markdown: string | null = null;
 
@@ -60,6 +65,10 @@ export class LinksService {
     private readonly tag_port?: TagPort,
     private readonly note_service?: NoteService,
     private readonly tab_store?: TabStore,
+    private readonly index_port?: Pick<
+      WorkspaceIndexPort,
+      "list_note_paths_by_prefix"
+    >,
   ) {}
 
   private get_active_vault_id(): VaultId | null {
@@ -343,6 +352,23 @@ export class LinksService {
       tags.map((tag) => tag_port.get_notes_for_tag(vault_id, tag)),
     );
     return results.flat();
+  }
+
+  async load_folder_notes(folder: string): Promise<void> {
+    const vault_id = this.get_active_vault_id();
+    if (!vault_id || !this.index_port) return;
+
+    const revision = ++this.folder_notes_revision;
+    try {
+      const paths = await this.index_port.list_note_paths_by_prefix(
+        vault_id,
+        folder ? `${folder}/` : "",
+      );
+      if (revision !== this.folder_notes_revision) return;
+      this.links_store.set_folder_notes({ vault_id, folder, paths });
+    } catch (error) {
+      log.from_error("Failed to list the notes of a folder", error);
+    }
   }
 
   clear_related() {

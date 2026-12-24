@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   collect_same_day_notes,
+  collect_sibling_notes,
   collect_shared_tag_notes,
   filter_unlinked_mentions,
 } from "$lib/features/links/domain/related_context";
@@ -37,6 +38,57 @@ function timed_note(
 ): NoteMeta {
   return { ...path_to_note_meta(path), ctime_ms, mtime_ms };
 }
+
+describe("collect_sibling_notes", () => {
+  const loaded = (path: string, title: string): NoteMeta => ({
+    ...path_to_note_meta(path),
+    title,
+  });
+
+  it("lists the notes of a folder that is not loaded", () => {
+    const siblings = collect_sibling_notes(
+      "sub/open.md",
+      [],
+      [
+        "sub/open.md",
+        "sub/b.md",
+        "sub/a.md",
+        "sub/deep/c.md",
+        "sub/board.canvas",
+      ],
+      30,
+    );
+
+    expect(siblings.map((n) => n.path)).toEqual(["sub/a.md", "sub/b.md"]);
+  });
+
+  it("lists only the notes at the root for a note at the root", () => {
+    const siblings = collect_sibling_notes(
+      "open.md",
+      [],
+      ["open.md", "a.md", "sub/b.md", "@linked/source/c.md"],
+      30,
+    );
+
+    expect(siblings.map((n) => n.path)).toEqual(["a.md"]);
+  });
+
+  it("shows one row with the title of the loaded note", () => {
+    const siblings = collect_sibling_notes(
+      "sub/open.md",
+      [loaded("sub/a.md", "Title of A"), loaded("sub/new.md", "New")],
+      ["sub/a.md"],
+      30,
+    );
+
+    expect(siblings.map((n) => n.title)).toEqual(["Title of A", "New"]);
+  });
+
+  it("stops at the limit", () => {
+    const paths = Array.from({ length: 40 }, (_, i) => `n${String(i)}.md`);
+    expect(collect_sibling_notes("open.md", [], paths, 30)).toHaveLength(30);
+  });
+});
 
 describe("collect_same_day_notes", () => {
   const anchor = timed_note("self.md", ANCHOR_DAY_NOON);

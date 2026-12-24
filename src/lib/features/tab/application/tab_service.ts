@@ -50,6 +50,12 @@ function persisted_active_path(
 
 export class TabService {
   private secondary_load_path: NotePath | null = null;
+  // The store does not hold the saved tabs of this vault yet, so a save would
+  // replace them.
+  private vault_with_unrestored_tabs: VaultId | null = null;
+  // The notes store lists only the loaded folders, and a restored tab can show
+  // a note of a folder that is not loaded.
+  private restored_note_paths: NotePath[] = [];
 
   constructor(
     private readonly vault_settings_port: VaultSettingsPort,
@@ -64,12 +70,14 @@ export class TabService {
   }
 
   private list_known_note_paths(): Set<string> {
-    return new Set(this.notes_store.notes.map((note) => note.path));
+    return new Set([
+      ...this.notes_store.notes.map((note) => note.path),
+      ...this.restored_note_paths,
+    ]);
   }
 
-  private build_persisted_tabs_state(
-    known_paths: Set<string>,
-  ): PersistedTabState {
+  capture_tabs(): PersistedTabState {
+    const known_paths = this.list_known_note_paths();
     const persistable_tabs = this.tab_store.tabs.filter((tab) => {
       if (tab.kind === "note") return known_paths.has(tab.note_path);
       return true;
@@ -189,10 +197,9 @@ export class TabService {
 
   async save_tabs(): Promise<void> {
     const vault_id = this.get_active_vault_id();
-    if (!vault_id) return;
+    if (!vault_id || vault_id === this.vault_with_unrestored_tabs) return;
 
-    const known_paths = this.list_known_note_paths();
-    const state = this.build_persisted_tabs_state(known_paths);
+    const state = this.capture_tabs();
 
     try {
       await this.vault_settings_port.set_local_setting(
@@ -279,6 +286,17 @@ export class TabService {
     const vault_id = this.get_active_vault_id();
     if (!vault_id) return null;
 
+    this.restored_note_paths = [];
+    this.vault_with_unrestored_tabs = vault_id;
+    const stored = await this.read_saved_tabs(vault_id);
+    if (this.get_active_vault_id() !== vault_id) return null;
+    if (!stored?.tabs.length) this.vault_with_unrestored_tabs = null;
+    return stored;
+  }
+
+  private async read_saved_tabs(
+    vault_id: VaultId,
+  ): Promise<PersistedTabState | null> {
     try {
       const stored =
         await this.vault_settings_port.get_local_setting<PersistedTabState>(
@@ -409,8 +427,12 @@ export class TabService {
       ];
     });
 
+    this.vault_with_unrestored_tabs = null;
     if (restored_tabs.length === 0) return;
 
+    this.restored_note_paths = restored_tabs.flatMap((tab) =>
+      tab.kind === "note" ? [tab.note_path] : [],
+    );
     this.tab_store.restore_tabs(
       restored_tabs,
       persisted.active_tab_path,

@@ -1,7 +1,7 @@
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import { set_load_state, set_pagination } from "$lib/features/folder";
-import { save_dirty_tab } from "$lib/features/tab";
+import { save_dirty_tab, type PersistedTabState } from "$lib/features/tab";
 import { is_unavailable_vault_error } from "$lib/features/vault/domain/vault_errors";
 import { PAGE_SIZE } from "$lib/shared/constants/pagination";
 import type { EditorSettings } from "$lib/shared/types/editor_settings";
@@ -15,6 +15,7 @@ async function apply_opened_vault(
   input: ActionRegistrationInput,
   editor_settings: EditorSettings,
   root_total_count: number,
+  open_tabs?: PersistedTabState,
 ) {
   input.stores.git.reset();
   input.stores.tab.reset();
@@ -42,7 +43,7 @@ async function apply_opened_vault(
     void input.registry.execute(ACTION_IDS.git_check_repo);
   }
 
-  const persisted = await input.services.tab.load_tabs();
+  const persisted = open_tabs ?? (await input.services.tab.load_tabs());
   if (persisted && persisted.tabs.length > 0) {
     await input.services.tab.restore_tabs(persisted);
   }
@@ -178,6 +179,11 @@ export function register_vault_actions(input: ActionRegistrationInput) {
     },
   });
 
+  const leave_vault_for = async <T>(open: () => Promise<T>): Promise<T> => {
+    if (stores.vault.is_vault_mode) await services.tab.save_tabs();
+    return open();
+  };
+
   const start_change = (): number => {
     stores.ui.change_vault = {
       ...stores.ui.change_vault,
@@ -224,7 +230,10 @@ export function register_vault_actions(input: ActionRegistrationInput) {
     if (!choice) return;
     stores.ui.folder_open_choice = null;
     const request_revision = start_change();
-    await handle_open_result(request_revision, await open(choice.path));
+    await handle_open_result(
+      request_revision,
+      await leave_vault_for(() => open(choice.path)),
+    );
   };
 
   registry.register({
@@ -249,7 +258,9 @@ export function register_vault_actions(input: ActionRegistrationInput) {
 
         await handle_open_result(
           request_revision,
-          await services.vault.change_folder_by_path(path),
+          await leave_vault_for(() =>
+            services.vault.change_folder_by_path(path),
+          ),
         );
       });
     },
@@ -265,7 +276,9 @@ export function register_vault_actions(input: ActionRegistrationInput) {
         if (!path) return;
         await handle_open_result(
           request_revision,
-          await services.vault.change_vault_by_path(path),
+          await leave_vault_for(() =>
+            services.vault.change_vault_by_path(path),
+          ),
         );
       });
     },
@@ -305,8 +318,9 @@ export function register_vault_actions(input: ActionRegistrationInput) {
       >[0];
       await run_with_unsaved_confirm(async () => {
         const request_revision = start_change();
-        const result =
-          await services.vault.change_vault_by_id(selected_vault_id);
+        const result = await leave_vault_for(() =>
+          services.vault.change_vault_by_id(selected_vault_id),
+        );
         await handle_open_result(request_revision, result, selected_vault_id);
       });
     },
@@ -322,7 +336,9 @@ export function register_vault_actions(input: ActionRegistrationInput) {
 
       await run_with_unsaved_confirm(async () => {
         const request_revision = start_change();
-        const result = await services.vault.select_pinned_vault_by_slot(slot);
+        const result = await leave_vault_for(() =>
+          services.vault.select_pinned_vault_by_slot(slot),
+        );
         await handle_open_result(request_revision, result);
       });
     },
@@ -460,6 +476,7 @@ export function register_vault_actions(input: ActionRegistrationInput) {
   });
 
   const promote = async () => {
+    const open_tabs = services.tab.capture_tabs();
     const result = await services.vault.promote_current_to_vault();
     stores.ui.change_vault = { ...stores.ui.change_vault, is_loading: false };
     if (result.status === "opened") {
@@ -467,6 +484,7 @@ export function register_vault_actions(input: ActionRegistrationInput) {
         input,
         result.editor_settings,
         result.root_total_count,
+        open_tabs,
       );
     } else if (result.status === "failed") {
       toast_error("Couldn't promote the folder to a vault", result.error);
