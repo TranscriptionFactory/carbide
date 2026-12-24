@@ -1,9 +1,8 @@
 import { apply_proposal_hunks } from "$lib/features/assistant/domain/apply_proposal_hunks";
 import {
   is_successful_mutating_call,
-  MCP_TOOL_PREFIX,
-  paths_from_call,
-  to_vault_relative_path,
+  tool_base_name,
+  vault_paths_from_call,
   type AgentToolCall,
 } from "$lib/features/assistant/domain/agent_file_ops";
 import { operation_hunks } from "$lib/features/assistant/domain/edit_operations";
@@ -91,10 +90,8 @@ export function note_moves_from_tools(
 
   for (const call of calls) {
     if (!is_successful_mutating_call(call)) continue;
-    const tool = call.name.replace(MCP_TOOL_PREFIX, "");
-    const [path, to] = paths_from_call(call).map((item) =>
-      to_vault_relative_path(vault_path, item),
-    );
+    const tool = tool_base_name(call.name);
+    const [path, to] = vault_paths_from_call(call, vault_path);
     if (!path) continue;
     const origin = origin_of(path);
     if (tool === "rename_note" && to) {
@@ -238,15 +235,14 @@ export function triage_turn_diff(
       continue;
     }
 
-    const lines = file_hunks.flatMap(content_lines);
-    if (lines.length === 0) {
+    if (file_hunks.flatMap(content_lines).length === 0) {
       triage.skipped_binary.push(note_path);
       continue;
     }
 
-    if (lines.every((line) => line.old_line === null)) {
+    if (is_new_file(file_hunks)) {
       triage.created_paths.push(note_path);
-    } else if (lines.every((line) => line.new_line === null)) {
+    } else if (is_removed_file(file_hunks)) {
       if (renamed_from.has(note_path)) continue;
       if (approved_deletions.has(note_path)) {
         triage.approved_deletions.push(note_path);

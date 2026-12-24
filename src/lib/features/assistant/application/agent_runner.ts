@@ -22,10 +22,9 @@ import {
   is_mutating_call,
   is_successful_mutating_call,
   ran_shell_command,
-  MCP_TOOL_PREFIX,
-  paths_from_call,
   rollback_files_from_tools,
-  to_vault_relative_path,
+  tool_base_name,
+  vault_paths_from_call,
   type AgentToolCall,
 } from "$lib/features/assistant/domain/agent_file_ops";
 import { merge_paths as merge_tool_paths } from "$lib/features/assistant/types/tool_event_fold";
@@ -500,11 +499,9 @@ export class AgentRunner {
   ): void {
     if (!is_successful_mutating_call(call)) return;
     const vault_path = String(this.vault_store.vault?.path ?? "");
-    const paths = paths_from_call(call).map((path) =>
-      to_vault_relative_path(vault_path, path),
-    );
+    const paths = vault_paths_from_call(call, vault_path);
     const [from, to] = paths;
-    if (is_rename(call) && from && to) {
+    if (tool_base_name(call.name) === "rename_note" && from && to) {
       this.follow_rename({ from, to }, snapshots);
       return;
     }
@@ -694,8 +691,4 @@ export class AgentRunner {
       return { anchor: null };
     }
   }
-}
-
-function is_rename(call: AgentToolCall): boolean {
-  return call.name.replace(MCP_TOOL_PREFIX, "") === "rename_note";
 }

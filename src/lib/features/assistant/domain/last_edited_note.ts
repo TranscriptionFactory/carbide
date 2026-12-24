@@ -1,16 +1,15 @@
 import type { AssistantToolEvent } from "$lib/features/assistant/types/session";
 import {
   is_mutating_tool,
-  MCP_TOOL_PREFIX,
-  paths_from_call,
-  to_vault_relative_path,
+  tool_base_name,
+  vault_paths_from_call,
 } from "$lib/features/assistant/domain/agent_file_ops";
 
 export type EditedNote = { edit_id: string; note_path: string };
 
 function changes_a_note(event: AssistantToolEvent): boolean {
   if (event.ok !== true || event.kind === "delete") return false;
-  if (event.name.replace(MCP_TOOL_PREFIX, "") === "delete_note") return false;
+  if (tool_base_name(event.name) === "delete_note") return false;
   return (
     event.kind === "edit" ||
     event.kind === "move" ||
@@ -34,9 +33,9 @@ export function last_edited_note(
 ): EditedNote | null {
   for (const [index, event] of [...events.entries()].reverse()) {
     if (!changes_a_note(event)) continue;
-    const note_path = paths_from_call(event)
-      .map((path) => to_vault_relative_path(vault_path, path))
-      .findLast(is_vault_note);
+    const note_path = vault_paths_from_call(event, vault_path).findLast(
+      is_vault_note,
+    );
     if (note_path === undefined) continue;
     return { edit_id: `${event.id ?? ""}#${String(index)}`, note_path };
   }
