@@ -30,7 +30,7 @@ function create_harness(stored: AssistantSession) {
   register_assistant_actions({
     registry: h.registry,
     stores: { ...h.stores, tab } as never,
-    services: {} as never,
+    services: { note: { keep_unsaved_open_note: vi.fn() } } as never,
     default_mount_config: {
       reset_app_state: true,
       bootstrap_default_vault_path: null,
