@@ -277,11 +277,14 @@ function has_checked_items(node: ProseNode): boolean {
   return found;
 }
 
-// Select-all resolves at the top of the document, outside every list.
+// Select-all resolves at the top of the document, outside every list. A
+// selected block with no text, such as a divider, has no text ends: the search
+// then finds the text next to it.
 function text_ends(selection: Selection): Selection {
-  return selection.$from.depth > 0
-    ? selection
-    : TextSelection.between(selection.$from, selection.$to);
+  if (selection.$from.depth > 0) return selection;
+  const text = TextSelection.between(selection.$from, selection.$to);
+  const is_inside = text.from >= selection.from && text.to <= selection.to;
+  return is_inside ? text : selection;
 }
 
 function selected_list_range(selection: Selection): NodeRange | null {
