@@ -125,6 +125,12 @@ const INITIAL_RENAME_FOLDER_DIALOG = {
   new_name: "",
 } as const;
 
+const INITIAL_MOVE_ITEMS_DIALOG = {
+  open: false,
+  items: [] as MoveItem[],
+  target_folder: "",
+} as const;
+
 const INITIAL_FILETREE_MOVE_CONFLICT_DIALOG = {
   open: false,
   target_folder: "",
@@ -428,6 +434,12 @@ export class UIStore {
     folder_path: string | null;
     new_name: string;
   }>({ ...INITIAL_RENAME_FOLDER_DIALOG });
+
+  move_items_dialog = $state<{
+    open: boolean;
+    items: MoveItem[];
+    target_folder: string;
+  }>({ ...INITIAL_MOVE_ITEMS_DIALOG });
 
   filetree_move_conflict_dialog = $state<{
     open: boolean;
@@ -791,6 +803,7 @@ export class UIStore {
     this.selected_items = new SvelteSet<string>();
     this.selection_anchor = null;
     this.image_paste_dialog = { ...INITIAL_IMAGE_PASTE_DIALOG };
+    this.move_items_dialog = { ...INITIAL_MOVE_ITEMS_DIALOG };
     this.filetree_move_conflict_dialog = {
       ...INITIAL_FILETREE_MOVE_CONFLICT_DIALOG,
     };

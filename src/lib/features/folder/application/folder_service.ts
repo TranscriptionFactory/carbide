@@ -16,6 +16,7 @@ import type {
 } from "$lib/features/folder/types/folder_service_result";
 import type { MoveConflictPolicy, MoveItem } from "$lib/shared/types/filetree";
 import { PAGE_SIZE } from "$lib/shared/constants/pagination";
+import { is_linked_note_path } from "$lib/shared/types/note";
 import { error_message } from "$lib/shared/utils/error_message";
 import {
   is_path_same_or_descendant,
@@ -612,6 +613,25 @@ export class FolderService {
       },
       show_hidden_files,
     );
+  }
+
+  async load_indexed_paths(): Promise<void> {
+    const vault_id = this.get_active_vault_id();
+    if (!vault_id) return;
+    try {
+      const paths = await this.index_port.list_note_paths_by_prefix(
+        vault_id,
+        "",
+      );
+      if (this.get_active_vault_id() !== vault_id) return;
+      this.notes_store.set_indexed_paths(
+        paths.filter((path) => !is_linked_note_path(path)),
+      );
+    } catch (error) {
+      log.warn("List of the indexed files failed", {
+        error: error_message(error),
+      });
+    }
   }
 
   async clear_folder_cache(): Promise<void> {

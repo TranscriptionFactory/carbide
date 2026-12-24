@@ -25,6 +25,7 @@
     RefreshCw,
     FilePlus,
     FolderPlus,
+    FolderInput,
     Star,
     StarOff,
     Copy,
@@ -87,6 +88,9 @@
       | ((note_path: string, key: string, value: string) => void)
       | undefined;
     on_toggle_star?: ((path: string) => void) | undefined;
+    on_request_move?: ((node: FlatTreeNode) => void) | undefined;
+    on_request_delete_selection?: ((node: FlatTreeNode) => void) | undefined;
+    manageable_count?: number;
     selection_count?: number;
     all_selected_starred?: boolean;
     on_open_to_side?: ((path: string) => void) | undefined;
@@ -132,6 +136,9 @@
     on_request_folder_note,
     on_set_note_property,
     on_toggle_star,
+    on_request_move,
+    on_request_delete_selection,
+    manageable_count = 0,
     selection_count = 1,
     all_selected_starred = false,
     on_open_to_side,
@@ -143,6 +150,7 @@
   }: Props = $props();
 
   const is_linked = $derived(is_linked_note_path(node.path));
+  const is_in_selection = $derived(selection_count > 1 && is_multi_selected);
   const { action_registry, stores } = use_app_context();
 
   const inline_rename = $derived(
@@ -426,6 +434,40 @@
   />
 {/snippet}
 
+{#snippet selection_menu()}
+  <ContextMenu.Item onSelect={() => on_toggle_star?.(node.path)}>
+    {#if all_selected_starred}
+      <StarOff class="mr-2 h-4 w-4" />
+      <span>Unstar {selection_count} items</span>
+    {:else}
+      <Star class="mr-2 h-4 w-4" />
+      <span>Star {selection_count} items</span>
+    {/if}
+  </ContextMenu.Item>
+  {#if manageable_count > 0 && on_request_move}
+    <ContextMenu.Item onSelect={() => on_request_move(node)}>
+      <FolderInput class="mr-2 h-4 w-4" />
+      <span>Move {manageable_count} items…</span>
+    </ContextMenu.Item>
+  {/if}
+  {#if manageable_count > 0 && on_request_delete_selection}
+    <ContextMenu.Separator />
+    <ContextMenu.Item onSelect={() => on_request_delete_selection(node)}>
+      <Trash2 class="mr-2 h-4 w-4" />
+      <span>Delete {manageable_count} items</span>
+    </ContextMenu.Item>
+  {/if}
+{/snippet}
+
+{#snippet move_item()}
+  {#if on_request_move}
+    <ContextMenu.Item onSelect={() => on_request_move(node)}>
+      <FolderInput class="mr-2 h-4 w-4" />
+      <span>Move to…</span>
+    </ContextMenu.Item>
+  {/if}
+{/snippet}
+
 {#snippet note_visual_menu(
   note_path: string,
   color_label: string,
@@ -506,16 +548,8 @@
     </ContextMenu.Trigger>
     <ContextMenu.Portal>
       <ContextMenu.Content onCloseAutoFocus={keep_inline_rename_focus}>
-        {#if selection_count > 1 && is_multi_selected}
-          <ContextMenu.Item onSelect={() => on_toggle_star?.(node.path)}>
-            {#if all_selected_starred}
-              <StarOff class="mr-2 h-4 w-4" />
-              <span>Unstar {selection_count} items</span>
-            {:else}
-              <Star class="mr-2 h-4 w-4" />
-              <span>Star {selection_count} items</span>
-            {/if}
-          </ContextMenu.Item>
+        {#if is_in_selection}
+          {@render selection_menu()}
         {:else}
           {#if !is_linked}
             <ContextMenu.Item
@@ -609,6 +643,7 @@
                 <span>Rename</span>
               </ContextMenu.Item>
             {/if}
+            {@render move_item()}
             {#if on_request_delete_folder}
               <ContextMenu.Item
                 onSelect={() => {
@@ -631,69 +666,76 @@
     </ContextMenu.Trigger>
     <ContextMenu.Portal>
       <ContextMenu.Content>
-        <ContextMenu.Item
-          data-testid="file-menu-save-as"
-          onSelect={() =>
-            void action_registry.execute(ACTION_IDS.file_save_as, node.path)}
-          >Save As</ContextMenu.Item
-        >
-        <ContextMenu.Item
-          data-testid="file-menu-rename"
-          onSelect={() =>
-            void action_registry.execute(
-              ACTION_IDS.file_request_rename,
-              node.path,
-            )}>Rename</ContextMenu.Item
-        >
-        <ContextMenu.Item
-          data-testid="file-menu-duplicate"
-          onSelect={() =>
-            void action_registry.execute(ACTION_IDS.file_duplicate, node.path)}
-          >Duplicate</ContextMenu.Item
-        >
-        <ContextMenu.Item
-          data-testid="file-menu-delete"
-          onSelect={() =>
-            void action_registry.execute(
-              ACTION_IDS.file_request_delete,
-              node.path,
-            )}>Delete</ContextMenu.Item
-        >
-        <ContextMenu.Separator />
-        {#if on_open_to_side}
-          <ContextMenu.Item onSelect={() => on_open_to_side(node.path)}>
-            <Columns2 class="mr-2 h-4 w-4" />
-            <span>Open to Side</span>
-          </ContextMenu.Item>
-        {/if}
-        {#if on_open_in_new_window}
-          <ContextMenu.Item onSelect={() => on_open_in_new_window(node.path)}>
-            <AppWindow class="mr-2 h-4 w-4" />
-            <span>Open in New Window</span>
-          </ContextMenu.Item>
-        {/if}
-        {#if on_open_to_side || on_open_in_new_window}
+        {#if is_in_selection}
+          {@render selection_menu()}
+        {:else}
+          <ContextMenu.Item
+            data-testid="file-menu-save-as"
+            onSelect={() =>
+              void action_registry.execute(ACTION_IDS.file_save_as, node.path)}
+            >Save As</ContextMenu.Item
+          >
+          <ContextMenu.Item
+            data-testid="file-menu-rename"
+            onSelect={() =>
+              void action_registry.execute(
+                ACTION_IDS.file_request_rename,
+                node.path,
+              )}>Rename</ContextMenu.Item
+          >
+          {@render move_item()}
+          <ContextMenu.Item
+            data-testid="file-menu-duplicate"
+            onSelect={() =>
+              void action_registry.execute(
+                ACTION_IDS.file_duplicate,
+                node.path,
+              )}>Duplicate</ContextMenu.Item
+          >
+          <ContextMenu.Item
+            data-testid="file-menu-delete"
+            onSelect={() =>
+              void action_registry.execute(
+                ACTION_IDS.file_request_delete,
+                node.path,
+              )}>Delete</ContextMenu.Item
+          >
           <ContextMenu.Separator />
-        {/if}
-        <ContextMenu.Item
-          onSelect={async () => {
-            try {
-              await navigator.clipboard.writeText(node.path);
-              toast.success("Path copied");
-            } catch {
-              toast.error("Failed to copy path");
-            }
-          }}
-        >
-          <Copy class="mr-2 h-4 w-4" />
-          <span>Copy File Path</span>
-        </ContextMenu.Item>
-        {#if on_reveal_in_finder}
-          <ContextMenu.Separator />
-          <ContextMenu.Item onSelect={() => on_reveal_in_finder(node.path)}>
-            <FolderOpen class="mr-2 h-4 w-4" />
-            <span>Reveal in File Manager</span>
+          {#if on_open_to_side}
+            <ContextMenu.Item onSelect={() => on_open_to_side(node.path)}>
+              <Columns2 class="mr-2 h-4 w-4" />
+              <span>Open to Side</span>
+            </ContextMenu.Item>
+          {/if}
+          {#if on_open_in_new_window}
+            <ContextMenu.Item onSelect={() => on_open_in_new_window(node.path)}>
+              <AppWindow class="mr-2 h-4 w-4" />
+              <span>Open in New Window</span>
+            </ContextMenu.Item>
+          {/if}
+          {#if on_open_to_side || on_open_in_new_window}
+            <ContextMenu.Separator />
+          {/if}
+          <ContextMenu.Item
+            onSelect={async () => {
+              try {
+                await navigator.clipboard.writeText(node.path);
+                toast.success("Path copied");
+              } catch {
+                toast.error("Failed to copy path");
+              }
+            }}
+          >
+            <Copy class="mr-2 h-4 w-4" />
+            <span>Copy File Path</span>
           </ContextMenu.Item>
+          {#if on_reveal_in_finder}
+            <ContextMenu.Separator />
+            <ContextMenu.Item onSelect={() => on_reveal_in_finder(node.path)}>
+              <FolderOpen class="mr-2 h-4 w-4" />
+              <span>Reveal in File Manager</span>
+            </ContextMenu.Item>
+          {/if}
         {/if}
       </ContextMenu.Content>
     </ContextMenu.Portal>
@@ -705,23 +747,15 @@
     </ContextMenu.Trigger>
     <ContextMenu.Portal>
       <ContextMenu.Content onCloseAutoFocus={keep_inline_rename_focus}>
-        <ContextMenu.Item
-          data-testid="note-menu-save-as"
-          onSelect={() =>
-            void action_registry.execute(ACTION_IDS.file_save_as, node.path)}
-          >Save As</ContextMenu.Item
-        >
-        {#if selection_count > 1 && is_multi_selected}
-          <ContextMenu.Item onSelect={() => on_toggle_star?.(node.path)}>
-            {#if all_selected_starred}
-              <StarOff class="mr-2 h-4 w-4" />
-              <span>Unstar {selection_count} items</span>
-            {:else}
-              <Star class="mr-2 h-4 w-4" />
-              <span>Star {selection_count} items</span>
-            {/if}
-          </ContextMenu.Item>
+        {#if is_in_selection}
+          {@render selection_menu()}
         {:else}
+          <ContextMenu.Item
+            data-testid="note-menu-save-as"
+            onSelect={() =>
+              void action_registry.execute(ACTION_IDS.file_save_as, node.path)}
+            >Save As</ContextMenu.Item
+          >
           <ContextMenu.Item onSelect={() => on_toggle_star?.(node.path)}>
             {#if is_starred}
               <StarOff class="mr-2 h-4 w-4" />
@@ -790,6 +824,7 @@
                 <span>Rename</span>
               </ContextMenu.Item>
             {/if}
+            {@render move_item()}
             {#if on_request_delete}
               <ContextMenu.Item
                 onSelect={() => {

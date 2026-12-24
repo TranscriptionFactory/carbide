@@ -674,6 +674,28 @@ export class NoteService {
     this.notes_store.remove_recent_note(as_note_path(path));
   }
 
+  async trash_file(path: string): Promise<TrashDeleteResult> {
+    const vault_id = this.get_active_vault_id();
+    if (!vault_id) return { status: "skipped" };
+    const file_path = as_note_path(path);
+    try {
+      const removed = this.notes_store.capture_subtree(path);
+      this.on_file_written?.(path, { kind: "removal" });
+      const { trash_id } = await this.notes_port.delete_note(
+        vault_id,
+        file_path,
+      );
+      this.run_index_update_in_background(`Index removal for ${path}`, () =>
+        this.index_port.remove_note(vault_id, file_path),
+      );
+      this.notes_store.remove_recent_note(file_path);
+      this.notes_store.forget_indexed_path(path);
+      return { status: "deleted", trash_id, removed };
+    } catch (error) {
+      return { status: "failed", error: error_message(error) };
+    }
+  }
+
   async delete_note(note: NoteMeta): Promise<TrashDeleteResult> {
     const vault_id = this.get_active_vault_id();
     if (!vault_id) {

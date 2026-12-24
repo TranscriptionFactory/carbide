@@ -56,6 +56,7 @@ function setup() {
     note: {
       rename_note: vi.fn().mockResolvedValue({ status: "renamed" }),
       reset_rename_operation: vi.fn(),
+      find_note: vi.fn().mockResolvedValue(null),
       secondary_open_note: vi.fn().mockReturnValue(null),
     },
     folder: {
@@ -421,4 +422,20 @@ describe("the boards and the open files after a rename", () => {
       expect(on_files_moved.mock.calls).toEqual([[[move]]]);
     },
   );
+});
+
+it("renames a note of a folder that the tree did not load", async () => {
+  const { registry, stores, services } = setup();
+  stores.notes.set_notes([]);
+  services.note.find_note.mockResolvedValue(note_meta());
+
+  await start(registry, "note", NOTE_PATH, "gamma");
+  await registry.execute(ACTION_IDS.note_commit_inline_rename);
+
+  expect(services.note.rename_note).toHaveBeenCalledWith(
+    expect.objectContaining({ path: NOTE_PATH }),
+    "docs/gamma.md",
+    false,
+  );
+  expect(stores.ui.inline_rename).toBeNull();
 });

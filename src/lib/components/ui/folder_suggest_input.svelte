@@ -6,6 +6,7 @@
     value: string;
     folder_paths: string[];
     on_change: (path: string) => void;
+    on_type?: (path: string) => void;
     disabled?: boolean;
     placeholder?: string;
   };
@@ -14,6 +15,7 @@
     value,
     folder_paths,
     on_change,
+    on_type,
     disabled = false,
     placeholder = "Folder path...",
   }: Props = $props();
@@ -126,6 +128,7 @@
     query = (e.currentTarget as HTMLInputElement).value;
     show_dropdown = true;
     selected_index = 0;
+    on_type?.(query.replace(/\/+$/, ""));
   }
 
   function on_focus() {

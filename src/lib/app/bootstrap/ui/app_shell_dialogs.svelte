@@ -18,6 +18,7 @@
     RenameFolderDialog,
     CreateFolderDialog,
     FiletreeMoveConflictDialog,
+    MoveItemsDialog,
   } from "$lib/features/folder";
   import { SaveCanvasDialog } from "$lib/features/canvas";
   import { AgentConnectDialog } from "$lib/features/mcp";
@@ -145,6 +146,7 @@
       stores.ui.rename_folder_dialog.open ||
       stores.ui.create_folder_dialog.open ||
       stores.ui.create_canvas_dialog.open ||
+      stores.ui.move_items_dialog.open ||
       stores.ui.filetree_move_conflict_dialog.open ||
       stores.ui.clip_web_page_dialog.open ||
       stores.ui.pdf_export_dialog.open ||
@@ -403,6 +405,22 @@
   on_cancel_delete={() =>
     void action_registry.execute(ACTION_IDS.trash_cancel_delete)}
   on_close={() => void action_registry.execute(ACTION_IDS.trash_close)}
+/>
+
+<MoveItemsDialog
+  open={stores.ui.move_items_dialog.open}
+  items={stores.ui.move_items_dialog.items}
+  target_folder={stores.ui.move_items_dialog.target_folder}
+  folder_paths={stores.notes.folder_paths}
+  on_update_target={(folder: string) =>
+    void action_registry.execute(
+      ACTION_IDS.filetree_update_move_target,
+      folder,
+    )}
+  on_confirm={() =>
+    void action_registry.execute(ACTION_IDS.filetree_confirm_move)}
+  on_cancel={() =>
+    void action_registry.execute(ACTION_IDS.filetree_cancel_move)}
 />
 
 <FiletreeMoveConflictDialog

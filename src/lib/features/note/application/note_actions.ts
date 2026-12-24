@@ -547,7 +547,9 @@ export function register_note_actions(input: ActionRegistrationInput) {
       pending.error = error;
       return;
     }
-    const note = stores.notes.notes.find((n) => n.path === pending.path);
+    const note =
+      stores.notes.notes.find((n) => n.path === pending.path) ??
+      (await services.note.find_note(as_note_path(pending.path)));
     if (!note) {
       stores.ui.inline_rename = null;
       return;

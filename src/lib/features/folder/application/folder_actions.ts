@@ -32,6 +32,7 @@ import {
 } from "$lib/features/folder/application/folder_action_helpers";
 import {
   close_replace_targets,
+  delete_batch_with_undo,
   delete_with_undo,
   flush_dirty_buffers_under,
   settle_replace_targets,
@@ -46,14 +47,21 @@ import type {
   MoveItem,
   MoveItemResult,
 } from "$lib/shared/types/filetree";
-import { is_draft_note_path } from "$lib/features/note";
+import { is_draft_note_path, type TrashDeleteResult } from "$lib/features/note";
+import { is_note_file } from "$lib/features/document";
+import { tab_file_path } from "$lib/features/tab";
 import { create_logger } from "$lib/shared/utils/logger";
 import {
   entry_name_error,
   note_name_from_path,
   parent_folder_path,
 } from "$lib/shared/utils/path";
-import { get_invalid_drop_reason } from "$lib/features/folder/domain/filetree";
+import {
+  get_invalid_drop_reason,
+  items_outside_folder,
+  move_target_error,
+  top_level_items,
+} from "$lib/features/folder/domain/filetree";
 import {
   classify_external_files,
   format_external_import_summary,
@@ -491,10 +499,86 @@ export function register_folder_actions(input: ActionRegistrationInput) {
       { path: folder_path, label: folder_name_from_path(folder_path) },
       () => services.folder.delete_folder(folder_path),
     );
-    if (!is_deleted) {
+    if (is_deleted) forget_deleted_folder(folder_path);
+  }
+
+  async function run_item_delete({
+    path,
+    is_folder,
+  }: MoveItem): Promise<TrashDeleteResult> {
+    if (is_folder) {
+      const result = await services.folder.delete_folder(path);
+      if (result.status === "deleted") forget_deleted_folder(path);
+      return result;
+    }
+    if (!is_note_file(path)) return services.note.trash_file(path);
+    const note = await services.note.find_note(as_note_path(path));
+    return note
+      ? services.note.delete_note(note)
+      : { status: "failed", error: "The note no longer exists" };
+  }
+
+  async function delete_items(items: MoveItem[]) {
+    await delete_batch_with_undo(
+      input,
+      top_level_items(items).map((item) => ({
+        target: { path: item.path, label: note_name_from_path(item.path) },
+        run_delete: () => run_item_delete(item),
+      })),
+    );
+    stores.ui.clear_selected_items();
+  }
+
+  function open_file_item(): MoveItem[] {
+    const tab = stores.tab.focused_tab;
+    const path = tab && tab_file_path(tab);
+    return path && !is_draft_note_path(path)
+      ? [{ path, is_folder: false }]
+      : [];
+  }
+
+  function open_move_dialog(items: MoveItem[]) {
+    if (items.length === 0) return;
+    stores.ui.move_items_dialog = {
+      open: true,
+      items: top_level_items(items),
+      target_folder: "",
+    };
+    const vault_id = stores.vault.vault?.id;
+    if (!vault_id) return;
+    services.note
+      .list_all_folders(vault_id)
+      .then((folder_paths) => {
+        if (stores.vault.vault?.id === vault_id) {
+          stores.notes.set_folder_paths(folder_paths);
+        }
+      })
+      .catch((error: unknown) => {
+        log.warn("Folder list for the move failed", { error });
+      });
+  }
+
+  function close_move_dialog() {
+    stores.ui.move_items_dialog = { open: false, items: [], target_folder: "" };
+  }
+
+  async function confirm_move() {
+    const { open, items, target_folder } = stores.ui.move_items_dialog;
+    if (
+      !open ||
+      move_target_error(items, target_folder, stores.notes.folder_paths)
+    ) {
       return;
     }
+    close_move_dialog();
+    await execute_move_items(
+      items_outside_folder(items, target_folder),
+      target_folder,
+      "fail",
+    );
+  }
 
+  function forget_deleted_folder(folder_path: string) {
     remove_expanded_paths(input, folder_path);
 
     const folder_prefix = `${folder_path}/`;
@@ -702,6 +786,14 @@ export function register_folder_actions(input: ActionRegistrationInput) {
     });
   }
 
+  function register_filter_actions() {
+    registry.register({
+      id: ACTION_IDS.filetree_start_filter,
+      label: "Start File Tree Filter",
+      execute: () => services.folder.load_indexed_paths(),
+    });
+  }
+
   function register_move_actions() {
     registry.register({
       id: ACTION_IDS.filetree_move_items,
@@ -728,6 +820,36 @@ export function register_folder_actions(input: ActionRegistrationInput) {
         }
         await replace_listed_conflicts();
       },
+    });
+
+    registry.register({
+      id: ACTION_IDS.filetree_request_move,
+      label: "Move to Folder…",
+      execute: (items: unknown) => {
+        open_move_dialog(
+          Array.isArray(items) ? (items as MoveItem[]) : open_file_item(),
+        );
+      },
+    });
+
+    registry.register({
+      id: ACTION_IDS.filetree_update_move_target,
+      label: "Update Move Target",
+      execute: (folder: unknown) => {
+        stores.ui.move_items_dialog.target_folder = String(folder);
+      },
+    });
+
+    registry.register({
+      id: ACTION_IDS.filetree_confirm_move,
+      label: "Confirm Move",
+      execute: confirm_move,
+    });
+
+    registry.register({
+      id: ACTION_IDS.filetree_cancel_move,
+      label: "Cancel Move",
+      execute: close_move_dialog,
     });
 
     registry.register({
@@ -1328,6 +1450,14 @@ export function register_folder_actions(input: ActionRegistrationInput) {
         await delete_folder_with_undo(String(folder_path));
       },
     });
+
+    registry.register({
+      id: ACTION_IDS.filetree_delete_items,
+      label: "Delete File Tree Items",
+      execute: async (items: unknown) => {
+        await delete_items(items as MoveItem[]);
+      },
+    });
   }
 
   function register_rename_actions() {
@@ -1448,6 +1578,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
 
   register_create_actions();
   register_selection_actions();
+  register_filter_actions();
   register_move_actions();
   register_external_import_actions();
   register_navigation_actions();
