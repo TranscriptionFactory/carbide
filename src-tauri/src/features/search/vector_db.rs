@@ -139,17 +139,12 @@ pub fn rename_embeddings_by_prefix(
     old_prefix: &str,
     new_prefix: &str,
 ) -> Result<(), String> {
-    let escaped = old_prefix
-        .replace('\\', r"\\")
-        .replace('%', r"\%")
-        .replace('_', r"\_");
-    let pattern = format!("{escaped}%");
     // SQLite substr() is character-based for TEXT; a byte count would strip
     // extra characters when the prefix contains multi-byte UTF-8.
     let old_len = old_prefix.chars().count() as i64;
     conn.execute(
-        "UPDATE note_embeddings SET path = ?1 || substr(path, ?2 + 1) WHERE path LIKE ?3 ESCAPE '\\'",
-        params![new_prefix, old_len, pattern],
+        "UPDATE note_embeddings SET path = ?1 || substr(path, ?2 + 1) WHERE substr(path, 1, ?2) = ?3",
+        params![new_prefix, old_len, old_prefix],
     )
     .map_err(|e| e.to_string())?;
     Ok(())
@@ -412,17 +407,12 @@ pub fn rename_block_embeddings_by_prefix(
     old_prefix: &str,
     new_prefix: &str,
 ) -> Result<(), String> {
-    let escaped = old_prefix
-        .replace('\\', r"\\")
-        .replace('%', r"\%")
-        .replace('_', r"\_");
-    let pattern = format!("{escaped}%");
     // SQLite substr() is character-based for TEXT; a byte count would strip
     // extra characters when the prefix contains multi-byte UTF-8.
     let old_len = old_prefix.chars().count() as i64;
     conn.execute(
-        "UPDATE block_embeddings SET path = ?1 || substr(path, ?2 + 1) WHERE path LIKE ?3 ESCAPE '\\'",
-        params![new_prefix, old_len, pattern],
+        "UPDATE block_embeddings SET path = ?1 || substr(path, ?2 + 1) WHERE substr(path, 1, ?2) = ?3",
+        params![new_prefix, old_len, old_prefix],
     )
     .map_err(|e| e.to_string())?;
     Ok(())

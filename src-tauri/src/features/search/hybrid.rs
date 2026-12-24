@@ -115,6 +115,7 @@ pub(crate) fn fts_search(
         score: hit.score,
         snippet: hit.snippet,
         snippet_page: hit.snippet_page,
+        line: hit.line,
     })
     .collect())
 }
@@ -165,6 +166,7 @@ fn list_allowed_notes(
                 score: 0.0,
                 snippet: None,
                 snippet_page: None,
+                line: None,
             });
         }
     }
@@ -477,6 +479,7 @@ fn filename_hits(
                 score,
                 snippet: None,
                 snippet_page: None,
+                line: None,
                 source: HitSource::Fts,
                 matched_section: None,
             });
@@ -590,6 +593,7 @@ fn listed_hybrid_hit(hit: SearchHit) -> HybridSearchHit {
         score: hit.score,
         snippet: hit.snippet,
         snippet_page: hit.snippet_page,
+        line: hit.line,
         source: HitSource::Fts,
         matched_section: None,
     }
@@ -748,12 +752,14 @@ fn rrf_merge(
 
             let snippet = fts_hit.and_then(|h| h.snippet.clone());
             let snippet_page = fts_hit.and_then(|h| h.snippet_page);
+            let line = fts_hit.and_then(|h| h.line);
 
             Some(HybridSearchHit {
                 note,
                 score: final_score as f32,
                 snippet,
                 snippet_page,
+                line,
                 source,
                 matched_section: None,
             })
@@ -791,6 +797,7 @@ mod tests {
             score: -1.0,
             snippet: None,
             snippet_page: None,
+            line: None,
         }
     }
 

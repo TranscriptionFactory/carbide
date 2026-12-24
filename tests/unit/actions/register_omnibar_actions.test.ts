@@ -169,6 +169,72 @@ describe("register_omnibar_actions", () => {
     expect(stores.ui.cross_vault_open_confirm.open).toBe(false);
   });
 
+  it.each([0, 41, undefined])(
+    "opens a search hit at the line of its match: %s",
+    async (line) => {
+      const note = create_test_note("docs/alpha", "Alpha");
+      const place = line === undefined ? {} : { line };
+      const { registry, stores, execute_note_open } =
+        create_omnibar_actions_harness();
+      stores.vault.set_vault(create_test_vault({ id: as_vault_id("vault-a") }));
+      const cross_vault = {
+        kind: "cross_vault_note",
+        note,
+        vault_name: "Vault",
+        score: 1,
+        ...place,
+      };
+
+      await registry.execute(ACTION_IDS.omnibar_confirm_item, {
+        kind: "note",
+        note,
+        score: 1,
+        ...place,
+      });
+      await registry.execute(ACTION_IDS.omnibar_confirm_item, {
+        ...cross_vault,
+        vault_id: as_vault_id("vault-a"),
+      });
+      await registry.execute(ACTION_IDS.omnibar_confirm_item, {
+        ...cross_vault,
+        vault_id: as_vault_id("vault-b"),
+      });
+      await registry.execute(ACTION_IDS.omnibar_confirm_cross_vault_open);
+
+      expect(execute_note_open.mock.calls).toStrictEqual(
+        Array(3).fill([
+          { note_path: note.id, cleanup_if_missing: true, ...place },
+        ]),
+      );
+    },
+  );
+
+  it("keeps the line of an all-vaults hit in its item", async () => {
+    const { registry, stores, services } = create_omnibar_actions_harness();
+    services.search.search_notes_all_vaults = vi.fn().mockResolvedValue({
+      status: "success",
+      groups: [
+        {
+          vault_id: as_vault_id("vault-b"),
+          vault_name: "Vault B",
+          results: [{ note: create_test_note("ml", "ML"), score: 1, line: 7 }],
+        },
+      ],
+    });
+    stores.ui.omnibar = {
+      ...stores.ui.omnibar,
+      open: true,
+      scope: "all_vaults",
+    };
+
+    await registry.execute(ACTION_IDS.omnibar_set_query, "machine");
+    await vi.advanceTimersByTimeAsync(200);
+
+    expect(stores.search.omnibar_items).toMatchObject([
+      { kind: "cross_vault_note", line: 7 },
+    ]);
+  });
+
   it("scopes omnibar to selected folder when tree is focused", async () => {
     const { registry, stores } = create_omnibar_actions_harness();
     stores.vault.set_vault(create_test_vault({ id: as_vault_id("vault-a") }));
@@ -420,7 +486,7 @@ describe("register_omnibar_actions", () => {
     expect(open_wiki_link).toHaveBeenCalledWith({
       raw_path: "docs/planned/a.md",
       base_note_path: "",
-      source: "wiki",
+      source: "markdown",
     });
     expect(stores.ui.omnibar.open).toBe(false);
   });

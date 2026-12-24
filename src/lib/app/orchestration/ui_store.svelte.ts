@@ -495,6 +495,7 @@ export class UIStore {
     target_vault_id: VaultId | null;
     target_vault_name: string;
     note_path: NotePath | null;
+    line?: number | undefined;
   }>({ ...INITIAL_CROSS_VAULT_OPEN_CONFIRM });
 
   help_dialog = $state<{ open: boolean; guide: string | null }>({

@@ -1,10 +1,10 @@
 import type { VaultId } from "$lib/shared/types/ids";
 import type { NoteMeta } from "$lib/shared/types/note";
+import type { OrphanLink } from "$lib/shared/types/search";
 import type {
   AttachmentLink,
   ExternalLink,
   LocalOutlink,
-  PlannedLink,
 } from "$lib/features/links/types/link";
 import type { SmartLinkRuleMatch } from "$lib/features/smart_links";
 
@@ -22,7 +22,7 @@ export type SuggestedLink = {
 type LinksSnapshot = {
   backlinks: NoteMeta[];
   outlinks: NoteMeta[];
-  orphan_links: PlannedLink[];
+  orphan_links: OrphanLink[];
   attachments: AttachmentLink[];
 };
 
@@ -47,7 +47,7 @@ export class LinksStore {
 
   backlinks = $state<NoteMeta[]>([]);
   outlinks = $state<NoteMeta[]>([]);
-  orphan_links = $state<PlannedLink[]>([]);
+  orphan_links = $state<OrphanLink[]>([]);
   attachments = $state<AttachmentLink[]>([]);
   active_note_path = $state<string | null>(null);
   global_status = $state<LinksGlobalStatus>("idle");

@@ -118,8 +118,6 @@ describe("the links panel", () => {
           {
             target_path: "plans/trip.md",
             ref_count: 2,
-            target: "plans/trip.md",
-            source: "wiki",
           },
         ],
         attachments: [],

@@ -54,6 +54,7 @@ export type ScopeFilter = { paths: string[]; prefixes: string[] };
 export type NoteSearchHit = {
   note: NoteMeta;
   score: number;
+  line?: number | undefined;
   snippet?: string | undefined;
   snippet_page?: number | undefined;
 };
@@ -128,6 +129,7 @@ export type HitSource = "fts" | "vector" | "both";
 export type HybridSearchHit = {
   note: NoteMeta;
   score: number;
+  line?: number | undefined;
   snippet?: string | undefined;
   snippet_page?: number | undefined;
   source: HitSource;
@@ -219,6 +221,8 @@ export type OmnibarItem =
       score: number;
       snippet?: string | undefined;
       snippet_page?: number | undefined;
+      // The zero-based line of the match, as `note_open` takes it.
+      line?: number | undefined;
       source?: HitSource | undefined;
     }
   | {
@@ -232,6 +236,8 @@ export type OmnibarItem =
       score: number;
       snippet?: string | undefined;
       snippet_page?: number | undefined;
+      // The zero-based line of the match, as `note_open` takes it.
+      line?: number | undefined;
     }
   | {
       kind: "planned_note";

@@ -38,6 +38,7 @@ fn titled_hit(path: &str, title: &str, rrf: f32) -> HybridSearchHit {
         score: rrf,
         snippet: None,
         snippet_page: None,
+        line: None,
         source: HitSource::Both,
         matched_section: None,
     }

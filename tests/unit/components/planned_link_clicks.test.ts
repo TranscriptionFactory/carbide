@@ -35,45 +35,17 @@ import { create_test_vault } from "../helpers/test_fixtures";
 
 const NOTE = "proj/deep/note.md";
 
-type IndexedLink = { target: string; type: "markdown" | "wikilink" };
-
-// Each case gives the rows that `extract_links` and `resolve_batch_outlinks` in
-// `search/db.rs` write for the link: `note_links` holds the decoded target and
-// `outlinks` holds the same target with `.md`.
-const CASES: [string, IndexedLink, string, string][] = [
-  [
-    "[x](my%20plan)",
-    { target: "my plan", type: "markdown" },
-    "my plan.md",
-    "proj/deep/my plan.md",
-  ],
-  [
-    "[x](seven.md)",
-    { target: "seven.md", type: "markdown" },
-    "seven.md",
-    "proj/deep/seven.md",
-  ],
-  [
-    "[x](../eight.md)",
-    { target: "../eight.md", type: "markdown" },
-    "../eight.md",
-    "proj/eight.md",
-  ],
-  [
-    "[x](50%25%20plan.md)",
-    { target: "50% plan.md", type: "markdown" },
-    "50% plan.md",
-    "proj/deep/50% plan.md",
-  ],
-  ["[[x.md]]", { target: "x.md", type: "wikilink" }, "x.md", "x.md"],
-  ["[[sub/x]]", { target: "sub/x", type: "wikilink" }, "sub/x.md", "sub/x.md"],
-  [
-    "[[../up]]",
-    { target: "../up", type: "wikilink" },
-    "../up.md",
-    "proj/up.md",
-  ],
-];
+// Each path is the row that `LinkResolver` in `search/link_rewrite.rs` writes to
+// `outlinks` for the link. `link_index_targets.rs` tests the rows.
+const CASES = [
+  ["[x](my%20plan)", "proj/deep/my plan.md"],
+  ["[x](seven.md)", "proj/deep/seven.md"],
+  ["[x](../eight.md)", "proj/eight.md"],
+  ["[x](50%25%20plan.md)", "proj/deep/50% plan.md"],
+  ["[[x.md]]", "x.md"],
+  ["[[sub/x]]", "sub/x.md"],
+  ["[[../up]]", "proj/up.md"],
+] as const;
 
 let cleanups: (() => void)[] = [];
 
@@ -94,7 +66,7 @@ function harness() {
   return { ...base, opened };
 }
 
-async function render_panel(links: IndexedLink[], orphan_paths: string[]) {
+async function render_panel(orphan_paths: string[]) {
   const h = harness();
   const search = create_test_search_adapter();
   vi.spyOn(search, "get_note_links_snapshot").mockResolvedValue({
@@ -106,15 +78,6 @@ async function render_panel(links: IndexedLink[], orphan_paths: string[]) {
     })),
     attachments: [],
   });
-  vi.spyOn(search, "get_file_cache").mockResolvedValue({
-    links: links.map(({ target, type }) => ({
-      target_path: target,
-      link_text: "x",
-      link_type: type,
-      section_heading: null,
-      target_anchor: null,
-    })),
-  } as never);
   const links_store = new LinksStore();
   await new LinksService(
     search,
@@ -180,13 +143,13 @@ function click_in_note(markdown: string) {
 describe("a planned link in the links panel", () => {
   it.each(CASES)(
     "opens %s at the same path as a click in the note",
-    async (markdown, link, orphan_path, path) => {
+    async (markdown, path) => {
       const note = click_in_note(markdown);
       await vi.waitFor(() => {
         expect(note.opened()).toEqual([path]);
       });
 
-      const panel = await render_panel([link], [orphan_path]);
+      const panel = await render_panel([path]);
       expect(panel.items).toHaveLength(1);
       panel.items[0]?.click();
       await vi.waitFor(() => {
@@ -196,15 +159,8 @@ describe("a planned link in the links panel", () => {
     },
   );
 
-  it("shows one row for each kind when both kinds name the same target", async () => {
-    const panel = await render_panel(
-      [
-        { target: "plan", type: "wikilink" },
-        { target: "plan.md", type: "wikilink" },
-        { target: "plan", type: "markdown" },
-      ],
-      ["plan.md"],
-    );
+  it("shows one row for each path when both kinds name the same target", async () => {
+    const panel = await render_panel(["plan.md", "proj/deep/plan.md"]);
     expect(panel.items).toHaveLength(2);
     for (const item of panel.items) item.click();
     await vi.waitFor(() => {

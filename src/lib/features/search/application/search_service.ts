@@ -822,6 +822,7 @@ export class SearchService {
           score: hit.score,
           snippet: hit.snippet,
           snippet_page: hit.snippet_page,
+          line: hit.line,
           source: hit.source,
         }));
         return {
@@ -849,6 +850,7 @@ export class SearchService {
       score: r.score,
       snippet: r.snippet,
       snippet_page: r.snippet_page,
+      line: r.line,
     }));
     return {
       domain: "notes",

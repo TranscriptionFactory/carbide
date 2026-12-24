@@ -565,3 +565,12 @@ mod ai_provider_test_request;
 
 #[path = "../../tests/toolchain_install_binary.rs"]
 mod toolchain_install_binary;
+
+#[path = "../../tests/link_index_targets.rs"]
+mod link_index_targets;
+
+#[path = "../../tests/search_hit_line.rs"]
+mod search_hit_line;
+
+#[path = "../../tests/model_load_reason.rs"]
+mod model_load_reason;

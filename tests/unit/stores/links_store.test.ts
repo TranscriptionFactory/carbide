@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { LinksStore } from "$lib/features/links/state/links_store.svelte";
 import type { NoteId, NotePath } from "$lib/shared/types/ids";
 import type { NoteMeta } from "$lib/shared/types/note";
-import type { PlannedLink } from "$lib/features/links/types/link";
+import type { OrphanLink } from "$lib/shared/types/search";
 
 function note(path: string): NoteMeta {
   return {
@@ -18,8 +18,8 @@ function note(path: string): NoteMeta {
   };
 }
 
-function orphan(target_path: string, ref_count = 1): PlannedLink {
-  return { target_path, ref_count, target: target_path, source: "wiki" };
+function orphan(target_path: string, ref_count = 1): OrphanLink {
+  return { target_path, ref_count };
 }
 
 describe("LinksStore", () => {
