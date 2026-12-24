@@ -29,7 +29,10 @@ import {
   ensure_block_id_at as ensure_block_id_at_cmd,
 } from "$lib/features/editor/domain/block_id";
 import { compute_doc_diff_replacement } from "$lib/features/editor/domain/doc_diff";
-import { scroll_caret_into_view } from "$lib/features/editor/adapters/caret_scroll";
+import {
+  scroll_block_into_view,
+  scroll_caret_into_view,
+} from "$lib/features/editor/adapters/caret_scroll";
 import {
   prose_cursor_to_md_offset,
   md_offset_to_prose_pos,
@@ -1651,15 +1654,7 @@ export function create_prosemirror_editor_port(args?: {
         },
         scroll_to_position(pos: number) {
           run_view_action((v) => {
-            const node = v.nodeDOM(pos);
-            if (node instanceof HTMLElement) {
-              node.scrollIntoView({ behavior: "smooth", block: "start" });
-            } else if (node instanceof Node) {
-              (node as ChildNode).parentElement?.scrollIntoView({
-                behavior: "smooth",
-                block: "start",
-              });
-            }
+            scroll_block_into_view(v, pos);
           });
         },
         heading_position(heading_id: string) {
