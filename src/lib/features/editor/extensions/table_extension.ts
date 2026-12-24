@@ -85,6 +85,7 @@ const add_row_and_enter_it: Command = (state, dispatch) =>
 export function create_table_enter_plugin(): Plugin {
   return keymap({
     Enter: insert_cell_line_break,
+    "Shift-Enter": insert_cell_line_break,
     ArrowLeft: cross_break_left,
     "Ctrl-ArrowLeft": cross_break_left,
     "Alt-ArrowLeft": cross_break_left,

@@ -395,6 +395,7 @@ function insert_source_text(
 }
 
 function is_source_command_key(event: KeyboardEvent): boolean {
+  if (event.key === "Enter" && event.shiftKey) return true;
   if (!(event.metaKey || event.ctrlKey)) return false;
   const key = event.key.toLowerCase();
   if (event.altKey) return key === "h";
