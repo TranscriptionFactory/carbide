@@ -604,3 +604,6 @@ mod block_search_window;
 
 #[path = "../../tests/trash_links.rs"]
 mod trash_links;
+
+#[path = "../../tests/trash_partial_delete.rs"]
+mod trash_partial_delete;

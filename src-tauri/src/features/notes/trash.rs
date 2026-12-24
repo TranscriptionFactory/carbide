@@ -71,8 +71,20 @@ pub fn move_to_trash(
         deleted_at_ms: now_ms,
         is_copy: false,
     };
-    add_entry(trash_root, &meta, |payload| move_path(source_abs, payload))
-        .map_err(|error| format!("cannot delete {original_rel}: {error}"))
+    let moved = add_entry(trash_root, &meta, |payload| {
+        move_path(source_abs, payload).map_err(|error| PlaceError {
+            is_source_complete: holds_all_of(source_abs, payload),
+            error,
+        })
+    });
+    moved.map_err(|PlaceError { error, is_source_complete }| {
+        let state = if is_source_complete {
+            ""
+        } else {
+            ". Some of its files are deleted already. The trash has a full copy"
+        };
+        format!("cannot delete {original_rel}: {error}{state}")
+    })
 }
 
 /// Keeps the current text of a file that a caller is about to replace.
@@ -91,27 +103,61 @@ pub fn copy_to_trash(
     add_entry(trash_root, &meta, |payload| {
         std::fs::copy(source_abs, payload)
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| PlaceError::from(e.to_string()))
     })
-    .map_err(|error| {
+    .map_err(|PlaceError { error, .. }| {
         format!("cannot change {original_rel}: cannot keep a copy of the old text: {error}")
     })
+}
+
+struct PlaceError {
+    error: String,
+    is_source_complete: bool,
+}
+
+impl From<String> for PlaceError {
+    fn from(error: String) -> Self {
+        Self {
+            error,
+            is_source_complete: true,
+        }
+    }
 }
 
 fn add_entry(
     trash_root: &Path,
     meta: &TrashMeta,
-    place_payload: impl FnOnce(&Path) -> Result<(), String>,
-) -> Result<TrashedEntry, String> {
+    place_payload: impl FnOnce(&Path) -> Result<(), PlaceError>,
+) -> Result<TrashedEntry, PlaceError> {
     ensure_trash_root(trash_root)?;
     let (trash_id, entry_dir) = create_entry_dir(trash_root, meta.deleted_at_ms)?;
-    let placed =
-        write_meta(&entry_dir, meta).and_then(|()| place_payload(&entry_dir.join(PAYLOAD_NAME)));
-    if let Err(error) = placed {
-        let _ = std::fs::remove_dir_all(&entry_dir);
-        return Err(error);
+    let placed = write_meta(&entry_dir, meta)
+        .map_err(PlaceError::from)
+        .and_then(|()| place_payload(&entry_dir.join(PAYLOAD_NAME)));
+    if let Err(failure) = placed {
+        if failure.is_source_complete {
+            let _ = std::fs::remove_dir_all(&entry_dir);
+        }
+        return Err(failure);
     }
     Ok(TrashedEntry { trash_id })
+}
+
+/// `false` also when the copy cannot be read, because the copy can then be the
+/// only place of a file.
+fn holds_all_of(source: &Path, copy: &Path) -> bool {
+    let is_present = |path: &Path| std::fs::symlink_metadata(path).is_ok();
+    if !is_present(source) || !is_present(copy) {
+        return is_present(source);
+    }
+    WalkDir::new(copy).min_depth(1).into_iter().all(|entry| {
+        entry.is_ok_and(|entry| {
+            entry
+                .path()
+                .strip_prefix(copy)
+                .is_ok_and(|relative| is_present(&source.join(relative)))
+        })
+    })
 }
 
 pub fn restore_from_trash(
