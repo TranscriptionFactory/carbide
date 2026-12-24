@@ -905,3 +905,153 @@ fn a_read_outside_the_vault_with_known_inputs_can_be_granted_for_its_folder() {
     assert_eq!(evaluate(&request), Evaluation::Prompt);
     assert!(always_label(&request).is_some());
 }
+
+#[cfg(unix)]
+struct LinkedVault {
+    dir: tempfile::TempDir,
+}
+
+#[cfg(unix)]
+impl LinkedVault {
+    fn new() -> Self {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let vault = dir.path().join("vault");
+        std::fs::create_dir_all(vault.join("sub/notes")).unwrap();
+        std::fs::create_dir_all(vault.join("notes")).unwrap();
+        std::fs::create_dir_all(dir.path().join("outside")).unwrap();
+        symlink(dir.path().join("outside"), vault.join("out")).unwrap();
+        symlink(dir.path().join("outside"), vault.join("sub/deep")).unwrap();
+        symlink(dir.path().join("outside"), vault.join("sub/notes/inner")).unwrap();
+        Self { dir }
+    }
+
+    fn vault(&self) -> std::path::PathBuf {
+        self.dir.path().join("vault")
+    }
+
+    fn sub(&self) -> String {
+        self.vault().join("sub").to_string_lossy().into_owned()
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pattern_with_two_stars_next_to_text_prompts() {
+    let linked = LinkedVault::new();
+    for pattern in ["o**/passwd", "**t/passwd", "o**t/passwd", "***/passwd", "notes/a**/b", "**.md"] {
+        for input in [json!({ "pattern": pattern }), json!({ "pattern": "*.md", "glob": pattern })] {
+            let request = search("Find", input.clone());
+            assert_eq!(evaluate_in(&linked.vault(), &request), Evaluation::Prompt, "{input}");
+        }
+    }
+    for pattern in ["**/*.md", "**", "notes/**", "notes/**/a.md", "{notes,sub}/**/*.md"] {
+        let request = search("Find", json!({ "pattern": pattern }));
+        assert_eq!(evaluate_in(&linked.vault(), &request), Evaluation::Allow, "{pattern}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pattern_below_a_folder_that_carbide_cannot_list_prompts() {
+    use std::os::unix::fs::PermissionsExt;
+    let linked = LinkedVault::new();
+    let notes = linked.vault().join("notes");
+    std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o300)).unwrap();
+    if std::fs::read_dir(&notes).is_ok() {
+        return;
+    }
+
+    let request = search("Find", json!({ "pattern": "notes/*/a.md" }));
+    assert_eq!(evaluate_in(&linked.vault(), &request), Evaluation::Prompt);
+
+    std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_relative_folder_is_also_checked_from_the_folder_of_the_call() {
+    let linked = LinkedVault::new();
+    for dir_key in ["cwd", "workdir", "working_directory", "directory"] {
+        for dir in [linked.sub(), "sub".to_string()] {
+            for (key, value, expected) in [
+                ("path", "deep", Evaluation::Prompt),
+                ("dir_path", "deep", Evaluation::Prompt),
+                ("path", "deep/inner", Evaluation::Prompt),
+                ("path", "notes", Evaluation::Allow),
+                ("path", "missing", Evaluation::Allow),
+            ] {
+                let request = search("Find", json!({ "pattern": "*.md", key: value, dir_key: dir }));
+                assert_eq!(
+                    evaluate_in(&linked.vault(), &request),
+                    expected,
+                    "{dir_key}={dir} {key}={value}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pattern_starts_in_a_relative_folder_below_the_folder_of_the_call() {
+    let linked = LinkedVault::new();
+    for (path, pattern, expected) in [
+        (".", "d*p/passwd", Evaluation::Prompt),
+        ("notes", "../deep/*", Evaluation::Prompt),
+        ("notes", "i*r/passwd", Evaluation::Prompt),
+        ("notes", "n*/a.md", Evaluation::Allow),
+    ] {
+        let request =
+            search("Find", json!({ "pattern": pattern, "path": path, "cwd": linked.sub() }));
+        assert_eq!(evaluate_in(&linked.vault(), &request), expected, "{path} {pattern}");
+    }
+}
+
+#[test]
+fn a_folder_with_a_variable_or_a_file_address_prompts() {
+    for folder in [
+        "$HOME/.config",
+        "${HOME}/.config",
+        "$HOME",
+        r"%USERPROFILE%\.ssh",
+        "%APPDATA%",
+        "file:/etc",
+        "FILE:/etc",
+        "file:etc",
+    ] {
+        for key in ["path", "dir_path", "cwd"] {
+            let request = search("Find", json!({ "pattern": "*.md", key: folder }));
+            assert_eq!(evaluate(&request), Evaluation::Prompt, "{key}: {folder}");
+            assert_eq!(always_label(&request), None, "{key}: {folder}");
+        }
+        let read = tool_call(json!({
+            "title": "Read", "kind": "read", "rawInput": { "file_path": folder },
+        }));
+        assert_eq!(evaluate(&read), Evaluation::Prompt, "{folder}");
+    }
+}
+
+#[test]
+fn a_note_with_a_dollar_or_percent_sign_in_its_path_does_not_prompt() {
+    for path in ["notes/$budget.md", "/vault/$budget.md", "100%.md", "profile:a.md", "/vault/%a%.md"] {
+        let read = tool_call(json!({
+            "title": "Read", "kind": "read", "rawInput": { "file_path": path },
+        }));
+        assert_eq!(evaluate(&read), Evaluation::Allow, "{path}");
+    }
+}
+
+#[test]
+fn a_relative_path_next_to_a_folder_gets_no_folder_grant() {
+    let edit = |input: Value| tool_call(json!({ "title": "Edit", "kind": "edit", "rawInput": input }));
+
+    assert_eq!(always_label(&edit(json!({ "path": "notes/a.md", "cwd": "/vault/sub" }))), None);
+    for input in [
+        json!({ "path": "notes/a.md" }),
+        json!({ "path": "notes/a.md", "cwd": "/vault" }),
+        json!({ "path": "/vault/notes/a.md", "cwd": "/vault/sub" }),
+    ] {
+        assert!(always_label(&edit(input.clone())).is_some(), "{input}");
+    }
+}

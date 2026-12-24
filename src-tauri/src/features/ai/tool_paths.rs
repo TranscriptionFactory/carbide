@@ -1,3 +1,4 @@
+use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
@@ -82,6 +83,8 @@ const EDITOR_VERBS: [&str; 5] = ["view", "create", "str_replace", "insert", "und
 pub struct ToolTarget {
     pub command: Option<String>,
     pub command_dir: Option<String>,
+    /// Each folder that the call can run in. A relative path can start there.
+    pub start_dirs: Vec<String>,
     /// The other inputs of a command, such as `args` or a sandbox flag, as JSON.
     pub command_inputs: Option<String>,
     pub url: Option<String>,
@@ -113,6 +116,10 @@ pub fn extract_tool_target(input: &Value) -> ToolTarget {
         command_inputs: command.as_ref().and_then(|_| other_inputs(input, &used_keys)),
         command: command.map(|(_, text)| text),
         command_dir: command_dir.map(|(_, text)| text),
+        start_dirs: COMMAND_DIR_KEYS
+            .iter()
+            .filter_map(|key| non_empty_text(input.get(key)?))
+            .collect(),
         searches_web: input.get("url").is_none() && query.is_some(),
         url,
         pattern,
@@ -338,19 +345,19 @@ impl VaultRoot {
                 || limit.as_ref().is_some_and(|limit| location.starts_with(limit))
         };
         is_inside(&start)
-            && linked_folders(&start, &pattern[folder.len()..])
-                .iter()
-                .all(|link| {
+            && linked_folders(&start, &pattern[folder.len()..]).is_some_and(|links| {
+                links.iter().all(|link| {
                     self.resolve(&link.to_string_lossy())
                         .is_some_and(|target| is_inside(&target))
                 })
+            })
     }
 
     /// The real location of a path from a tool call, below `path` when it is in
     /// the vault. `None` when only the agent knows the location (`~/x`,
-    /// `file:///x`), or when the file system cannot tell it.
+    /// `$HOME/x`, `file:/x`), or when the file system cannot tell it.
     pub fn resolve(&self, path: &str) -> Option<PathBuf> {
-        if path.starts_with('~') || path.contains("://") {
+        if path.starts_with(['~', '$', '%']) || path.contains("://") || has_file_scheme(path) {
             return None;
         }
         let real = real_location(&self.path.join(path))?;
@@ -359,6 +366,11 @@ impl VaultRoot {
             Err(_) => real,
         })
     }
+}
+
+fn has_file_scheme(path: &str) -> bool {
+    path.get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
 }
 
 pub fn is_absolute(path: &str) -> bool {
@@ -379,25 +391,31 @@ fn fixed_folder(pattern: &str) -> &str {
 
 /// The links to folders in `start` that the first segment of `rest` matches, if
 /// the pattern goes on below them. A link in a deeper folder, or below `**`, is
-/// not seen: that would need a walk of the tree.
-fn linked_folders(start: &Path, rest: &str) -> Vec<PathBuf> {
+/// not seen: that would need a walk of the tree. `None` if the links are not
+/// known. A folder that does not exist has none.
+fn linked_folders(start: &Path, rest: &str) -> Option<Vec<PathBuf>> {
     let Some((segment, _)) = rest.split_once('/').filter(|(first, _)| *first != "**") else {
-        return Vec::new();
+        return Some(Vec::new());
     };
-    let (Ok(matcher), Ok(entries)) = (glob::Pattern::new(segment), std::fs::read_dir(start)) else {
-        return Vec::new();
+    let matcher = glob::Pattern::new(segment).ok()?;
+    let entries = match std::fs::read_dir(start) {
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Some(Vec::new());
+        }
+        entries => entries.and_then(Iterator::collect::<std::io::Result<Vec<_>>>).ok()?,
     };
     let options = glob::MatchOptions {
         case_sensitive: false,
         ..Default::default()
     };
-    entries
-        .flatten()
+    let links = entries
+        .iter()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_symlink()))
         .filter(|entry| matcher.matches_with(&entry.file_name().to_string_lossy(), options))
         .map(|entry| entry.path())
         .filter(|link| link.is_dir())
-        .collect()
+        .collect();
+    Some(links)
 }
 
 const MAX_BRACE_EXPANSIONS: usize = 256;
@@ -448,7 +466,9 @@ fn is_simple_segment(segment: &str) -> bool {
     let after_dots = segment.trim_start_matches('.');
     let can_match_parent =
         after_dots.len() < segment.len() && after_dots.starts_with(['*', '?', '[']);
+    let has_glued_stars = segment.contains("**") && segment != "**";
     !can_match_parent
+        && !has_glued_stars
         && !segment.ends_with("..")
         && !segment.starts_with(' ')
         && !segment.ends_with(' ')
