@@ -402,8 +402,27 @@ export class EditorService {
   insert_text(text: string) {
     const open_note = this.editor_store.open_note;
     if (!open_note) return;
-    this.session?.insert_text_at_cursor(text);
+    const source_view = this.source_view_for_insert();
+    if (source_view) {
+      source_view.dispatch(source_view.state.replaceSelection(text), {
+        scrollIntoView: true,
+      });
+      source_view.focus();
+    } else {
+      this.flush_pending_source_edit();
+      this.session?.insert_text_at_cursor(text);
+    }
     this.editor_store.set_dirty(open_note.meta.id, true);
+  }
+
+  // The visual document is hidden and older in source mode, so an insert there
+  // would publish that older text over the source text.
+  private source_view_for_insert() {
+    const source_view = this.editor_store.source_view_getter?.() ?? null;
+    if (this.is_source_only()) return source_view;
+    return this.editor_store.split_view && source_view?.hasFocus
+      ? source_view
+      : null;
   }
 
   get_ai_context(): EditorAiContext | null {
@@ -511,6 +530,17 @@ export class EditorService {
     const current = this.session.get_markdown();
     if (current === markdown) return;
     this.session.set_markdown(markdown);
+  }
+
+  replace_markdown(markdown: string) {
+    const open_note = this.editor_store.open_note;
+    if (!open_note) return;
+    this.sync_visual_from_markdown(markdown);
+    this.editor_store.set_markdown(
+      open_note.meta.id,
+      as_markdown_text(markdown),
+    );
+    this.editor_store.set_dirty(open_note.meta.id, true);
   }
 
   sync_visual_from_markdown_undoable(markdown: string) {
