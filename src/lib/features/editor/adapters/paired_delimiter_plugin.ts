@@ -9,6 +9,7 @@ import type {
 } from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
 import { code_block_from_blocks } from "./inline_source_text";
+import { inline_text } from "./inline_text";
 import { schema } from "./schema";
 
 type BracketedSelection = { from: number; to: number };
@@ -166,7 +167,7 @@ function double_brackets(
 // Markdown keeps a space at the edge of a paragraph only as an entity, so a cut
 // goes past the spaces beside it. A block with no text left is not cut.
 function outside_block_start($pos: ResolvedPos, depth: number): number {
-  const text = $pos.parent.textBetween(0, $pos.parentOffset, "", "\ufffc");
+  const text = inline_text($pos.parent, $pos.parentOffset);
   const kept = text.replace(/ +$/, "").length;
   if (kept > 0) return $pos.start() + kept;
   let block_depth = $pos.depth;
@@ -177,12 +178,7 @@ function outside_block_start($pos: ResolvedPos, depth: number): number {
 }
 
 function outside_block_end($pos: ResolvedPos, depth: number): number {
-  const text = $pos.parent.textBetween(
-    $pos.parentOffset,
-    $pos.parent.content.size,
-    "",
-    "\ufffc",
-  );
+  const text = inline_text($pos.parent).slice($pos.parentOffset);
   const kept = text.replace(/^ +/, "").length;
   if (kept > 0) return $pos.end() - kept;
   let block_depth = $pos.depth;
