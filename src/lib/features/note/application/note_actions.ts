@@ -492,6 +492,10 @@ export function register_note_actions(input: ActionRegistrationInput) {
     if (!target) {
       return;
     }
+    if (target.new_path === target.note.path) {
+      close_rename_dialog(input);
+      return;
+    }
 
     if (!overwrite) {
       stores.ui.rename_note_dialog.is_checking_conflict = true;
@@ -531,6 +535,10 @@ export function register_note_actions(input: ActionRegistrationInput) {
       parent_folder_path(note.path),
       pending.draft.trim(),
     );
+    if (new_path === note.path) {
+      stores.ui.inline_rename = null;
+      return;
+    }
     const result = await rename_note_to(note, new_path, false);
     if (result.status === "conflict") {
       pending.error = "A note with that name already exists";

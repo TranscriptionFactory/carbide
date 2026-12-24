@@ -15,40 +15,22 @@ export function create_formatting_toolbar_prose_plugin(
   on_sticky_mount: (view: EditorView) => void,
   on_sticky_unmount: () => void,
 ): Plugin {
-  let prev_mode: ToolbarVisibility | null = null;
   let sticky_mounted = false;
+
+  function follow_setting(view: EditorView) {
+    const is_wanted = config.toolbar_visibility === "always_show";
+    if (is_wanted === sticky_mounted) return;
+    sticky_mounted = is_wanted;
+    if (is_wanted) on_sticky_mount(view);
+    else on_sticky_unmount();
+  }
 
   return new Plugin({
     key: formatting_toolbar_plugin_key,
-    view() {
+    view(editor_view) {
+      follow_setting(editor_view);
       return {
-        update(view) {
-          const mode = config.toolbar_visibility;
-
-          if (mode !== prev_mode) {
-            if (prev_mode === "always_show" && sticky_mounted) {
-              on_sticky_unmount();
-              sticky_mounted = false;
-            }
-            prev_mode = mode;
-          }
-
-          if (mode === "always_hide") {
-            if (sticky_mounted) {
-              on_sticky_unmount();
-              sticky_mounted = false;
-            }
-            return;
-          }
-
-          if (mode === "always_show") {
-            if (!sticky_mounted) {
-              on_sticky_mount(view);
-              sticky_mounted = true;
-            }
-            return;
-          }
-        },
+        update: follow_setting,
         destroy() {
           if (sticky_mounted) {
             on_sticky_unmount();

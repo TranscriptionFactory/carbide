@@ -22,13 +22,13 @@ describe("op_toast.reactor", () => {
       previous_status: "pending",
       current_status: "success",
       error: null,
-      message: "Link repair complete: 3/5 notes updated",
+      message: "Link repair complete: 3 notes updated",
     });
 
     expect(commands).toEqual([
       {
         kind: "success",
-        message: "Link repair complete: 3/5 notes updated",
+        message: "Link repair complete: 3 notes updated",
       },
     ]);
   });

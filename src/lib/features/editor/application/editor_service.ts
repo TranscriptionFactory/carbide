@@ -281,6 +281,7 @@ export class EditorService {
   private native_link_hover_enabled = true;
   private native_wiki_suggest_enabled = true;
   private native_link_click_enabled = true;
+  private toolbar_visibility: ToolbarVisibility | null = null;
 
   constructor(
     private readonly editor_port: EditorPort,
@@ -547,6 +548,10 @@ export class EditorService {
 
   flush_shared_document() {
     this.session?.flush_shared_document?.();
+  }
+
+  publish_visual_edit() {
+    if (this.editor_store.split_view) this.session?.get_markdown();
   }
 
   private has_source_surface(): boolean {
@@ -1092,6 +1097,7 @@ export class EditorService {
   }
 
   set_toolbar_visibility(mode: ToolbarVisibility) {
+    this.toolbar_visibility = mode;
     this.session?.set_toolbar_visibility?.(mode);
   }
 
@@ -1989,6 +1995,9 @@ export class EditorService {
     }
 
     this.session = next_session;
+    if (this.toolbar_visibility) {
+      next_session.set_toolbar_visibility?.(this.toolbar_visibility);
+    }
   }
 
   private teardown_session() {
