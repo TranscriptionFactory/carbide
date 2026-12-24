@@ -1120,6 +1120,10 @@ export class EditorService {
     this.session?.delete_selection?.();
   }
 
+  paste_payload(payload: RichClipboardPayload, at?: { x: number; y: number }) {
+    this.session?.paste_payload?.(payload, at);
+  }
+
   batch_duplicate(positions: Set<number>) {
     this.session?.batch_duplicate?.(positions);
   }

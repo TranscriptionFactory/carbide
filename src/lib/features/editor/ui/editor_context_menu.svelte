@@ -9,6 +9,7 @@
   import { create_logger } from "$lib/shared/utils/logger";
   import * as ContextMenu from "$lib/components/ui/context-menu";
   import type { Snippet } from "svelte";
+  import { toast } from "svelte-sonner";
 
   let { children }: { children: Snippet } = $props();
 
@@ -21,7 +22,14 @@
       stores.markdown_lsp.status === "running",
   );
 
+  const paste_key = format_hotkey_for_display("CmdOrCtrl+V");
   const copy_key = format_hotkey_for_display("CmdOrCtrl+C");
+  const link_key = $derived(
+    hotkey_label_for_action(
+      stores.ui.hotkeys_config,
+      ACTION_IDS.editor_edit_link,
+    ),
+  );
   const duplicate_key = $derived(
     hotkey_label_for_action(
       stores.ui.hotkeys_config,
@@ -33,11 +41,20 @@
   let target_block_pos = $state<number | null>(null);
 
   let has_text_selection_target = $state(false);
+  let pointer = { x: 0, y: 0 };
+  let keeps_focus_in_link_input = false;
 
   const selection_count = $derived(block_selection.size);
   const has_multi_selection = $derived(selection_count > 1);
 
+  // Only the system menu holds the spelling suggestions.
+  function let_system_menu_open(event: MouseEvent) {
+    if (event.shiftKey) event.stopPropagation();
+  }
+
   function capture_context_target(event: MouseEvent) {
+    pointer = { x: event.clientX, y: event.clientY };
+    keeps_focus_in_link_input = false;
     target_block_pos = services.editor.block_pos_at_coords(
       event.clientX,
       event.clientY,
@@ -49,9 +66,9 @@
       services.editor.selection_at_coords(event.clientX, event.clientY);
   }
 
-  const can_cut = $derived(
-    has_text_selection_target && stores.editor.editor_mode !== "read_only",
-  );
+  const is_editable = $derived(stores.editor.editor_mode !== "read_only");
+  const can_cut = $derived(has_text_selection_target && is_editable);
+  const can_paste = $derived(is_editable && !has_multi_selection);
 
   const turn_into_items = [
     { id: ACTION_IDS.editor_turn_into_paragraph, label: "Paragraph" },
@@ -190,6 +207,20 @@
     services.editor.delete_selection();
   }
 
+  async function handle_paste() {
+    const at = has_text_selection_target ? undefined : pointer;
+    const payload = await services.clipboard.read_rich();
+    if (payload) services.editor.paste_payload(payload, at);
+    else toast.info(`No text to paste here. Try ${paste_key}.`);
+  }
+
+  function handle_link() {
+    keeps_focus_in_link_input = services.editor.edit_link();
+    if (!keeps_focus_in_link_input) {
+      toast.info("A link cannot be added to this selection");
+    }
+  }
+
   function handle_copy() {
     if (has_text_selection_target) {
       const selected = services.editor.copy_selection_payload();
@@ -242,12 +273,17 @@
 <ContextMenu.Root>
   <ContextMenu.Trigger
     class="w-full h-full"
+    oncontextmenucapture={let_system_menu_open}
     oncontextmenu={capture_context_target}
   >
     {@render children()}
   </ContextMenu.Trigger>
   <ContextMenu.Portal>
-    <ContextMenu.Content>
+    <ContextMenu.Content
+      onCloseAutoFocus={(event) => {
+        if (keeps_focus_in_link_input) event.preventDefault();
+      }}
+    >
       {#if has_multi_selection}
         <ContextMenu.Label class="text-xs text-muted-foreground">
           {selection_count} blocks selected
@@ -277,6 +313,21 @@
         Copy
         <span class="ml-auto text-xs text-muted-foreground">{copy_key}</span>
       </ContextMenu.Item>
+      {#if can_paste}
+        <ContextMenu.Item onSelect={() => void handle_paste()}>
+          Paste
+          <span class="ml-auto text-xs text-muted-foreground">{paste_key}</span>
+        </ContextMenu.Item>
+      {/if}
+      {#if can_cut}
+        <ContextMenu.Item onSelect={handle_link}>
+          Link
+          {#if link_key}
+            <span class="ml-auto text-xs text-muted-foreground">{link_key}</span
+            >
+          {/if}
+        </ContextMenu.Item>
+      {/if}
       <ContextMenu.Item onSelect={handle_duplicate}>
         Duplicate
         {#if duplicate_key}
@@ -334,6 +385,12 @@
             </ContextMenu.SubContent>
           </ContextMenu.Sub>
         {/if}
+      {/if}
+      {#if is_editable}
+        <ContextMenu.Separator />
+        <ContextMenu.Label class="text-xs text-muted-foreground">
+          Spelling: Shift+right-click
+        </ContextMenu.Label>
       {/if}
     </ContextMenu.Content>
   </ContextMenu.Portal>

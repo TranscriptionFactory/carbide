@@ -20,6 +20,8 @@ import type {
   BufferConfig,
   EditorPort,
 } from "$lib/features/editor/ports";
+import type { RichClipboardPayload } from "$lib/features/clipboard";
+import { create_paste_event } from "./paste_event";
 import type { VaultId } from "$lib/shared/types/ids";
 import type { InlineHtmlTrustConfig } from "$lib/features/editor/domain/inline_html_mode";
 import {
@@ -1865,6 +1867,20 @@ export function create_prosemirror_editor_port(args?: {
           const v = view;
           if (!v?.editable) return;
           v.dispatch(v.state.tr.deleteSelection().scrollIntoView());
+        },
+        paste_payload(
+          payload: RichClipboardPayload,
+          at?: { x: number; y: number },
+        ) {
+          const v = view;
+          if (!v?.editable) return;
+          const pos = at && v.posAtCoords({ left: at.x, top: at.y })?.pos;
+          if (pos !== undefined) {
+            const { tr, doc } = v.state;
+            v.dispatch(tr.setSelection(TextSelection.near(doc.resolve(pos))));
+          }
+          v.focus();
+          v.dom.dispatchEvent(create_paste_event(payload));
         },
         batch_duplicate(positions: Set<number>) {
           const v = view;

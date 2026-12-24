@@ -23,6 +23,7 @@ export type EditorContextMenuState = {
 type HarnessServices = {
   session?: Partial<EditorSession>;
   write_rich?: (payload: RichClipboardPayload) => Promise<void>;
+  read_rich?: () => Promise<RichClipboardPayload>;
 };
 
 export function render_editor_context_menu(
@@ -55,6 +56,8 @@ export function render_editor_context_menu(
     selection_at_coords: vi.fn(() => false),
     copy_selection_payload: vi.fn(() => null),
     delete_selection: vi.fn(),
+    paste_payload: vi.fn(),
+    edit_link: vi.fn(() => false),
     ...services.session,
   };
   const op = new OpStore();
@@ -62,6 +65,8 @@ export function render_editor_context_menu(
     {
       write_text: async () => {},
       write_rich: services.write_rich ?? (async () => {}),
+      read_rich:
+        services.read_rich ?? (() => Promise.resolve({ html: "", text: "" })),
     },
     {} as never,
     op,
@@ -71,6 +76,7 @@ export function render_editor_context_menu(
     copy_rich: vi.fn((payload: RichClipboardPayload) =>
       clipboard_service.copy_rich(payload),
     ),
+    read_rich: () => clipboard_service.read_rich(),
   };
   const execute = vi.fn(async () => {});
 
@@ -98,7 +104,10 @@ export function render_editor_context_menu(
   });
   flushSync();
 
-  function right_click(coords: { x: number; y: number } = { x: 120, y: 240 }) {
+  function right_click(
+    coords: { x: number; y: number } = { x: 120, y: 240 },
+    shiftKey = false,
+  ) {
     const trigger = target.querySelector<HTMLElement>(
       '[data-testid="context-menu-trigger"]',
     );
@@ -106,6 +115,7 @@ export function render_editor_context_menu(
     trigger.dispatchEvent(
       new MouseEvent("contextmenu", {
         bubbles: true,
+        shiftKey,
         clientX: coords.x,
         clientY: coords.y,
       }),
