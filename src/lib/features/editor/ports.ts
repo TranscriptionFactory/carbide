@@ -38,6 +38,7 @@ export type BufferConfig = {
   note_path: string;
   vault_id: VaultId | null;
   initial_markdown: string;
+  is_dirty?: boolean;
   restore_policy: BufferRestorePolicy;
   restore_cursor_offset?: number;
 };

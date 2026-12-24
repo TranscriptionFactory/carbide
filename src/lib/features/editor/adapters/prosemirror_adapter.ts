@@ -486,6 +486,10 @@ function replace_changed_range(
     : tr.replaceWith(0, tr.doc.content.size, target.content);
 }
 
+// No document serializes to a NUL, so text with this baseline stays unsaved
+// until the next save.
+const UNKNOWN_SAVED_MARKDOWN = "\0";
+
 export function create_prosemirror_editor_port(args?: {
   resolve_asset_url_for_vault?: ResolveAssetUrlForVault;
   resolve_vault_file_path?: ResolveVaultFilePath;
@@ -1234,6 +1238,9 @@ export function create_prosemirror_editor_port(args?: {
           if (!is_same_path || should_reuse_cache) {
             save_current_buffer();
           }
+          const baseline = is_same_path
+            ? saved_markdown
+            : buffer_map.get(next_config.note_path)?.saved_markdown;
           if (!is_same_path) evict_stale_cache_entry();
           document_hub.detach(current_note_path, document_member);
           const live = is_same_path
@@ -1346,6 +1353,11 @@ export function create_prosemirror_editor_port(args?: {
             } else if (!saved_entry) {
               saved_markdown = current_markdown;
               current_is_dirty = false;
+            }
+
+            if (next_config.is_dirty && !live) {
+              saved_markdown = baseline ?? UNKNOWN_SAVED_MARKDOWN;
+              current_is_dirty = true;
             }
           } finally {
             suppress_change_echo = false;
