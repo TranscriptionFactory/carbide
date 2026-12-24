@@ -606,6 +606,8 @@ const result = await rpc.send("ai.execute", {
 
 - Returns `{ success: false, error: "..." }` if the provider fails or is not configured
 - No streaming — the full response is returned when complete
+- The run is in the runs list of the assistant under the name of your plugin. If the user stops it, the result is `{ success: false, error: "The AI run was stopped." }`
+- A run has no RPC timeout. It ends at the Execution Timeout from settings (300 seconds by default), at a stop, or when your plugin is unloaded
 - Uses the vault's default AI provider from settings
 
 ### diagnostics.\*
@@ -650,6 +652,7 @@ The SDK calls are `carbide.mcp.listTools()` and `carbide.mcp.callTool(name, args
 - A call to a tool with `mutating: false` also needs `fs:read` or `fs:write`.
 - A call to a tool with `mutating: true` also needs `fs:write`.
 - A plugin cannot add its own MCP tools.
+- `mcp.*` calls have a 60s timeout.
 
 ### sidecar.\*
 
@@ -808,7 +811,7 @@ All files are served via the `carbide-plugin://<id>/` URI scheme.
 - **No ambient network access.** The iframe sandbox blocks `fetch`, `XMLHttpRequest`, and WebSocket. Use `network.fetch` RPC (requires `network:fetch` permission) to make HTTP requests through the host-side proxy. Set `allowed_origins` in your manifest to restrict which domains your plugin can reach.
 - **Settings in manifest.** Declare `contributes.settings` in your manifest to let users configure your plugin. Read them at runtime via `settings.get`. Available setting types: `"string"`, `"number"`, `"boolean"`, `"select"`, `"textarea"`. Optional fields: `placeholder` (hint text for string/number/textarea), `min`/`max` (numeric bounds — values are clamped on save), `options` (for select type).
 - **Event backpressure.** The host queues up to 64 events per plugin. High-frequency events like `editor-selection-changed` are debounced (50ms).
-- **RPC timeouts.** Every RPC call has a timeout. Most calls time out after 5 seconds; filesystem-heavy vault calls (`vault.read`, `vault.list`, `vault.create`, `vault.modify`, `vault.delete`) get 30 seconds. If a call exceeds its timeout, the host rejects it with `RpcTimeoutError`. Design your plugin to handle timeout rejections gracefully.
+- **RPC timeouts.** RPC calls time out. Most calls time out after 5 seconds. These calls have a different limit: 30 seconds for `vault.read`, `vault.list`, `vault.create`, `vault.modify`, `vault.delete`, `export.save_binary`, `network.fetch`, `sidecar.start`, `sidecar.stop` and `sidecar.status`; 60 seconds for `mcp.*`; 120 seconds for `sidecar.call_tool`. `ai.*` has no RPC timeout: an AI run ends at the Execution Timeout from settings. If a call exceeds its timeout, the host rejects it with `RpcTimeoutError`. Design your plugin to handle timeout rejections gracefully.
 - **RPC rate limiting.** Each plugin is limited to 100 RPC calls per minute (sliding window). Exceeding the limit rejects calls with a rate-limit error until the window advances. Batch your operations where possible to stay within the budget.
 - **Error auto-disable.** The host tracks errors in two ways: burst-based (5+ errors in 15 seconds → auto-disable) and consecutive (10 consecutive RPC errors without a success → auto-disable). A successful RPC call resets the consecutive counter. If your plugin is auto-disabled, fix the issue and re-enable it from the plugin manager.
 - **Console debugging.** Your plugin runs in a hidden iframe. Use the browser devtools (Tauri's webview inspector) to see `console.log` output from your plugin.

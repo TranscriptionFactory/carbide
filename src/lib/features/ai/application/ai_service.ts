@@ -25,13 +25,11 @@ import { build_ai_prompt } from "$lib/features/ai/domain/ai_prompt_builder";
 import { build_editor_sources } from "$lib/features/ai/domain/ai_context_sources";
 import { resolve_policy } from "$lib/shared/domain/prompt_recipes";
 import { assemble_context } from "$lib/features/assistant";
-import { as_note_path } from "$lib/shared/types/ids";
 import type {
   AiStreamChunk,
   AiImagePart,
 } from "$lib/features/ai/domain/ai_stream_types";
 import { MarkdownJoiner } from "$lib/features/ai/domain/markdown_joiner";
-import { humanize_ai_error } from "$lib/features/ai/domain/ai_error_messages";
 
 const log = create_logger("ai_service");
 
@@ -195,40 +193,6 @@ export class AiService {
         mode: input.mode,
       }),
       working_path: context.note_path,
-    };
-  }
-
-  async execute(input: AiExecuteInput): Promise<AiExecutionResult> {
-    const vault_path = this.vault_store.vault?.path;
-    if (!vault_path) {
-      throw new Error("No active vault");
-    }
-
-    const { context } = input;
-    const { prompt, working_path } = await this.build_execution_prompt(input);
-
-    const result = await this.ai_port.execute({
-      provider_config: input.provider_config,
-      vault_path,
-      note_path: as_note_path(working_path),
-      prompt,
-      timeout_seconds: input.timeout_seconds ?? null,
-    });
-
-    if (!result.success) {
-      log.warn("AI execution failed", {
-        provider: input.provider_config.id,
-        error: result.error,
-      });
-    }
-
-    return {
-      ...result,
-      error: result.error
-        ? humanize_ai_error(result.error, input.provider_config).message
-        : result.success
-          ? null
-          : `${input.provider_config.name} failed to ${input.mode === "ask" ? "answer the question" : `edit the ${context.kind}`}`,
     };
   }
 

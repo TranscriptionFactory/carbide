@@ -333,11 +333,11 @@ export class PluginService {
     const vault_path = this.vault_store.vault?.path;
     if (!vault_path) throw new Error("No active vault");
     await this.host_port.load(vault_path, id);
-    this.rpc_handler?.allow_sidecars(id);
+    this.rpc_handler?.allow_plugin_work(id);
   }
 
   async unload_plugin(id: string) {
-    this.rpc_handler?.stop_sidecars(id);
+    this.rpc_handler?.stop_plugin_work(id);
     await this.host_port.unload(id);
     this.error_tracker.reset(id);
     this.rate_limiter.reset(id);
@@ -530,7 +530,7 @@ export class PluginService {
     if (!plugin) return;
 
     this.store.plugins.set(id, { ...plugin, status: "error", error: reason });
-    this.rpc_handler?.stop_sidecars(id);
+    this.rpc_handler?.stop_plugin_work(id);
     this.event_bus.unsubscribe_all(id);
     this.clear_plugin_contributions(id);
     this.error_tracker.reset(id);

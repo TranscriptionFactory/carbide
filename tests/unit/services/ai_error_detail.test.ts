@@ -41,10 +41,10 @@ function create_failing_kernel() {
   });
 }
 
-function create_ai_service(ai_port: unknown = {}) {
+function create_ai_service() {
   const vault_store = new VaultStore();
   vault_store.set_vault(create_test_vault());
-  return new AiService(ai_port as never, vault_store, create_failing_kernel());
+  return new AiService({} as never, vault_store, create_failing_kernel());
 }
 
 const execute_input = {
@@ -107,16 +107,6 @@ describe("the cause of a provider error", () => {
       error: MESSAGE,
     });
     await expect_detail_in_log();
-  });
-
-  it("reaches the result of a one-shot run", async () => {
-    const service = create_ai_service({
-      execute: vi
-        .fn()
-        .mockResolvedValue({ success: false, output: "", error: RAW }),
-    });
-
-    expect((await service.execute(execute_input)).error).toBe(MESSAGE);
   });
 
   it("reaches the result of an edit with its detail, and the log", async () => {

@@ -112,6 +112,8 @@ describe("ai.execute RPC handler", () => {
     expect(execute_mock).toHaveBeenCalledWith({
       prompt: "Summarize this note",
       mode: "ask",
+      plugin_name: "Test Plugin",
+      signal: expect.any(AbortSignal) as AbortSignal,
     });
     expect(response.result).toEqual({
       success: true,
@@ -130,6 +132,8 @@ describe("ai.execute RPC handler", () => {
     expect(execute_mock).toHaveBeenCalledWith({
       prompt: "Fix grammar",
       mode: "edit",
+      plugin_name: "Test Plugin",
+      signal: expect.any(AbortSignal) as AbortSignal,
     });
   });
 
@@ -143,6 +147,8 @@ describe("ai.execute RPC handler", () => {
     expect(execute_mock).toHaveBeenCalledWith({
       prompt: "What is this about?",
       mode: "ask",
+      plugin_name: "Test Plugin",
+      signal: expect.any(AbortSignal) as AbortSignal,
     });
   });
 

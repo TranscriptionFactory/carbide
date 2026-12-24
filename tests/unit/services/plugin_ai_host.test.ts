@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { create_plugin_ai_host, type PluginAiHostDeps } from "$lib/features/ai";
+import type { PluginAiExecuteInput } from "$lib/features/ai/application/plugin_ai_host";
 import { resolve_assistant_provider } from "$lib/features/assistant";
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
 import type { MarkdownText, NotePath } from "$lib/shared/types/ids";
@@ -27,6 +28,17 @@ function real_resolver(providers: AiProviderConfig[]) {
         Promise.resolve(config.id === "codex" ? "missing" : "present"),
     });
     return resolution.status === "resolved" ? resolution.provider : null;
+  };
+}
+
+function plugin_call(
+  overrides: Partial<PluginAiExecuteInput> = {},
+): PluginAiExecuteInput {
+  return {
+    prompt: "summarize",
+    plugin_name: "Summarizer",
+    signal: new AbortController().signal,
+    ...overrides,
   };
 }
 
@@ -60,7 +72,7 @@ describe("plugin ai host", () => {
     it("skips an unavailable first provider under auto", async () => {
       const { host, execute } = make_host();
 
-      const result = await host.execute({ prompt: "summarize" });
+      const result = await host.execute(plugin_call());
 
       expect(result.success).toBe(true);
       expect(execute).toHaveBeenCalledWith(
@@ -75,7 +87,7 @@ describe("plugin ai host", () => {
         resolve_provider: real_resolver([missing_cli]),
       });
 
-      const result = await host.execute({ prompt: "summarize" });
+      const result = await host.execute(plugin_call());
 
       expect(result).toEqual({
         success: false,
@@ -90,7 +102,7 @@ describe("plugin ai host", () => {
         default_provider_id: () => "codex",
       });
 
-      await host.execute({ prompt: "summarize" });
+      await host.execute(plugin_call());
 
       expect(execute).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -106,7 +118,7 @@ describe("plugin ai host", () => {
         resolve_provider,
       });
 
-      const result = await host.execute({ prompt: "summarize" });
+      const result = await host.execute(plugin_call());
 
       expect(result.error).toBe("AI is disabled in settings");
       expect(resolve_provider).not.toHaveBeenCalled();
@@ -115,7 +127,7 @@ describe("plugin ai host", () => {
     it("refuses when there is no active vault", async () => {
       const { host, execute } = make_host({ vault_path: () => null });
 
-      const result = await host.execute({ prompt: "summarize" });
+      const result = await host.execute(plugin_call());
 
       expect(result.error).toBe("No active vault");
       expect(execute).not.toHaveBeenCalled();
@@ -124,7 +136,7 @@ describe("plugin ai host", () => {
     it("passes the open note as context and defaults the mode to ask", async () => {
       const { host, execute } = make_host();
 
-      await host.execute({ prompt: "summarize" });
+      await host.execute(plugin_call());
 
       expect(execute).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -142,7 +154,7 @@ describe("plugin ai host", () => {
     it("falls back to empty note context when nothing is open", async () => {
       const { host, execute } = make_host({ open_note: () => null });
 
-      await host.execute({ prompt: "summarize", mode: "edit" });
+      await host.execute(plugin_call({ mode: "edit" }));
 
       expect(execute).toHaveBeenCalledWith(
         expect.objectContaining({

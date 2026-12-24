@@ -3,6 +3,7 @@ import type {
   AiExecutionResult,
   AiMode,
 } from "$lib/features/ai/domain/ai_types";
+import type { RunHandle } from "$lib/features/assistant";
 import type { AiProviderHint } from "$lib/features/plugin";
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
 import type { MarkdownText, NotePath } from "$lib/shared/types/ids";
@@ -10,6 +11,8 @@ import type { MarkdownText, NotePath } from "$lib/shared/types/ids";
 export type PluginAiExecuteInput = {
   prompt: string;
   mode?: AiMode;
+  plugin_name: string;
+  signal: AbortSignal;
 };
 
 export type PluginAiHostDeps = {
@@ -36,6 +39,8 @@ export type PluginAiHostDeps = {
     };
     mode: AiMode;
     timeout_seconds: number | null;
+    run: { kind: "background"; label: string };
+    on_run_started: (handle: RunHandle) => void;
   }) => Promise<AiExecutionResult>;
 };
 
@@ -43,6 +48,13 @@ export type PluginAiHost = {
   execute: (input: PluginAiExecuteInput) => Promise<AiExecutionResult>;
   get_provider_hint: () => Promise<AiProviderHint>;
 };
+
+const STOPPED_ERROR = "The AI run was stopped.";
+
+function stop_on_abort(handle: RunHandle, signal: AbortSignal): void {
+  if (signal.aborted) handle.stop();
+  else signal.addEventListener("abort", handle.stop, { once: true });
+}
 
 const UNKNOWN_HINT: AiProviderHint = {
   provider: "unknown",
@@ -78,8 +90,12 @@ export function create_plugin_ai_host(deps: PluginAiHostDeps): PluginAiHost {
         return { success: false, output: "", error: "No active vault" };
       }
 
+      if (input.signal.aborted) {
+        return { success: false, output: "", error: STOPPED_ERROR };
+      }
+
       const open_note = deps.open_note();
-      return await deps.execute({
+      const result = await deps.execute({
         provider_config: provider,
         prompt: input.prompt,
         context: {
@@ -92,7 +108,16 @@ export function create_plugin_ai_host(deps: PluginAiHostDeps): PluginAiHost {
         },
         mode: input.mode ?? "ask",
         timeout_seconds: deps.execution_timeout_seconds(),
+        run: { kind: "background", label: input.plugin_name },
+        on_run_started: (handle) => {
+          stop_on_abort(handle, input.signal);
+        },
       });
+      return {
+        success: result.success,
+        output: result.output,
+        error: result.aborted ? STOPPED_ERROR : result.error,
+      };
     },
 
     async get_provider_hint() {

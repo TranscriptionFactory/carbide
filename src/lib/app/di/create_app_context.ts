@@ -1330,7 +1330,7 @@ export function create_app_context(input: {
           markdown: open_note.markdown,
         };
       },
-      execute: (execute_input) => ai_service.execute(execute_input),
+      execute: (execute_input) => ai_service.execute_streaming(execute_input),
     }),
     sidecar: external_mcp_tauri_adapter,
   });
