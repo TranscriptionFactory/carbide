@@ -470,7 +470,7 @@ export function register_document_actions(
     id: ACTION_IDS.document_paste_html_artifact,
     label: "Paste Clipboard HTML as Artifact",
     execute: async () => {
-      const open_note = stores.editor.open_note;
+      const open_note = services.editor.focused_editor().get_open_note();
       if (!open_note) {
         toast.error("Open a note before pasting an HTML artifact");
         return;
@@ -500,7 +500,7 @@ export function register_document_actions(
         return;
       }
       const wiki_target = result.html_path.split("/").pop() ?? result.html_path;
-      services.editor.insert_text(`![[${wiki_target}]]`);
+      services.editor.insert_text(`![[${wiki_target}]]`, open_note.meta.id);
       toast.success(`Saved ${wiki_target}`);
     },
   });

@@ -145,12 +145,13 @@ export function register_reference_actions(input: {
       if (typeof citekey !== "string") return;
       const item = await reference_service.ensure_in_library(citekey);
       if (!item) return;
-      editor_service.insert_text(`[@${citekey}]`);
-      const markdown = editor_service.get_live_markdown();
+      const editor = editor_service.focused_editor();
+      editor.insert_text(`[@${citekey}]`);
+      const markdown = editor.get_live_markdown();
       if (markdown) {
         const updated = sync_reference_to_markdown(markdown, item);
         if (updated !== markdown) {
-          editor_service.replace_markdown_undoable(updated);
+          editor.replace_markdown_undoable(updated);
         }
       }
     },

@@ -26,6 +26,7 @@ import {
   close_rename_dialog,
   close_save_dialog,
   filename_from_path,
+  is_shown_note,
   parse_note_open_input,
   save_and_insert_file,
   save_and_insert_image,
@@ -43,7 +44,6 @@ import type {
 } from "$lib/features/note/types/note_service_result";
 import { is_linked_note_path, type NoteMeta } from "$lib/shared/types/note";
 import {
-  as_markdown_text,
   as_note_path,
   type NoteId,
   type NotePath,
@@ -913,8 +913,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
         if (!payload) {
           return;
         }
-        const open_note = stores.editor.open_note;
-        if (!open_note || open_note.meta.id !== payload.note_id) {
+        if (!is_shown_note(input, payload.note_id)) {
           return;
         }
 
@@ -934,8 +933,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
       execute: async (request: unknown) => {
         const payload = parse_image_paste_request(request);
         if (!payload) return;
-        const open_note = stores.editor.open_note;
-        if (!open_note || open_note.meta.id !== payload.note_id) return;
+        if (!is_shown_note(input, payload.note_id)) return;
 
         const attachment_folder =
           stores.ui.editor_settings.attachment_folder || ".assets";
@@ -960,8 +958,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
           return;
         }
 
-        const open_note = stores.editor.open_note;
-        if (!open_note || open_note.meta.id !== payload.note_id) {
+        if (!is_shown_note(input, payload.note_id)) {
           return;
         }
 
@@ -1004,8 +1001,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
           return;
         }
 
-        const open_note = stores.editor.open_note;
-        if (!open_note || open_note.meta.id !== dialog.note_id) {
+        if (!is_shown_note(input, dialog.note_id)) {
           return;
         }
 
@@ -1412,7 +1408,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
       const open_note = stores.editor.open_note;
       if (!open_note) return;
 
-      const markdown = open_note.markdown ?? "";
+      const markdown = services.editor.get_live_markdown() ?? "";
       if (find_frontmatter_span(markdown)) {
         toast.info("Note already has frontmatter");
         return;
@@ -1428,12 +1424,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
         date_created_iso,
       );
 
-      services.editor.sync_visual_from_markdown_undoable(new_markdown);
-      stores.editor.set_markdown(
-        open_note.meta.id as NoteId,
-        as_markdown_text(new_markdown),
-      );
-      stores.editor.set_dirty(open_note.meta.id as NoteId, true);
+      services.editor.replace_markdown_undoable(new_markdown);
     },
   });
 }

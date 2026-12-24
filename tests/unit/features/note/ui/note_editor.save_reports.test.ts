@@ -50,20 +50,23 @@ function press_save(ws: NoteWorkspace) {
   return ws.run(ACTION_IDS.note_request_save);
 }
 
+type LinkRepairer = { run_link_repair: () => Promise<void> };
+
 function hold_link_repair(ws: NoteWorkspace) {
   const { release, released } = deferred();
-  const repair = vi
-    .spyOn(ws.app.services.note as never, "run_link_repair" as never)
-    .mockImplementation((() => released) as never);
-  const folder_repair = vi
-    .spyOn(ws.app.services.folder as never, "run_link_repair" as never)
-    .mockImplementation((() => released) as never);
+  const { note, folder } = ws.app.services;
+  const repairs = [note, folder].map((service) =>
+    vi
+      .spyOn(service as unknown as LinkRepairer, "run_link_repair")
+      .mockImplementation(() => released),
+  );
   return {
     release,
     started: () =>
       vi.waitFor(() => {
-        const calls = [...repair.mock.calls, ...folder_repair.mock.calls];
-        if (calls.length === 0) throw new Error("no link repair");
+        if (repairs.every((repair) => repair.mock.calls.length === 0)) {
+          throw new Error("no link repair");
+        }
       }),
   };
 }

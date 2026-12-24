@@ -64,8 +64,13 @@ export function guard_note_disk(
     };
   };
   notes.write_note = write;
-  notes.write_and_index_note = async (...args) => ({
-    new_mtime: await write(...args),
+  notes.write_and_index_note = async (
+    vault_id,
+    path,
+    markdown,
+    expected_mtime_ms,
+  ) => ({
+    new_mtime: await write(vault_id, path, markdown, expected_mtime_ms),
     blurb: "",
   });
   notes.rename_note = async (_vault_id, from, to) => {
@@ -85,7 +90,14 @@ export function guard_note_disk(
     return items.map(({ path }) => {
       const new_path = `${target_folder}/${path.split("/").pop() ?? path}`;
       move(path, new_path);
-      return { path, new_path, success: true, error: null };
+      return {
+        path,
+        new_path,
+        success: true,
+        error: null,
+        target_exists: false,
+        replaced_trash_id: null,
+      };
     });
   };
 

@@ -5,9 +5,8 @@ import type { LintStore } from "$lib/features/lint/state/lint_store.svelte";
 import type { EditorStore, EditorService } from "$lib/features/editor";
 import type { UIStore } from "$lib/app/orchestration/ui_store.svelte";
 import type { DiagnosticsStore } from "$lib/features/diagnostics";
-import type { NoteId } from "$lib/shared/types/ids";
-import { as_markdown_text } from "$lib/shared/types/ids";
 import { apply_lint_text_edits } from "$lib/features/lint/domain/apply_text_edits";
+import { toast } from "$lib/shared/ui/toast";
 
 export function register_lint_actions(input: {
   registry: ActionRegistry;
@@ -28,33 +27,38 @@ export function register_lint_actions(input: {
     diagnostics_store,
   } = input;
 
+  // Text typed while the linter runs wins over its result.
+  async function rewrite_open_note(
+    verb: string,
+    rewrite: (path: string, markdown: string) => Promise<string | null>,
+  ) {
+    if (!diagnostics_store.active_file_path) return;
+    const note = editor_store.open_note;
+    const markdown = editor_service.get_live_markdown();
+    if (!note || markdown === null) return;
+
+    const rewritten = await rewrite(note.meta.path, markdown);
+    if (rewritten === null || rewritten === markdown) return;
+
+    const is_same_note = editor_store.open_note?.meta.id === note.meta.id;
+    if (!is_same_note || editor_service.get_live_markdown() !== markdown) {
+      toast.info(`${note.meta.name} changed, so it was not ${verb}`);
+      return;
+    }
+    editor_service.replace_markdown_undoable(rewritten);
+  }
+
   registry.register({
     id: ACTION_IDS.lint_format_file,
     label: "Format File",
     shortcut: "CmdOrCtrl+Shift+F",
     when: () => lint_store.is_running,
-    execute: async () => {
-      const path = diagnostics_store.active_file_path ?? "";
-      if (!path) return;
-
-      const open_note = editor_store.open_note;
-      if (!open_note) return;
-
-      const current = open_note.markdown ?? "";
-      const formatter = ui_store.editor_settings.lint_formatter;
-      const edits = await lint_service.format_file(path, current, formatter);
-      if (edits.length === 0) return;
-
-      const formatted = apply_lint_text_edits(current, edits);
-      if (formatted === current) return;
-
-      editor_service.sync_visual_from_markdown_undoable(formatted);
-      editor_store.set_markdown(
-        open_note.meta.id as NoteId,
-        as_markdown_text(formatted),
-      );
-      editor_store.set_dirty(open_note.meta.id as NoteId, true);
-    },
+    execute: () =>
+      rewrite_open_note("formatted", async (path, markdown) => {
+        const formatter = ui_store.editor_settings.lint_formatter;
+        const edits = await lint_service.format_file(path, markdown, formatter);
+        return apply_lint_text_edits(markdown, edits);
+      }),
   });
 
   registry.register({
@@ -71,21 +75,13 @@ export function register_lint_actions(input: {
     label: "Fix All Lint Issues",
     when: () => lint_store.is_running,
     execute: async () => {
-      const path = diagnostics_store.active_file_path ?? "";
-      if (!path) return;
-
-      const fixed = await lint_service.fix_all(path);
-      if (fixed === null) return;
-
-      const open_note = editor_store.open_note;
-      if (!open_note) return;
-
-      editor_service.sync_visual_from_markdown_undoable(fixed);
-      editor_store.set_markdown(
-        open_note.meta.id as NoteId,
-        as_markdown_text(fixed),
-      );
-      editor_store.set_dirty(open_note.meta.id as NoteId, true);
+      // The fixes apply to the file, so unsaved text would be lost.
+      editor_service.flush();
+      if (editor_store.open_note?.is_dirty) {
+        toast.info("Save the note first, then fix its lint issues");
+        return;
+      }
+      await rewrite_open_note("fixed", (path) => lint_service.fix_all(path));
     },
   });
 
