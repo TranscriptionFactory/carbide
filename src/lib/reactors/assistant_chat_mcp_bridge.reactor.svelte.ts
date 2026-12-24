@@ -8,6 +8,10 @@ import {
   type ChatMcpQueryEvent,
 } from "$lib/features/assistant";
 
+function release(unlisten: () => void): void {
+  void Promise.resolve(unlisten()).catch(() => {});
+}
+
 export function create_assistant_chat_mcp_bridge_reactor(
   chat_service: AssistantChatService,
   ui_store: UIStore,
@@ -17,11 +21,25 @@ export function create_assistant_chat_mcp_bridge_reactor(
     return () => {};
   }
 
-  let unlisten: (() => void) | null = null;
+  const unlisteners: (() => void)[] = [];
+  const open_queries = new Map<number, AbortController>();
   let cancelled = false;
 
-  void listen<ChatMcpQueryEvent>("rag://mcp-query", (event) => {
-    if (cancelled) return;
+  function listen_until_cleanup<T>(
+    name: string,
+    handler: (payload: T) => void,
+  ): void {
+    void listen<T>(name, (event) => {
+      if (!cancelled) handler(event.payload);
+    }).then((unlisten) => {
+      if (cancelled) release(unlisten);
+      else unlisteners.push(unlisten);
+    });
+  }
+
+  listen_until_cleanup<ChatMcpQueryEvent>("rag://mcp-query", (query) => {
+    const controller = new AbortController();
+    open_queries.set(query.id, controller);
     void handle_chat_mcp_query(
       chat_service,
       () =>
@@ -29,22 +47,18 @@ export function create_assistant_chat_mcp_bridge_reactor(
           ui_store.editor_settings.ai_default_provider_id,
         ),
       ui_store.editor_settings,
-      event.payload,
-    );
-  }).then((fn) => {
-    if (cancelled) {
-      void Promise.resolve(fn()).catch(() => {});
-    } else {
-      unlisten = fn;
-    }
+      query,
+      controller.signal,
+    ).finally(() => open_queries.delete(query.id));
+  });
+
+  // The server sends this when its caller no longer waits for the answer.
+  listen_until_cleanup<number>("rag://mcp-query-cancel", (id) => {
+    open_queries.get(id)?.abort();
   });
 
   return () => {
     cancelled = true;
-    if (unlisten) {
-      const fn = unlisten;
-      unlisten = null;
-      void Promise.resolve(fn()).catch(() => {});
-    }
+    unlisteners.splice(0).forEach(release);
   };
 }

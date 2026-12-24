@@ -3,6 +3,7 @@ import { tauri_invoke } from "$lib/shared/adapters/tauri_invoke";
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
 import type { EditorSettings } from "$lib/shared/types/editor_settings";
 import type { AssistantScope } from "$lib/features/assistant/types/session";
+import type { RunHandle } from "$lib/features/assistant/types/run";
 import type { AssistantChatStreamEvent } from "$lib/features/assistant/types/chat_stream";
 import type { AssistantChatService } from "$lib/features/assistant/application/assistant_chat_service";
 import { build_chat_query_input } from "$lib/features/assistant/application/chat_query_input";
@@ -56,6 +57,11 @@ export type ChatMcpQueryEvent = {
   tag: string | null;
 };
 
+function stop_on_abort(handle: RunHandle, signal?: AbortSignal): void {
+  if (signal?.aborted) handle.stop();
+  else signal?.addEventListener("abort", handle.stop, { once: true });
+}
+
 // I3: the resolver is injected rather than the provider, so the MCP path gets
 // the same availability-probed answer as every other surface. The reactor used
 // to hold a private copy of the rule and could answer with an uninstalled CLI.
@@ -67,6 +73,7 @@ export async function answer_chat_mcp_query(
   resolve_provider: () => Promise<AiProviderConfig | null>,
   settings: EditorSettings,
   event: ChatMcpQueryEvent,
+  signal?: AbortSignal,
 ): Promise<ChatQueryResponse> {
   if (!settings.ai_enabled) {
     return { answer: "", citations: [], error: AI_DISABLED_ERROR };
@@ -75,6 +82,10 @@ export async function answer_chat_mcp_query(
   const provider = await resolve_provider();
   if (!provider) {
     return { answer: "", citations: [], error: "No AI provider configured" };
+  }
+
+  if (signal?.aborted) {
+    return { answer: "", citations: [], error: INCOMPLETE_ANSWER_ERROR };
   }
 
   const scope: AssistantScope = {};
@@ -89,6 +100,9 @@ export async function answer_chat_mcp_query(
           provider_config: provider,
           settings,
           scope,
+          on_run_started: (handle) => {
+            stop_on_abort(handle, signal);
+          },
         }),
       ),
     );
@@ -102,13 +116,16 @@ export async function handle_chat_mcp_query(
   resolve_provider: () => Promise<AiProviderConfig | null>,
   settings: EditorSettings,
   event: ChatMcpQueryEvent,
+  signal: AbortSignal,
 ): Promise<void> {
   const response = await answer_chat_mcp_query(
     chat_service,
     resolve_provider,
     settings,
     event,
+    signal,
   );
+  if (signal.aborted) return;
   try {
     await tauri_invoke("rag_query_respond", { id: event.id, response });
   } catch (error) {

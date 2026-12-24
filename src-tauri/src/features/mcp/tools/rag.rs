@@ -13,6 +13,7 @@ use crate::features::mcp::types::{InputSchema, ToolDefinition, ToolResult};
 use crate::features::search::service as search_service;
 
 const RAG_QUERY_EVENT: &str = "rag://mcp-query";
+const RAG_CANCEL_EVENT: &str = "rag://mcp-query-cancel";
 pub const DEFAULT_ANSWER_LIMIT: Duration = Duration::from_secs(180);
 
 pub fn tool_definitions() -> Vec<ToolDefinition> {
@@ -159,7 +160,9 @@ fn handle_rag_query(
         return ToolResult::error("Failed to dispatch the RAG query to the app.".into());
     }
 
-    await_answer(&bridge, id, &rx, answer_limit)
+    await_answer(&bridge, id, &rx, answer_limit, || {
+        let _ = app.emit(RAG_CANCEL_EVENT, id);
+    })
 }
 
 fn await_answer(
@@ -167,6 +170,7 @@ fn await_answer(
     id: u64,
     rx: &Receiver<RagQueryResponse>,
     answer_limit: Duration,
+    stop_answer: impl FnOnce(),
 ) -> ToolResult {
     match rx.recv_timeout(answer_limit) {
         Ok(response) => match response.error {
@@ -175,6 +179,7 @@ fn await_answer(
         },
         Err(_) => {
             bridge.cancel(id);
+            stop_answer();
             ToolResult::error(format!(
                 "The RAG query gave no answer within {} s. Ask a narrower question, or set folder or tag.",
                 answer_limit.as_secs()
@@ -218,13 +223,28 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_in_time_stops_nothing() {
+        let bridge = RagBridgeState::default();
+        let (id, rx) = bridge.register();
+        bridge.resolve(id, RagQueryResponse::default());
+
+        let result = await_answer(&bridge, id, &rx, Duration::from_secs(5), || {
+            panic!("the answer is complete")
+        });
+
+        assert!(!result.is_error);
+    }
+
+    #[test]
     fn a_question_with_no_answer_ends_at_the_limit_with_an_error() {
         let bridge = RagBridgeState::default();
         let (id, rx) = bridge.register();
 
-        let result = await_answer(&bridge, id, &rx, Duration::from_millis(10));
+        let mut is_stopped = false;
+        let result = await_answer(&bridge, id, &rx, Duration::from_millis(10), || is_stopped = true);
 
         assert!(result.is_error);
+        assert!(is_stopped, "the app must not complete an answer that nobody waits for");
         bridge.resolve(id, RagQueryResponse::default());
         assert!(rx.try_recv().is_err(), "a late answer must find no waiting call");
     }
