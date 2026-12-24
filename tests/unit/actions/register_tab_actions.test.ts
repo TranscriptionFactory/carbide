@@ -131,8 +131,13 @@ function create_tab_actions_harness() {
     search: {},
     editor: {
       flush: vi.fn().mockReturnValue(null),
-      get_scroll_fraction: vi.fn().mockReturnValue(0),
-      get_cursor_markdown_offset: vi.fn().mockReturnValue(0),
+      is_mounted: vi.fn().mockReturnValue(true),
+      get_position: vi.fn().mockReturnValue({
+        scroll_fraction: 0,
+        cursor: null,
+        cursor_offset: 0,
+        markdown_cursor_offset: 0,
+      }),
       set_scroll_fraction: vi.fn(),
       close_buffer: vi.fn(),
     },

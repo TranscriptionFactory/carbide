@@ -112,19 +112,7 @@ export async function capture_active_tab_snapshot(
 
   services.editor.flush();
 
-  const cursor = stores.editor.cursor;
-  const mode = stores.editor.editor_mode;
-  const markdown_cursor_offset =
-    mode === "source" && !stores.editor.split_view
-      ? stores.editor.cursor_offset
-      : services.editor.get_cursor_markdown_offset();
-
-  stores.tab.set_snapshot(active_id, {
-    scroll_fraction: services.editor.get_scroll_fraction(),
-    cursor,
-    cursor_offset: stores.editor.cursor_offset,
-    markdown_cursor_offset,
-  });
+  stores.tab.set_snapshot(active_id, services.editor.get_position());
 
   const open_note = stores.editor.open_note;
   const active_tab = stores.tab.active_tab;
@@ -196,6 +184,7 @@ export async function open_active_tab_note(
   const { stores, services } = input;
   const active_tab = stores.tab.active_tab;
   if (active_tab?.kind === "note" && is_note_shown(stores, active_tab)) {
+    restore_hidden_position(input, active_tab);
     return true;
   }
 
@@ -247,7 +236,8 @@ export async function open_existing_note_tab(
   tab = try_open_tab(input, note_path, note_name_from_path(note_path));
   if (tab?.kind !== "note") return { status: "skipped" };
   seed_from_side_pane(input, tab);
-  if (!is_note_shown(stores, tab)) show_unsaved_note(stores, tab, options);
+  if (is_note_shown(stores, tab)) restore_hidden_position(input, tab, options);
+  else show_unsaved_note(stores, tab, options);
   return read_tab_note(input, tab, options);
 }
 
@@ -295,6 +285,19 @@ function restore_tab_position(
     scroll_fraction: snapshot.scroll_fraction,
   });
   return snapshot.cursor_offset;
+}
+
+// Behind Settings the note stays open, but its editor is gone. The next editor
+// starts at the top. The source editor keeps its own position in the store.
+function restore_hidden_position(
+  { stores, services }: NoteOpenInput,
+  tab: NoteTab,
+  options: OpenNoteTabOptions = {},
+): void {
+  const is_source_only =
+    stores.editor.editor_mode === "source" && !stores.editor.split_view;
+  if (is_source_only || services.editor.is_mounted()) return;
+  restore_tab_position(stores, tab, options);
 }
 
 function show_unsaved_note(

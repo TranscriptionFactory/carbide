@@ -87,6 +87,7 @@ function setup(paths: string[], folders: string[]) {
     services: {
       note: services.note_service,
       folder: services.folder_service,
+      editor: { is_mounted: () => true },
       tab: { clear_conflict: vi.fn(), mark_conflict: vi.fn() },
     } as never,
     default_mount_config: {
