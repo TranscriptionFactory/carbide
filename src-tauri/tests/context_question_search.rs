@@ -394,3 +394,19 @@ fn a_keyword_search_of_an_agent_gives_the_hits_of_a_search_with_no_model() {
         assert_eq!(paths(&keywords(&vault, text)), paths(&ask(&vault, text)), "{text}");
     }
 }
+
+#[test]
+fn a_text_match_in_the_middle_of_a_long_section_gives_its_line_in_the_matched_section() {
+    let filler = "a plain entry of the log\n".repeat(200);
+    let body = format!("# Log\n\n## Work\n\n{filler}the zebra stripe pattern confuses flies\n{filler}");
+    let vault = vault(&[("log.md", &body)]);
+    let expected = body.lines().position(|line| line.contains("zebra")).unwrap() as u32;
+
+    for question in ["zebra stripe pattern", "why does a zebra have a stripe pattern"] {
+        let hit = ask(&vault, question).remove(0);
+
+        assert_eq!(hit.line, Some(expected), "{question}");
+        let section = hit.matched_section.expect("matched section");
+        assert!((section.start_line..=section.end_line).contains(&expected), "{question}");
+    }
+}

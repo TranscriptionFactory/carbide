@@ -109,6 +109,7 @@ type TauriBlockSectionHit = {
   heading: string;
   start_line: number;
   end_line: number;
+  matched_lines?: { start_line: number; end_line: number } | null;
   distance: number;
 };
 
@@ -426,6 +427,7 @@ export function create_search_tauri_adapter(): SearchPort {
       limit = 15,
       date_range: DateRange | null = null,
       scope: ScopeFilter | null = null,
+      include_linked = true,
     ): Promise<BlockSectionHit[]> {
       const hits = await invoke_search<TauriBlockSectionHit[]>(
         "search_blocks",
@@ -435,6 +437,7 @@ export function create_search_tauri_adapter(): SearchPort {
           limit,
           dateRange: date_range,
           scope,
+          includeLinked: include_linked,
         },
       );
       return hits.map((hit) => ({
@@ -443,6 +446,7 @@ export function create_search_tauri_adapter(): SearchPort {
         heading: hit.heading,
         start_line: hit.start_line,
         end_line: hit.end_line,
+        matched_lines: hit.matched_lines ?? undefined,
         distance: hit.distance,
       }));
     },

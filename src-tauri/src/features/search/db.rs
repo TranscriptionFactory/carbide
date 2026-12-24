@@ -3204,6 +3204,26 @@ pub fn get_fts_body(conn: &Connection, path: &str) -> Option<String> {
     .map(|body| body.replace('\0', ""))
 }
 
+/// The bodies of `paths`, in one read of the table: `notes_fts` has no index on `path`.
+pub(crate) fn get_fts_bodies(
+    conn: &Connection,
+    paths: &[&str],
+) -> Result<HashMap<String, String>, String> {
+    if paths.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let paths_json = serde_json::to_string(paths).map_err(|e| e.to_string())?;
+    let mut stmt = conn
+        .prepare("SELECT path, body FROM notes_fts WHERE path IN (SELECT value FROM json_each(?1))")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![paths_json], |row| {
+            Ok((row.get(0)?, row.get::<_, String>(1)?.replace('\0', "")))
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
 pub fn note_embed_facts(conn: &Connection) -> Result<BTreeMap<String, NoteEmbedFacts>, String> {
     let mut stmt = conn
         .prepare("SELECT path, file_type, source, word_count FROM notes")

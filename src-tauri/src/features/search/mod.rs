@@ -1,3 +1,4 @@
+pub(crate) mod block_window;
 pub(crate) mod cjk_tokenizer;
 pub mod cross_encoder;
 pub mod db;
