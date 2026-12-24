@@ -19,3 +19,4 @@ export type {
   VaultInitializeResult,
   VaultOpenResult,
 } from "$lib/features/vault/types/vault_service_result";
+export { unsaved_file_titles } from "$lib/features/vault/domain/unsaved_files";

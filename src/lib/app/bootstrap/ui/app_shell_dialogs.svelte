@@ -4,6 +4,7 @@
     VaultDialog,
     VaultDashboardDialog,
     ConfirmVaultSwitchDialog,
+    unsaved_file_titles,
     OpenFolderChoiceDialog,
     ConfirmCrossVaultOpenDialog,
   } from "$lib/features/vault";
@@ -293,7 +294,10 @@
 <ConfirmVaultSwitchDialog
   open={stores.ui.change_vault.confirm_discard_open}
   is_switching={stores.ui.change_vault.is_loading}
-  unsaved_note_label={stores.editor.open_note?.meta.title ?? null}
+  unsaved_titles={unsaved_file_titles(
+    stores.tab.get_dirty_tabs(),
+    stores.editor.open_note,
+  )}
   error={stores.ui.change_vault.error}
   on_save_and_switch={() =>
     void action_registry.execute(ACTION_IDS.vault_confirm_save_change)}
