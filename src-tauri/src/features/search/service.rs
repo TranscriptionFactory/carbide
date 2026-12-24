@@ -1247,8 +1247,14 @@ fn dispatch_command(
             new_prefix,
             reply,
         } => {
+            let replaced =
+                search_db::notes_indexed_at_both_paths(conn, &old_prefix, &new_prefix)
+                    .unwrap_or_default();
             let result = search_db::rename_folder_paths(conn, &old_prefix, &new_prefix);
             if let Ok(count) = &result {
+                for path in &replaced {
+                    forget_note(path, notes_cache, note_index, block_index);
+                }
                 if *count > 0 {
                     let old_keys: Vec<String> = notes_cache
                         .keys()
@@ -1275,8 +1281,13 @@ fn dispatch_command(
             new_path,
             reply,
         } => {
+            let replaced = search_db::is_indexed_at_both_paths(conn, &old_path, &new_path)
+                .unwrap_or_default();
             let result = search_db::rename_note_path(conn, &old_path, &new_path);
             if let Ok(retitled) = result {
+                if replaced {
+                    forget_note(&old_path, notes_cache, note_index, block_index);
+                }
                 if let Some(mut meta) = notes_cache.remove(&old_path) {
                     meta.id = new_path.clone();
                     meta.path = new_path.clone();

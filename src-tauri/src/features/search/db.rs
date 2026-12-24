@@ -6875,6 +6875,46 @@ pub fn get_orphan_outlinks(conn: &Connection, path: &str) -> Result<Vec<OrphanLi
         .map_err(|e| e.to_string())
 }
 
+/// The notes below `old_prefix` that the index also has at their new path. The
+/// row of the new path was made from the moved file, so its text is the newest.
+pub fn notes_indexed_at_both_paths(
+    conn: &Connection,
+    old_prefix: &str,
+    new_prefix: &str,
+) -> Result<Vec<String>, String> {
+    if old_prefix == new_prefix {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn
+        .prepare(
+            "SELECT path FROM notes AS old
+             WHERE path LIKE ?1 ESCAPE '\\' AND substr(path, 1, ?2) = ?3
+               AND EXISTS (SELECT 1 FROM notes WHERE path = ?4 || substr(old.path, ?2 + 1))",
+        )
+        .map_err(|e| e.to_string())?;
+    let old_len = old_prefix.chars().count() as i64;
+    let paths = stmt
+        .query_map(
+            params![like_prefix_pattern(old_prefix), old_len, old_prefix, new_prefix],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    paths.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
+pub fn is_indexed_at_both_paths(
+    conn: &Connection,
+    old_path: &str,
+    new_path: &str,
+) -> Result<bool, String> {
+    conn.query_row(
+        "SELECT COUNT(*) = 2 FROM notes WHERE path IN (?1, ?2)",
+        params![old_path, new_path],
+        |row| row.get(0),
+    )
+    .map_err(|e| e.to_string())
+}
+
 pub fn rename_folder_paths(
     conn: &Connection,
     old_prefix: &str,
@@ -6897,10 +6937,12 @@ pub fn rename_folder_paths(
         return Ok(0);
     }
 
+    let replaced = notes_indexed_at_both_paths(conn, old_prefix, new_prefix)?;
+
     conn.execute_batch("PRAGMA defer_foreign_keys = ON; BEGIN IMMEDIATE")
         .map_err(|e| e.to_string())?;
 
-    let result = conn.execute_batch(
+    let result = remove_notes(conn, &replaced).and_then(|()| conn.execute_batch(
         "CREATE TEMP TABLE IF NOT EXISTS _fts_rename(title TEXT, name TEXT, path TEXT, body TEXT)",
     )
     .and_then(|_| conn.execute("DELETE FROM _fts_rename", []))
@@ -6928,7 +6970,7 @@ pub fn rename_folder_paths(
         params![new_prefix, old_len, like_pattern],
     ))
     .and_then(|_| conn.execute(
-        "UPDATE outlinks SET target_path = ?1 || substr(target_path, ?2 + 1)
+        "UPDATE OR REPLACE outlinks SET target_path = ?1 || substr(target_path, ?2 + 1)
          WHERE target_path LIKE ?3 ESCAPE '\\'",
         params![new_prefix, old_len, like_pattern],
     ))
@@ -6973,7 +7015,7 @@ pub fn rename_folder_paths(
          WHERE path LIKE ?3 ESCAPE '\\'",
         params![new_prefix, old_len, like_pattern],
     ))
-    .map_err(|e| e.to_string());
+    .map_err(|e| e.to_string()));
 
     match result {
         Ok(_) => {
@@ -6999,8 +7041,20 @@ pub fn rename_folder_paths(
 /// which case its note and block vectors are dropped rather than rekeyed: every
 /// embedded text carries the title.
 pub fn rename_note_path(conn: &Connection, old_path: &str, new_path: &str) -> Result<bool, String> {
+    let replaced = is_indexed_at_both_paths(conn, old_path, new_path)?;
+
     conn.execute_batch("PRAGMA defer_foreign_keys = ON; BEGIN IMMEDIATE")
         .map_err(|e| e.to_string())?;
+
+    if replaced {
+        return match remove_note(conn, old_path) {
+            Ok(()) => commit_or_rollback(conn).map(|()| false),
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        };
+    }
 
     let result = conn
         .execute(
