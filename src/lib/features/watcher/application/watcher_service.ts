@@ -2,7 +2,10 @@ import type { WatcherPort } from "$lib/features/watcher/ports";
 import type { VaultFsEvent } from "$lib/features/watcher/types/watcher";
 import type { VaultId } from "$lib/shared/types/ids";
 import { create_logger } from "$lib/shared/utils/logger";
-import { normalize_path_key } from "$lib/shared/utils/path";
+import {
+  is_path_same_or_descendant,
+  normalize_path_key,
+} from "$lib/shared/utils/path";
 
 const log = create_logger("watcher_service");
 
@@ -48,6 +51,10 @@ export class WatcherService {
   // the entry it matches. Without this a conflict raised by the *second* event
   // of one write looks identical to a genuine external edit.
   private last_armed = new Map<string, number>();
+  // Old paths of the notes and folders that Carbide moves, with the end time of
+  // each entry. One rename gives several note_removed events, and they arrive
+  // before the tabs have the new path.
+  private moved_away = new Map<string, number>();
   private lifecycle = Promise.resolve();
   private _tree_refresh_suppressed = false;
 
@@ -82,6 +89,26 @@ export class WatcherService {
         : [...kinds],
     });
     this.last_armed.set(key, Date.now());
+  }
+
+  begin_move(path: string): void {
+    this.moved_away.set(normalize_path_key(path), Infinity);
+  }
+
+  end_move(path: string): void {
+    this.moved_away.set(
+      normalize_path_key(path),
+      Date.now() + SUPPRESS_WINDOW_MS,
+    );
+  }
+
+  is_moved_away(path: string): boolean {
+    const key = normalize_path_key(path);
+    for (const [moved, ends_at] of this.moved_away) {
+      if (Date.now() > ends_at) this.moved_away.delete(moved);
+      else if (is_path_same_or_descendant(key, moved)) return true;
+    }
+    return false;
   }
 
   record_self_write(path: string, mtime_ms: number): void {

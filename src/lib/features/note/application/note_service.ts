@@ -114,7 +114,10 @@ export class NoteService {
     private readonly link_repair: LinkRepairService | null = null,
     private readonly on_file_written?: (
       path: string,
-      detail?: { mtime_ms?: number; kind?: "change" | "removal" },
+      detail?: {
+        mtime_ms?: number;
+        kind?: "change" | "removal" | "move_start" | "move_end";
+      },
     ) => void,
     private readonly secondary_editor_manager?: SecondaryEditorManager,
     private readonly parsed_note_cache?: ParsedNoteCache,
@@ -747,12 +750,17 @@ export class NoteService {
     this.start_operation("note.rename");
 
     try {
-      await this.rename_note_with_overwrite_if_needed(
-        vault_id,
-        note.path,
-        new_path,
-        overwrite,
-      );
+      this.on_file_written?.(note.path, { kind: "move_start" });
+      try {
+        await this.rename_note_with_overwrite_if_needed(
+          vault_id,
+          note.path,
+          new_path,
+          overwrite,
+        );
+      } finally {
+        this.on_file_written?.(note.path, { kind: "move_end" });
+      }
       await this.run_index_update(() =>
         this.index_port.rename_note_path(vault_id, note.id, new_path),
       );

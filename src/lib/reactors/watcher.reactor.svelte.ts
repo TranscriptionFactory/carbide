@@ -334,12 +334,17 @@ export function create_watcher_reactor(
         editor_store.open_note,
         note_service.secondary_open_note(),
       );
+      // The tabs of a note that Carbide moves get its new path when the move
+      // ends. Until then no open note counts as removed.
+      const is_own_move =
+        event.type === "note_removed" &&
+        watcher_service.is_moved_away(event.note_path);
       const decision = resolve_watcher_event_decision(
         event,
         current_vault_id,
-        shown.note?.meta.path ?? null,
+        is_own_move ? null : (shown.note?.meta.path ?? null),
         shown.note?.is_dirty ?? false,
-        find_background_tab,
+        is_own_move ? () => null : find_background_tab,
         (path) => document_service.find_open_document(path),
       );
 

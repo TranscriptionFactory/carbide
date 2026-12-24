@@ -760,6 +760,14 @@ export function create_app_context(input: {
         watcher_service.record_self_write(path, detail.mtime_ms);
         return;
       }
+      if (detail?.kind === "move_start") {
+        watcher_service.begin_move(path);
+        return;
+      }
+      if (detail?.kind === "move_end") {
+        watcher_service.end_move(path);
+        return;
+      }
       watcher_service.suppress_next(
         path,
         detail?.kind === "removal" ? ["removal"] : ["change"],

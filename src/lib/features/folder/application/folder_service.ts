@@ -46,6 +46,8 @@ export class FolderService {
     private readonly watcher_service?: {
       suppress_tree_refresh(): void;
       resume_tree_refresh(): void;
+      begin_move(path: string): void;
+      end_move(path: string): void;
     } | null,
     private readonly open_editors?: Pick<
       NoteService,
@@ -471,6 +473,25 @@ export class FolderService {
     }
   }
 
+  private async move_files(
+    vault_id: VaultId,
+    items: MoveItem[],
+    target_folder: string,
+    on_conflict: MoveConflictPolicy,
+  ): Promise<MoveItemResult[]> {
+    for (const { path } of items) this.watcher_service?.begin_move(path);
+    try {
+      return await this.notes_port.move_items(
+        vault_id,
+        items,
+        target_folder,
+        on_conflict,
+      );
+    } finally {
+      for (const { path } of items) this.watcher_service?.end_move(path);
+    }
+  }
+
   async move_items(
     items: MoveItem[],
     target_folder: string,
@@ -490,7 +511,7 @@ export class FolderService {
         vault_id,
         items,
       );
-      const results = await this.notes_port.move_items(
+      const results = await this.move_files(
         vault_id,
         items,
         target_folder,

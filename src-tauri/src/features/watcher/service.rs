@@ -784,6 +784,9 @@ mod tests {
                 }
                 match classify_path(&event.kind, index, path, &rel) {
                     Some(VaultFsEvent::NoteAdded { .. }) => changed.push(format!("added {rel}")),
+                    Some(VaultFsEvent::NoteRemoved { .. }) => {
+                        changed.push(format!("removed {rel}"));
+                    }
                     Some(_) => changed.push(format!("changed {rel}")),
                     None => {}
                 }
@@ -805,6 +808,33 @@ mod tests {
         });
 
         assert_eq!(changed, ["added note.md"; 4]);
+    }
+
+    // tests/unit/helpers/note_watcher_events.ts repeats this list.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_rename_reports_the_old_path_two_times_and_the_new_path_two_times() {
+        for (from, to) in [("a.md", "b.md"), ("a.md", "sub/a.md"), ("a.md", "A.md")] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            std::fs::create_dir(root.join("sub")).unwrap();
+            std::fs::write(root.join(from), "text").unwrap();
+
+            let changed = changed_paths(&root, || {
+                crate::features::notes::service::rename_with_temp_path(
+                    &root.join(from),
+                    &root.join(to),
+                )
+                .unwrap();
+            });
+
+            let note_events: Vec<_> = changed
+                .into_iter()
+                .filter(|change| change.ends_with(".md"))
+                .collect();
+            let (removed, added) = (format!("removed {from}"), format!("added {to}"));
+            assert_eq!(note_events, [&removed, &removed, &added, &added].map(String::clone));
+        }
     }
 
     #[cfg(target_os = "linux")]
