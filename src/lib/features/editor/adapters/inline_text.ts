@@ -1,4 +1,10 @@
-import type { Node as ProseNode } from "prosemirror-model";
+import type { Mark, Node as ProseNode } from "prosemirror-model";
+
+export function has_code_mark(marks: readonly Mark[]): boolean {
+  return marks.some(
+    ({ type }) => type.name === "code_inline" || type.name === "code",
+  );
+}
 
 export const INLINE_NODE_PLACEHOLDER = "\ufffc";
 

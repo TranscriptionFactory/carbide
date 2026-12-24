@@ -68,6 +68,13 @@ function is_source(node: ProseNode | null): boolean {
   return node !== null && Boolean(schema.marks.md_source.isInSet(node.marks));
 }
 
+function touches_source(doc: ProseNode, from: number, to: number): boolean {
+  return (
+    is_source(doc.resolve(from).nodeAfter) ||
+    is_source(doc.resolve(to).nodeBefore)
+  );
+}
+
 function can_handle_text_input(
   view: EditorView,
   from: number,
@@ -390,15 +397,9 @@ export function create_paired_delimiter_prose_plugin(): Plugin {
 
         const mark_type = MARK_TOGGLE_DELIMITERS.get(text);
         if (mark_type && from !== to) {
-          const { doc } = view.state;
-          if (
-            is_source(doc.resolve(from).nodeAfter) ||
-            is_source(doc.resolve(to).nodeBefore)
-          ) {
-            const syntax = text.repeat(2);
-            return wrap_selection(view, from, to, syntax, syntax);
-          }
-          return toggle_mark_on_selection(view, from, to, mark_type);
+          return touches_source(view.state.doc, from, to)
+            ? wrap_selection(view, from, to, text.repeat(2), text.repeat(2))
+            : toggle_mark_on_selection(view, from, to, mark_type);
         }
 
         if (SELF_PAIRING_DELIMITERS.has(text) && from !== to) {

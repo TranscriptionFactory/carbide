@@ -15,6 +15,7 @@ import {
   CALLOUT_DIRECTIVE_RE,
   escape_directive_text,
   parse_callout_directive,
+  type CalloutDirective,
 } from "$lib/features/editor/domain/callout";
 import { code_block_from_block } from "./inline_source_text";
 import { schema } from "./schema";
@@ -557,6 +558,26 @@ function quote_marker_length($cursor: ResolvedPos): number | null {
   return text.length - (match.groups?.["title"]?.length ?? 0);
 }
 
+function create_callout(
+  data: CalloutDirective,
+  title: Fragment,
+  body: Fragment,
+): ProseNode {
+  return schema.nodes.callout.create(
+    {
+      callout_type: escape_directive_text(data.callout_type),
+      callout_color: data.metadata && escape_directive_text(data.metadata),
+      foldable: data.foldable,
+      default_folded: data.default_folded,
+      folded: data.default_folded,
+    },
+    [
+      schema.nodes.callout_title.create(null, title),
+      schema.nodes.callout_body.create(null, body),
+    ],
+  );
+}
+
 // `title_to` splits the first paragraph of the quote: the content before it is
 // the title, the content after it starts the body. A title never goes past the
 // first line, and the line break at the split belongs to neither side.
@@ -594,23 +615,12 @@ export function callout_from_quote(
       ? Fragment.from(first_block).append(body)
       : body;
 
-  const folded = data.default_folded;
-  const callout = schema.nodes.callout.create(
-    {
-      callout_type: escape_directive_text(data.callout_type),
-      callout_color: data.metadata && escape_directive_text(data.metadata),
-      foldable: data.foldable,
-      default_folded: folded,
-      folded,
-    },
-    [
-      schema.nodes.callout_title.create(null, title),
-      schema.nodes.callout_body.create(null, body_blocks),
-    ],
-  );
-
   const start = $from.before(-1);
-  const tr = state.tr.replaceWith(start, $from.after(-1), callout);
+  const tr = state.tr.replaceWith(
+    start,
+    $from.after(-1),
+    create_callout(data, title, body_blocks),
+  );
   const title_start = start + 2;
   tr.setSelection(
     TextSelection.create(
