@@ -808,10 +808,12 @@ pub(crate) fn set_task_status(
     path: &str,
     line_number: usize,
     status: TaskStatus,
+    index: impl FnOnce(&str),
 ) -> Result<std::path::PathBuf, OpError> {
     let abs_path = shared_ops::resolve_note_abs(root, path)?;
     tasks_service::update_task_state_in_file(&abs_path, line_number, status)
         .map_err(OpError::Internal)?;
+    index(path);
     Ok(abs_path)
 }
 
@@ -829,6 +831,7 @@ async fn cli_tasks_update(
         &params.path,
         params.line_number,
         params.status,
+        |path| shared_ops::index_note(state.app(), &params.vault_id, path),
     ) {
         Ok(a) => a,
         Err(e) => return op_err_to_response(e),

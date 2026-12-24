@@ -143,7 +143,7 @@ fn a_task_update_and_the_changes_of_the_note_tools_all_reach_the_file() {
 
     at_the_same_time(CALLS + 1, |index| {
         if index == CALLS {
-            set_task_status(dir.path(), "note.md", 1, TaskStatus::Done).unwrap();
+            set_task_status(dir.path(), "note.md", 1, TaskStatus::Done, |_| {}).unwrap();
         } else {
             append_at(&path, &format!("line-{index}\n")).unwrap();
         }

@@ -271,7 +271,7 @@ fn note_changes<'a>(
     })
 }
 
-fn index_note(app: &AppHandle, vault_id: &str, path: &str) {
+pub(crate) fn index_note(app: &AppHandle, vault_id: &str, path: &str) {
     let (app, vault_id, note) = (app.clone(), vault_id.to_string(), path.to_string());
     index_in_time(path, move || search_service::index_upsert_note_inner(app, vault_id, note));
 }

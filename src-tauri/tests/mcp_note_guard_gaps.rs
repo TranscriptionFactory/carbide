@@ -59,7 +59,9 @@ fn task_update_refuses_hidden_and_non_note_files_and_leaves_them_unchanged() {
     for path in [".claude/x.md", "a/.hidden/b.md", "notes.txt"] {
         let vault = vault_with(&[(path, TASK)]);
 
-        let message = refusal(set_task_status(vault.path(), path, 1, TaskStatus::Done));
+        let message = refusal(set_task_status(vault.path(), path, 1, TaskStatus::Done, |path| {
+            panic!("{path} was indexed")
+        }));
 
         assert!(message.contains(&format!("\"{path}\"")), "{message}");
         assert_eq!(fs::read_to_string(vault.path().join(path)).unwrap(), TASK);
@@ -70,10 +72,19 @@ fn task_update_refuses_hidden_and_non_note_files_and_leaves_them_unchanged() {
 fn task_update_changes_a_task_in_a_note() {
     let vault = vault_with(&[("a/tasks.md", TASK)]);
 
-    set_task_status(vault.path(), "a/tasks.md", 1, TaskStatus::Done).expect("update");
+    let mut indexed = None;
+    set_task_status(vault.path(), "a/tasks.md", 1, TaskStatus::Done, |path| {
+        indexed = Some((path.to_string(), fs::read_to_string(vault.path().join(path)).unwrap()));
+    })
+    .expect("update");
 
     let content = fs::read_to_string(vault.path().join("a/tasks.md")).unwrap();
     assert_eq!(content.trim_end(), "- [x] task");
+    assert_eq!(
+        indexed,
+        Some(("a/tasks.md".to_string(), content)),
+        "the index reads the note after the write"
+    );
 }
 
 #[test]
