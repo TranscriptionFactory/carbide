@@ -613,3 +613,6 @@ mod trash_partial_delete;
 
 #[path = "../../tests/cli_probe_processes.rs"]
 mod cli_probe_processes;
+
+#[path = "../../tests/section_vectors.rs"]
+mod section_vectors;

@@ -8,7 +8,8 @@
 //! `CARBIDE_EVAL_VAULT` / `CARBIDE_EVAL_QUERIES` override the fixture paths
 //! (for the private real-vault set). `CARBIDE_EVAL_OUT` writes a JSON report.
 //! `CARBIDE_MODEL_CACHE` overrides the model cache dir, following the
-//! convention in `embedding_device_probe.rs`.
+//! convention in `embedding_device_probe.rs`. `CARBIDE_EVAL_NO_RERANK` leaves out
+//! the reranker, whose weights are a second download.
 
 use crate::features::search::cross_encoder::CrossEncoder;
 use crate::features::search::db as search_db;
@@ -18,7 +19,10 @@ use crate::features::search::hnsw_index::{SharedVectorIndex, VectorIndex};
 use crate::features::search::hybrid;
 use crate::features::search::model::{HybridSearchHit, ScopeFilter, SearchScope};
 use crate::features::search::rerank::{self, PassageScorer};
-use crate::features::search::service::{apply_note_embedding_on_save, SaveEncoder, SearchQueryInput};
+use crate::features::search::embed_scope::{note_embed_eligible, EmbeddingScope};
+use crate::features::search::service::{
+    embed_text_for_note, run_block_embed_pass, BlockEmbedPass, SaveEncoder, SearchQueryInput,
+};
 use crate::features::search::vector_db;
 use rusqlite::Connection;
 use serde::Deserialize;
@@ -460,7 +464,7 @@ fn run_blocks(
     crate::features::search::service::search_blocks_indexed(
         conn, &idx, &query_vec, limit, date_range, scope, true,
     ).expect("block search")
-        .into_hits(|text| model.split_to_token_budget(text))
+        .into_hits(|text| model.window_spans(text))
         .into_iter().map(|hit| (hit.note.path, Some(hit.heading_id))).collect()
 }
 
@@ -487,6 +491,45 @@ fn index_vault(vault_src: &Path, mtimes_path: &Path) -> (TempDir, TempDir, Conne
     )
     .expect("rebuild index");
     (vault_tmp, db_tmp, conn)
+}
+
+/// The two phases of the app's background pass: the sections, then one vector for each
+/// file.
+fn embed_vault(
+    conn: &Connection,
+    model: &EmbeddingService,
+    note_index: &SharedVectorIndex,
+    block_index: &SharedVectorIndex,
+) {
+    let facts = search_db::note_embed_facts(conn).expect("facts");
+    run_block_embed_pass(BlockEmbedPass {
+        conn,
+        cancel: &AtomicBool::new(false),
+        encoder: model,
+        vault_id: "eval-vault",
+        facts: &facts,
+        scope: EmbeddingScope::Documents,
+        note_index,
+        block_index,
+        emit: &|_| {},
+        between_batches: &mut |_| {},
+        changes: 0,
+        embedded: 0,
+    });
+    for (path, _) in facts.iter().filter(|(_, f)| note_embed_eligible(f, EmbeddingScope::Documents)) {
+        let windows: Vec<Vec<f32>> = vector_db::get_block_embeddings_for_note(conn, path)
+            .into_iter()
+            .map(|(_, vector)| vector)
+            .collect();
+        let vector = if windows.is_empty() {
+            let text = embed_text_for_note(conn, path).expect("eligible file has text");
+            model.encode_note(&text).expect("note vector")
+        } else {
+            vector_db::mean_pool_normalize(&windows)
+        };
+        vector_db::upsert_embedding(conn, path, &vector).expect("store note vector");
+        note_index.write().expect("index lock").insert(path, vector);
+    }
 }
 
 type NamedSearch = fn(
@@ -604,38 +647,27 @@ fn retrieval_eval_report() {
         .unwrap_or_else(|_| fixture_dir.join("queries.json"));
     let mtimes_path = fixture_dir.join("mtimes.json");
 
-    let (vault_tmp, _db_tmp, conn) = index_vault(&vault_src, &mtimes_path);
+    let (_vault_tmp, db_tmp, conn) = index_vault(&vault_src, &mtimes_path);
 
     let model =
         EmbeddingService::new(model_cache_dir(), DEFAULT_MODEL_SHORT_ID).expect("load embedding model");
-    let reranker = CrossEncoder::new(model_cache_dir()).expect("load reranker");
+    let reranker = std::env::var_os("CARBIDE_EVAL_NO_RERANK")
+        .is_none()
+        .then(|| CrossEncoder::new(model_cache_dir()).expect("load reranker"));
     let dims = embedding_model::lookup(DEFAULT_MODEL_SHORT_ID).dims;
     let note_index: SharedVectorIndex = Arc::new(RwLock::new(VectorIndex::new(dims)));
     let block_index: SharedVectorIndex = Arc::new(RwLock::new(VectorIndex::new(dims)));
 
-    let files =
-        search_db::list_indexable_files(None, "eval-vault", vault_tmp.path()).expect("list files");
-    for abs in &files {
-        let Ok(markdown) = std::fs::read_to_string(abs) else {
-            continue;
-        };
-        let note_id = search_db::extract_file_meta(abs, vault_tmp.path())
-            .expect("extract meta")
-            .path;
-        let title = search_db::get_note_title(&conn, &note_id).expect("indexed note title");
-        apply_note_embedding_on_save(
-            &conn,
-            &note_id,
-            &title,
-            &markdown,
-            &note_index,
-            &block_index,
-            true,
-            true,
-            Some(&model as &dyn SaveEncoder),
-        );
-    }
-
+    let embed_started = Instant::now();
+    embed_vault(&conn, &model, &note_index, &block_index);
+    println!(
+        "vectors: {} notes, {} windows of {} sections, database {} KB, embedded in {:.1} s",
+        vector_db::get_embedding_count(&conn),
+        vector_db::get_block_embedding_count(&conn),
+        vector_db::get_block_embedded_keys(&conn).len(),
+        std::fs::metadata(db_tmp.path().join("eval.db")).expect("database file").len() / 1024,
+        embed_started.elapsed().as_secs_f64(),
+    );
     let raw_queries = std::fs::read_to_string(&queries_path).expect("read queries fixture");
     let fixture: FixtureQueries = serde_json::from_str(&raw_queries).expect("parse queries fixture");
 
@@ -680,26 +712,31 @@ fn retrieval_eval_report() {
         let hybrid_hits = run_hybrid(&conn, &note_index, &model, &q.query, limit, date_range, scope_ref);
         hybrid_ms.push(started.elapsed().as_millis());
         let started = Instant::now();
-        let reranked_hits = run_hybrid_rerank(
-            &conn, &note_index, &model, &reranker, &q.query, limit, date_range, scope_ref,
-        );
+        let reranked_hits = reranker.as_ref().map(|reranker| {
+            run_hybrid_rerank(
+                &conn, &note_index, &model, reranker, &q.query, limit, date_range, scope_ref,
+            )
+        });
         rerank_ms.push(started.elapsed().as_millis());
 
-        let results: [(&'static str, Vec<(String, Option<String>)>); 5] = [
+        let mut results: Vec<(&'static str, Vec<(String, Option<String>)>)> = vec![
             ("fts", run_fts(&conn, &q.query, limit, date_range, scope_ref)),
             (
                 "vector",
                 run_vector(&conn, &note_index, &model, &q.query, limit, date_range, scope_ref),
             ),
             ("hybrid", hybrid_hits),
-            ("hybrid+rerank", reranked_hits),
             (
                 "blocks",
                 run_blocks(&conn, &block_index, &model, &q.query, limit, date_range, scope_ref),
             ),
         ];
+        results.extend(reranked_hits.map(|hits| ("hybrid+rerank", hits)));
 
         for (mode, hits) in results {
+            if std::env::var_os("CARBIDE_EVAL_VERBOSE").is_some() {
+                println!("{mode}\t{}\t{}\t{:?}", q.kind, q.query, hit_rank(&hits, &expected));
+            }
             by_mode.entry(mode).or_default().record(&hits, &expected);
             by_mode_type
                 .entry((mode, q.kind.clone()))

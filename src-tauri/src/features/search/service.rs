@@ -158,6 +158,25 @@ pub(crate) fn sweep_orphan_block_vectors(
     orphans.len()
 }
 
+/// Drops the vectors of plain files that the scope no longer includes. Notes keep
+/// their sections in every scope.
+pub(crate) fn sweep_out_of_scope_full_texts(
+    conn: &Connection,
+    block_index: &dyn ResidentGraph,
+    facts: &BTreeMap<String, NoteEmbedFacts>,
+    scope: EmbeddingScope,
+) -> Result<usize, String> {
+    let stale: Vec<String> = vector_db::get_paths_with_block(conn, search_db::FULL_TEXT_ID)?
+        .into_iter()
+        .filter(|path| !facts.get(path).is_some_and(|f| note_embed_eligible(f, scope)))
+        .collect();
+    for path in &stale {
+        vector_db::remove_block_embeddings(conn, path)?;
+        update_if_resident(block_index, |bi| bi.remove_by_prefix(&format!("{path}\0")));
+    }
+    Ok(stale.len())
+}
+
 /// Distinct code per `EmbeddingScope`, so a stored attempt scope can be compared
 /// with the scope resolved now.
 pub(crate) fn embedding_scope_code(scope: EmbeddingScope) -> u8 {
@@ -1214,6 +1233,11 @@ fn dispatch_command(
                         forget_note(stale, notes_cache, note_index, block_index);
                     }
                     notes_cache.insert(meta.path.clone(), meta.clone());
+                    if let Err(e) =
+                        prune_note_embedding_indices(conn, &meta.path, note_index, block_index)
+                    {
+                        log::warn!("writer: vector invalidation failed for {}: {e}", meta.path);
+                    }
                 }
                 Err(e) => {
                     log::warn!("writer: upsert_linked_content failed: {e}");
@@ -1534,7 +1558,14 @@ fn handle_upsert_with_content(
     let title = meta.title.clone();
     notes_cache.insert(meta.path.clone(), meta);
 
-    embed_note_on_save(conn, note_id, &title, markdown, note_index, block_index, app_handle);
+    let embedding = embed_note_on_save(
+        conn, note_id, &title, markdown, note_index, block_index, app_handle,
+    );
+    if embedding == SaveEmbedding::Deferred {
+        if let Err(e) = embed_sync_inner(app_handle.clone(), vault_id.to_string()) {
+            log::warn!("embed_on_save: no background pass for {note_id}: {e}");
+        }
+    }
 
     Ok(())
 }
@@ -1547,7 +1578,7 @@ fn embed_note_on_save(
     note_index: &dyn ResidentGraph,
     block_index: &dyn ResidentGraph,
     app_handle: &AppHandle,
-) {
+) -> SaveEmbedding {
     // Flags gate before get_or_init so a disabled setting never loads (or
     // downloads) the model on the save path.
     let (note_embed_enabled, block_embed_enabled) = resolve_embedding_flags(app_handle);
@@ -1578,7 +1609,18 @@ fn embed_note_on_save(
         note_embed_enabled,
         block_embed_enabled,
         model.as_deref().map(|m| m as &dyn SaveEncoder),
-    );
+    )
+}
+
+/// The most windows that one save encodes, about one second of work. The save runs on
+/// the writer thread, where every other write waits for it. The background pass, which
+/// lets other writes run between its batches, embeds the sections of a larger save.
+pub(crate) const MAX_SAVE_WINDOWS: usize = 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SaveEmbedding {
+    Done,
+    Deferred,
 }
 
 /// The two encode calls the save path makes. A seam, not an abstraction for its
@@ -1613,9 +1655,9 @@ pub(crate) fn apply_note_embedding_on_save(
     note_embed_enabled: bool,
     block_embed_enabled: bool,
     model: Option<&dyn SaveEncoder>,
-) {
+) -> SaveEmbedding {
     let old_hashes = vector_db::get_block_hashes(conn, note_id);
-    let candidates = search_db::embeddable_sections(markdown, title);
+    let candidates = search_db::embeddable_units(conn, note_id, markdown, title);
     let current_hashes: HashMap<String, String> = candidates
         .iter()
         .map(|c| (c.heading_id.clone(), c.hash.clone()))
@@ -1653,10 +1695,17 @@ pub(crate) fn apply_note_embedding_on_save(
         }
     });
 
-    let Some(model) = model else {
-        // No model: this save cannot recompose the note vector, so anything
-        // stale has to be cleared for the bulk pass to pick the note back up —
-        // it skips whatever is already in `note_embeddings`.
+    let to_embed: Vec<&search_db::EmbeddableSection> = candidates
+        .iter()
+        .filter(|c| block_embed_enabled && old_hashes.get(&c.heading_id) != Some(&c.hash))
+        .collect();
+    let windows: usize = to_embed.iter().map(|c| estimated_chunk_count(&c.text)).sum();
+    let is_deferred = model.is_some() && windows > MAX_SAVE_WINDOWS;
+
+    let Some(model) = model.filter(|_| !is_deferred) else {
+        // This save cannot recompose the note vector, so anything stale has to be
+        // cleared for the bulk pass to pick the note back up — it skips whatever
+        // is already in `note_embeddings`.
         //
         // Invalidation alone is not enough. It compares block hashes, so it
         // says nothing about a note with no embeddable sections: `{} == {}`
@@ -1671,38 +1720,31 @@ pub(crate) fn apply_note_embedding_on_save(
             }
             update_if_resident(note_index, |ni| ni.remove(note_id));
         }
-        return;
+        return if is_deferred { SaveEmbedding::Deferred } else { SaveEmbedding::Done };
     };
 
     // Block embeddings first; the note-level vector is composed from them below. (ref: DL-003)
     let mut blocks_encoded = true;
-    if block_embed_enabled {
-        let to_embed: Vec<&search_db::EmbeddableSection> = candidates
-            .iter()
-            .filter(|c| old_hashes.get(&c.heading_id) != Some(&c.hash))
-            .collect();
-
-        if !to_embed.is_empty() {
-            let texts: Vec<&str> = to_embed.iter().map(|c| c.text.as_str()).collect();
-            match model.encode_sections(&texts) {
-                Ok(embeddings) => {
-                    for (search_db::EmbeddableSection { heading_id, hash, .. }, embedding) in
-                        to_embed.iter().copied().zip(embeddings.iter())
-                    {
-                        if let Err(e) = vector_db::upsert_block_embeddings(
-                            conn, note_id, heading_id, embedding, hash,
-                        ) {
-                            blocks_encoded = false;
-                            log::warn!("embed_on_save: block storage failed for {note_id}: {e}");
-                            continue;
-                        }
-                        update_if_resident(block_index, |bi| publish_section_windows(bi, note_id, heading_id, embedding));
+    if !to_embed.is_empty() {
+        let texts: Vec<&str> = to_embed.iter().map(|c| c.text.as_str()).collect();
+        match model.encode_sections(&texts) {
+            Ok(embeddings) => {
+                for (search_db::EmbeddableSection { heading_id, hash, .. }, embedding) in
+                    to_embed.iter().copied().zip(embeddings.iter())
+                {
+                    if let Err(e) = vector_db::upsert_block_embeddings(
+                        conn, note_id, heading_id, embedding, hash,
+                    ) {
+                        blocks_encoded = false;
+                        log::warn!("embed_on_save: block storage failed for {note_id}: {e}");
+                        continue;
                     }
+                    update_if_resident(block_index, |bi| publish_section_windows(bi, note_id, heading_id, embedding));
                 }
-                Err(e) => {
-                    blocks_encoded = false;
-                    log::warn!("embed_on_save: block embed failed for {note_id}: {e}");
-                }
+            }
+            Err(e) => {
+                blocks_encoded = false;
+                log::warn!("embed_on_save: block embed failed for {note_id}: {e}");
             }
         }
     }
@@ -1727,11 +1769,12 @@ pub(crate) fn apply_note_embedding_on_save(
         if let Some(embedding) = note_vec {
             if let Err(e) = vector_db::upsert_embedding(conn, note_id, &embedding) {
                 log::warn!("embed_on_save: note upsert failed for {note_id}: {e}");
-                return;
+                return SaveEmbedding::Done;
             }
             update_if_resident(note_index, |ni| ni.insert(note_id, embedding));
         }
     }
+    SaveEmbedding::Done
 }
 
 /// Reclaims accumulated stale HNSW nodes once they exceed the rebuild threshold.
@@ -2418,22 +2461,18 @@ pub(crate) fn notes_pending_embedding(
         .collect()
 }
 
-/// Whether the block pass has a section row left to embed. Split out of
-/// `handle_block_embed_batch` so the caller can answer that before loading the
-/// model; an unreadable section table reports work pending, so the pass surfaces
-/// its own error rather than being skipped silently.
-pub(crate) fn block_embed_work_pending(conn: &Connection) -> bool {
-    let already_embedded = vector_db::get_block_embedded_keys(conn);
-    match search_db::get_embeddable_sections(
-        conn,
-        search_db::BLOCK_EMBED_MIN_WORDS,
-        search_db::BLOCK_EMBED_MIN_LINES,
-    ) {
-        Ok(sections) => sections
-            .iter()
-            .any(|(path, heading_id, _, _)| {
-                !already_embedded.contains(&format!("{path}\0{heading_id}"))
-            }),
+/// Whether the block pass has a section or a file left to embed, so the caller can
+/// answer that before loading the model. An unreadable table reports work pending, so
+/// the pass surfaces its own error rather than being skipped silently.
+pub(crate) fn block_embed_work_pending(
+    conn: &Connection,
+    facts: &BTreeMap<String, NoteEmbedFacts>,
+    scope: EmbeddingScope,
+) -> bool {
+    match search_db::units_without_vectors(conn, facts, scope) {
+        Ok(missing) => missing.iter().any(|(path, ids)| {
+            search_db::indexed_units(conn, path).iter().any(|unit| ids.contains(&unit.heading_id))
+        }),
         Err(_) => true,
     }
 }
@@ -2454,6 +2493,10 @@ pub(crate) fn sweep_stale_embeddings(
     if swept_blocks > 0 {
         log::info!("embed_batch: swept block vectors of {swept_blocks} orphaned paths for {vault_id}");
     }
+    let swept_files = sweep_out_of_scope_full_texts(conn, block_index, &facts, scope)?;
+    if swept_files > 0 {
+        log::info!("embed_batch: swept block vectors of {swept_files} files out of scope for {vault_id}");
+    }
     Ok(facts)
 }
 
@@ -2471,8 +2514,8 @@ fn handle_embed_batch(
 ) -> LoopAction {
     // Embedding pipeline for a vault. Runs in two ordered phases:
     //
-    // 1. Block embedding (handle_block_embed_batch): embeds each qualifying section
-    //    (>= BLOCK_EMBED_MIN_WORDS AND BLOCK_EMBED_MIN_LINES) into block_embeddings.
+    // 1. Block embedding (run_block_embed_pass): embeds each section that has text, and
+    //    the full text of each file that has no sections, into block_embeddings.
     //    Must complete before phase 2. (ref: DL-006)
     //
     // 2. Note composition: derives note_embeddings by mean-pooling block vectors for
@@ -2533,7 +2576,7 @@ fn handle_embed_batch(
     // must not be what it returns early on.
     if !clear_first
         && notes_needing_embedding.is_empty()
-        && !(block_embed_enabled && block_embed_work_pending(conn))
+        && !(block_embed_enabled && block_embed_work_pending(conn, &facts, scope))
     {
         log::info!("embed_batch: nothing to embed for {vault_id}; model not loaded");
         finish_embed_pass(app_handle, vault_id, scope, cancel, 0, started.elapsed());
@@ -2594,19 +2637,37 @@ fn handle_embed_batch(
     }
 
     if block_embed_enabled {
-        handle_block_embed_batch(
+        run_block_embed_pass(BlockEmbedPass {
             conn,
             cancel,
-            &model,
+            encoder: model.as_ref(),
             vault_id,
-            app_handle,
-            block_index,
-            notes_cache,
-            rx,
+            facts: &facts,
+            scope,
             note_index,
-            &mut deferred,
-        );
+            block_index,
+            emit: &|event| {
+                let _ = app_handle.emit("embedding_progress", event);
+            },
+            between_batches: &mut |batch_time| {
+                // Yield CPU to the foreground without halving indexing throughput:
+                // the worker already runs at background QoS, so a short fraction of
+                // the batch time is enough to stay responsive.
+                std::thread::sleep(Duration::from_millis(yield_sleep_ms(batch_time)));
+                drain_pending_commands(
+                    conn, rx, notes_cache, note_index, block_index, &mut deferred,
+                );
+            },
+            changes: 0,
+            embedded: 0,
+        });
     }
+
+    // The block pass drops the vector of each note whose sections it stored, so the
+    // plan from before it is not complete.
+    let notes_needing_embedding =
+        notes_pending_embedding(conn, notes_cache, &facts, note_embed_enabled, scope);
+    let total = notes_needing_embedding.len();
 
     let mut embedded = 0usize;
     if note_embed_enabled {
@@ -2837,272 +2898,206 @@ fn dispatch_deferred(
     LoopAction::Continue
 }
 
-/// Sections buffered for the next encoder batch. Texts are owned so the body
-/// they were sliced out of can be dropped as soon as its group is consumed.
-#[derive(Default)]
-struct PendingSections<'a> {
-    keys: Vec<(&'a str, &'a str)>,
-    texts: Vec<String>,
-    hashes: Vec<String>,
-    /// Encoder passes the buffer will cost, not sections it holds. Sub-chunking
-    /// expands a long section into several passes, so counting sections would
-    /// let one flush cost many times a nominal batch and starve the drain
-    /// between flushes.
-    chunks: usize,
+/// The encoder calls of the bulk pass. A seam for the same reason as [`SaveEncoder`].
+pub(crate) trait WindowEncoder {
+    fn split(&self, text: &str) -> Vec<String>;
+    fn encode(&self, windows: &[&str], cancel: &AtomicBool) -> Result<Vec<Vec<f32>>, String>;
 }
 
-impl<'a> PendingSections<'a> {
-    fn push(&mut self, path: &'a str, heading_id: &'a str, section: search_db::EmbeddableSection) {
-        self.chunks += estimated_chunk_count(&section.text);
-        self.keys.push((path, heading_id));
-        self.hashes.push(section.hash);
-        self.texts.push(section.text);
+impl WindowEncoder for EmbeddingService {
+    fn split(&self, text: &str) -> Vec<String> {
+        self.split_to_token_budget(text)
     }
 
-    fn take(&mut self) -> Self {
-        self.chunks = 0;
-        Self {
-            keys: std::mem::take(&mut self.keys),
-            texts: std::mem::take(&mut self.texts),
-            hashes: std::mem::take(&mut self.hashes),
-            chunks: 0,
-        }
+    fn encode(&self, windows: &[&str], cancel: &AtomicBool) -> Result<Vec<Vec<f32>>, String> {
+        self.embed_documents(windows, Some(cancel))
     }
 }
 
-/// Everything the block pass needs to turn a buffered batch into stored
-/// vectors. Bundled so the flush point stays a single call inside the streaming
-/// loop rather than a dozen threaded arguments.
-struct BlockEmbedPass<'a> {
-    conn: &'a Connection,
-    cancel: &'a Arc<AtomicBool>,
-    model: &'a EmbeddingService,
-    vault_id: &'a str,
-    app_handle: &'a AppHandle,
-    note_index: &'a GraphSlot,
-    block_index: &'a GraphSlot,
-    notes_cache: &'a mut BTreeMap<String, IndexNoteMeta>,
-    rx: &'a Receiver<DbCommand>,
-    deferred: &'a mut Vec<DbCommand>,
-    total: usize,
-    embedded: usize,
+struct PendingUnit {
+    path: String,
+    unit: search_db::EmbeddableSection,
+    /// `BlockEmbedPass::changes` when the text was read.
+    read_at: u64,
+}
+
+pub(crate) struct BlockEmbedPass<'a> {
+    pub conn: &'a Connection,
+    pub cancel: &'a AtomicBool,
+    pub encoder: &'a dyn WindowEncoder,
+    pub vault_id: &'a str,
+    pub facts: &'a BTreeMap<String, NoteEmbedFacts>,
+    pub scope: EmbeddingScope,
+    pub note_index: &'a dyn ResidentGraph,
+    pub block_index: &'a dyn ResidentGraph,
+    pub emit: &'a dyn Fn(EmbeddingProgressEvent),
+    /// Runs after each encoder batch with the time that it took. Saves that waited
+    /// for the writer thread are applied here.
+    pub between_batches: &'a mut dyn FnMut(Duration),
+    /// How many times `between_batches` changed the database.
+    pub changes: u64,
+    pub embedded: usize,
 }
 
 impl BlockEmbedPass<'_> {
-    /// Embeds and stores the buffer, then yields the CPU and applies commands
-    /// that queued during the batch. Returns false when the pass was cancelled
-    /// and the caller must stop.
-    fn flush(&mut self, pending: &mut PendingSections<'_>) -> bool {
-        let batch = pending.take();
-        if batch.texts.is_empty() {
-            return true;
+    fn yield_after_batch(&mut self, batch_time: Duration) {
+        let before = self.conn.total_changes();
+        (self.between_batches)(batch_time);
+        if self.conn.total_changes() != before {
+            self.changes += 1;
         }
+    }
 
-        let text_refs: Vec<&str> = batch.texts.iter().map(String::as_str).collect();
-        let batch_start = Instant::now();
-        match embed_section_texts(
-            self.model,
-            &text_refs,
-            EMBED_BATCH_SIZE,
-            Some(self.cancel.as_ref()),
-        ) {
-            Ok(embeddings) => {
-                let mut stored = 0usize;
-                // Counted, not logged per section: a systematically bad batch
-                // refuses every row, and one line per section buries the fact
-                // that the whole batch failed under thousands of identical ones.
-                let mut refused: Option<(String, String)> = None;
-                for ((((path, heading_id), embedding), hash), text) in batch
-                    .keys
-                    .iter()
-                    .zip(embeddings.iter())
-                    .zip(batch.hashes.iter())
-                    .zip(batch.texts.iter())
-                {
-                    if let Err(e) = vector_db::upsert_block_embeddings(
-                        self.conn, path, heading_id, embedding, hash,
-                    ) {
-                        refused = Some((format!("{path}#{heading_id}"), e));
-                        embeddings::mark_unusable_content(text);
-                        continue;
-                    }
-                    update_if_resident(self.block_index, |bi| publish_section_windows(bi, path, heading_id, embedding));
-                    stored += 1;
-                }
-                if let Some((key, error)) = refused {
+    /// `None` when the windows have no vectors, because the pass was cancelled or the
+    /// encoder failed.
+    fn encode_windows(&mut self, windows: &[String]) -> Option<Vec<Vec<f32>>> {
+        let mut vectors = Vec::with_capacity(windows.len());
+        for batch in windows.chunks(EMBED_BATCH_SIZE) {
+            if self.cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let started = Instant::now();
+            let batch: Vec<&str> = batch.iter().map(String::as_str).collect();
+            match self.encoder.encode(&batch, self.cancel) {
+                Ok(encoded) if encoded.len() == batch.len() => vectors.extend(encoded),
+                Ok(encoded) => {
                     log::warn!(
-                        "block_embed: stored {stored}/{} sections, {} refused (e.g. {key}: {error})",
-                        batch.keys.len(),
-                        batch.keys.len() - stored,
+                        "block_embed: {} vectors for {} windows",
+                        encoded.len(),
+                        batch.len()
                     );
+                    return None;
                 }
-                // Counts complete sections written, not vectors returned: the ingest
-                // guard can refuse a degenerate one, and a section counted but
-                // not stored is retried by every later pass.
-                self.embedded += stored;
-                let _ = self.app_handle.emit(
-                    "embedding_progress",
-                    EmbeddingProgressEvent::BlockProgress {
-                        vault_id: self.vault_id.to_string(),
-                        embedded: self.embedded,
-                        total: self.total,
-                    },
-                );
+                Err(e) if is_cancellation(&e) => {
+                    log::info!("block_embed: cancelled");
+                    return None;
+                }
+                Err(e) => {
+                    log::warn!("block_embed: batch embedding failed: {e}");
+                    return None;
+                }
             }
-            Err(e) if is_cancellation(&e) => {
-                log::info!("block_embed: cancelled");
-                return false;
-            }
-            Err(e) => log::warn!("block_embed: batch embedding failed: {e}"),
+            self.yield_after_batch(started.elapsed());
         }
+        Some(vectors)
+    }
 
-        // Yield CPU to the foreground without halving indexing throughput:
-        // the worker already runs at background QoS, so a short fraction of
-        // the batch time is enough to stay responsive.
-        let sleep_ms = yield_sleep_ms(batch_start.elapsed());
-        std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
+    /// Embeds and stores the buffer. A long unit takes many batches, and a save between
+    /// two of them can change its text.
+    fn flush(&mut self, pending: &mut Vec<PendingUnit>) {
+        let pending = std::mem::take(pending);
+        if self.cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let windows: Vec<Vec<String>> =
+            pending.iter().map(|p| self.encoder.split(&p.unit.text)).collect();
+        let Some(vectors) = self.encode_windows(&windows.concat()) else {
+            return;
+        };
+        let mut vectors = vectors.into_iter();
+        let mut stored = 0usize;
+        // Counted, not logged per section: a systematically bad batch refuses every
+        // row, and one line per section buries the fact that the whole batch failed
+        // under thousands of identical ones.
+        let mut refused: Option<(String, String)> = None;
+        for (unit, windows) in pending.iter().zip(&windows) {
+            let vectors: Vec<Vec<f32>> = vectors.by_ref().take(windows.len()).collect();
+            if !self.is_current(unit) {
+                continue;
+            }
+            match self.store(unit, &vectors) {
+                Ok(()) => stored += 1,
+                Err(e) => {
+                    embeddings::mark_unusable_content(&unit.unit.text);
+                    refused = Some((format!("{}#{}", unit.path, unit.unit.heading_id), e));
+                }
+            }
+        }
+        if let Some((key, error)) = refused {
+            log::warn!(
+                "block_embed: stored {stored}/{} sections (e.g. {key}: {error})",
+                pending.len(),
+            );
+        }
+        // Counts complete sections written, not vectors returned: the ingest guard can
+        // refuse a degenerate one, and a section counted but not stored is retried by
+        // every later pass.
+        self.embedded += stored;
+    }
 
-        drain_pending_commands(
-            self.conn,
-            self.rx,
-            self.notes_cache,
-            self.note_index,
-            self.block_index,
-            self.deferred,
-        );
-        true
+    fn is_current(&self, pending: &PendingUnit) -> bool {
+        pending.read_at == self.changes
+            || search_db::indexed_units(self.conn, &pending.path).iter().any(|unit| {
+                unit.heading_id == pending.unit.heading_id && unit.hash == pending.unit.hash
+            })
+    }
+
+    /// The note vector is made from the section vectors, so a new section vector makes
+    /// it stale. The composition after this pass makes it again.
+    fn store(&self, pending: &PendingUnit, vectors: &[Vec<f32>]) -> Result<(), String> {
+        let PendingUnit { path, unit, .. } = pending;
+        vector_db::upsert_block_embeddings(
+            self.conn, path, &unit.heading_id, vectors, &unit.hash,
+        )?;
+        update_if_resident(self.block_index, |bi| {
+            publish_section_windows(bi, path, &unit.heading_id, vectors)
+        });
+        vector_db::remove_embedding(self.conn, path)?;
+        update_if_resident(self.note_index, |ni| ni.remove(path));
+        Ok(())
     }
 }
 
-fn handle_block_embed_batch(
-    conn: &Connection,
-    cancel: &Arc<AtomicBool>,
-    model: &EmbeddingService,
-    vault_id: &str,
-    app_handle: &AppHandle,
-    block_index: &GraphSlot,
-    notes_cache: &mut BTreeMap<String, IndexNoteMeta>,
-    rx: &Receiver<DbCommand>,
-    note_index: &GraphSlot,
-    deferred: &mut Vec<DbCommand>,
-) {
-    let sections = match search_db::get_embeddable_sections(
-        conn,
-        search_db::BLOCK_EMBED_MIN_WORDS,
-        search_db::BLOCK_EMBED_MIN_LINES,
-    ) {
-        Ok(s) => s,
+/// Each flush stores complete sections, so a pass that stops loses the sections of one
+/// flush at most, and the next pass embeds only what has no vector.
+pub(crate) fn run_block_embed_pass(mut pass: BlockEmbedPass) {
+    let vault_id = pass.vault_id.to_string();
+    let missing = match search_db::units_without_vectors(pass.conn, pass.facts, pass.scope) {
+        Ok(missing) if missing.is_empty() => return,
+        Ok(missing) => missing,
         Err(e) => {
             log::warn!("block_embed: failed to get sections for {vault_id}: {e}");
             return;
         }
     };
+    let total = missing.values().map(Vec::len).sum();
+    log::info!("block_embed: {total} sections to embed for {vault_id}");
+    (pass.emit)(EmbeddingProgressEvent::BlockStarted { vault_id: vault_id.clone(), total });
 
-    let already_embedded = vector_db::get_block_embedded_keys(conn);
-    let needing: Vec<&(String, String, i64, i64)> = sections
-        .iter()
-        .filter(|(path, heading_id, _, _)| {
-            let key = format!("{path}\0{heading_id}");
-            !already_embedded.contains(&key)
-        })
-        .collect();
-
-    if needing.is_empty() {
-        return;
-    }
-
-    let block_total = needing.len();
-    log::info!("block_embed: {block_total} sections to embed for {vault_id}");
-    let _ = app_handle.emit(
-        "embedding_progress",
-        EmbeddingProgressEvent::BlockStarted {
-            vault_id: vault_id.to_string(),
-            total: block_total,
-        },
-    );
-
-    let mut pass = BlockEmbedPass {
-        conn,
-        cancel,
-        model,
-        vault_id,
-        app_handle,
-        note_index,
-        block_index,
-        notes_cache,
-        rx,
-        deferred,
-        total: block_total,
-        embedded: 0,
-    };
-
-    // Sections arrive grouped by path (`ORDER BY path, start_line`), so each
-    // body is fetched, split into lines once, and dropped as soon as its last
-    // section is consumed — where the old loop cloned the whole body and
-    // re-split it once *per section*, and kept every body it ever touched
-    // resident for the whole pass.
-    //
-    // Sections stream into `pending` and flush at the batch width rather than
-    // being embedded a path at a time: a path contributes only one to three
-    // sections, so flushing per path would multiply the yield sleep and the
-    // command drain by an order of magnitude and cost more than the copying
-    // saves.
-    let mut pending = PendingSections::default();
-    let mut group_start = 0usize;
-    'sections: while group_start < needing.len() {
-        if cancel.load(Ordering::Relaxed) {
+    // Units stream into `pending` and flush at the batch width rather than one path at
+    // a time: a path often has only a few, so a flush for each would run many narrow
+    // encoder batches. The body of a path is dropped before the next one is read.
+    let mut pending: Vec<PendingUnit> = Vec::new();
+    let mut pending_windows = 0usize;
+    for (path, ids) in &missing {
+        let read_at = pass.changes;
+        let units = search_db::indexed_units(pass.conn, path);
+        for unit in units.into_iter().filter(|unit| ids.contains(&unit.heading_id)) {
+            if embeddings::is_unusable_content(&unit.text) {
+                continue;
+            }
+            pending_windows += estimated_chunk_count(&unit.text);
+            pending.push(PendingUnit { path: path.clone(), unit, read_at });
+            if pending_windows >= EMBED_BATCH_SIZE {
+                pass.flush(&mut pending);
+                pending_windows = 0;
+                (pass.emit)(EmbeddingProgressEvent::BlockProgress {
+                    vault_id: vault_id.clone(),
+                    embedded: pass.embedded,
+                    total,
+                });
+            }
+        }
+        if pass.cancel.load(Ordering::Relaxed) {
             break;
         }
-        let path = needing[group_start].0.as_str();
-        let group_end = needing[group_start..]
-            .iter()
-            .position(|section| section.0 != path)
-            .map_or(needing.len(), |offset| group_start + offset);
-        let group = &needing[group_start..group_end];
-        group_start = group_end;
-
-        let Some(body) = search_db::get_fts_body(conn, path) else {
-            continue;
-        };
-        let title = search_db::get_note_title(conn, path).unwrap_or_default();
-        let mut sections: HashMap<String, search_db::EmbeddableSection> =
-            search_db::embeddable_sections(&body, &title)
-                .into_iter()
-                .map(|section| (section.heading_id.clone(), section))
-                .collect();
-
-        for (_, heading_id, _, _) in group.iter().copied() {
-            let Some(section) = sections.remove(heading_id) else {
-                continue;
-            };
-            if embeddings::is_unusable_content(&section.text) {
-                continue;
-            }
-            pending.push(path, heading_id, section);
-            if pending.chunks >= EMBED_BATCH_SIZE && !pass.flush(&mut pending) {
-                break 'sections;
-            }
-        }
     }
-    // Skip the trailing flush when cancelled: tokenizing the leftover buffer
-    // only for `embed_batch`'s own cancel check to discard it is pure waste.
-    if !cancel.load(Ordering::Relaxed) {
-        pass.flush(&mut pending);
-    }
+    pass.flush(&mut pending);
 
     if pass.embedded > 0 {
-        log::info!(
-            "block_embed: embedded {} sections for {vault_id}",
-            pass.embedded
-        );
+        log::info!("block_embed: embedded {} sections for {vault_id}", pass.embedded);
     }
-    let _ = app_handle.emit(
-        "embedding_progress",
-        EmbeddingProgressEvent::BlockCompleted {
-            vault_id: vault_id.to_string(),
-            embedded: pass.embedded,
-        },
-    );
+    (pass.emit)(EmbeddingProgressEvent::BlockCompleted { vault_id, embedded: pass.embedded });
 }
 
 pub(crate) fn resolve_embedding_cache_dir(app: &AppHandle) -> PathBuf {
@@ -4417,6 +4412,9 @@ pub(crate) fn missing_links_indexed(
         let mut candidates = Vec::new();
         for (_, heading_id, start_line, end_line) in sections {
             for hit in similar_blocks_indexed(idx, note_path, heading_id, fetch) {
+                if hit.heading_id == search_db::FULL_TEXT_ID {
+                    continue;
+                }
                 candidates.push(MissingLinkCandidate {
                     source_heading_id: heading_id.clone(),
                     source_start_line: *start_line,
@@ -4538,7 +4536,7 @@ pub fn search_blocks_inner(
         include_linked.unwrap_or(true),
     )?;
     drop((idx, conn));
-    Ok(candidates.into_hits(|text| model.split_to_token_budget(text)))
+    Ok(candidates.into_hits(|text| model.window_spans(text)))
 }
 
 pub(crate) fn search_blocks_indexed(
@@ -4580,10 +4578,16 @@ pub(crate) fn search_blocks_indexed(
             if scope.is_some_and(|sf| sf.is_active() && !sf.matches(path)) {
                 continue;
             }
-            let Some((heading, start_line, end_line)) = search_db::get_section(conn, path, heading_id)? else {
+            let Some(note) = search_db::get_note_meta(conn, path)? else {
                 continue;
             };
-            let Some(note) = search_db::get_note_meta(conn, path)? else {
+            // `BlockCandidates` reads the text of the file, which gives its last line.
+            let section = if heading_id == search_db::FULL_TEXT_ID {
+                Some((note.title.clone(), 0, 0))
+            } else {
+                search_db::get_section(conn, path, heading_id)?
+            };
+            let Some((heading, start_line, end_line)) = section else {
                 continue;
             };
             if date_range.is_some_and(|(start, end)| note.mtime_ms < start || note.mtime_ms >= end) {

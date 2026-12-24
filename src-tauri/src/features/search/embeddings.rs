@@ -5,6 +5,7 @@ use candle_core::{DType, Device, Tensor};
 use candle_nn::VarBuilder;
 use candle_transformers::models::bert::{BertModel, Config};
 use std::collections::HashSet;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
@@ -17,6 +18,15 @@ use tokenizers::{PaddingParams, PaddingStrategy, Tokenizer, TruncationParams, Tr
 pub(crate) const MAX_SEQUENCE_TOKENS: usize = 256;
 /// Room for the two special tokens the encoder adds around every input.
 const MAX_CONTENT_TOKENS: usize = MAX_SEQUENCE_TOKENS - 2;
+
+/// Tokens that a window shares with the window before it, about 15%: a fact at a cut
+/// is then complete in one of the two.
+const WINDOW_OVERLAP_TOKENS: usize = 38;
+
+/// The most text of one section, or of one file with no sections, that gets
+/// vectors. It is about 250,000 tokens of English, or 1,200 windows. Keyword search
+/// still finds the text after it.
+pub(crate) const MAX_EMBED_BYTES: usize = 1024 * 1024;
 
 /// Below this the vector carries no direction and dividing by it would produce
 /// inf/NaN, which one bad row propagates through an entire cosine graph.
@@ -31,9 +41,9 @@ const MIN_NORM: f32 = 1e-12;
 /// plausible boundary is safe to cut blind.
 pub(crate) const PRETRUNCATE_BYTES: usize = MAX_CONTENT_TOKENS * 32;
 
-/// Bytes of text that typically fill one encoder chunk. Used only to size
-/// batches, never to cut text.
-const BYTES_PER_CHUNK: usize = MAX_CONTENT_TOKENS * 4;
+/// Bytes of text that typically separate the starts of two encoder windows. Used
+/// only to size batches, never to cut text.
+const BYTES_PER_CHUNK: usize = (MAX_CONTENT_TOKENS - WINDOW_OVERLAP_TOKENS) * 4;
 
 pub struct EmbeddingService {
     model: BertModel,
@@ -103,9 +113,9 @@ impl EmbeddingService {
 
         let model = BertModel::load(vb, &config).map_err(|e| format!("load model: {e}"))?;
 
-        let splitter =
+        let mut tokenizer =
             Tokenizer::from_file(&files.tokenizer).map_err(|e| format!("load tokenizer: {e}"))?;
-        let mut tokenizer = splitter.clone();
+        let splitter = without_truncation(&tokenizer)?;
 
         tokenizer
             .with_truncation(Some(TruncationParams {
@@ -183,23 +193,15 @@ impl EmbeddingService {
         self.embed_batch(texts, cancel, "documents")
     }
 
-    /// Splits `text` at token boundaries so no piece exceeds the encoder's
-    /// budget. Returns one piece for text that already fits, so callers can
-    /// treat the single-chunk case as free.
+    /// The windows that `text` is embedded as, each within the encoder's budget.
+    /// One span of the full text when it already fits, so callers can treat the
+    /// single-window case as free.
+    pub fn window_spans(&self, text: &str) -> Vec<Range<usize>> {
+        token_window_spans(&self.splitter, text)
+    }
+
     pub fn split_to_token_budget(&self, text: &str) -> Vec<String> {
-        // A token never spans fewer than one byte, so text this short cannot
-        // exceed the budget and does not need a second tokenization pass.
-        if text.len() <= MAX_CONTENT_TOKENS {
-            return vec![text.to_string()];
-        }
-        let Ok(encoding) = self.splitter.encode(text, false) else {
-            return vec![text.to_string()];
-        };
-        let offsets = encoding.get_offsets();
-        if offsets.len() <= MAX_CONTENT_TOKENS {
-            return vec![text.to_string()];
-        }
-        chunk_by_offsets(text, offsets, MAX_CONTENT_TOKENS)
+        self.window_spans(text).into_iter().map(|span| text[span].to_string()).collect()
     }
 
     fn embed_batch(
@@ -285,20 +287,62 @@ impl EmbeddingService {
     }
 }
 
+pub(crate) fn token_window_spans(splitter: &Tokenizer, text: &str) -> Vec<Range<usize>> {
+    let text = head_of(text, MAX_EMBED_BYTES);
+    // A token never spans fewer than one byte, so text this short cannot exceed the
+    // budget and does not need a second tokenization pass.
+    if text.len() <= MAX_CONTENT_TOKENS {
+        return vec![0..text.len()];
+    }
+    match splitter.encode(text, false) {
+        Ok(encoding) => {
+            window_spans(text, encoding.get_offsets(), MAX_CONTENT_TOKENS, WINDOW_OVERLAP_TOKENS)
+        }
+        Err(e) => {
+            log::warn!("embed: cannot split the text into windows: {e}");
+            vec![0..text.len()]
+        }
+    }
+}
+
+/// The model file limits the input to 512 tokens, which hides the rest of a long
+/// text from the splitter.
+pub(crate) fn without_truncation(tokenizer: &Tokenizer) -> Result<Tokenizer, String> {
+    let mut splitter = tokenizer.clone();
+    splitter
+        .with_truncation(None)
+        .map_err(|e| format!("tokenizer truncation config: {e}"))?;
+    splitter.with_padding(None);
+    Ok(splitter)
+}
+
 /// Caps whole-note text at [`PRETRUNCATE_BYTES`], cutting on a char boundary.
 /// The encoder truncates this text to [`MAX_CONTENT_TOKENS`] anyway, so the only
 /// content this can lose is text past a point the tokenizer would have discarded
 /// — and only if the note averaged over 32 bytes per token up to that point,
 /// which no natural language does.
 pub(crate) fn pretruncate(text: &str) -> &str {
-    if text.len() <= PRETRUNCATE_BYTES {
-        return text;
+    head_of(text, PRETRUNCATE_BYTES)
+}
+
+fn head_of(text: &str, max_bytes: usize) -> &str {
+    &text[..floor_char_boundary(text, max_bytes)]
+}
+
+fn floor_char_boundary(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while !text.is_char_boundary(index) {
+        index -= 1;
     }
-    let mut end = PRETRUNCATE_BYTES;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
+    index
+}
+
+fn ceil_char_boundary(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while !text.is_char_boundary(index) {
+        index += 1;
     }
-    &text[..end]
+    index
 }
 
 /// How many encoder passes `text` will cost once [`EmbeddingService::split_to_token_budget`]
@@ -307,7 +351,7 @@ pub(crate) fn pretruncate(text: &str) -> &str {
 /// one flush from ballooning into many encoder passes, so an over- or
 /// under-estimate costs responsiveness, never correctness.
 pub(crate) fn estimated_chunk_count(text: &str) -> usize {
-    text.len().div_ceil(BYTES_PER_CHUNK).max(1)
+    text.len().min(MAX_EMBED_BYTES).div_ceil(BYTES_PER_CHUNK).max(1)
 }
 
 /// Whether an embedding error reports cancellation rather than a real failure.
@@ -488,46 +532,74 @@ where
     Ok(vectors)
 }
 
-/// Cuts `text` into pieces of at most `budget` tokens, using each token's byte
-/// span. Offsets are snapped outward to char boundaries: a normalizer can map a
-/// token onto the interior of a multi-byte codepoint, and slicing there would
-/// drop the whole chunk. Falls back to the whole text rather than returning
-/// nothing, so no content is ever silently lost.
-pub(crate) fn chunk_by_offsets(
+/// Cuts `text` into windows of at most `budget` tokens, using each token's byte
+/// span. Each window starts about `overlap` tokens before the end of the last one.
+/// Offsets are snapped outward to char boundaries: a normalizer can map a token onto
+/// the interior of a multi-byte codepoint, and slicing there would drop the whole
+/// window. Falls back to the whole text rather than returning nothing, so no content
+/// is ever silently lost.
+pub(crate) fn window_spans(
     text: &str,
     offsets: &[(usize, usize)],
     budget: usize,
-) -> Vec<String> {
-    let floor = |mut i: usize| {
-        i = i.min(text.len());
-        while i > 0 && !text.is_char_boundary(i) {
-            i -= 1;
-        }
-        i
-    };
-    let ceil = |mut i: usize| {
-        i = i.min(text.len());
-        while i < text.len() && !text.is_char_boundary(i) {
-            i += 1;
-        }
-        i
-    };
-
-    let chunks: Vec<String> = offsets
-        .chunks(budget)
-        .filter_map(|window| {
-            let start = floor(window.first()?.0);
-            let end = ceil(window.last()?.1);
-            (end > start).then(|| text[start..end].to_string())
-        })
-        .filter(|piece| !piece.trim().is_empty())
-        .collect();
-
-    if chunks.is_empty() {
-        vec![text.to_string()]
-    } else {
-        chunks
+    overlap: usize,
+) -> Vec<Range<usize>> {
+    if offsets.len() <= budget {
+        return vec![0..text.len()];
     }
+    let mut spans = Vec::new();
+    let mut first = 0;
+    loop {
+        let end = window_end(text, offsets, first, budget);
+        let span = floor_char_boundary(text, offsets[first].0)
+            ..ceil_char_boundary(text, offsets[end - 1].1);
+        if !text[span.clone()].trim().is_empty() {
+            spans.push(span);
+        }
+        if end == offsets.len() {
+            break;
+        }
+        first = next_window_start(text, offsets, first, end, overlap);
+    }
+    if spans.is_empty() {
+        spans.push(0..text.len());
+    }
+    spans
+}
+
+/// The text between a token and the token before it.
+fn gap_before<'a>(text: &'a str, offsets: &[(usize, usize)], token: usize) -> &'a str {
+    text.get(offsets[token - 1].1..offsets[token].0).unwrap_or("")
+}
+
+/// The last quarter of a full window is searched for a place to cut: the end of a
+/// paragraph, then of a line, then of a word.
+fn window_end(text: &str, offsets: &[(usize, usize)], first: usize, budget: usize) -> usize {
+    let limit = first + budget;
+    if limit >= offsets.len() {
+        return offsets.len();
+    }
+    let earliest = first + (budget * 3 / 4).max(1);
+    let last_gap = |is_break: fn(&str) -> bool| {
+        (earliest..=limit).rev().find(|token| is_break(gap_before(text, offsets, *token)))
+    };
+    last_gap(|gap| gap.matches('\n').count() >= 2)
+        .or_else(|| last_gap(|gap| gap.contains('\n')))
+        .or_else(|| last_gap(|gap| !gap.is_empty()))
+        .unwrap_or(limit)
+}
+
+fn next_window_start(
+    text: &str,
+    offsets: &[(usize, usize)],
+    first: usize,
+    end: usize,
+    overlap: usize,
+) -> usize {
+    let target = end.saturating_sub(overlap).max(first + 1);
+    (target..end)
+        .find(|token| !gap_before(text, offsets, *token).is_empty())
+        .unwrap_or(target)
 }
 
 /// Reduces `[B, S, D]` token states to `[B, D]` without leaving the device.

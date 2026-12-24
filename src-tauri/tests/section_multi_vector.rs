@@ -156,8 +156,8 @@ fn legacy_pooled_cache_migrates_without_claiming_window_zero() {
     vector_db::init_vector_schema(&conn).unwrap();
 }
 
-fn whole(text: &str) -> Vec<String> {
-    vec![text.to_string()]
+fn whole(text: &str) -> Vec<std::ops::Range<usize>> {
+    vec![0..text.len()]
 }
 
 fn seed_section(
