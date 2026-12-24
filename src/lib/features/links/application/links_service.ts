@@ -1,5 +1,6 @@
 import type { NoteLinksSnapshot, SearchPort } from "$lib/features/search";
 import type { VaultStore } from "$lib/features/vault";
+import type { PlannedLink } from "$lib/features/links/types/link";
 import type { LinksStore } from "$lib/features/links/state/links_store.svelte";
 import type { VaultId } from "$lib/shared/types/ids";
 import type { MarkdownLspPort } from "$lib/features/markdown_lsp";
@@ -8,7 +9,7 @@ import type { TagPort } from "$lib/features/tags";
 import type { NoteService } from "$lib/features/note";
 import type { TabStore } from "$lib/features/tab";
 import type { NoteMeta } from "$lib/shared/types/note";
-import type { NoteSearchHit } from "$lib/shared/types/search";
+import type { NoteSearchHit, OrphanLink } from "$lib/shared/types/search";
 import { as_markdown_text, as_note_path } from "$lib/shared/types/ids";
 import { create_logger } from "$lib/shared/utils/logger";
 import { error_message } from "$lib/shared/utils/error_message";
@@ -22,6 +23,7 @@ import {
   filter_unlinked_mentions,
 } from "../domain/related_context";
 import { link_mentions } from "../domain/link_mention";
+import { to_planned_links } from "../domain/planned_links";
 
 const log = create_logger("links_service");
 
@@ -107,11 +109,18 @@ export class LinksService {
       });
     }
 
+    const orphan_links = await this.load_planned_links(
+      vault_id,
+      note_path,
+      db_snapshot?.orphan_links ?? [],
+    );
+
     if (this.markdown_lsp_store.status !== "running") {
+      if (this.is_global_request_stale(revision)) return;
       this.links_store.set_global_snapshot(note_path, {
         backlinks: db_snapshot?.backlinks ?? [],
         outlinks: db_snapshot?.outlinks ?? [],
-        orphan_links: db_snapshot?.orphan_links ?? [],
+        orphan_links,
         attachments: db_snapshot?.attachments ?? [],
       });
       return;
@@ -147,7 +156,7 @@ export class LinksService {
       this.links_store.set_global_snapshot(note_path, {
         backlinks,
         outlinks: db_snapshot?.outlinks ?? [],
-        orphan_links: db_snapshot?.orphan_links ?? [],
+        orphan_links,
         attachments: db_snapshot?.attachments ?? [],
       });
     } catch (error) {
@@ -159,9 +168,30 @@ export class LinksService {
       this.links_store.set_global_snapshot(note_path, {
         backlinks: db_snapshot?.backlinks ?? [],
         outlinks: db_snapshot?.outlinks ?? [],
-        orphan_links: db_snapshot?.orphan_links ?? [],
+        orphan_links,
         attachments: db_snapshot?.attachments ?? [],
       });
+    }
+  }
+
+  private async load_planned_links(
+    vault_id: VaultId,
+    note_path: string,
+    orphan_links: OrphanLink[],
+  ): Promise<PlannedLink[]> {
+    if (orphan_links.length === 0) return [];
+    try {
+      const cache = await this.search_port.get_file_cache(
+        vault_id,
+        as_note_path(note_path),
+      );
+      return to_planned_links(orphan_links, cache.links);
+    } catch (error) {
+      log.warn("Failed to load the kinds of planned links", {
+        note_path,
+        error: error_message(error),
+      });
+      return to_planned_links(orphan_links, []);
     }
   }
 

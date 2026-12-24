@@ -6,6 +6,7 @@ import { as_note_path } from "$lib/shared/types/ids";
 import { create_test_vault } from "../helpers/test_fixtures";
 import type { NoteMeta } from "$lib/shared/types/note";
 import type { OrphanLink, SemanticSearchHit } from "$lib/shared/types/search";
+import type { PlannedLink } from "$lib/features/links/types/link";
 import type { MarkdownLspPort } from "$lib/features/markdown_lsp";
 import type { MarkdownLspStore } from "$lib/features/markdown_lsp";
 
@@ -68,6 +69,10 @@ function note(path: string): NoteMeta {
 
 function orphan(target_path: string, ref_count = 1): OrphanLink {
   return { target_path, ref_count };
+}
+
+function planned(target_path: string): PlannedLink {
+  return { ...orphan(target_path), target: target_path, source: "wiki" };
 }
 
 function local_snapshot() {
@@ -144,7 +149,7 @@ describe("LinksService", () => {
     links_store.set_snapshot("old.md", {
       backlinks: [note("x.md")],
       outlinks: [note("y.md")],
-      orphan_links: [orphan("missing/z.md")],
+      orphan_links: [planned("missing/z.md")],
       attachments: [],
     });
 
@@ -309,7 +314,68 @@ describe("LinksService", () => {
       "db-ref-b.md",
     ]);
     expect(links_store.outlinks.map((o) => o.path)).toEqual(["out.md"]);
-    expect(links_store.orphan_links).toEqual([orphan("missing.md")]);
+    expect(links_store.orphan_links).toEqual([planned("missing.md")]);
+  });
+
+  it("keeps the planned links when their kinds cannot be read", async () => {
+    const vault_store = new VaultStore();
+    vault_store.set_vault(create_test_vault());
+    const links_store = new LinksStore();
+    const service = new LinksService(
+      make_search_port({
+        get_note_links_snapshot: vi.fn().mockResolvedValue({
+          backlinks: [note("ref.md")],
+          outlinks: [],
+          orphan_links: [orphan("missing.md")],
+          attachments: [],
+        }),
+        get_file_cache: vi.fn().mockRejectedValue(new Error("no row")),
+      }),
+      vault_store,
+      links_store,
+      make_markdown_lsp_port(),
+      make_markdown_lsp_store("stopped"),
+    );
+
+    await service.load_note_links("target.md");
+
+    expect(links_store.global_status).toBe("ready");
+    expect(links_store.backlinks.map((link) => link.path)).toEqual(["ref.md"]);
+    expect(links_store.orphan_links).toEqual([planned("missing.md")]);
+  });
+
+  it("does not show the planned links of a note that is no longer active", async () => {
+    const vault_store = new VaultStore();
+    vault_store.set_vault(create_test_vault());
+    const links_store = new LinksStore();
+    const slow_cache = create_deferred<{ links: [] }>();
+    const service = new LinksService(
+      make_search_port({
+        get_note_links_snapshot: vi
+          .fn()
+          .mockImplementation((_vault_id: string, path: string) =>
+            Promise.resolve({
+              backlinks: [],
+              outlinks: [],
+              orphan_links: path === "first.md" ? [orphan("missing.md")] : [],
+              attachments: [],
+            }),
+          ),
+        get_file_cache: vi.fn().mockReturnValue(slow_cache.promise),
+      }),
+      vault_store,
+      links_store,
+      make_markdown_lsp_port(),
+      make_markdown_lsp_store("stopped"),
+    );
+
+    const first = service.load_note_links("first.md");
+    await service.load_note_links("second.md");
+    slow_cache.resolve({ links: [] });
+    await first;
+
+    expect(links_store.active_note_path).toBe("second.md");
+    expect(links_store.orphan_links).toEqual([]);
   });
 
   it("merges LSP and search DB backlinks, LSP takes priority", async () => {
@@ -519,7 +585,7 @@ function make_search_port(
     rebuild_embeddings: vi.fn().mockResolvedValue(undefined),
     get_note_stats: vi.fn().mockResolvedValue({}),
     get_indexed_body: vi.fn().mockResolvedValue(null),
-    get_file_cache: vi.fn().mockResolvedValue({}),
+    get_file_cache: vi.fn().mockResolvedValue({ links: [] }),
     search_headings: vi.fn().mockResolvedValue([]),
     query_sections: vi.fn().mockResolvedValue([]),
     load_smart_link_rules: vi.fn().mockResolvedValue([]),

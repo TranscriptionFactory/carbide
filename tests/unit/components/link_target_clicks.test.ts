@@ -18,6 +18,10 @@ import {
   create_note_open_harness,
   make_note,
 } from "../helpers/note_open_harness";
+import {
+  resolve_note_link,
+  resolve_wiki_link,
+} from "../helpers/link_resolution";
 import { create_test_vault } from "../helpers/test_fixtures";
 import { render_with_app_context } from "../helpers/render_with_app_context";
 import { flushSync } from "../helpers/svelte_client_runtime";
@@ -39,29 +43,6 @@ const TARGETS = [
 
 const BOTH_KINDS = "[[plan]] [plan](plan)";
 const BOTH_PATHS = ["plan.md", "docs/plan.md"];
-
-function join(base: string, target: string): string | null {
-  const parts = base.split("/").slice(0, -1);
-  for (const part of target.split("/")) {
-    if (part === "..") {
-      if (parts.pop() === undefined) return null;
-    } else if (part && part !== ".") parts.push(part);
-  }
-  return parts.join("/");
-}
-
-// The rules of `resolve_note_link` and `resolve_wiki_link` in `search/service.rs`.
-function resolve_note_link(source: string, target: string) {
-  const leaf = target.split("/").at(-1) ?? "";
-  return Promise.resolve(
-    join(source, leaf.includes(".") ? target : `${target}.md`),
-  );
-}
-
-function resolve_wiki_link(source: string, target: string) {
-  const file = target.endsWith(".md") ? target : `${target}.md`;
-  return Promise.resolve(join(/^\.\.?\//.test(target) ? source : "", file));
-}
 
 function harness() {
   const base = create_note_open_harness();
@@ -133,7 +114,14 @@ describe("the links panel", () => {
       links.set_global_snapshot(CENTER, {
         backlinks: [],
         outlinks: [],
-        orphan_links: [{ target_path: "plans/trip.md", ref_count: 2 }],
+        orphan_links: [
+          {
+            target_path: "plans/trip.md",
+            ref_count: 2,
+            target: "plans/trip.md",
+            source: "wiki",
+          },
+        ],
         attachments: [],
       });
     });
