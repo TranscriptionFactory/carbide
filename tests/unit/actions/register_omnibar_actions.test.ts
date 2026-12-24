@@ -484,7 +484,7 @@ describe("register_omnibar_actions", () => {
     expect(open_wiki_link).toHaveBeenCalledWith({
       raw_path: "docs/planned/a.md",
       base_note_path: "",
-      source: "wiki",
+      source: "markdown",
     });
     expect(stores.ui.omnibar.open).toBe(false);
   });

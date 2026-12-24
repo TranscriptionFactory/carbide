@@ -622,7 +622,7 @@ async function confirm_item(
       await registry.execute(ACTION_IDS.note_open_wiki_link, {
         raw_path: item.target_path,
         base_note_path: "",
-        source: "wiki",
+        source: "markdown",
       });
       break;
     case "create_note": {

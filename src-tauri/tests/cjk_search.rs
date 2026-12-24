@@ -1,5 +1,6 @@
 use crate::features::search::db::{
     get_fts_body, open_search_db_at_path, search, suggest, upsert_note,
+    upsert_note_with_links,
 };
 use crate::features::search::hnsw_index::VectorIndex;
 use crate::features::search::hybrid;
@@ -39,7 +40,7 @@ fn vault(notes: &[(&str, &str)]) -> Vault {
     let db = dir.path().join("search.db");
     let conn = open_search_db_at_path(&db).expect("db");
     for (path, body) in notes {
-        upsert_note(&conn, &meta(path, "Note"), body).expect("upsert");
+        upsert_note_with_links(&conn, &meta(path, "Note"), body).expect("upsert");
     }
     Vault { _dir: dir, db, conn }
 }

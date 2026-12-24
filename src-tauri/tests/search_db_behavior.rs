@@ -2,7 +2,7 @@ use crate::features::notes::service as notes_service;
 use crate::features::search::db::{
     compute_sync_plan, count_bases_many, extract_frontmatter_properties, get_backlinks,
     get_manifest, get_note_meta, get_orphan_outlinks, get_outlinks, list_note_paths_by_prefix,
-    open_search_db_at_path, paths_matching_phrase, paths_matching_scope, query_bases, query_sections, re_resolve_orphan_outlinks,
+    open_search_db_at_path, paths_matching_phrase, paths_matching_scope, query_bases, query_sections,
     rebuild_index, remove_note, remove_notes_by_prefix, rename_folder_paths, rename_note_path,
     search, search_headings, set_outlinks, suggest, suggest_planned, sync_index, upsert_note,
     upsert_note_simple,
@@ -113,7 +113,7 @@ fn remove_notes_by_prefix_deletes_matching_and_keeps_others() {
 }
 
 #[test]
-fn rename_note_path_moves_note_and_outgoing_source_links() {
+fn rename_note_path_moves_note_and_its_links_in_both_directions() {
     let tmp = TempDir::new().expect("temp dir should be created");
     let conn = open_search_db_at_path(&tmp.path().join("test.db")).expect("db should open");
 
@@ -151,16 +151,15 @@ fn rename_note_path_moves_note_and_outgoing_source_links() {
     rename_note_path(&conn, "docs/old.md", "docs/new.md").expect("rename should succeed");
 
     let backlinks = get_backlinks(&conn, "docs/new.md").expect("backlinks should load");
-    assert!(backlinks.is_empty());
+    assert_eq!(backlinks.len(), 1);
+    assert_eq!(backlinks[0].path, "docs/source.md");
 
     let outlinks = get_outlinks(&conn, "docs/new.md").expect("outlinks should load");
     assert_eq!(outlinks.len(), 1);
     assert_eq!(outlinks[0].path, "docs/source.md");
 
     let orphans = get_orphan_outlinks(&conn, "docs/source.md").expect("orphans should load");
-    assert_eq!(orphans.len(), 1);
-    assert_eq!(orphans[0].target_path, "docs/old.md");
-    assert_eq!(orphans[0].ref_count, 1);
+    assert!(orphans.is_empty());
 }
 
 #[test]
@@ -1167,7 +1166,7 @@ fn rebuild_re_resolves_cross_batch_orphans() {
     rebuild_index(None, "v", &conn, root, &cancel, &|_, _| {}, &mut || {}).expect("rebuild");
 
     let backlinks = get_backlinks(&conn, "journal/2026-05-09.md").expect("backlinks");
-    assert_eq!(backlinks.len(), 1, "cross-batch link should be resolved by re_resolve_orphan_outlinks");
+    assert_eq!(backlinks.len(), 1, "the rebuild resolves a link to a note of a later batch");
     assert_eq!(backlinks[0].path, "notes/source.md");
 }
 

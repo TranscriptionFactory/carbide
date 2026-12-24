@@ -8,6 +8,11 @@ import type { NotesPort } from "$lib/features/note";
 import type { VaultId, NotePath } from "$lib/shared/types/ids";
 import type { NoteMeta } from "$lib/shared/types/note";
 import { extract_local_links, type LocalOutlink } from "$lib/features/links";
+import {
+  create_note_lookup,
+  resolve_outlink,
+  type NoteLookup,
+} from "$lib/features/graph/domain/resolve_outlink";
 import { extract_metadata } from "$lib/features/metadata";
 import { folder_from_path } from "$lib/features/graph/domain/graph_grouping";
 import { create_logger } from "$lib/shared/utils/logger";
@@ -19,36 +24,20 @@ const BATCH_CONCURRENCY = 8;
 type VaultIndex = {
   vault_id: VaultId;
   notes: Map<string, NoteMeta>;
+  lookup: NoteLookup;
   outlinks: Map<string, string[]>;
   raw_outlinks: Map<string, LocalOutlink[]>;
   tags: Map<string, string[]>;
   built_at: number;
 };
 
-function resolve_wikilink(
-  target: string,
-  notes: Map<string, NoteMeta>,
-): string | null {
-  if (notes.has(target)) return target;
-
-  const with_md = target.endsWith(".md") ? target : `${target}.md`;
-  if (notes.has(with_md)) return with_md;
-
-  for (const path of notes.keys()) {
-    const name = path.split("/").pop() ?? "";
-    if (name === target || name === with_md) return path;
-    const stem = name.replace(/\.md$/, "");
-    if (stem === target) return path;
-  }
-  return null;
-}
-
 function resolve_outlinks(
+  source_path: string,
   links: LocalOutlink[],
-  notes: Map<string, NoteMeta>,
+  lookup: NoteLookup,
 ): string[] {
   const paths = links
-    .map(({ target }) => resolve_wikilink(target, notes))
+    .map((link) => resolve_outlink(source_path, link, lookup))
     .filter((path) => path !== null);
   return [...new Set(paths)];
 }
@@ -63,6 +52,8 @@ async function build_vault_index(
   for (const meta of all_notes) {
     notes.set(meta.path, meta);
   }
+
+  const lookup = create_note_lookup(notes.keys());
 
   const outlinks = new Map<string, string[]>();
   const raw_outlinks = new Map<string, LocalOutlink[]>();
@@ -94,7 +85,7 @@ async function build_vault_index(
         result.path,
         extract_metadata(result.markdown).tags.map((t) => t.tag),
       );
-      outlinks.set(result.path, resolve_outlinks(raw, notes));
+      outlinks.set(result.path, resolve_outlinks(result.path, raw, lookup));
     }
   }
 
@@ -107,6 +98,7 @@ async function build_vault_index(
   return {
     vault_id,
     notes,
+    lookup,
     outlinks,
     raw_outlinks,
     tags,
@@ -155,7 +147,7 @@ export function create_graph_remark_adapter(
       }
 
       const orphan_links = (index.raw_outlinks.get(note_path) ?? [])
-        .filter(({ target }) => !resolve_wikilink(target, index.notes))
+        .filter((link) => !resolve_outlink(note_path, link, index.lookup))
         .map(({ target, source }) => ({
           target_path: target,
           ref_count: 1,
@@ -249,7 +241,10 @@ export function create_graph_remark_adapter(
           note_id,
           extract_metadata(markdown).tags.map((t) => t.tag),
         );
-        index.outlinks.set(note_id, resolve_outlinks(raw, index.notes));
+        index.outlinks.set(
+          note_id,
+          resolve_outlinks(note_id, raw, index.lookup),
+        );
       } catch {
         cached_index = null;
       }

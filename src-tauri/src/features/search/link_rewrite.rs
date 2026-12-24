@@ -6,7 +6,9 @@ use regex::{Captures, Regex};
 use rusqlite::Connection;
 
 use super::db::{mask_inline_code, simple_percent_decode, WIKI_LINK_RE};
-use super::service::{resolve_relative_path, source_dir, RewriteLinksResult};
+use super::service::{
+    resolve_note_link, resolve_relative_path, resolve_wiki_link, source_dir, RewriteLinksResult,
+};
 
 const TITLE: &str =
     r#"(?:[ \t]+(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\((?:[^()\\\n]|\\.)*\)))?[ \t]*"#;
@@ -93,8 +95,7 @@ impl NoteSet {
         self.paths_by_name.get(&name_key(path)).is_some_and(|paths| paths.len() == 1)
     }
 
-    /// Follows `resolve_wikilink_targets` in `db.rs`: a name that more than one
-    /// note has means the note in the vault root.
+    /// A name that more than one note has means the note in the vault root.
     fn resolve_name(&self, name: &str) -> Option<String> {
         let paths = self.paths_by_name.get(&name_key(name))?;
         let root_path = with_extension(name);
@@ -104,6 +105,52 @@ impl NoteSet {
             (None, _) => paths.first().cloned(),
             _ => paths.get(&root_path).cloned(),
         }
+    }
+}
+
+/// The target of a link as its note writes it, decoded and without a fragment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkTarget {
+    Wiki(String),
+    Markdown(String),
+}
+
+/// Gives the path from the vault root that a link leads to. A target that is not
+/// there gives the path that a click opens.
+pub(crate) struct LinkResolver {
+    paths: HashSet<String>,
+    notes: NoteSet,
+}
+
+impl LinkResolver {
+    pub(crate) fn new(paths: Vec<String>) -> Self {
+        Self { notes: NoteSet::new(paths.iter().cloned()), paths: paths.into_iter().collect() }
+    }
+
+    /// `None` when the link leads out of the vault.
+    pub(crate) fn resolve(&self, source: &str, target: &LinkTarget) -> Option<String> {
+        match target {
+            LinkTarget::Wiki(name) if !name.contains('/') => {
+                self.notes.resolve_name(name).or_else(|| Some(with_extension(name)))
+            }
+            LinkTarget::Wiki(path) => resolve_wiki_link(source.to_string(), path.clone()),
+            LinkTarget::Markdown(path) => self.resolve_url(source, path),
+        }
+    }
+
+    /// Follows `new_markdown_target`: a path that the folder of the note does not
+    /// have can be a path from the vault root.
+    fn resolve_url(&self, source: &str, target: &str) -> Option<String> {
+        let relative = resolve_note_link(source.to_string(), target.to_string());
+        let from_root = (!target.starts_with('.'))
+            .then(|| resolve_note_link(String::new(), target.to_string()))
+            .flatten();
+        let existing = relative
+            .iter()
+            .chain(&from_root)
+            .flat_map(|path| [path.clone(), with_extension(path)])
+            .find(|path| self.paths.contains(path));
+        existing.or(relative)
     }
 }
 

@@ -557,6 +557,9 @@ mod blank_properties;
 #[path = "../../tests/cjk_search.rs"]
 mod cjk_search;
 
+#[path = "../../tests/link_index_targets.rs"]
+mod link_index_targets;
+
 #[path = "../../tests/search_hit_line.rs"]
 mod search_hit_line;
 

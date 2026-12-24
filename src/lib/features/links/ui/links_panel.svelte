@@ -51,6 +51,15 @@
     );
   }
 
+  // A planned row has a path from the vault root, whatever the form of its link.
+  function open_planned(target_path: string) {
+    void action_registry.execute(ACTION_IDS.note_open_wiki_link, {
+      raw_path: target_path,
+      base_note_path: "",
+      source: "markdown",
+    });
+  }
+
   function open_url(url: string) {
     void action_registry.execute(ACTION_IDS.shell_open_url, url);
   }
@@ -137,12 +146,12 @@
     {:else if orphan_links.length === 0}
       <p class="LinksPanel__empty">No planned notes</p>
     {:else}
-      {#each orphan_links as link (`${link.source}:${link.target_path}`)}
+      {#each orphan_links as link (link.target_path)}
         <LinkItem
           title={title_from_path(link.target_path)}
           path={link.target_path}
           meta={`${String(link.ref_count)} refs`}
-          onclick={() => open_outlink(link)}
+          onclick={() => open_planned(link.target_path)}
         />
       {/each}
     {/if}
