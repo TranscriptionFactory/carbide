@@ -192,7 +192,7 @@ fn fts_syntax_in_a_question_is_plain_text() {
 }
 
 #[test]
-fn a_query_with_a_strict_hit_gets_only_the_strict_hits() {
+fn notes_with_each_word_come_before_notes_with_some_of_the_content_words() {
     let vault = vault(&[
         ("both1.md", "biting flies"),
         ("one.md", "flies"),
@@ -202,9 +202,64 @@ fn a_query_with_a_strict_hit_gets_only_the_strict_hits() {
 
     assert_eq!(
         paths(&ask(&vault, "biting flies")),
-        vec!["both1.md", "question.md", "both2.md"]
+        vec!["both1.md", "question.md", "both2.md", "one.md"]
     );
-    assert_eq!(paths(&ask(&vault, "What confuses biting flies?")), vec!["question.md"]);
+    assert_eq!(
+        paths(&ask(&vault, "What confuses biting flies?")),
+        vec!["question.md", "both1.md", "both2.md", "one.md"]
+    );
+}
+
+const DIARY: (&str, &str) = (
+    "diary.md",
+    "# Diary\n\nI wonder which appliance needs its attention monthly: the lint, the filter, all rinsed.\n",
+);
+const DRYER: (&str, &str) = (
+    "dryer.md",
+    "# Dryer\n\nbought in May\n\n## Care\n\nRinse the lint filter of this appliance monthly.\n",
+);
+
+#[test]
+fn one_note_with_each_word_does_not_hide_the_notes_with_the_content_words() {
+    let vault = vault(&[DIARY, DRYER, ("bread.md", "flour and water")]);
+
+    let hits = ask(&vault, "which appliance needs its lint filter rinsed monthly");
+
+    assert_eq!(paths(&hits), vec!["diary.md", "dryer.md"]);
+    assert_eq!(hits[1].matched_section.expect("a matched section").start_line, 4);
+    assert!(hits[0].matched_section.is_some());
+}
+
+#[test]
+fn function_words_in_a_title_do_not_raise_a_note_when_another_note_has_each_word() {
+    let vault = vault(&[
+        ("all.md", "how do i replace a gasket"),
+        ("a.md", "gasket seals"),
+        ("b.md", "gasket seals"),
+    ]);
+    vault
+        .conn
+        .execute("UPDATE notes SET title = 'How do I' WHERE path = 'a.md'", [])
+        .expect("title");
+
+    let hits = ask(&vault, "How do I replace a gasket?");
+
+    assert_eq!(hits.len(), 3);
+    assert_eq!(hits[0].note.path, "all.md");
+    assert!((hits[1].score - hits[2].score).abs() < 0.001, "{hits:?}");
+}
+
+#[test]
+fn notes_with_each_word_fill_the_result_first() {
+    let strict: Vec<String> = (0..50).map(|n| format!("both{n}.md")).collect();
+    let mut notes: Vec<(&str, &str)> = strict.iter().map(|p| (p.as_str(), "biting flies")).collect();
+    notes.push(("one.md", "flies"));
+    let vault = vault(&notes);
+
+    let hits = ask(&vault, "biting flies");
+
+    assert_eq!(hits.len(), 15);
+    assert!(!paths(&hits).contains(&"one.md"));
 }
 
 #[test]
