@@ -589,3 +589,9 @@ mod mcp_tool_texts;
 
 #[path = "../../tests/mcp_move_events.rs"]
 mod mcp_move_events;
+
+#[path = "../../tests/fake_key_store.rs"]
+pub(crate) mod fake_key_store;
+
+#[path = "../../tests/key_store_failures.rs"]
+mod key_store_failures;
