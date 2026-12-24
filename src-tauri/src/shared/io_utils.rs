@@ -1,7 +1,8 @@
 use std::collections::hash_map::DefaultHasher;
+use std::fs::OpenOptions;
 use std::hash::{Hash, Hasher};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
 const WRITE_LOCK_STRIPES: usize = 64;
@@ -87,6 +88,48 @@ pub fn is_staging_name(name: &str) -> bool {
         .is_some_and(|random| {
             random.len() == STAGING_RANDOM_LEN && random.bytes().all(|b| b.is_ascii_alphanumeric())
         })
+}
+
+/// Writes a file that must not exist. A link with no target counts as a file, so
+/// nothing is created behind it.
+pub fn write_missing_file(path: &Path, content: &str) -> Result<(), String> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(content.as_bytes()))
+        .map_err(|e| {
+            if path.is_symlink() {
+                return dead_link_error(path);
+            }
+            format!("Failed to write {}: {}", path.display(), e)
+        })
+}
+
+/// The file that a write to `path` changes. An error if `path` is a link that
+/// leaves the vault, because a vault from another person can hold any link.
+pub fn link_target_in_vault(vault_path: &Path, path: &Path) -> Result<PathBuf, String> {
+    if !path.is_symlink() {
+        return Ok(path.to_path_buf());
+    }
+    let target = std::fs::canonicalize(path).map_err(|_| dead_link_error(path))?;
+    let vault = std::fs::canonicalize(vault_path)
+        .map_err(|e| format!("Cannot read the vault folder {}: {}", vault_path.display(), e))?;
+    if target.starts_with(vault) {
+        return Ok(target);
+    }
+    Err(format!(
+        "{} leads to {}, which is not in the vault. Carbide does not write there.",
+        path.display(),
+        target.display()
+    ))
+}
+
+fn dead_link_error(path: &Path) -> String {
+    format!(
+        "{} is a link with no target. Carbide does not write through it.",
+        path.display()
+    )
 }
 
 pub fn create_file(path: &Path, content: &[u8]) -> Result<(), String> {
