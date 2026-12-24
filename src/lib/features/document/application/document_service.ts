@@ -322,6 +322,7 @@ export class DocumentService {
         file_type === "epub"
           ? (initial_cfi ?? (await this.read_saved_position(file_path)))
           : null;
+      if (this.document_store.get_viewer_state(tab_id)) return;
       this.document_store.set_viewer_state(tab_id, {
         tab_id,
         file_path,
@@ -403,6 +404,9 @@ export class DocumentService {
 
     this.document_store.set_content_state(tab_id, loading_state);
     this.document_store.set_load_status(tab_id, "loading");
+    // A tab of the next vault can have the same path, and so the same id.
+    const is_current_load = () =>
+      this.document_store.get_content_state(tab_id) === loading_state;
 
     try {
       let next_state: DocumentContentState;
@@ -414,8 +418,7 @@ export class DocumentService {
           force,
         );
 
-        const current_viewer = this.document_store.get_viewer_state(tab_id);
-        if (current_viewer?.file_path !== viewer_state.file_path) return;
+        if (!is_current_load()) return;
 
         next_state = {
           ...loading_state,
@@ -439,8 +442,7 @@ export class DocumentService {
       });
       this.document_store.set_load_status(tab_id, "ready");
     } catch (error) {
-      const current_viewer = this.document_store.get_viewer_state(tab_id);
-      if (current_viewer?.file_path !== viewer_state.file_path) return;
+      if (!is_current_load()) return;
       const error_message =
         typeof error === "string"
           ? error
