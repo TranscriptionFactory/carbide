@@ -377,7 +377,7 @@ fn handle_read_note(app: &AppHandle, arguments: Option<&Value>) -> ToolResult {
 
 pub(crate) fn read_result(note: &NoteText, args: &ReadNoteArgs) -> ToolResult {
     let offset = args.offset.unwrap_or(0);
-    let mut page = note_page_result(&note.content, offset, args.limit);
+    let mut page = note_page_result("read_note", &note.content, offset, args.limit);
     if offset == 0 || args.expected_mtime == Some(note.mtime_ms) {
         return with_mtime(page, note.mtime_ms);
     }
@@ -409,7 +409,7 @@ pub(crate) fn shown_mtime(result: &ToolResult) -> Option<i64> {
     })
 }
 
-pub(crate) fn note_page_result(content: &str, offset: usize, limit: Option<usize>) -> ToolResult {
+pub(crate) fn note_page_result(tool: &str, content: &str, offset: usize, limit: Option<usize>) -> ToolResult {
     let total = content.chars().count();
     if offset > 0 && offset >= total {
         return ToolResult::error(format!(
@@ -420,7 +420,7 @@ pub(crate) fn note_page_result(content: &str, offset: usize, limit: Option<usize
         .char_indices()
         .nth(offset)
         .map_or(content.len(), |(index, _)| index);
-    ToolResult::text(page_note(&content[start..], offset, limit).text)
+    ToolResult::text(page_note(tool, &content[start..], offset, limit).text)
 }
 
 pub(crate) struct NotePage {
@@ -431,7 +431,7 @@ pub(crate) struct NotePage {
 }
 
 /// `rest` is the note from `offset` to its end. A limit of 0 is no limit.
-pub(crate) fn page_note(rest: &str, offset: usize, limit: Option<usize>) -> NotePage {
+pub(crate) fn page_note(tool: &str, rest: &str, offset: usize, limit: Option<usize>) -> NotePage {
     let length = rest.chars().count();
     let total = offset + length;
     let taken = limit.filter(|limit| *limit > 0).unwrap_or(length).min(length);
@@ -439,7 +439,7 @@ pub(crate) fn page_note(rest: &str, offset: usize, limit: Option<usize>) -> Note
     let mut text: String = rest.chars().take(taken).collect();
     if end < total {
         text.push_str(&format!(
-            "\n…[characters {offset}-{end} of {total}. Call read_note with offset {end} to read on.]"
+            "\n…[characters {offset}-{end} of {total}. Call {tool} with offset {end} to read on.]"
         ));
     }
     NotePage { text, end, total }

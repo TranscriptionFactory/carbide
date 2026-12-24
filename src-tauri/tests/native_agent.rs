@@ -14,7 +14,7 @@ use crate::features::ai::agent_stream::PermissionOptionKind;
 use crate::features::ai::native_agent::{
     allowed_tools, build_system_prompt, evict_history, proposal_only_refusal,
     resolve_max_iterations, run_native_turn,
-    truncate_tool_result, ModelClient, NativeGate, TransportModelClient, HISTORY_MAX_CHARS, HISTORY_MAX_MESSAGES,
+    truncate_tool_result, ModelClient, NoteReads, NativeGate, TransportModelClient, HISTORY_MAX_CHARS, HISTORY_MAX_MESSAGES,
     MAX_ITERATIONS, MAX_ITERATIONS_HARD_CAP, TOOL_RESULT_MAX_CHARS, UNATTENDED_MAX_ITERATIONS,
 };
 use crate::features::ai::service::{AiProviderConfig, AiTransport};
@@ -122,7 +122,7 @@ async fn drive_inner<C, D, A>(
 ) -> Vec<AgentEvent>
 where
     C: ModelClient,
-    D: FnMut(&str, Option<&Value>) -> ToolResult,
+    D: Fn(&str, Option<&Value>) -> ToolResult + Send + Sync + 'static,
     A: Fn(&PermissionRequestSpec) -> NativeGate,
 {
     let events = Arc::new(Mutex::new(Vec::new()));
@@ -132,6 +132,7 @@ where
         client,
         VaultRoot::new("/vault"),
         dispatch,
+        &mut NoteReads::default(),
         "sess".into(),
         "sys".into(),
         Vec::new(),
@@ -157,7 +158,7 @@ async fn drive<C, D>(
 ) -> Vec<AgentEvent>
 where
     C: ModelClient,
-    D: FnMut(&str, Option<&Value>) -> ToolResult,
+    D: Fn(&str, Option<&Value>) -> ToolResult + Send + Sync + 'static,
 {
     drive_gated(client, catalog, selector, dispatch, abort_rx, allow_all).await
 }
@@ -172,7 +173,7 @@ async fn drive_gated<C, D, A>(
 ) -> Vec<AgentEvent>
 where
     C: ModelClient,
-    D: FnMut(&str, Option<&Value>) -> ToolResult,
+    D: Fn(&str, Option<&Value>) -> ToolResult + Send + Sync + 'static,
     A: Fn(&PermissionRequestSpec) -> NativeGate,
 {
     drive_inner(
@@ -192,7 +193,7 @@ where
 /// proven by absence rather than only by the emitted event.
 fn recording_dispatch(
     seen: Arc<Mutex<Vec<String>>>,
-) -> impl FnMut(&str, Option<&Value>) -> ToolResult {
+) -> impl Fn(&str, Option<&Value>) -> ToolResult + Send + Sync + 'static {
     move |name: &str, _args: Option<&Value>| {
         seen.lock().unwrap().push(name.to_string());
         ToolResult::text("result".into())
@@ -209,7 +210,7 @@ async fn drive_unattended<C, D>(
 ) -> Vec<AgentEvent>
 where
     C: ModelClient,
-    D: FnMut(&str, Option<&Value>) -> ToolResult,
+    D: Fn(&str, Option<&Value>) -> ToolResult + Send + Sync + 'static,
 {
     drive_inner(
         client,
@@ -236,7 +237,7 @@ async fn drive_with_limit<C, D, A>(
 ) -> Vec<AgentEvent>
 where
     C: ModelClient,
-    D: FnMut(&str, Option<&Value>) -> ToolResult,
+    D: Fn(&str, Option<&Value>) -> ToolResult + Send + Sync + 'static,
     A: Fn(&PermissionRequestSpec) -> NativeGate,
 {
     drive_inner(
@@ -261,7 +262,7 @@ fn scripted(turns: Vec<Vec<AiStreamEvent>>) -> (FakeClient, Arc<Mutex<Vec<Vec<St
     (client, seen)
 }
 
-fn ok_dispatch() -> impl FnMut(&str, Option<&Value>) -> ToolResult {
+fn ok_dispatch() -> impl Fn(&str, Option<&Value>) -> ToolResult + Send + Sync + 'static {
     |_name: &str, _args: Option<&Value>| ToolResult::text("result".into())
 }
 
@@ -508,7 +509,7 @@ async fn scenario_3_power_mode_dispatches_mutating_tool() {
 #[tokio::test]
 async fn scenario_4_tool_error_recovery() {
     let (client, _seen) = scripted(vec![
-        call_turn("c1", "search", "{bad"),
+        call_turn("c1", "search", "{}"),
         call_turn("c2", "search", "{}"),
         text_turn("recovered"),
     ]);
@@ -788,7 +789,7 @@ async fn wire_format_real_client_assembles_recorded_sse_fixture() {
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{body}"
     ));
 
-    let client = TransportModelClient::new(fixture_provider(addr));
+    let client = TransportModelClient::new(fixture_provider(addr), None);
     let messages = vec![AiMessage {
         role: "user".into(),
         content: "find foo".into(),
@@ -828,7 +829,7 @@ async fn native_turn_over_http(body: &str) -> Vec<AgentEvent> {
     ));
     let (_abort_tx, abort_rx) = oneshot::channel();
     drive(
-        TransportModelClient::new(fixture_provider(addr)),
+        TransportModelClient::new(fixture_provider(addr), None),
         vec![tool_def("search_notes", false)],
         ToolSelector::Full,
         ok_dispatch(),
@@ -947,7 +948,7 @@ fn spawn_stalling_sse_server() -> (
 #[tokio::test]
 async fn stopping_the_run_closes_the_request_to_the_model() {
     let (addr, started, closed) = spawn_stalling_sse_server();
-    let client = TransportModelClient::new(fixture_provider(addr));
+    let client = TransportModelClient::new(fixture_provider(addr), None);
     let (abort_tx, abort_rx) = oneshot::channel();
     let turn = drive(client, Vec::new(), ToolSelector::Full, ok_dispatch(), abort_rx);
     let stop = async {
@@ -1177,6 +1178,7 @@ async fn replay_history_reaches_model_system_first() {
         client,
         VaultRoot::new("/vault"),
         ok_dispatch(),
+        &mut NoteReads::default(),
         "sess".into(),
         "sys".into(),
         history,

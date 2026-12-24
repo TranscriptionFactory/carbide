@@ -10,7 +10,9 @@ use crate::features::ai::agent_stream::{
     ToolKind, ToolLocation,
 };
 use crate::features::ai::harness::{strip_mcp_prefix, MutatingToolSet};
-use crate::features::ai::tool_paths::{extract_tool_paths, push_unique};
+use crate::features::ai::tool_paths::{
+    extract_tool_paths, is_shell_command, is_write_input, push_unique,
+};
 
 const SUMMARY_LIMIT: usize = 200;
 
@@ -71,7 +73,8 @@ impl TurnTranslator {
 
         let mutating = is_mutating_kind(kind)
             || matches_mutating(&self.mutating, &name)
-            || has_diff(&call.content);
+            || has_diff(&call.content)
+            || writes_a_file(call.raw_input.as_ref());
 
         let status = map_status(call.status);
         self.calls.insert(
@@ -129,6 +132,7 @@ impl TurnTranslator {
             .is_some_and(|blocks| has_diff(blocks))
             || is_mutating_kind(resolve_kind(fields.kind, &state.name))
             || matches_mutating(&self.mutating, &state.name)
+            || writes_a_file(fields.raw_input.as_ref())
         {
             state.mutating = true;
         }
@@ -254,6 +258,11 @@ pub(crate) fn has_diff(blocks: &[ToolCallContent]) -> bool {
     blocks
         .iter()
         .any(|block| matches!(block, ToolCallContent::Diff(_)))
+}
+
+/// Whether the input is that of a write, whatever kind the agent states.
+fn writes_a_file(raw_input: Option<&serde_json::Value>) -> bool {
+    raw_input.is_some_and(|input| is_write_input(input) && !is_shell_command(input))
 }
 
 /// `MutatingToolSet` keys MCP tools by their prefixed wire name and built-ins by

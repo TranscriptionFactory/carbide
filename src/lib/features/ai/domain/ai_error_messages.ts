@@ -25,6 +25,14 @@ export function describe_run_timeout(
   return `${provider.name} did not finish ${limit} — raise the Execution Timeout in AI settings, or ask for a smaller change.`;
 }
 
+export function describe_model_stall(
+  provider: AiProviderConfig,
+  seconds: number | null,
+): string {
+  const limit = seconds === null ? "" : ` for ${String(seconds)} s`;
+  return `${provider.name} sent no output${limit}, so Carbide stopped the run — check the AI server, or raise the Execution Timeout in AI settings.`;
+}
+
 const CUT_REPLIES: Record<string, (name: string) => string> = {
   "The reply was cut off because the model reached its output limit": (name) =>
     `${name} reached its output limit before the reply was complete. Ask for a shorter reply, or raise the limit of the model.`,

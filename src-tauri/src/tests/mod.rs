@@ -544,3 +544,6 @@ mod index_rename_after_upsert;
 
 #[path = "../../tests/edit_note_heading.rs"]
 mod edit_note_heading;
+
+#[path = "../../tests/native_agent_run_limits.rs"]
+mod native_agent_run_limits;

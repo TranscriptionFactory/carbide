@@ -1,4 +1,5 @@
 import {
+  describe_model_stall,
   describe_run_timeout,
   humanize_ai_error,
   provider_supports_streaming,
@@ -207,10 +208,11 @@ export class AssistantKernelService {
     }
   }
 
-  // The single owner of the default run limit: a text run that names no
-  // timeout gets the user's setting, so no caller can forget to pass it.
+  // The single owner of the default run limit: a run that names no timeout gets
+  // the user's setting, so no caller can forget to pass it. It limits the whole
+  // of a text run and the silence of the model in a native agent run.
   private with_timeout(request: RunRequest): RunRequest {
-    if (request.mode !== "text") return request;
+    if (request.mode === "agent" && request.backend === "acp") return request;
     return {
       ...request,
       timeout_seconds:
@@ -273,14 +275,14 @@ export class AssistantKernelService {
             return { status: "aborted", text: runs.text_of(id) };
           }
           if (event.message === TIMED_OUT_ERROR) {
-            const seconds =
-              request.mode === "text"
-                ? (request.timeout_seconds ?? null)
-                : null;
+            const seconds = request.timeout_seconds ?? null;
             return this.fail(
               id,
               {
-                message: describe_run_timeout(provider, seconds),
+                message:
+                  request.mode === "agent"
+                    ? describe_model_stall(provider, seconds)
+                    : describe_run_timeout(provider, seconds),
                 detail: TIMED_OUT_ERROR,
               },
               sink,

@@ -7,6 +7,7 @@ use tauri::AppHandle;
 
 use crate::features::git::service as git_service;
 use crate::features::mcp::shared_ops::{self, OpError, VAULT_ID_OPTIONAL_DESC};
+use crate::features::mcp::tools::notes::note_page_result;
 use crate::features::mcp::tools::{op_err_to_tool_result, parse_args, prop};
 use crate::features::mcp::types::{InputSchema, PropertySchema, ToolDefinition, ToolResult};
 use crate::shared::storage;
@@ -81,6 +82,14 @@ fn read_note_version_def() -> ToolDefinition {
             "string",
             "Commit to read from: a hash from get_note_history, a tag, or a revision like 'HEAD~2'",
         ),
+    );
+    properties.insert(
+        "offset".into(),
+        prop("integer", "Optional. Number of characters to skip (default: 0). A cut result gives the next offset."),
+    );
+    properties.insert(
+        "limit".into(),
+        prop("integer", "Optional. Maximum number of characters to return (default: the full note)"),
     );
 
     ToolDefinition {
@@ -228,6 +237,10 @@ pub(crate) struct NoteVersionArgs {
     pub path: String,
     #[serde(rename = "ref")]
     pub commit_ref: String,
+    #[serde(default)]
+    pub offset: Option<usize>,
+    #[serde(default)]
+    pub limit: Option<usize>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -344,7 +357,12 @@ fn handle_read_note_version(app: &AppHandle, arguments: Option<&Value>) -> ToolR
     };
 
     match note_version(&vault_path, &args.path, &args.commit_ref) {
-        Ok(content) => ToolResult::text(content),
+        Ok(content) => note_page_result(
+            "read_note_version",
+            &content,
+            args.offset.unwrap_or(0),
+            args.limit,
+        ),
         Err(e) => op_err_to_tool_result(e),
     }
 }

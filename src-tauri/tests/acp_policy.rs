@@ -1122,3 +1122,87 @@ fn a_request_with_an_empty_input_is_shown_and_paid_as_stated() {
 
     assert!(!policy.consume_ticket("save_memory", Some(&json!({ "content": "x" })), false));
 }
+
+#[test]
+fn a_search_with_an_unknown_text_input_prompts_with_no_always_option() {
+    for input in [
+        json!({ "path": "a.md", "patchText": "x" }),
+        json!({ "pattern": "*.md", "patchText": "*** Begin Patch" }),
+        json!({ "path": "a.md", "input": { "content": "x" } }),
+        json!({ "pattern": "*.md", "ignore": { "content": "x" } }),
+        json!({ "path": "a.md", "lines": ["x"] }),
+    ] {
+        for title in ["Find", "grep x"] {
+            let request = search(title, input.clone());
+            assert_eq!(evaluate(&request), Evaluation::Prompt, "{title}: {input}");
+            assert_eq!(always_label(&request), None, "{title}: {input}");
+        }
+    }
+}
+
+#[test]
+fn the_searches_of_the_known_agents_do_not_prompt() {
+    for (title, input) in [
+        (
+            "grep -n x",
+            json!({ "pattern": "x", "path": "/vault", "glob": "*.md", "type": "md",
+                    "output_mode": "content", "-A": 2, "-B": 2, "-C": 2, "-i": true, "-n": true,
+                    "head_limit": 5, "offset": 0, "multiline": false }),
+        ),
+        ("Find `*.md`", json!({ "pattern": "*.md", "path": "/vault/notes" })),
+        (
+            "FindFiles",
+            json!({ "pattern": "**/*.md", "dir_path": "notes", "case_sensitive": false,
+                    "respect_git_ignore": true }),
+        ),
+        (
+            "grep_search",
+            json!({ "pattern": "x", "dir_path": "notes", "include": "*.md",
+                    "include_pattern": "*.md", "exclude_pattern": "a.md", "names_only": true,
+                    "max_matches_per_file": 3 }),
+        ),
+        (
+            "ReadFolder",
+            json!({ "dir_path": "notes", "ignore": ["*.tmp"], "pattern": "*",
+                    "file_filtering_options": { "respect_git_ignore": true } }),
+        ),
+        ("grep", json!({ "pattern": "x", "path": "/vault", "include": "*.md" })),
+        ("list", json!({ "path": "/vault", "ignore": ["a", "b"] })),
+        ("mcp__carbide__search_notes", json!({ "query": "x", "mode": "text" })),
+    ] {
+        assert_eq!(evaluate(&search(title, input.clone())), Evaluation::Allow, "{title}: {input}");
+    }
+}
+
+fn think(input: Value) -> RequestPermissionRequest {
+    tool_call(json!({ "title": "Think", "kind": "think", "rawInput": input }))
+}
+
+#[test]
+fn a_think_call_with_an_unknown_text_input_prompts() {
+    for input in [
+        json!({ "path": "a.md", "patchText": "x" }),
+        json!({ "patchText": "*** Begin Patch" }),
+        json!({ "thought": "x", "input": { "content": "x" } }),
+        json!({ "thought": "x", "path": "a.md" }),
+        json!("*** Begin Patch"),
+    ] {
+        assert_eq!(evaluate(&think(input.clone())), Evaluation::Prompt, "{input}");
+    }
+}
+
+#[test]
+fn a_think_call_with_known_inputs_does_not_prompt() {
+    for input in [
+        json!({ "thought": "x", "total_thoughts": 3 }),
+        json!({ "description": "Look", "prompt": "Find x", "subagent_type": "Explore",
+                "run_in_background": true, "model": "small" }),
+        json!({ "todos": [{ "content": "x", "status": "pending", "activeForm": "y" }] }),
+        json!({}),
+        json!(null),
+    ] {
+        assert_eq!(evaluate(&think(input.clone())), Evaluation::Allow, "{input}");
+    }
+    let bare = tool_call(json!({ "title": "Think", "kind": "think" }));
+    assert_eq!(evaluate(&bare), Evaluation::Allow);
+}

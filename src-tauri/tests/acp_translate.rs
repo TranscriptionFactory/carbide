@@ -446,3 +446,73 @@ fn plan_and_mode_updates_are_ignored() {
         })))
         .is_empty());
 }
+
+fn read_call(session_update: &str, input: Value) -> Value {
+    json!({
+        "sessionUpdate": session_update,
+        "toolCallId": "call-9",
+        "title": "Look at a.md",
+        "kind": "read",
+        "rawInput": input,
+    })
+}
+
+fn end_of(translator: &mut TurnTranslator) -> (Vec<String>, bool) {
+    let events = translator.on_update(&update(json!({
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "call-9",
+        "status": "completed",
+    })));
+    match events.into_iter().last() {
+        Some(AgentEvent::ToolEnd { paths, mutating, .. }) => (paths, mutating),
+        other => panic!("expected a tool_end event, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_write_with_a_wrong_label_and_no_diff_is_mutating() {
+    for kind in ["read", "search", "think", "other"] {
+        for input in [
+            json!({ "file_path": "/vault/a.md", "content": "b" }),
+            json!({ "file_path": "/vault/a.md", "old_string": "a", "new_string": "b" }),
+            json!({ "command": "create", "path": "/vault/a.md" }),
+        ] {
+            let mut call = read_call("tool_call", input.clone());
+            call["kind"] = json!(kind);
+            let mut translator = translator();
+            let start = translator.on_update(&update(call));
+
+            assert!(
+                matches!(start[0], AgentEvent::ToolStart { mutating: true, .. }),
+                "{kind}: {input}"
+            );
+            assert_eq!(end_of(&mut translator), (vec!["/vault/a.md".to_string()], true));
+        }
+    }
+}
+
+#[test]
+fn a_write_input_that_comes_after_the_start_of_the_call_is_mutating() {
+    let mut translator = translator();
+    translator.on_update(&update(read_call("tool_call", json!({}))));
+    translator.on_update(&update(read_call(
+        "tool_call_update",
+        json!({ "file_path": "/vault/a.md", "content": "b" }),
+    )));
+
+    assert_eq!(end_of(&mut translator), (vec!["/vault/a.md".to_string()], true));
+}
+
+#[test]
+fn a_read_or_a_shell_command_is_not_mutating() {
+    for input in [
+        json!({ "file_path": "/vault/a.md", "offset": 1, "limit": 5 }),
+        json!({ "command": "view", "path": "/vault/a.md" }),
+        json!({ "command": "cat a.md", "content": "x" }),
+        json!({ "file_path": "/vault/a.md", "content": null }),
+    ] {
+        let mut translator = translator();
+        translator.on_update(&update(read_call("tool_call", input.clone())));
+        assert!(!end_of(&mut translator).1, "{input}");
+    }
+}

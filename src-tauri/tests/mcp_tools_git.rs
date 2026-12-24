@@ -41,6 +41,14 @@ fn read_note_version_requires_path_and_ref_with_optional_vault_id() {
 }
 
 #[test]
+fn read_note_version_can_be_read_in_parts() {
+    let def = def("read_note_version");
+    for name in ["offset", "limit"] {
+        assert_eq!(def.input_schema.properties[name].prop_type, "integer", "{name}");
+    }
+}
+
+#[test]
 fn create_checkpoint_requires_description_and_is_mutating() {
     let def = def("create_checkpoint");
     assert_eq!(def.input_schema.required, vec!["description".to_string()]);

@@ -215,6 +215,7 @@ describe("assistant_transport_tauri_adapter", () => {
         resume_session_id: "sess-7",
         backend: "acp",
         max_iterations: null,
+        timeout_seconds: null,
         unattended: false,
         acp_agent: { kind: "preset", id: "claude" },
       });
@@ -232,6 +233,15 @@ describe("assistant_transport_tauri_adapter", () => {
       expect(args.spec).toMatchObject({
         max_iterations: 48,
         unattended: true,
+      });
+    });
+
+    it("sends the stall limit of an agent run through to the spec", async () => {
+      open_stream({ ...agent_request, timeout_seconds: 45 });
+      await flush();
+
+      expect(start_args_of("agent_run_start").spec).toMatchObject({
+        timeout_seconds: 45,
       });
     });
 
