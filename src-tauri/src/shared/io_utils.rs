@@ -63,46 +63,40 @@ pub fn atomic_write_with_mode(
     // Atomic rename to replace the target file.
     // On iCloud Drive the parent directory can be evicted between create_dir_all
     // and rename, so retry once after re-creating the parent on NotFound.
-    let renamed = staged.persist(path).or_else(|e| {
-        if e.error.kind() != std::io::ErrorKind::NotFound {
+    let renamed = std::fs::rename(&staged, path).or_else(|e| {
+        if e.kind() != std::io::ErrorKind::NotFound {
             return Err(e);
         }
         log::warn!("Rename to {} failed with NotFound, retrying after mkdir", path.display());
         let _ = std::fs::create_dir_all(dir);
-        e.file.persist(path)
+        std::fs::rename(&staged, path)
     });
-    renamed.map(|_| ()).map_err(|e| {
-        log::error!("Failed to rename the staging file to {}: {}", path.display(), e.error);
-        e.error.to_string()
+    renamed.map_err(|e| {
+        log::error!("Failed to rename the staging file to {}: {}", path.display(), e);
+        e.to_string()
     })
 }
 
 /// The name is new for each write and the open fails if it exists, because a vault
 /// can bring a link or a file with any name that is known before. The file is
 /// removed when the returned value is dropped.
-fn stage(
-    dir: &Path,
-    content: &[u8],
-    mode: Option<u32>,
-) -> std::io::Result<tempfile::NamedTempFile> {
-    let mut builder = tempfile::Builder::new();
-    builder
+///
+/// Windows: `std::fs::rename` can replace a file that a different program has open,
+/// and `NamedTempFile::persist` cannot. The file is closed here and opened with no
+/// temporary attribute, because the rename keeps the attributes.
+fn stage(dir: &Path, content: &[u8], mode: Option<u32>) -> std::io::Result<tempfile::TempPath> {
+    let mut staged = tempfile::Builder::new()
         .prefix(STAGING_PREFIX)
         .suffix(STAGING_SUFFIX)
-        .rand_bytes(STAGING_RANDOM_LEN);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o666));
-    }
-    let mut staged = builder.tempfile_in(dir)?;
+        .rand_bytes(STAGING_RANDOM_LEN)
+        .make_in(dir, |path| OpenOptions::new().write(true).create_new(true).open(path))?;
     // Before the content, so that no other user can read a private file.
     if let Some(mode) = mode {
         set_mode(staged.as_file(), mode)?;
     }
     staged.write_all(content)?;
     staged.as_file().sync_all()?;
-    Ok(staged)
+    Ok(staged.into_temp_path())
 }
 
 pub fn is_staging_name(name: &str) -> bool {

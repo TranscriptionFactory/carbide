@@ -100,3 +100,31 @@ fn only_old_staging_files_of_a_crash_are_removed() {
     assert!(!left.contains(&".carbide-aaaaaaaaaaaa.tmp".to_string()), "{left:?}");
     assert_eq!(left.len(), kept.len() + 2, "{left:?}");
 }
+
+#[cfg(windows)]
+#[test]
+fn a_save_replaces_a_note_that_a_different_program_has_open() {
+    let vault = tempfile::tempdir().unwrap();
+    let note = vault.path().join("note.md");
+    fs::write(&note, "old").unwrap();
+    let _reader = fs::File::open(&note).unwrap();
+
+    atomic_write(&note, "saved").unwrap();
+
+    assert_eq!(fs::read_to_string(&note).unwrap(), "saved");
+    assert_eq!(names(vault.path()), ["note.md"]);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_saved_file_has_no_temporary_attribute() {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x100;
+    let vault = tempfile::tempdir().unwrap();
+    let note = vault.path().join("note.md");
+
+    atomic_write(&note, "saved").unwrap();
+
+    let attributes = fs::metadata(&note).unwrap().file_attributes();
+    assert_eq!(attributes & FILE_ATTRIBUTE_TEMPORARY, 0);
+}
