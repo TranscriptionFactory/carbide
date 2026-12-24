@@ -33,16 +33,14 @@ function setup() {
 describe("load_indexed_paths", () => {
   it("lists the files of the full vault and no linked note", async () => {
     const { service, notes_store, index_port } = setup();
-    index_port.list_note_paths_by_prefix = vi
+    const list_paths = vi
       .fn()
       .mockResolvedValue(["@linked/zotero/x.md", "a/b.md", "a/p.pdf"]);
+    index_port.list_note_paths_by_prefix = list_paths;
 
     await service.load_indexed_paths();
 
-    expect(index_port.list_note_paths_by_prefix).toHaveBeenCalledWith(
-      "vault-1",
-      "",
-    );
+    expect(list_paths).toHaveBeenCalledWith("vault-1", "");
     expect(notes_store.indexed_paths).toEqual(["a/b.md", "a/p.pdf"]);
   });
 

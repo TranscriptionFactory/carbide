@@ -82,7 +82,7 @@ describe("the title of a new note that is saved with a name", () => {
     harness.editor_store.set_open_note(
       create_untitled_open_note({ open_titles: [], now_ms: NOW_MS }),
     );
-    const { create_note } = harness.notes_port;
+    const create_note = harness.notes_port.create_note.bind(harness.notes_port);
     harness.notes_port.create_note = () =>
       Promise.reject(new Error("note already exists"));
     const refused = await harness.service.save_note(

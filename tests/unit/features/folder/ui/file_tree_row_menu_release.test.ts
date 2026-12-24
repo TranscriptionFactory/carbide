@@ -64,7 +64,9 @@ async function open_menu(path: string, is_folder = false) {
       on_request_delete_folder: on_delete,
     } as never,
   });
-  cleanup = view.cleanup;
+  cleanup = () => {
+    view.cleanup();
+  };
   const row = view.target.querySelector("[role='treeitem']");
   if (!row) throw new Error("the row is not rendered");
   row.dispatchEvent(pointer("pointerdown", OPENED_AT, 2, 2));

@@ -147,9 +147,9 @@ describe("open boards after a move", () => {
       store.get_state("archive/docs/plan.canvas")?.canvas_data?.nodes,
     ).toHaveLength(1);
     await service.save_canvas("archive/docs/plan.canvas");
-    expect(port.write_file.mock.calls.map((call) => call[1])).toEqual([
-      "archive/docs/plan.canvas",
-    ]);
+    expect(port.write_file.mock.calls.map((call) => call[1] as string)).toEqual(
+      ["archive/docs/plan.canvas"],
+    );
   });
 
   it("keep the scene of an open drawing", async () => {

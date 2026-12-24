@@ -601,7 +601,7 @@ describe("undoable delete", () => {
 
     it("stay one by one when a delete fails, and the others go", async () => {
       const ctx = setup();
-      const { delete_note } = ctx.notes_port;
+      const delete_note = ctx.notes_port.delete_note.bind(ctx.notes_port);
       ctx.notes_port.delete_note = (vault_id, path) =>
         path === BETA
           ? Promise.reject(new Error("permission denied"))

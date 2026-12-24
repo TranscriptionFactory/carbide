@@ -9,20 +9,21 @@ const CLOSED = create_test_note("closed/b", "b");
 function setup() {
   const harness = create_note_service_harness();
   harness.notes_store.set_notes([LOADED]);
-  harness.notes_port.read_note = vi.fn((_vault_id, path) =>
+  const read_note = vi.fn((_vault_id, path) =>
     path === CLOSED.path
       ? Promise.resolve({ meta: CLOSED, markdown: "b" as never })
       : Promise.reject(new Error("note not found")),
   );
-  return harness;
+  harness.notes_port.read_note = read_note;
+  return { ...harness, read_note };
 }
 
 describe("find_note", () => {
   it("gives a loaded note with no read", async () => {
-    const { service, notes_port } = setup();
+    const { service, read_note } = setup();
 
     expect(await service.find_note(LOADED.path)).toEqual(LOADED);
-    expect(notes_port.read_note).not.toHaveBeenCalled();
+    expect(read_note).not.toHaveBeenCalled();
   });
 
   it("gives a note of a folder that the tree did not load", async () => {
