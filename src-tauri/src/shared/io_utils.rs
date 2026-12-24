@@ -118,6 +118,18 @@ fn set_mode(_file: &std::fs::File, _mode: u32) -> std::io::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+pub(crate) fn current_mode(path: &Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = std::fs::metadata(path).ok()?;
+    Some(metadata.permissions().mode() & 0o777)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn current_mode(_path: &Path) -> Option<u32> {
+    None
+}
+
 pub fn create_file(path: &Path, content: &[u8]) -> Result<(), String> {
     let dir = path.parent()
         .ok_or_else(|| format!("Invalid path: {}", path.display()))?;
