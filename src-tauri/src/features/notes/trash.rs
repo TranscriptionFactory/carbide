@@ -217,10 +217,16 @@ pub fn delete_entries(trash_root: &Path, trash_ids: &[String]) -> Result<(), Str
     Ok(())
 }
 
+/// Runs at each open of a vault with no question, so it deletes only what
+/// Carbide made, and nothing if the trash is refused.
 pub fn purge_expired(trash_root: &Path, now_ms: i64) -> Result<usize, String> {
+    if let Err(error) = check_trash_root(trash_root) {
+        log::warn!("The trash is not purged: {error}");
+        return Ok(0);
+    }
     let mut purged = 0;
     for entry_dir in entry_dirs(trash_root)? {
-        if !is_expired(&entry_dir, now_ms) {
+        if !has_entry_name(&entry_dir) || !is_expired(&entry_dir, now_ms) {
             continue;
         }
         match std::fs::remove_dir_all(&entry_dir) {
@@ -232,11 +238,12 @@ pub fn purge_expired(trash_root: &Path, now_ms: i64) -> Result<usize, String> {
 }
 
 fn entry_dirs(trash_root: &Path) -> Result<Vec<PathBuf>, String> {
+    check_trash_root(trash_root)?;
     match std::fs::read_dir(trash_root) {
         Ok(entries) => Ok(entries
             .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|file_type| file_type.is_dir()))
             .map(|entry| entry.path())
-            .filter(|path| path.is_dir())
             .collect()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => Err(format!("cannot read trash {}: {e}", trash_root.display())),
@@ -244,6 +251,7 @@ fn entry_dirs(trash_root: &Path) -> Result<Vec<PathBuf>, String> {
 }
 
 fn ensure_trash_root(trash_root: &Path) -> Result<(), String> {
+    check_trash_root(trash_root)?;
     std::fs::create_dir_all(trash_root).map_err(|e| e.to_string())?;
     let git_ignore = trash_root.join(GIT_IGNORE_FILE);
     if !git_ignore.exists() {
@@ -268,11 +276,52 @@ fn create_entry_dir(trash_root: &Path, now_ms: i64) -> Result<(String, PathBuf),
 }
 
 fn entry_dir_for(trash_root: &Path, trash_id: &str) -> Result<PathBuf, String> {
+    check_trash_root(trash_root)?;
     let mut components = Path::new(trash_id).components();
     match (components.next(), components.next()) {
-        (Some(Component::Normal(_)), None) => Ok(trash_root.join(trash_id)),
+        (Some(Component::Normal(_)), None) if !trash_root.join(trash_id).is_symlink() => {
+            Ok(trash_root.join(trash_id))
+        }
         _ => Err(format!("invalid trash entry id: {trash_id}")),
     }
+}
+
+/// A vault from another person can hold any link, and the trash deletes folders.
+/// So the real trash must be in the folder that holds it: the vault, or the
+/// state folder in the home folder for a browsed folder.
+fn check_trash_root(trash_root: &Path) -> Result<(), String> {
+    let refused = |reason: String| {
+        Err(format!("the trash folder {} is refused: {reason}", trash_root.display()))
+    };
+    if trash_root.is_symlink() {
+        return refused("it is a link".to_string());
+    }
+    let mut ancestors = trash_root.ancestors();
+    let (Some(_), Some(parent), Some(holder)) =
+        (ancestors.next(), ancestors.next(), ancestors.next())
+    else {
+        return refused("it is in no folder".to_string());
+    };
+    let Some(present) = [trash_root, parent]
+        .into_iter()
+        .find(|path| std::fs::symlink_metadata(path).is_ok())
+    else {
+        return Ok(());
+    };
+    match (present.canonicalize(), holder.canonicalize()) {
+        (Ok(real), Ok(real_holder)) if real.starts_with(&real_holder) => Ok(()),
+        (Ok(real), Ok(_)) => refused(format!("it leads to {}", real.display())),
+        (Err(e), _) | (_, Err(e)) => refused(e.to_string()),
+    }
+}
+
+fn has_entry_name(entry_dir: &Path) -> bool {
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+    entry_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.split_once('-'))
+        .is_some_and(|(ms, sequence)| is_number(ms) && is_number(sequence))
 }
 
 fn write_meta(entry_dir: &Path, meta: &TrashMeta) -> Result<(), String> {
@@ -286,10 +335,8 @@ fn read_meta(entry_dir: &Path) -> Result<TrashMeta, String> {
 }
 
 fn is_expired(entry_dir: &Path, now_ms: i64) -> bool {
-    let deleted_at_ms = read_meta(entry_dir)
-        .map(|meta| meta.deleted_at_ms)
-        .or_else(|_| super::service::file_meta(entry_dir).map(|(mtime_ms, _, _)| mtime_ms));
-    deleted_at_ms.is_ok_and(|deleted_at_ms| now_ms.saturating_sub(deleted_at_ms) > TRASH_GRACE_MS)
+    read_meta(entry_dir)
+        .is_ok_and(|meta| now_ms.saturating_sub(meta.deleted_at_ms) > TRASH_GRACE_MS)
 }
 
 // A browse-mode trash lives outside the browsed folder and can sit on another

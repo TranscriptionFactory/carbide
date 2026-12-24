@@ -598,3 +598,5 @@ mod key_store_failures;
 
 #[path = "../../tests/search_index_repair.rs"]
 mod search_index_repair;
+#[path = "../../tests/trash_links.rs"]
+mod trash_links;
