@@ -13,7 +13,7 @@ use crate::features::search::graph_cache::{
 };
 use crate::features::search::hnsw_index::{SharedVectorIndex, VectorIndex};
 use crate::features::search::cross_encoder::{CrossEncoder, RerankerState, RERANKER_ID};
-use crate::features::search::model_slot::ModelLoadNotify;
+use crate::features::search::model_slot::{LoadableModel, ModelLoadNotify, ModelSlot};
 use crate::features::search::link_rewrite::{self, LinkMoves};
 use crate::features::search::rerank;
 use crate::features::search::model::{
@@ -3215,8 +3215,22 @@ fn query_model(app: &AppHandle) -> Result<Arc<EmbeddingService>, KeywordOnlyReas
     if !embedding_work_enabled(note_enabled, block_enabled) {
         return Err(KeywordOnlyReason::EmbeddingsDisabled);
     }
-    embedding_state.init_in_background(cache_dir, short_id, app);
-    Err(KeywordOnlyReason::ModelLoading)
+    let reason = absent_model_reason(&embedding_state, &short_id);
+    if reason == KeywordOnlyReason::ModelLoading {
+        embedding_state.init_in_background(cache_dir, short_id, app);
+    }
+    Err(reason)
+}
+
+pub(crate) fn absent_model_reason<M: LoadableModel>(
+    slot: &ModelSlot<M>,
+    id: &str,
+) -> KeywordOnlyReason {
+    if slot.failed_recently(id) {
+        KeywordOnlyReason::ModelFailed
+    } else {
+        KeywordOnlyReason::ModelLoading
+    }
 }
 
 fn get_worker_is_embedding(app: &AppHandle, vault_id: &str) -> Result<Arc<AtomicBool>, String> {

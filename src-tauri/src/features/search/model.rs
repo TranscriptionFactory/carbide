@@ -108,7 +108,7 @@ impl std::fmt::Display for KeywordOnlyReason {
         f.write_str(match self {
             Self::ModelLoading => "embedding model not ready; initializing in background",
             Self::EmbeddingsDisabled => "embeddings are off in the settings",
-            Self::ModelFailed => "the embedding model could not encode the query",
+            Self::ModelFailed => "the embedding model did not load or could not encode the query",
         })
     }
 }
