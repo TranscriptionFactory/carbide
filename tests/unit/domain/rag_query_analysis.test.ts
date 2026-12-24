@@ -224,3 +224,50 @@ describe("analyze_query topics with a conjunction or an abbreviation", () => {
     expect(analyze_query(question, NOW).date_range).toBeNull();
   });
 });
+
+describe("analyze_query topics that ask about the present", () => {
+  it.each([
+    ["Rust and who uses it", "last week"],
+    ["Rust and what makes it fast", "last week"],
+    ["Rust and what makes it fast", "yesterday"],
+    ["parsers and who maintains them", "in the last 3 days"],
+    ["Rust and who uses the parser", "last month"],
+  ])(
+    "filters, because a present verb has no past date: %s %s",
+    (topic, date) => {
+      const analysis = analyze_query(
+        `What did I write about ${topic} ${date}?`,
+        NOW,
+      );
+
+      expect(analysis.date_range).not.toBeNull();
+      expect(analysis.topic).toContain(topic);
+    },
+  );
+
+  it.each([
+    "What did I write about Rust and who uses it this week?",
+    "What did I write about Rust and what makes it slow today?",
+    "What did I write about Rust and who used it last week?",
+    "What did I write about Rust and who was on call last week?",
+    "What did I write about Rust and who has left last week?",
+    "What did I write about Rust and what features shipped last week?",
+    "What did I write about Rust and who uses it and what happened last week?",
+    "Rust is popular, and who uses it last week?",
+  ])("does not filter: %s", (question) => {
+    expect(analyze_query(question, NOW).date_range).toBeNull();
+  });
+
+  it("reads a question about notes on today as notes written today", () => {
+    const { topic, date_range } = analyze_query(
+      "What did I write about today?",
+      NOW,
+    );
+
+    expect(topic).toBe("");
+    expect(date_range).toEqual({
+      start_ms: new Date(2026, 5, 15).getTime(),
+      end_ms: NOW,
+    });
+  });
+});
