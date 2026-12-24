@@ -1,7 +1,14 @@
-import { path_after_moves, type PathMove } from "$lib/shared/utils/path";
+import {
+  is_path_same_or_descendant,
+  normalize_path_key,
+  path_after_moves,
+  type IsStoredPath,
+  type PathMove,
+} from "$lib/shared/utils/path";
 import type { CanvasPort } from "$lib/features/canvas/ports";
 import type {
   CanvasStore,
+  CanvasTabState,
   ExcalidrawScene,
 } from "$lib/features/canvas/state/canvas_store.svelte";
 import type { VaultStore } from "$lib/features/vault";
@@ -24,6 +31,11 @@ import {
   truncate_for_canvas,
 } from "$lib/features/canvas/domain/canvas_note_renderer";
 
+type WriteOutsideMove = (
+  path: string,
+  write: () => Promise<void>,
+) => Promise<boolean>;
+
 export class CanvasService {
   private board_saves = new Map<string, Promise<void>>();
   private reads = new Map<string, symbol>();
@@ -38,6 +50,13 @@ export class CanvasService {
     private readonly op_store: OpStore,
     private readonly now_ms: () => number = () => Date.now(),
     private readonly notes_port?: NotesPort,
+    private readonly write_outside_move: WriteOutsideMove = async (
+      _path,
+      write,
+    ) => {
+      await write();
+      return true;
+    },
   ) {}
 
   private load_board_status(): Promise<void> {
@@ -295,11 +314,17 @@ export class CanvasService {
       const scene = provider ? await provider() : state.excalidraw_scene;
       if (!scene) return;
       if (provider) this.canvas_store.set_excalidraw_scene(tab_id, scene);
-      await this.canvas_port.write_file(
-        vault_id,
-        state.file_path,
-        JSON.stringify(scene, null, 2),
+      const is_written = await this.write_outside_move(state.file_path, () =>
+        this.canvas_port.write_file(
+          vault_id,
+          state.file_path,
+          JSON.stringify(scene, null, 2),
+        ),
       );
+      if (!is_written) {
+        await this.save_canvas(tab_id);
+        return;
+      }
       if (this.canvas_store.get_state(tab_id)?.excalidraw_scene === scene)
         this.canvas_store.set_dirty(tab_id, false);
       void this.#export_svg_preview(tab_id, vault_id, state.file_path);
@@ -354,13 +379,11 @@ export class CanvasService {
       const source = serialize_canvas(document);
       this.reads.delete(tab_id);
       this.canvas_store.patch_board(tab_id, { saving: true, save_error: null });
+      const { vault_id, file_path } = tab;
+      let is_written: boolean;
       try {
-        await this.canvas_port.write_file(
-          tab.vault_id,
-          tab.file_path,
-          source,
-          false,
-          base,
+        is_written = await this.write_outside_move(file_path, () =>
+          this.canvas_port.write_file(vault_id, file_path, source, false, base),
         );
       } catch (error) {
         this.canvas_store.patch_board(tab_id, {
@@ -370,6 +393,10 @@ export class CanvasService {
         return;
       }
       const current = this.canvas_store.get_state(tab_id);
+      if (!is_written) {
+        tab = current;
+        continue;
+      }
       if (
         current?.vault_id !== tab.vault_id ||
         current.file_path !== tab.file_path
@@ -476,34 +503,69 @@ export class CanvasService {
     return this.canvas_port.read_svg_preview(vault_id, file_path);
   }
 
-  // The open boards take their new path before the first await, so that no save
-  // can write to the old one.
-  async follow_moves(moves: readonly PathMove[]): Promise<void> {
+  follow_moves(moves: readonly PathMove[], is_stored: IsStoredPath): void {
     const vault_id = this.vault_store.vault?.id;
-    if (!vault_id || moves.length === 0) return;
-    const reloads = [...this.canvas_store.states.values()].flatMap((state) => {
-      const new_path = path_after_moves(state.file_path, moves);
-      if (state.vault_id !== vault_id || new_path === state.file_path) {
-        return [];
-      }
+    if (!vault_id) return;
+    for (const state of [...this.canvas_store.states.values()]) {
+      const new_path = path_after_moves(state.file_path, moves, is_stored);
+      if (state.vault_id !== vault_id || new_path === state.file_path) continue;
       this.reads.delete(state.tab_id);
       this.canvas_store.rename_state(state.tab_id, new_path);
-      return state.status === "loading"
-        ? [
-            this.load_canvas(
-              new_path,
-              new_path,
-              vault_id,
-              state.file_type,
-              true,
-            ),
-          ]
-        : [];
-    });
-    await Promise.all([
-      ...reloads,
-      this.canvas_port.rewrite_refs_for_moves(vault_id, moves),
-    ]);
+      if (state.status === "loading") {
+        void this.load_canvas(
+          new_path,
+          new_path,
+          vault_id,
+          state.file_type,
+          true,
+        );
+      }
+    }
+  }
+
+  // The repair changes the text of a board on the disk. A board with unsaved
+  // cards could not be saved over it, so its cards are written first.
+  async repair_refs(moves: readonly PathMove[]): Promise<void> {
+    const vault_id = this.vault_store.vault?.id;
+    if (!vault_id || moves.length === 0) return;
+    await this.save_dirty((state) => state.file_type === "canvas");
+    await this.canvas_port.rewrite_refs_for_moves(vault_id, moves);
+  }
+
+  // The state of a board stays after its tab closes. The user cannot repair such
+  // a board, so only an open one can report that it is not saved.
+  async save_dirty_under(
+    path: string,
+    is_open: (tab_id: string) => boolean,
+  ): Promise<string | null> {
+    const failed = await this.save_dirty((state) =>
+      is_path_same_or_descendant(
+        normalize_path_key(state.file_path),
+        normalize_path_key(path),
+      ),
+    );
+    const unsaved = failed.find(({ tab_id }) => is_open(tab_id));
+    if (!unsaved) return null;
+    const cause = unsaved.board?.save_error ?? unsaved.error_message;
+    return `${unsaved.file_path}: ${cause ?? "not saved"}`;
+  }
+
+  private async save_dirty(
+    is_included: (state: CanvasTabState) => boolean,
+  ): Promise<CanvasTabState[]> {
+    const vault_id = this.vault_store.vault?.id;
+    const dirty = [...this.canvas_store.states.values()].filter(
+      (state) =>
+        state.is_dirty && state.vault_id === vault_id && is_included(state),
+    );
+    const failed: CanvasTabState[] = [];
+    for (const { tab_id } of dirty) {
+      await this.save_canvas(tab_id);
+      const saved = this.canvas_store.get_state(tab_id);
+      const has_failed = saved?.status === "error" || saved?.board?.save_error;
+      if (saved?.is_dirty && has_failed) failed.push(saved);
+    }
+    return failed;
   }
 
   async load_file_node_contents(tab_id: string): Promise<void> {

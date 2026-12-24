@@ -692,6 +692,9 @@ export function create_app_context(input: {
       during_move: (paths, move) =>
         note_service ? note_service.during_move(paths, move) : move(),
     },
+    (moves) => {
+      follow_open_files(moves);
+    },
   );
 
   const shell_service = new ShellService(input.ports.shell);
@@ -979,6 +982,7 @@ export function create_app_context(input: {
       editor_service.update_task_checkbox(line_number, status),
   );
 
+  const moving_note_service = note_service;
   const canvas_service = new CanvasService(
     input.ports.canvas,
     stores.vault,
@@ -986,7 +990,17 @@ export function create_app_context(input: {
     stores.op,
     now_ms,
     input.ports.notes,
+    (path, write) => moving_note_service.write_outside_move(path, write),
   );
+
+  const follow_open_files = (moves: readonly PathMove[]) => {
+    const is_stored = (path: string) => stores.notes.holds_path(path);
+    document_service.follow_moves(moves, is_stored);
+    canvas_service.follow_moves(moves, is_stored);
+  };
+  const repair_boards_after_moves = (moves: readonly PathMove[]) => {
+    void action_registry.execute(ACTION_IDS.canvas_repair_refs, moves);
+  };
 
   const tag_service = new TagService(
     input.ports.tag,
@@ -1075,9 +1089,14 @@ export function create_app_context(input: {
     secondary_editor: () => secondary_editor_manager.get_editor(),
     on_paths_moved,
     on_files_moved: (moves: readonly PathMove[]) => {
-      document_service.follow_moves(moves);
-      void action_registry.execute(ACTION_IDS.canvas_repair_refs, moves);
+      follow_open_files(moves);
+      repair_boards_after_moves(moves);
     },
+    repair_boards_after_moves,
+    save_boards_under: (path: string) =>
+      canvas_service.save_dirty_under(path, (tab_id) =>
+        stores.tab.tabs.some((tab) => tab.id === tab_id),
+      ),
     chats_scoped_to: (path: string) =>
       stores.assistant_chat.chats_scoped_to(path),
     stores: {

@@ -68,12 +68,14 @@ function setup() {
   };
   const on_paths_moved = vi.fn();
   const on_files_moved = vi.fn();
+  const repair_boards_after_moves = vi.fn();
   const input = {
     registry,
     stores,
     services,
     on_paths_moved,
     on_files_moved,
+    repair_boards_after_moves,
     default_mount_config: {
       reset_app_state: false,
       bootstrap_default_vault_path: null,
@@ -86,7 +88,14 @@ function setup() {
   });
   register_note_actions(input);
   register_folder_actions(input);
-  return { registry, stores, services, on_paths_moved, on_files_moved };
+  return {
+    registry,
+    stores,
+    services,
+    on_paths_moved,
+    on_files_moved,
+    repair_boards_after_moves,
+  };
 }
 
 async function start(
@@ -442,12 +451,19 @@ describe("the boards and the open files after a rename", () => {
   ] as const)(
     "follow the %s one time",
     async (kind, commit, path, name, move) => {
-      const { registry, on_files_moved } = setup();
+      const ctx = setup();
+      const { registry } = ctx;
 
       await start(registry, kind, path, name);
       await registry.execute(commit);
 
-      expect(on_files_moved.mock.calls).toEqual([[[move]]]);
+      // The folder service moves the open files itself.
+      const [follow, other] =
+        kind === "folder"
+          ? [ctx.repair_boards_after_moves, ctx.on_files_moved]
+          : [ctx.on_files_moved, ctx.repair_boards_after_moves];
+      expect(follow.mock.calls).toEqual([[[move]]]);
+      expect(other).not.toHaveBeenCalled();
     },
   );
 });

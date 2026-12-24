@@ -1,5 +1,5 @@
 import type { NoteId, NotePath } from "$lib/shared/types/ids";
-import type { NoteMeta } from "$lib/shared/types/note";
+import { is_linked_note_path, type NoteMeta } from "$lib/shared/types/note";
 import type {
   FileMeta,
   FolderContents,
@@ -7,6 +7,7 @@ import type {
 } from "$lib/shared/types/filetree";
 import {
   is_path_same_or_descendant,
+  note_name_from_path,
   paths_equal_ignore_case,
   rebase_path,
 } from "$lib/shared/utils/path";
@@ -138,7 +139,9 @@ export class NotesStore {
   }
 
   rename_note(old_path: NotePath, new_path: NotePath) {
-    const normalized_new = normalized_note_path(new_path);
+    const normalized_new = old_path.endsWith(".md")
+      ? normalized_note_path(new_path)
+      : new_path;
     const parts = normalized_new.split("/");
     const leaf = parts[parts.length - 1] ?? "";
     const name = leaf.slice(0, -3);
@@ -247,6 +250,19 @@ export class NotesStore {
     this.recent_notes = normalize_recent_notes(filtered);
   }
 
+  repath_recent_note(old_path: NotePath, new_path: NotePath) {
+    const next_note =
+      this.notes.find((note) => note.path === new_path) ??
+      this.recent_notes.find((note) => note.path === old_path);
+    if (!next_note) return;
+    this.rename_recent_note(old_path, {
+      ...next_note,
+      id: new_path,
+      path: new_path,
+      name: note_name_from_path(new_path),
+    });
+  }
+
   update_recent_note_path_prefix(old_prefix: string, new_prefix: string) {
     const updated = this.recent_notes.map((note) => {
       if (!note.path.startsWith(old_prefix)) {
@@ -264,7 +280,26 @@ export class NotesStore {
   }
 
   set_folder_paths(folder_paths: string[]) {
-    this.folder_paths = [...folder_paths].sort((a, b) => a.localeCompare(b));
+    // The disk does not list the linked sources, and the tree shows them.
+    const linked_paths = this.folder_paths.filter(is_linked_note_path);
+    this.folder_paths = [...new Set([...folder_paths, ...linked_paths])].sort(
+      (a, b) => a.localeCompare(b),
+    );
+  }
+
+  get vault_folder_paths(): string[] {
+    return this.folder_paths.filter((path) => !is_linked_note_path(path));
+  }
+
+  holds_path(path: string): boolean {
+    return (
+      this.folder_paths.includes(path) ||
+      this.notes.some((note) => note.path === path) ||
+      this.files.some((file) => file.path === path) ||
+      this.indexed_paths.some((indexed) =>
+        is_path_same_or_descendant(indexed, path),
+      )
+    );
   }
 
   set_starred_paths(paths: string[]) {

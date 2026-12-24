@@ -216,6 +216,13 @@ function parse_toggle_star_selection_payload(
 export function register_folder_actions(input: ActionRegistrationInput) {
   const { registry, stores, services } = input;
   const loading_more = new Map<string, Promise<void>>();
+  // The folder service moves the open files together with their tabs. A second
+  // follow would take a file that the user opened at the old path meanwhile.
+  const input_after_folder_service: ActionRegistrationInput = { ...input };
+  delete input_after_folder_service.on_files_moved;
+  if (input.repair_boards_after_moves) {
+    input_after_folder_service.on_files_moved = input.repair_boards_after_moves;
+  }
   let latest_reveal = 0;
 
   function close_move_conflict_dialog() {
@@ -351,7 +358,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
     }
 
     follow_moved_paths(
-      input,
+      input_after_folder_service,
       vault_id,
       result.results
         .filter((move_result) => move_result.success)
@@ -674,7 +681,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
         };
       }
 
-      follow_moved_paths(input, vault_id, [
+      follow_moved_paths(input_after_folder_service, vault_id, [
         { from: folder_path, to: new_path },
       ]);
       stores.vault.bump_generation();

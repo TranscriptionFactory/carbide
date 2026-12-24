@@ -106,6 +106,8 @@ export class CanvasStore {
     const scene_provider = this.#scene_providers.get(tab_id);
     const svg_provider = this.#svg_export_providers.get(tab_id);
     this.remove_state(tab_id);
+    const present = this.get_state(new_path);
+    if (present?.is_dirty && present.vault_id === state.vault_id) return;
     this.set_state(new_path, {
       ...state,
       tab_id: new_path,
