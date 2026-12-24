@@ -1,4 +1,4 @@
-import { follow_moved_proposals } from "$lib/features/assistant";
+import { follow_moved_paths } from "$lib/features/assistant";
 import { tick } from "svelte";
 import { SvelteMap, SvelteSet } from "svelte/reactivity";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
@@ -341,7 +341,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
       return null;
     }
 
-    follow_moved_proposals(
+    follow_moved_paths(
       input,
       vault_id,
       result.results
@@ -589,7 +589,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
         };
       }
 
-      follow_moved_proposals(input, vault_id, [
+      follow_moved_paths(input, vault_id, [
         { from: folder_path, to: new_path },
       ]);
       stores.vault.bump_generation();

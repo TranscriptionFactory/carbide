@@ -36,7 +36,7 @@ function make_saved_query_port(): SavedQueryPort {
     list: vi.fn().mockResolvedValue([]),
     read: vi.fn().mockResolvedValue(""),
     write: vi.fn().mockResolvedValue(undefined),
-    remove: vi.fn().mockResolvedValue(undefined),
+    move_to_trash: vi.fn(),
   };
 }
 

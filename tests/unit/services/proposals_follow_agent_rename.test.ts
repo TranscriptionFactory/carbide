@@ -165,3 +165,21 @@ describe("a typed proposal of the turn that renames its note", () => {
     ]);
   });
 });
+
+describe("the chat scopes when the agent renames a note", () => {
+  it.each([
+    ["with a checkpoint", true],
+    ["with no repository", false],
+  ])("get the new path %s", async (_case, has_repo) => {
+    const { moved } = await run_turn(
+      { "a.md": "one\n" },
+      [rename("a.md", "b.md")],
+      false,
+      "acp",
+      undefined,
+      has_repo,
+    );
+
+    expect(moved).toEqual([{ from: "a.md", to: "b.md" }]);
+  });
+});

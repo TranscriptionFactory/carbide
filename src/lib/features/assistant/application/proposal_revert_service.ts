@@ -7,7 +7,10 @@ import {
   type ReadyTurnRevertPlan,
   type TurnRevertPlan,
 } from "$lib/features/assistant/domain/proposal_turns";
-import { follow_moves_in_review } from "$lib/features/assistant/application/follow_moved_proposals";
+import {
+  follow_moves_in_review,
+  type OnPathsMoved,
+} from "$lib/features/assistant/application/follow_moved_proposals";
 import type { PathMove } from "$lib/features/assistant/domain/follow_moves";
 import type { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import type {
@@ -41,6 +44,7 @@ export type ProposalRevertDeps = {
   git: ProposalRevertGit;
   checkpoint: ProposalCheckpointPort;
   mutations?: ProposalMutationPort;
+  on_paths_moved?: OnPathsMoved;
 };
 
 export type ProposalRevertOptions = {
@@ -201,7 +205,11 @@ export class ProposalRevertService {
           this.deps.proposals.set_status(proposal.id, "reverted");
         if (vault === this.deps.mutations.current_vault()) {
           for (const move of undone_renames(plan))
-            follow_moves_in_review(this.deps.proposals, [move]);
+            follow_moves_in_review(
+              this.deps.proposals,
+              [move],
+              this.deps.on_paths_moved,
+            );
         }
         return {
           status: "reverted",

@@ -136,7 +136,7 @@ function make_mock_bases_port(): BasesPort {
       .fn()
       .mockResolvedValue({ columns: [], sort: [], filters: [] }),
     list_views: vi.fn().mockResolvedValue([]),
-    delete_view: vi.fn().mockResolvedValue(undefined),
+    delete_view: vi.fn().mockResolvedValue({ trash_id: "t1" }),
     update_property: vi.fn().mockResolvedValue(undefined),
     seed_default_views: vi.fn().mockResolvedValue(0),
   };

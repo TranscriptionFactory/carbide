@@ -59,6 +59,7 @@ export type CommandId =
   | "iwe_create_link"
   | "delete_note"
   | "undo_delete"
+  | "recently_deleted"
   | "duplicate_note"
   | "copy_as_markdown"
   | "copy_as_html"

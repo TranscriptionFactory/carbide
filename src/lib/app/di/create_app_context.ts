@@ -74,6 +74,7 @@ import {
   memory_notes_query,
   type AssistantDocumentPort,
   type MemoryIndexPort,
+  type OnPathsMoved,
   type ProposalCheckpointPort,
   type ProposalNotePort,
   type RetrievalPort,
@@ -1052,18 +1053,22 @@ export function create_app_context(input: {
   //   now_ms,
   // );
 
+  const on_paths_moved: OnPathsMoved = (moves, chat_ids) => {
+    const { vault_id } = stores.assistant_sessions;
+    for (const id of stores.assistant_chat.move_scope_paths(moves, chat_ids)) {
+      const session = stores.assistant_sessions.get_loaded(id);
+      if (!vault_id || !session) continue;
+      void assistant_sessions_service.save_session(vault_id, session);
+    }
+  };
+
   const base_action_input = {
     registry: action_registry,
     workspace_reconcile,
     secondary_editor: () => secondary_editor_manager.get_editor(),
-    on_note_path_changed: (from: string, to: string) => {
-      const { vault_id } = stores.assistant_sessions;
-      for (const id of stores.assistant_chat.move_scope_note(from, to)) {
-        const session = stores.assistant_sessions.get_loaded(id);
-        if (!vault_id || !session) continue;
-        void assistant_sessions_service.save_session(vault_id, session);
-      }
-    },
+    on_paths_moved,
+    chats_scoped_to: (path: string) =>
+      stores.assistant_chat.chats_scoped_to(path),
     stores: {
       ui: stores.ui,
       vault: stores.vault,
@@ -1481,6 +1486,7 @@ export function create_app_context(input: {
     notes: proposal_notes,
     git: proposal_git,
     documents: assistant_documents,
+    on_paths_moved,
   });
 
   const proposal_revert = new ProposalRevertService({
@@ -1490,6 +1496,7 @@ export function create_app_context(input: {
     notes: proposal_notes,
     git: git_service,
     checkpoint: proposal_git,
+    on_paths_moved,
   });
 
   const unattended_runs = new UnattendedRunService({
@@ -1705,6 +1712,7 @@ export function create_app_context(input: {
     stores.vault,
     stores.ui,
     stores.tab,
+    base_action_input,
   );
 
   register_recents_actions({
@@ -1729,7 +1737,12 @@ export function create_app_context(input: {
 
   register_task_actions(action_registry, task_service, stores.task, stores.ui);
 
-  register_query_actions(action_registry, query_service, stores.ui);
+  register_query_actions(
+    action_registry,
+    query_service,
+    stores.ui,
+    base_action_input,
+  );
 
   register_daily_notes_actions(action_registry, daily_notes_service, stores.ui);
 

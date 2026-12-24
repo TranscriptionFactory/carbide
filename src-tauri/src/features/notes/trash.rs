@@ -28,6 +28,16 @@ pub struct TrashedEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
+pub struct TrashListEntry {
+    pub trash_id: String,
+    pub original_path: String,
+    pub is_dir: bool,
+    pub is_copy: bool,
+    pub deleted_at_ms: i64,
+    pub expires_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
 pub struct RestoredEntry {
     pub path: String,
     pub is_dir: bool,
@@ -154,16 +164,63 @@ fn free_restore_path(vault_root: &Path, meta: &TrashMeta) -> Result<String, Stri
     Err(format!("cannot restore {}: no free name next to it", meta.original_path))
 }
 
+/// The entries that a restore can use, the newest first.
+pub fn list_trash(trash_root: &Path) -> Result<Vec<TrashListEntry>, String> {
+    let mut listed: Vec<TrashListEntry> = entry_dirs(trash_root)?
+        .iter()
+        .filter_map(|entry_dir| match read_list_entry(entry_dir) {
+            Ok(entry) => Some(entry),
+            Err(e) => {
+                log::warn!("Trash entry {} is not usable: {e}", entry_dir.display());
+                None
+            }
+        })
+        .collect();
+    listed.sort_by(|a, b| {
+        (b.deleted_at_ms, &b.trash_id).cmp(&(a.deleted_at_ms, &a.trash_id))
+    });
+    Ok(listed)
+}
+
+fn read_list_entry(entry_dir: &Path) -> Result<TrashListEntry, String> {
+    let meta = read_meta(entry_dir)?;
+    std::fs::symlink_metadata(entry_dir.join(PAYLOAD_NAME)).map_err(|e| e.to_string())?;
+    let trash_id = entry_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("the entry name is not text")?;
+    Ok(TrashListEntry {
+        trash_id: trash_id.to_string(),
+        original_path: meta.original_path,
+        is_dir: meta.is_dir,
+        is_copy: meta.is_copy,
+        deleted_at_ms: meta.deleted_at_ms,
+        expires_at_ms: meta.deleted_at_ms.saturating_add(TRASH_GRACE_MS),
+    })
+}
+
+/// Deletes the entries for good. An entry that is gone already is no error.
+pub fn delete_entries(trash_root: &Path, trash_ids: &[String]) -> Result<(), String> {
+    let entry_dirs = trash_ids
+        .iter()
+        .map(|trash_id| entry_dir_for(trash_root, trash_id))
+        .collect::<Result<Vec<_>, _>>()?;
+    for entry_dir in entry_dirs {
+        match std::fs::remove_dir_all(&entry_dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!("cannot delete trash entry {}: {e}", entry_dir.display()))
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn purge_expired(trash_root: &Path, now_ms: i64) -> Result<usize, String> {
-    let entries = match std::fs::read_dir(trash_root) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(e) => return Err(format!("cannot read trash {}: {e}", trash_root.display())),
-    };
     let mut purged = 0;
-    for entry in entries.flatten() {
-        let entry_dir = entry.path();
-        if !entry_dir.is_dir() || !is_expired(&entry_dir, now_ms) {
+    for entry_dir in entry_dirs(trash_root)? {
+        if !is_expired(&entry_dir, now_ms) {
             continue;
         }
         match std::fs::remove_dir_all(&entry_dir) {
@@ -172,6 +229,18 @@ pub fn purge_expired(trash_root: &Path, now_ms: i64) -> Result<usize, String> {
         }
     }
     Ok(purged)
+}
+
+fn entry_dirs(trash_root: &Path) -> Result<Vec<PathBuf>, String> {
+    match std::fs::read_dir(trash_root) {
+        Ok(entries) => Ok(entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir())
+            .collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("cannot read trash {}: {e}", trash_root.display())),
+    }
 }
 
 fn ensure_trash_root(trash_root: &Path) -> Result<(), String> {

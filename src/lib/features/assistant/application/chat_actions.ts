@@ -236,6 +236,7 @@ export function register_chat_actions(
     assistant_proposals,
     () => Date.now(),
     note_links,
+    input.on_paths_moved,
   );
 
   // Disk, not the editor store: a note that has been through "Keep my changes"

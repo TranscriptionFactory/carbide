@@ -209,6 +209,14 @@ export function create_test_notes_adapter(): NotesPort {
       );
     },
 
+    list_trash(_vault_id: VaultId) {
+      return Promise.resolve([]);
+    },
+
+    delete_trashed_entries(_vault_id: VaultId, _trash_ids: string[]) {
+      return Promise.resolve();
+    },
+
     purge_expired_trash(_vault_id: VaultId): Promise<number> {
       return Promise.resolve(0);
     },

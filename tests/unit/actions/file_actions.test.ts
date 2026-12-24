@@ -47,13 +47,24 @@ function harness() {
   };
   const document = new DocumentService(port, stores.vault, stores.document);
   const reconcile = vi.fn().mockResolvedValue(undefined);
+  const on_paths_moved = vi.fn();
   register_file_actions({
     registry,
     stores,
+    on_paths_moved,
     services: { note, document },
     workspace_reconcile: reconcile,
   } as unknown as ActionRegistrationInput);
-  return { stores, registry, note, document, port, copy_markdown, reconcile };
+  return {
+    stores,
+    registry,
+    note,
+    document,
+    port,
+    copy_markdown,
+    reconcile,
+    on_paths_moved,
+  };
 }
 
 describe("file actions", () => {
@@ -252,5 +263,18 @@ describe("a pending proposal of a renamed file", () => {
       kind: "document",
       file_path: "b.csv",
     });
+  });
+
+  it("gives the chat scopes the new path", async () => {
+    const { stores, registry, on_paths_moved } = harness();
+    stores.tab.open_document_tab("a.csv", "a.csv", "csv");
+
+    await registry.execute(ACTION_IDS.file_request_rename);
+    await registry.execute(ACTION_IDS.file_update_name, "b.csv");
+    await registry.execute(ACTION_IDS.file_confirm);
+
+    expect(on_paths_moved.mock.calls).toEqual([
+      [[{ from: "a.csv", to: "b.csv" }], undefined],
+    ]);
   });
 });

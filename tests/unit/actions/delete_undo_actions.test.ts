@@ -2,6 +2,10 @@ import { make_proposal } from "../helpers/assistant_proposal_fixtures";
 import { proposal_path } from "$lib/features/assistant/types/proposal";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
+import {
+  AssistantChatStore,
+  AssistantSessionStore,
+} from "$lib/features/assistant";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { register_note_actions } from "$lib/features/note/application/note_actions";
@@ -35,6 +39,7 @@ import type { NoteMeta } from "$lib/shared/types/note";
 import type { EditorService } from "$lib/features/editor/application/editor_service";
 import type { AssetsPort } from "$lib/features/note/ports";
 import type { SecondaryEditorManager } from "$lib/features/tab/application/secondary_editor_manager.svelte";
+import type { PathMove } from "$lib/features/assistant/domain/follow_moves";
 import { toast } from "$lib/shared/ui/toast";
 import {
   is_path_same_or_descendant,
@@ -161,9 +166,19 @@ function setup() {
     () => 1,
   );
 
+  const chat = new AssistantChatStore(new AssistantSessionStore());
+  chat.store.hydrate_summaries([], vault.id);
+
   const input = {
     registry,
     stores,
+    chats_scoped_to: (path: string) => chat.chats_scoped_to(path),
+    on_paths_moved: (
+      moves: readonly PathMove[],
+      chat_ids?: readonly (string | null)[],
+    ) => {
+      chat.move_scope_paths(moves, chat_ids);
+    },
     services: {
       note: note_service,
       folder: folder_service,
@@ -185,6 +200,7 @@ function setup() {
   return {
     registry,
     stores,
+    chat,
     secondary_store,
     vault,
     notes_port,
@@ -812,5 +828,67 @@ describe("pending proposals of a deleted note", () => {
     expect(await delete_and_undo(() => undefined)).toEqual([
       ["deleted", ALPHA, "pending"],
     ]);
+  });
+});
+
+describe("the chat scopes of a deleted note", () => {
+  function ask_about(chat: AssistantChatStore, path: NotePath): string {
+    chat.start_new_session();
+    chat.set_scope({ notes: [path] });
+    chat.add_user_message("question");
+    return chat.active_id ?? "";
+  }
+
+  it("follow the note to its new name, and a chat about the newer note stays", async () => {
+    const ctx = setup();
+    const disk = attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
+    const about_deleted = ask_about(ctx.chat, ALPHA);
+    await ctx.registry.execute(
+      ACTION_IDS.note_request_delete,
+      note_meta(ALPHA),
+    );
+    occupy_note(ctx, disk, ALPHA);
+    const about_newer = ask_about(ctx.chat, ALPHA);
+
+    await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+
+    expect(ctx.chat.store.get(about_deleted)?.scope.notes).toEqual([ALPHA_2]);
+    expect(ctx.chat.store.get(about_newer)?.scope.notes).toEqual([ALPHA]);
+    expect(ctx.chat.scope.notes).toEqual([ALPHA]);
+  });
+
+  it("follow in a chat that has no message yet", async () => {
+    const ctx = setup();
+    const disk = attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
+    ctx.chat.set_scope({ notes: [ALPHA] });
+    await ctx.registry.execute(
+      ACTION_IDS.note_request_delete,
+      note_meta(ALPHA),
+    );
+    occupy_note(ctx, disk, ALPHA);
+
+    await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+
+    expect(ctx.chat.scope.notes).toEqual([ALPHA_2]);
+  });
+});
+
+describe("a tab whose path has other upper and lower case than the deleted folder", () => {
+  it("follows the folder to its new name", async () => {
+    const ctx = setup();
+    attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
+    ctx.stores.tab.open_tab(OTHER, "other");
+    ctx.stores.tab.open_tab(as_note_path("Docs/Alpha.md"), "Alpha");
+    await ctx.registry.execute(ACTION_IDS.folder_request_delete, "docs");
+    expect(ctx.tab_ids()).toEqual([OTHER]);
+    vi.spyOn(ctx.notes_port, "restore_trashed_entry").mockResolvedValue({
+      path: "docs-2",
+      is_dir: true,
+      note_paths: ["docs-2/alpha.md", "docs-2/beta.md"],
+    });
+
+    await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+
+    expect(ctx.tab_ids()).toEqual([OTHER, "docs-2/Alpha.md"]);
   });
 });

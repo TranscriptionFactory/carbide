@@ -65,10 +65,12 @@ function setup() {
       reset_rename_operation: vi.fn(),
     },
   };
+  const on_paths_moved = vi.fn();
   const input = {
     registry,
     stores,
     services,
+    on_paths_moved,
     default_mount_config: {
       reset_app_state: false,
       bootstrap_default_vault_path: null,
@@ -81,7 +83,7 @@ function setup() {
   });
   register_note_actions(input);
   register_folder_actions(input);
-  return { registry, stores, services };
+  return { registry, stores, services, on_paths_moved };
 }
 
 async function start(
@@ -332,5 +334,60 @@ describe("a pending proposal after a rename", () => {
     await registry.execute(ACTION_IDS.note_commit_inline_rename);
 
     expect(paths(stores)).toEqual(["docs/beta.md"]);
+  });
+});
+
+describe("the chat scopes after a rename", () => {
+  it("get the new path of a note that the file tree renamed", async () => {
+    const { registry, on_paths_moved } = setup();
+
+    await start(registry, "note", NOTE_PATH, "gamma");
+    await registry.execute(ACTION_IDS.note_commit_inline_rename);
+
+    expect(on_paths_moved.mock.calls).toEqual([
+      [[{ from: "docs/beta.md", to: "docs/gamma.md" }], undefined],
+    ]);
+  });
+
+  it("get the new path of a note that the rename dialog renamed", async () => {
+    const { registry, on_paths_moved } = setup();
+
+    await registry.execute(ACTION_IDS.note_request_rename, note_meta());
+    await registry.execute(ACTION_IDS.note_update_rename_name, "gamma");
+    await registry.execute(ACTION_IDS.note_confirm_rename);
+
+    expect(on_paths_moved.mock.calls).toEqual([
+      [[{ from: "docs/beta.md", to: "docs/gamma.md" }], undefined],
+    ]);
+  });
+
+  it("get the new path of a renamed folder", async () => {
+    const { registry, on_paths_moved } = setup();
+
+    await start(registry, "folder", "docs", "papers");
+    await registry.execute(ACTION_IDS.folder_commit_inline_rename);
+
+    expect(on_paths_moved.mock.calls).toEqual([
+      [[{ from: "docs", to: "papers" }], undefined],
+    ]);
+  });
+
+  it("stay when the rename fails or another vault opened during it", async () => {
+    const { registry, stores, services, on_paths_moved } = setup();
+    services.note.rename_note.mockResolvedValueOnce({
+      status: "failed",
+      error: "disk full",
+    });
+    await start(registry, "note", NOTE_PATH, "gamma");
+    await registry.execute(ACTION_IDS.note_commit_inline_rename);
+
+    services.note.rename_note.mockImplementationOnce(() => {
+      stores.vault.set_vault(create_test_vault({ id: "other" as VaultId }));
+      return Promise.resolve({ status: "renamed" });
+    });
+    await registry.execute(ACTION_IDS.note_commit_inline_rename);
+
+    expect(services.note.rename_note).toHaveBeenCalledTimes(2);
+    expect(on_paths_moved).not.toHaveBeenCalled();
   });
 });

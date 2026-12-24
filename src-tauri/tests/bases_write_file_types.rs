@@ -1,7 +1,9 @@
 use crate::features::bases::service::{
     delete_view_file, write_note_property, write_view_file, BaseViewDefinition,
 };
+use crate::features::notes::trash::restore_from_trash;
 use std::fs;
+use std::path::PathBuf;
 use tempfile::TempDir;
 
 const BINARY: &[u8] = b"\x89PNG\r\n\x1a\n\x00\xff\xfe\x80";
@@ -12,6 +14,10 @@ fn vault_with(rel: &str, bytes: &[u8]) -> TempDir {
     fs::create_dir_all(abs.parent().expect("parent")).expect("create parent");
     fs::write(abs, bytes).expect("write file");
     dir
+}
+
+fn trash_root(vault: &TempDir) -> PathBuf {
+    vault.path().join(".carbide").join("trash")
 }
 
 fn view() -> BaseViewDefinition {
@@ -57,7 +63,7 @@ fn a_view_save_or_delete_refuses_a_file_that_is_not_a_saved_view() {
         let vault = vault_with(rel, b"original");
 
         let saved = write_view_file(vault.path(), rel, &view());
-        let deleted = delete_view_file(vault.path(), rel);
+        let deleted = delete_view_file(vault.path(), &trash_root(&vault), rel);
 
         let bytes = fs::read(vault.path().join(rel)).expect("the file stays");
         assert_eq!(bytes, b"original", "{rel} changed");
@@ -76,6 +82,13 @@ fn a_saved_view_is_written_and_deleted() {
     let json = fs::read_to_string(vault.path().join(rel)).expect("read view");
     assert!(json.contains("\"name\": \"Mine\""));
 
-    delete_view_file(vault.path(), rel).expect("delete view");
+    let trashed =
+        delete_view_file(vault.path(), &trash_root(&vault), rel).expect("delete view");
     assert!(!vault.path().join(rel).exists());
+
+    let restored =
+        restore_from_trash(&trash_root(&vault), vault.path(), &trashed.trash_id).expect("restore");
+    assert_eq!(restored.path, rel);
+    let restored_json = fs::read_to_string(vault.path().join(rel)).expect("read restored view");
+    assert_eq!(restored_json, json);
 }

@@ -117,7 +117,7 @@ export function create_test_ports(): Ports {
       save_view: () => Promise.resolve(),
       load_view: () => Promise.reject("Not found"),
       list_views: () => Promise.resolve([]),
-      delete_view: () => Promise.resolve(),
+      delete_view: () => Promise.resolve({ trash_id: "trash:view" }),
       update_property: () => Promise.resolve(),
       seed_default_views: () => Promise.resolve(0),
     },
@@ -289,7 +289,7 @@ export function create_test_ports(): Ports {
       list: () => Promise.resolve([]),
       read: () => Promise.resolve(""),
       write: () => Promise.resolve(),
-      remove: () => Promise.resolve(),
+      move_to_trash: () => Promise.resolve({ trash_id: "trash:query" }),
     },
     assistant_permissions: {
       respond: () => Promise.resolve(),

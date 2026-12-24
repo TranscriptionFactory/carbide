@@ -99,6 +99,7 @@ export const COMMAND_TO_ACTION_ID: Record<CommandId, string> = {
   iwe_create_link: ACTION_IDS.iwe_create_link,
   delete_note: ACTION_IDS.note_request_delete,
   undo_delete: ACTION_IDS.note_undo_delete,
+  recently_deleted: ACTION_IDS.trash_open,
   duplicate_note: ACTION_IDS.file_duplicate,
   copy_as_markdown: ACTION_IDS.note_copy_markdown,
   copy_as_html: ACTION_IDS.note_copy_html,

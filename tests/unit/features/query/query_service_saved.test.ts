@@ -38,7 +38,7 @@ function make_saved_query_port(
     list: vi.fn().mockResolvedValue([]),
     read: vi.fn().mockResolvedValue(""),
     write: vi.fn().mockResolvedValue(undefined),
-    remove: vi.fn().mockResolvedValue(undefined),
+    move_to_trash: vi.fn().mockResolvedValue({ trash_id: "t1" }),
     ...overrides,
   };
 }
@@ -165,13 +165,15 @@ describe("QueryService saved queries", () => {
 
       await service.delete_saved("test.query");
 
-      expect(port.remove).toHaveBeenCalledWith(VAULT_ID, "test.query");
+      expect(port.move_to_trash).toHaveBeenCalledWith(VAULT_ID, "test.query");
       expect(store.saved_queries).toHaveLength(0);
       expect(store.active_saved_path).toBeNull();
     });
 
     it("surfaces delete error via OpStore", async () => {
-      vi.mocked(port.remove).mockRejectedValue(new Error("permission denied"));
+      vi.mocked(port.move_to_trash).mockRejectedValue(
+        new Error("permission denied"),
+      );
       store.set_saved_queries([
         { path: "test.query", name: "test", mtime_ms: 0, size_bytes: 0 },
       ]);

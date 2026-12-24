@@ -1,4 +1,4 @@
-import { follow_moved_proposals } from "$lib/features/assistant";
+import { follow_moved_paths } from "$lib/features/assistant";
 import { open_active_tab_note } from "$lib/features/tab";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
@@ -116,7 +116,7 @@ export function register_file_actions(input: ActionRegistrationInput) {
               throw new Error("The destination is already open");
             const vault_id = stores.vault.vault?.id;
             await services.note.rename_file(dialog.path, target);
-            follow_moved_proposals(input, vault_id, [
+            follow_moved_paths(input, vault_id, [
               { from: dialog.path, to: target },
             ]);
             services.document.rename_document(dialog.path, target);
