@@ -78,8 +78,14 @@
     return `Enter a new name for ${note?.title ?? "this note"}.`;
   }
 
+  // The parent replaces its state object on each key, which marks `open` as
+  // changed. The derived value changes only when the name field appears.
+  const is_name_field_shown = $derived(
+    open && !error && !show_overwrite_confirm,
+  );
+
   $effect(() => {
-    if (open && !error && !show_overwrite_confirm && input_el) {
+    if (is_name_field_shown && input_el) {
       const el = input_el;
       void tick().then(() => {
         el.focus();
