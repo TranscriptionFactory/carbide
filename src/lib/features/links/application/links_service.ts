@@ -12,7 +12,7 @@ import type { TagPort } from "$lib/features/tags";
 import type { NoteService } from "$lib/features/note";
 import type { TabStore } from "$lib/features/tab";
 import type { NoteMeta } from "$lib/shared/types/note";
-import type { NoteSearchHit, OrphanLink } from "$lib/shared/types/search";
+import type { NoteSearchHit } from "$lib/shared/types/search";
 import { as_markdown_text, as_note_path } from "$lib/shared/types/ids";
 import { create_logger } from "$lib/shared/utils/logger";
 import { error_message } from "$lib/shared/utils/error_message";
