@@ -1,3 +1,5 @@
+use comrak::nodes::{Node, NodeValue};
+use comrak::{parse_document, Arena, Options};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -73,6 +75,7 @@ pub fn prepare_native_proposal(vault_id: String, path: String, base_content: Str
         match &operation.edit {
             EditKind::ReplaceSpan { start, end, .. } if start > end || *end as usize > base_content.encode_utf16().count() || !utf16_boundary(&base_content, *start) || !utf16_boundary(&base_content, *end) => return Err("invalid replacement span".into()),
             EditKind::InsertAtHeading { heading, .. } if heading.trim().is_empty() => return Err("heading must not be empty".into()),
+            EditKind::InsertAtHeading { heading, .. } => { find_heading(&base_content, heading)?; }
             EditKind::SetFrontmatter { key, .. } if key.trim().is_empty() || ["__proto__", "constructor", "prototype"].contains(&key.as_str()) => return Err("invalid frontmatter key".into()),
             EditKind::RenameWithRepair { to_path } if to_path == &path || operation_count != 1 || !valid_operation_path(to_path) => return Err("invalid rename target".into()),
             _ => {}
@@ -80,6 +83,62 @@ pub fn prepare_native_proposal(vault_id: String, path: String, base_content: Str
     }
     if !valid_operation_path(&path) { return Err("invalid note path".into()); }
     Ok(NativeProposal { vault_id, path, base_content, operations })
+}
+
+/// Gives the last line of the one heading that `heading` names. The editor finds
+/// it again with `find_heading` in `edit_operations.ts`, and the two must agree:
+/// `tests/fixtures/heading_match_cases.json` holds the cases of the two.
+pub(crate) fn find_heading(content: &str, heading: &str) -> Result<usize, String> {
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
+    let skipped = frontmatter_line_count(content);
+    let lines: Vec<&str> = content.split('\n').skip(skipped).collect();
+    let wanted = without_heading_markers(heading);
+    let arena = Arena::new();
+    let matches: Vec<(usize, usize)> = parse_document(&arena, &lines.join("\n"), &Options::default())
+        .children()
+        .filter(|node| matches!(node.data().value, NodeValue::Heading(_)))
+        .filter_map(|node| {
+            let position = node.data().sourcepos;
+            let (first, last) = (position.start.line, position.end.line);
+            let source = lines.get(first - 1..last)?.join("\n");
+            let is_match = heading_text(node) == wanted || without_heading_markers(&source) == wanted;
+            is_match.then_some((first + skipped, last + skipped))
+        })
+        .collect();
+    match matches[..] {
+        [(_, last)] => Ok(last),
+        [] => Err(format!("heading \"{wanted}\" is not in the note. Nothing was proposed. Call read_note and send the text of one heading of the note.")),
+        _ => {
+            let found: Vec<_> = matches.iter().map(|(first, _)| first.to_string()).collect();
+            Err(format!("heading \"{wanted}\" is in the note {} times, at lines {}. Nothing was proposed. Use old_string and new_string with text that is in the note one time.", found.len(), found.join(", ")))
+        }
+    }
+}
+
+fn frontmatter_line_count(content: &str) -> usize {
+    let is_fence = |line: &&str| line.trim_end_matches([' ', '\t', '\r']) == "---";
+    let mut lines = content.split('\n');
+    if !lines.next().as_ref().is_some_and(is_fence) { return 0; }
+    lines.position(|line| is_fence(&line)).map_or(0, |end| end + 2)
+}
+
+fn heading_text<'a>(heading: Node<'a>) -> String {
+    heading.descendants().map(|node| match &node.data().value {
+        NodeValue::Text(text) => text.to_string(),
+        NodeValue::Code(code) => code.literal.clone(),
+        NodeValue::HtmlInline(html) => html.clone(),
+        NodeValue::SoftBreak => "\n".into(),
+        _ => String::new(),
+    }).collect()
+}
+
+fn without_heading_markers(line: &str) -> &str {
+    let line = line.trim_matches([' ', '\t', '\r', '\n']);
+    let text = line.trim_start_matches('#');
+    if (1..=6).contains(&(line.len() - text.len())) && text.starts_with([' ', '\t']) {
+        return text.trim_start_matches([' ', '\t']);
+    }
+    line
 }
 
 fn valid_operation_path(path: &str) -> bool {

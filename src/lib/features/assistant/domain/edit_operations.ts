@@ -307,28 +307,53 @@ function holds_same_properties(source: string, expected: Document): boolean {
   );
 }
 
+type HeadingPart = { value?: string; alt?: string | null; children?: unknown };
+
+function heading_text(node: HeadingPart): string {
+  if (Array.isArray(node.children))
+    return (node.children as HeadingPart[]).map(heading_text).join("");
+  return node.value ?? node.alt ?? "";
+}
+
+function without_heading_markers(line: string): string {
+  return line
+    .replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "")
+    .replace(/^#{1,6}[ \t]+/, "");
+}
+
+// The Rust note tools use the same rule, so that an agent gets a true answer:
+// tests/fixtures/heading_match_cases.json holds the cases of the two.
+function find_heading(
+  base: string,
+  heading: string,
+): { start: number; end: number } {
+  const wanted = without_heading_markers(heading);
+  // The parser drops a byte order mark and does not count it.
+  const shift = base.startsWith("\ufeff") ? 1 : 0;
+  const matches = heading_parser.parse(base).children.flatMap((node) => {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (node.type !== "heading" || start === undefined || end === undefined)
+      return [];
+    const span = { start: start + shift, end: end + shift };
+    return heading_text(node) === wanted ||
+      without_heading_markers(base.slice(span.start, span.end)) === wanted
+      ? [span]
+      : [];
+  });
+  const [match] = matches;
+  if (match === undefined || matches.length > 1)
+    throw new Error("Heading must resolve uniquely");
+  return match;
+}
+
 function operation_span(base: string, operation: EditOperation): Span {
   const hunk_id = operation.hunk_id;
   switch (operation.kind) {
     case "replace_span":
       return { ...operation };
     case "insert_at_heading": {
-      const headings = heading_parser
-        .parse(base)
-        .children.filter((node) => node.type === "heading");
-      const matches = headings.filter(
-        (node) =>
-          node.type === "heading" &&
-          node.children
-            .map((child) => ("value" in child ? child.value : ""))
-            .join("") === operation.heading,
-      );
-      if (matches.length !== 1)
-        throw new Error("Heading must resolve uniquely");
-      const start = matches[0]?.position?.start.offset;
-      const end = matches[0]?.position?.end.offset;
-      if (start === undefined || end === undefined)
-        throw new Error("Heading position is missing");
+      const { start, end } = find_heading(base, operation.heading);
       return {
         start,
         end,
