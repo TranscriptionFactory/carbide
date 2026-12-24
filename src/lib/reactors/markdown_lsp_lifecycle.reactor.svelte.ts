@@ -142,15 +142,10 @@ export function create_markdown_lsp_lifecycle_reactor(
       void markdown_lsp_service
         .start(provider, custom_path || undefined, start_options)
         .then((result) => {
-          if (result?.effective_provider) {
-            active_vault_id = vault_id;
-            last_requested_start_key = requested_start_key;
-            failed_start_key = "";
-            failed_attempts = 0;
-            retry_ready = true;
-            return;
-          }
-          if (markdown_lsp_store?.awaiting_iwe_approval) {
+          if (
+            result?.effective_provider ||
+            markdown_lsp_store?.awaiting_iwe_approval
+          ) {
             active_vault_id = vault_id;
             last_requested_start_key = requested_start_key;
             failed_start_key = "";
