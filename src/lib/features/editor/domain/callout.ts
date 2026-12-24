@@ -55,11 +55,22 @@ const CALLOUT_COLOR_SET = new Set<string>([...CALLOUT_COLORS, "grey"]);
 const HEX_COLOR_RE =
   /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 
+const MARKDOWN_ESCAPE_RE = /\\([!-/:-@[-`{-~])/g;
+const DIRECTIVE_UNSAFE_RE = /[\\`*~<&$]|=(?==)|(?<!\w)_|_(?!\w)/g;
+
+export function unescape_markdown(source: string): string {
+  return source.replace(MARKDOWN_ESCAPE_RE, "$1");
+}
+
+export function escape_directive_text(text: string): string {
+  return text.replace(DIRECTIVE_UNSAFE_RE, "\\$&");
+}
+
 export function sanitize_callout_color(
   raw: string | null | undefined,
 ): string | null {
   if (!raw) return null;
-  const trimmed = raw.trim();
+  const trimmed = unescape_markdown(raw).trim();
   if (!trimmed) return null;
   if (HEX_COLOR_RE.test(trimmed)) return trimmed;
   const lower = trimmed.toLowerCase();
@@ -67,8 +78,9 @@ export function sanitize_callout_color(
   return null;
 }
 
-// The type and the metadata are the text of the note. Display them only through
-// canonical_callout_type and sanitize_callout_color.
+// The type and the metadata are Markdown source, with its escapes, so a save
+// writes the bytes of the note. Display them only through canonical_callout_type
+// and sanitize_callout_color.
 export type CalloutDirective = {
   callout_type: string;
   title: string;
@@ -132,9 +144,13 @@ export function parse_callout_directive(text: string): CalloutData | null {
 
 export function format_callout_directive(data: CalloutDirective): string {
   const fold_marker = data.foldable ? (data.default_folded ? "-" : "+") : "";
-  const default_title = default_callout_title(data.callout_type);
+  const default_title = default_callout_title(
+    unescape_markdown(data.callout_type),
+  );
   const title_part =
-    data.title && data.title !== default_title ? ` ${data.title}` : "";
+    data.title && unescape_markdown(data.title) !== default_title
+      ? ` ${data.title}`
+      : "";
   const metadata_part = data.metadata === null ? "" : `|${data.metadata}`;
   return `[!${data.callout_type}${metadata_part}]${fold_marker}${title_part}`;
 }

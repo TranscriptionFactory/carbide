@@ -13,6 +13,7 @@ import { liftTarget } from "prosemirror-transform";
 import { wrapInList, liftListItem } from "prosemirror-schema-list";
 import {
   CALLOUT_DIRECTIVE_RE,
+  escape_directive_text,
   parse_callout_directive,
 } from "$lib/features/editor/domain/callout";
 import { code_block_from_block } from "./inline_source_text";
@@ -596,8 +597,8 @@ export function callout_from_quote(
   const folded = data.default_folded;
   const callout = schema.nodes.callout.create(
     {
-      callout_type: data.callout_type,
-      callout_color: data.metadata,
+      callout_type: escape_directive_text(data.callout_type),
+      callout_color: data.metadata && escape_directive_text(data.metadata),
       foldable: data.foldable,
       default_folded: folded,
       folded,
