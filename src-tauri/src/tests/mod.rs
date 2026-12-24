@@ -531,3 +531,7 @@ mod iwe_vault_writes;
 
 #[path = "../../tests/atomic_write_staging.rs"]
 mod atomic_write_staging;
+
+#[cfg(unix)]
+#[path = "../../tests/vault_config_links.rs"]
+mod vault_config_links;
