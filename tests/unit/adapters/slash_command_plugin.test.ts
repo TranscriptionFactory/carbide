@@ -182,10 +182,10 @@ describe("extract_slash_query_from_state", () => {
     ).toBeNull();
   });
 
-  it("returns null when inside a list item", () => {
-    expect(
-      extract_slash_query_from_state(make_list_item_state("/h1")),
-    ).toBeNull();
+  it("finds the query inside a list item", () => {
+    expect(extract_slash_query_from_state(make_list_item_state("/h1"))).toEqual(
+      { query: "h1", from: 3 },
+    );
   });
 
   it("returns null when selection is not empty (range selection)", () => {

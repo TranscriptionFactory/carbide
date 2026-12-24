@@ -1,6 +1,13 @@
 import { keymap } from "prosemirror-keymap";
+import { chainCommands } from "prosemirror-commands";
 import { TextSelection, type Command, type Plugin } from "prosemirror-state";
-import { cellAround, goToNextCell, tableEditing } from "prosemirror-tables";
+import {
+  addRowAfter,
+  cellAround,
+  goToNextCell,
+  selectionCell,
+  tableEditing,
+} from "prosemirror-tables";
 import type { Node as PmNode } from "prosemirror-model";
 import { is_inline_html_break } from "$lib/shared/html";
 import { create_table_toolbar_prose_plugin } from "../adapters/table_toolbar_plugin";
@@ -51,6 +58,30 @@ function cross_cell_line_break(dir: -1 | 1): Command {
 const cross_break_left = cross_cell_line_break(-1);
 const cross_break_right = cross_cell_line_break(1);
 
+// Markdown keeps the alignment of a column in the header row, so a new cell
+// takes it from there.
+const add_row_and_enter_it: Command = (state, dispatch) =>
+  addRowAfter(
+    state,
+    dispatch &&
+      ((tr) => {
+        const $cell = selectionCell(state);
+        const row_pos = $cell.after();
+        const header = $cell.node(-1).firstChild;
+        let cell_pos = row_pos + 1;
+        tr.doc.nodeAt(row_pos)?.forEach((cell, _offset, column) => {
+          const alignment: unknown =
+            header?.maybeChild(column)?.attrs["alignment"];
+          tr.setNodeMarkup(cell_pos, undefined, { ...cell.attrs, alignment });
+          cell_pos += cell.nodeSize;
+        });
+        const $row_start = tr.doc.resolve(row_pos + 1);
+        const target = TextSelection.findFrom($row_start, 1, true);
+        if (target) tr.setSelection(target);
+        dispatch(tr.scrollIntoView());
+      }),
+  );
+
 export function create_table_enter_plugin(): Plugin {
   return keymap({
     Enter: insert_cell_line_break,
@@ -66,7 +97,7 @@ export function create_table_enter_plugin(): Plugin {
 export function create_table_extension(): EditorExtension {
   const plugins: Plugin[] = [
     keymap({
-      Tab: goToNextCell(1),
+      Tab: chainCommands(goToNextCell(1), add_row_and_enter_it),
       "Shift-Tab": goToNextCell(-1),
     }),
     tableEditing({ allowTableNodeSelection: true }),

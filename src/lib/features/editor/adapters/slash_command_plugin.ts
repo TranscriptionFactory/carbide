@@ -2,10 +2,14 @@ import {
   Plugin,
   PluginKey,
   TextSelection,
-  type EditorState,
+  EditorState,
   type Transaction,
 } from "prosemirror-state";
-import { Fragment, type Node as PmNode } from "prosemirror-model";
+import {
+  Fragment,
+  type Node as PmNode,
+  type ResolvedPos,
+} from "prosemirror-model";
 import type { EditorView } from "prosemirror-view";
 import {
   create_cursor_anchor,
@@ -28,12 +32,16 @@ import { PREVIEW_BUILDERS, build_preview } from "./slash_command_previews";
 import {
   in_closed_container,
   insert_after_closed_container,
+  selected_list_kind,
+  toggle_list,
+  type ListKind,
 } from "./block_transforms";
 import {
   are_inline_properties_shown,
   mark_frontmatter_inserted,
 } from "./frontmatter_view_plugin";
 import { code_block_from_inline } from "./inline_source_text";
+import { inline_text } from "./inline_text";
 import { pick_image_payload } from "./formatting_toolbar_commands";
 import type { PastedImagePayload } from "$lib/shared/types/editor";
 import {
@@ -87,11 +95,8 @@ export function extract_slash_query_from_state(
   if (!$from.parent.isTextblock) return null;
   if ($from.parent.type.name === "code_block") return null;
   if ($from.parent.type.name === "math_block") return null;
-  for (let depth = $from.depth; depth >= 0; depth--) {
-    if ($from.node(depth).type.name === "list_item") return null;
-  }
 
-  const text = $from.parent.textBetween(0, $from.parentOffset);
+  const text = inline_text($from.parent, $from.parentOffset);
   const first_non_whitespace_index = text.search(/\S/);
   if (first_non_whitespace_index === -1) return null;
   if (text[first_non_whitespace_index] !== "/") return null;
@@ -143,6 +148,12 @@ function block_after_cursor(state: EditorState): PmNode {
     : state.schema.node("paragraph", null, rest);
 }
 
+// A list item starts with a paragraph. A different block goes below an empty
+// one, which the serializer writes as `- ## Title`.
+function starts_list_item($pos: ResolvedPos): boolean {
+  return $pos.node(-1).type.name === "list_item" && $pos.index(-1) === 0;
+}
+
 function replace_line(
   state: EditorState,
   from: number,
@@ -155,6 +166,12 @@ function replace_line(
     if (start !== null) return { tr, start };
   }
   const start = $pos.before();
+  if (starts_list_item($pos)) {
+    const lead = state.schema.node("paragraph");
+    const content = Fragment.from(lead).append(Fragment.from(blocks));
+    const tr = state.tr.replaceWith(start, $pos.after(), content);
+    return { tr, start: start + lead.nodeSize };
+  }
   return { tr: state.tr.replaceWith(start, $pos.after(), blocks), start };
 }
 
@@ -182,8 +199,11 @@ function make_heading_insert(level: number) {
     const { state } = view;
     const heading_type = state.schema.nodes["heading"];
     if (!heading_type) return;
-    if (in_closed_container(state.doc.resolve(from))) {
-      insert_in_place_of_line(view, from, heading_type.create({ level }));
+    const $from = state.doc.resolve(from);
+    if (in_closed_container($from) || starts_list_item($from)) {
+      const content = content_for_block(state);
+      const heading = heading_type.create({ level }, content);
+      insert_in_place_of_line(view, from, heading);
       return;
     }
     const cursor = state.selection.from;
@@ -217,6 +237,7 @@ function make_code_block_insert() {
     const index = $from.index(-1);
     if (
       !in_closed_container($from) &&
+      !starts_list_item($from) &&
       !$from.node(-1).canReplaceWith(index, index + 1, code_type)
     ) {
       view.dispatch(state.tr.delete(from, state.selection.from));
@@ -274,8 +295,26 @@ function make_callout_insert(callout_type: string) {
   };
 }
 
-function make_list_insert(list_type_name: string) {
+function change_item_list(
+  view: EditorView,
+  from: number,
+  kind: ListKind,
+): boolean {
+  if (!starts_list_item(view.state.doc.resolve(from))) return false;
+  const tr = view.state.tr.delete(from, view.state.selection.from);
+  if (selected_list_kind(tr.selection) !== kind) {
+    const { doc, selection } = tr;
+    toggle_list(kind)(EditorState.create({ doc, selection }), (change) => {
+      for (const step of change.steps) tr.step(step);
+    });
+  }
+  view.dispatch(tr.scrollIntoView());
+  return true;
+}
+
+function make_list_insert(list_type_name: "bullet_list" | "ordered_list") {
   return (view: EditorView, from: number) => {
+    if (change_item_list(view, from, list_type_name)) return;
     const { state } = view;
     const list = state.schema.nodes[list_type_name];
     const item = state.schema.nodes["list_item"];
@@ -295,6 +334,7 @@ function make_list_insert(list_type_name: string) {
 
 function make_todo_insert() {
   return (view: EditorView, from: number) => {
+    if (change_item_list(view, from, "task_list")) return;
     const { state } = view;
     const list = state.schema.nodes["bullet_list"];
     const item = state.schema.nodes["list_item"];

@@ -27,6 +27,7 @@ import { create_typography_prose_plugin } from "../adapters/typography_plugin";
 import { create_outline_prose_plugin } from "../adapters/outline_plugin";
 import { create_block_input_rules_prose_plugin } from "../adapters/block_input_rules_plugin";
 import { create_turn_into_command } from "../adapters/block_transforms";
+import { move_blocks } from "../adapters/block_move_command";
 import type { EditorExtension, PluginContext } from "./types";
 
 function extend_selection_down(
@@ -176,6 +177,8 @@ export function create_core_extension(ctx: PluginContext): EditorExtension {
     keymap({
       "Mod-Shift-ArrowDown": extend_selection_down,
       "Mod-Shift-ArrowUp": extend_selection_up,
+      "Alt-ArrowUp": move_blocks("up"),
+      "Alt-ArrowDown": move_blocks("down"),
     }),
   );
 
