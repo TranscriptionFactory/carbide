@@ -141,7 +141,11 @@ describe("a write the agent makes after Stop", () => {
       label: "Refresh",
       execute: () => undefined,
     });
-    h.stores.tab = { find_tab_by_path: () => null, active_tab_id: null };
+    h.stores.tab = {
+      find_tab_by_path: () => null,
+      active_tab_id: null,
+      conflicted_note_paths: new Map(),
+    };
     const { ended } = await h.start_turn("agent job", "agent");
     return { h, ended, write_note_content };
   }

@@ -15,6 +15,7 @@ import type {
 } from "$lib/features/assistant/types/session";
 import { should_attach_open_note_images } from "$lib/features/assistant/domain/open_note_images";
 import { paths_changed_by } from "$lib/features/assistant/domain/agent_file_ops";
+import type { RestoredNote } from "$lib/features/assistant/domain/agent_note_sync";
 import { should_autotitle } from "$lib/features/assistant";
 import type { AssistantChatService } from "$lib/features/assistant/application/assistant_chat_service";
 import { build_chat_query_input } from "$lib/features/assistant/application/chat_query_input";
@@ -215,8 +216,10 @@ export function register_chat_actions(
     note_links,
   } = input;
 
-  const sync_changed_notes = (paths: string[]) =>
-    sync_notes({ stores, services }, paths);
+  const sync_changed_notes = (
+    paths: string[],
+    restored: readonly RestoredNote[],
+  ) => sync_notes({ stores, services }, paths, restored);
 
   const agent_proposals = new AgentProposalService(
     services.git,
@@ -283,6 +286,7 @@ export function register_chat_actions(
     read_note_snapshot,
     { proposals: assistant_proposals, ops: stores.op },
     push_auto_approve,
+    () => [...stores.tab.conflicted_note_paths.values()].map(String),
   );
 
   function get_providers(): AiProviderConfig[] {
@@ -339,8 +343,6 @@ export function register_chat_actions(
   // The mode the composer shows says nothing about the run in flight, so each
   // stop action ends the turn whatever its kind.
   function stop_open_turn() {
-    // An aborted agent turn still resolves as `done`, so the stop itself is
-    // the only signal that the queued prompt must not send.
     chat_store.restore_queued_prompt();
     stop_turn(chat_store.active_id);
   }
@@ -369,7 +371,7 @@ export function register_chat_actions(
     const session = assistant_sessions.get(session_id);
     if (!session || !should_autotitle(session)) return;
     const replies = session.messages.filter(
-      (m) => m.role === "assistant" && !m.notice,
+      (m) => m.role === "assistant" && !m.notice && !m.stopped,
     );
     if (replies.length !== 1) return;
     const title = await session_service.generate_title(
@@ -465,34 +467,43 @@ export function register_chat_actions(
     const { scope, attached_document: attached } = chat_store;
 
     const open_note = stores.editor.open_note;
-    let image_parts: AiImagePart[] = [];
-    if (
-      open_note &&
+    const has_note_images =
+      open_note !== null &&
       should_attach_open_note_images({
         question,
         scope,
         note_path: String(open_note.meta.path),
         note_title: String(open_note.meta.title),
-      })
-    ) {
-      image_parts = await collect_open_note_image_parts(input);
-    }
-
-    // The attachment resolves fresh from the open buffer at submit time
-    // (snapshot chip, live content). A closed tab silently drops out of the
-    // turn — the chip renders "(closed)" as the signal.
-    const attachment = attached
-      ? (documents.read_document(attached.path) ?? undefined)
-      : undefined;
+      });
+    const abandon = () => {
+      stores.op.reset(op_key);
+      chat_store.restore_queued_prompt(session_id);
+      return null;
+    };
 
     let context_stats: AssistantContextStats | null = null;
     let run_started = false;
     try {
+      const image_parts: AiImagePart[] = has_note_images
+        ? await collect_open_note_image_parts(input)
+        : [];
+      // The query searches the vault that is open when it starts.
+      if (!is_live() || vault_id !== stores.vault.active_vault_id) {
+        return abandon();
+      }
+
+      // The attachment resolves fresh from the open buffer at submit time
+      // (snapshot chip, live content). A closed tab silently drops out of the
+      // turn — the chip renders "(closed)" as the signal.
+      const attachment = attached
+        ? (documents.read_document(attached.path) ?? undefined)
+        : undefined;
+
       let errored = false;
       // The service yields `done` only on a natural finish: a stopped run ends
       // the stream without it, and an errored one yields `error` instead.
       let completed = false;
-      for await (const event of chat_service.query(
+      const query_input = () =>
         build_chat_query_input({
           question,
           provider_config: provider,
@@ -506,8 +517,11 @@ export function register_chat_actions(
             run_started = true;
             turn.on_run_started(handle);
           },
-        }),
-      )) {
+        });
+      const events = chat_store.is_stop_requested(session_id)
+        ? []
+        : chat_service.query(query_input());
+      for await (const event of events) {
         if (!is_live()) break;
         // Stopped while retrieval ran: leave before the service starts a run.
         if (!run_started && chat_store.is_stop_requested(session_id)) break;
@@ -538,27 +552,21 @@ export function register_chat_actions(
           completed = true;
         }
       }
-      if (!is_live()) {
-        stores.op.reset(op_key);
-        chat_store.restore_queued_prompt(session_id);
-        return null;
-      }
+      if (!is_live()) return abandon();
       if (!errored) {
         if (completed) chat_store.finish_streaming(session_id);
         else chat_store.stop_streaming(session_id);
         stores.op.succeed(op_key);
-        if (completed) announce("Vault chat reply ready");
+      }
+      if (completed) {
+        announce("Vault chat reply ready");
         void maybe_autotitle(provider, session_id, vault_id);
       }
       // D4: a turn that never completed was stopped or failed, and neither is
       // consent to send. The queued prompt goes back to the composer.
       if (!completed) chat_store.restore_queued_prompt(session_id);
     } catch (err) {
-      if (!is_live()) {
-        stores.op.reset(op_key);
-        chat_store.restore_queued_prompt(session_id);
-        return null;
-      }
+      if (!is_live()) return abandon();
       const message = error_message(err);
       chat_store.fail_streaming(message, undefined, session_id);
       stores.op.fail(op_key, message);
@@ -620,6 +628,9 @@ export function register_chat_actions(
       stores.op.succeed(op_key);
       announce("Vault chat reply ready");
       void maybe_autotitle(provider, session_id, vault_id);
+    } else if (result.status === "stopped") {
+      stores.op.succeed(op_key);
+      chat_store.restore_queued_prompt(session_id);
     } else if (result.status === "refused") {
       stores.op.reset(op_key);
       toast.error(result.message);

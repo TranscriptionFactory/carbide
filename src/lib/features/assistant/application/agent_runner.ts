@@ -2,6 +2,7 @@ import type { OpStore } from "$lib/app/orchestration/op_store.svelte";
 import type { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import { PROPOSAL_MUTATION_OP } from "$lib/features/assistant/types/proposal";
 import { create_logger } from "$lib/shared/utils/logger";
+import { paths_equal_ignore_case } from "$lib/shared/utils/path";
 import { error_message } from "$lib/shared/utils/error_message";
 import { chat_policy } from "$lib/features/ai";
 import type { VaultStore } from "$lib/features/vault";
@@ -20,6 +21,7 @@ import {
   changed_files_from_tools,
   is_mutating_call,
   is_successful_mutating_call,
+  ran_shell_command,
   MCP_TOOL_PREFIX,
   paths_from_call,
   rollback_files_from_tools,
@@ -28,7 +30,11 @@ import {
 } from "$lib/features/assistant/domain/agent_file_ops";
 import { merge_paths as merge_tool_paths } from "$lib/features/assistant/types/tool_event_fold";
 import { session_messages_to_history } from "$lib/features/assistant";
-import type { AgentTurnProposalProducer } from "$lib/features/assistant/application/agent_proposal_service";
+import type {
+  AgentTurnProposalProducer,
+  AgentTurnProposalReport,
+} from "$lib/features/assistant/application/agent_proposal_service";
+import type { RestoredNote } from "$lib/features/assistant/domain/agent_note_sync";
 import { early_stop_notice } from "$lib/features/assistant/domain/early_stop_notice";
 import { classify_outcome } from "$lib/features/assistant/domain/permission_outcome";
 import { note_moves_from_tools } from "$lib/features/assistant/domain/agent_turn_proposals";
@@ -58,6 +64,8 @@ export type AgentCheckpointGit = {
 
 export type AgentTurnResult =
   | { status: "done" }
+  // The turn ended before its answer was complete, or before its run started.
+  | { status: "stopped" }
   // No run started, and nothing was written.
   | { status: "refused"; message: string }
   | { status: "error"; message: string };
@@ -92,6 +100,9 @@ type AgentTurn = {
   anchor_applied_ids: string[];
   tool_calls: AgentToolCall[];
   snapshots: PendingSnapshots;
+  // The first snapshot of each path, where `snapshots` holds the last.
+  first_writes: PendingSnapshots;
+  conflicts_before: readonly string[];
   auto_approve: { sent: boolean; is_synced: boolean };
   // The call that each open prompt asks about, by request id.
   prompted_calls: Map<string, string>;
@@ -109,6 +120,7 @@ export class AgentRunner {
     private readonly refresh_vault: () => Promise<void> | void,
     private readonly sync_changed_notes: (
       paths: string[],
+      restored: readonly RestoredNote[],
     ) => Promise<void> | void,
     private readonly proposals: AgentTurnProposalProducer,
     private readonly read_note: AgentNoteReader,
@@ -117,6 +129,8 @@ export class AgentRunner {
       ops: OpStore;
     },
     private readonly push_auto_approve: AutoApprovePush,
+    // The notes with an open conflict between their unsaved text and disk.
+    private readonly conflicted_notes: () => string[],
   ) {}
 
   async run_turn(
@@ -136,7 +150,7 @@ export class AgentRunner {
     }
     if (!(await this.queue.enter(vault_id, session_id))) {
       this.chat_store.finish_streaming(session_id);
-      return { status: "done" };
+      return { status: "stopped" };
     }
     const can_start = () =>
       is_live() &&
@@ -147,10 +161,10 @@ export class AgentRunner {
         () => can_start() && !this.chat_store.is_stop_requested(session_id),
       );
       const session = this.chat_store.store.get(session_id);
-      if (!can_start() || !session) return { status: "done" };
+      if (!can_start() || !session) return { status: "stopped" };
       if (this.chat_store.is_stop_requested(session_id)) {
         this.chat_store.finish_streaming(session_id);
-        return { status: "done" };
+        return { status: "stopped" };
       }
       this.chat_store.set_loading_stage("generating", session_id);
       return await this.run_admitted(
@@ -204,11 +218,11 @@ export class AgentRunner {
     // would act on whichever vault is open.
     const current = this.chat_store.store.get(session.id);
     if (!this.is_run_vault_active(vault_id) || !current) {
-      return { status: "done" };
+      return { status: "stopped" };
     }
     if (this.chat_store.is_stop_requested(session.id)) {
       this.chat_store.finish_streaming(session.id);
-      return { status: "done" };
+      return { status: "stopped" };
     }
     if (checkpoint === "pull_unfinished") {
       this.chat_store.finish_streaming(session.id);
@@ -229,6 +243,8 @@ export class AgentRunner {
       anchor_applied_ids,
       tool_calls: [],
       snapshots: new Map(),
+      first_writes: new Map(),
+      conflicts_before: this.conflicted_notes(),
       // The user can withdraw consent while the checkpoint is made.
       auto_approve: { sent: current.auto_approve, is_synced: false },
       prompted_calls: new Map(),
@@ -266,7 +282,7 @@ export class AgentRunner {
       if (outcome.status === "error") {
         return { status: "error", message: outcome.error.message };
       }
-      return { status: "done" };
+      return { status: outcome.status === "aborted" ? "stopped" : "done" };
     } catch (err) {
       const message = error_message(err);
       this.chat_store.fail_streaming(message, undefined, session.id);
@@ -321,22 +337,26 @@ export class AgentRunner {
 
   private collect_consent(
     event: RunEvent,
-    { prompted_calls, approved_calls }: AgentTurn,
+    { prompted_calls, approved_calls, tool_calls }: AgentTurn,
   ): void {
     if (event.type === "permission_request" && event.tool_call_id) {
       prompted_calls.set(event.request_id, event.tool_call_id);
       return;
     }
-    if (event.type !== "permission_resolved" || event.auto) return;
+    if (event.type !== "permission_resolved") return;
     const call_id = prompted_calls.get(event.request_id);
-    if (call_id && classify_outcome(event.outcome) === "approved") {
+    if (!call_id) return;
+    if (classify_outcome(event.outcome) !== "approved") {
+      const call = tool_calls.findLast(({ id }) => id === call_id);
+      if (call) call.refused = true;
+    } else if (!event.auto) {
       approved_calls.add(call_id);
     }
   }
 
   private collect_tool_call(
     event: RunEvent,
-    { tool_calls, snapshots, approved_calls }: AgentTurn,
+    { tool_calls, snapshots, first_writes, approved_calls }: AgentTurn,
   ): void {
     if (event.type === "tool_start") {
       tool_calls.push({
@@ -345,6 +365,7 @@ export class AgentRunner {
         input_summary: event.input_summary,
         paths: event.paths,
         mutating: event.mutating,
+        kind: event.kind,
       });
       return;
     }
@@ -365,6 +386,9 @@ export class AgentRunner {
     if (call.proposals.length > 0 && call.edit_operations.length === 0)
       call.mutating = false;
     this.capture_snapshots(call, snapshots);
+    for (const [path, snapshot] of snapshots) {
+      if (!first_writes.has(path)) first_writes.set(path, snapshot);
+    }
   }
 
   // Proposals are produced before the vault refresh, not after: producing them
@@ -379,11 +403,37 @@ export class AgentRunner {
       log.warn("The active vault changed; turn proposals were not queued.");
       return;
     }
-    await this.produce_proposals(turn, run_id);
+    const report = await this.produce_proposals(turn, run_id);
     // The tool paths and the notes to resync belong to the run's vault, so a
     // switch during proposal production takes the refresh with it.
     if (!this.is_run_vault_active(turn.vault_id)) return;
-    await this.record_file_changes(turn);
+    const restored = report ? await this.restored_notes(turn, report) : [];
+    await this.record_file_changes(turn, restored);
+  }
+
+  // The notes whose unsaved text can stay as it is. A conflict from before the turn
+  // is about a different text on disk, so it stands. A deleted note cannot be
+  // opened, so each buffer of one is older than the delete.
+  private async restored_notes(
+    turn: AgentTurn,
+    report: AgentTurnProposalReport,
+  ): Promise<RestoredNote[]> {
+    const { conflicts_before, first_writes } = turn;
+    const notes = await Promise.all(
+      report.restored.map(async ({ note_path, content }) => {
+        const first = await first_writes.get(note_path);
+        const first_write_ms =
+          first?.mtime_ms ??
+          (report.reverted_deletions.includes(note_path) ? Infinity : 0);
+        return { note_path, content, first_write_ms };
+      }),
+    );
+    return notes.filter(
+      ({ note_path }) =>
+        !conflicts_before.some((path) =>
+          paths_equal_ignore_case(path, note_path),
+        ),
+    );
   }
 
   private report_early_stop(turn: AgentTurn, outcome: RunOutcome): void {
@@ -483,7 +533,7 @@ export class AgentRunner {
   private async produce_proposals(
     turn: AgentTurn,
     run_id: RunId | null,
-  ): Promise<void> {
+  ): Promise<AgentTurnProposalReport | null> {
     const { session_id, vault_id, anchor, anchor_applied_ids, tool_calls } =
       turn;
     const vault_path = String(this.vault_store.vault?.path ?? "");
@@ -495,7 +545,13 @@ export class AgentRunner {
     const native_proposals = tool_calls
       .filter((call) => call.ok)
       .flatMap((call) => call.proposals ?? []);
-    if (touched_paths.length === 0 && native_proposals.length === 0) return;
+    const ran_shell = tool_calls.some(ran_shell_command);
+    if (
+      touched_paths.length === 0 &&
+      native_proposals.length === 0 &&
+      !ran_shell
+    )
+      return null;
 
     try {
       // Resolving the mtimes waits on disk reads issued during the turn, which
@@ -508,27 +564,33 @@ export class AgentRunner {
         log.warn(
           "The active vault changed while reading note mtimes; turn proposals were not queued.",
         );
-        return;
+        return null;
       }
       const report = await this.proposals.produce({
         anchor,
         origin: { session_id, run_id, anchor, anchor_applied_ids },
         touched_paths,
+        ran_shell_command: ran_shell,
         note_moves: note_moves_from_tools(tool_calls, vault_path),
         expected_mtimes,
         native_proposals,
         vault_id,
         is_run_vault_active: () => this.is_run_vault_active(vault_id),
       });
-      log.info("Agent turn proposals", report);
+      log.info("Agent turn proposals", {
+        ...report,
+        restored: report.restored.map(({ note_path }) => note_path),
+      });
       // An abandoned turn's notice would describe the vault the user just left.
-      if (report.status === "vault_changed") return;
+      if (report.status === "vault_changed") return null;
       const notice = build_turn_report_notice(report);
       if (notice) this.add_notice(notice, session_id);
+      return report;
     } catch (err) {
       log.warn("Agent turn proposal production failed", {
         error: error_message(err),
       });
+      return null;
     }
   }
 
@@ -537,12 +599,14 @@ export class AgentRunner {
   // tool whose paths could not be resolved still means the vault is stale, so
   // the refresh is driven by the tool set, not by the resolved paths. The record
   // is a claim to the user, so it holds only the calls that reported success: a
-  // denied or refused call names its paths too.
-  private async record_file_changes({
-    session_id,
-    tool_calls,
-  }: AgentTurn): Promise<void> {
-    if (!tool_calls.some(is_mutating_call)) return;
+  // denied or refused call names its paths too. A shell command names no path: the
+  // watcher syncs the open notes that it wrote.
+  private async record_file_changes(
+    { session_id, tool_calls }: AgentTurn,
+    restored: readonly RestoredNote[],
+  ): Promise<void> {
+    const has_written = tool_calls.some(is_mutating_call);
+    if (!has_written && !tool_calls.some(ran_shell_command)) return;
     const vault_path = String(this.vault_store.vault?.path ?? "");
     const written = rollback_files_from_tools(tool_calls, vault_path);
     if (written.length > 0) {
@@ -551,6 +615,7 @@ export class AgentRunner {
     await this.refresh_vault();
     await this.sync_changed_notes(
       changed_files_from_tools(tool_calls, vault_path),
+      restored,
     );
   }
 

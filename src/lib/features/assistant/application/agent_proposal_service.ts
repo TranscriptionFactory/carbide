@@ -10,6 +10,7 @@ import {
   content_after_turn,
   is_new_file,
   triage_turn_diff,
+  unattributed_changes,
   type AgentNoteMoves,
   type AgentTurnDiffTriage,
   type AgentTurnProposalInput,
@@ -80,6 +81,8 @@ export type AgentTurnProposalRequest = {
   native_proposals?: NativeProposal[];
   origin: ProposalOrigin;
   touched_paths: readonly string[];
+  // A shell command states no path, so only the diff can tell what it changed.
+  ran_shell_command?: boolean;
   // The renames and approved deletes of the turn, which stand. Absent means
   // none, so every deletion in the diff is restored.
   note_moves?: AgentNoteMoves;
@@ -105,6 +108,10 @@ export type AgentTurnProposalReport = {
   kept_creations: string[];
   skipped_non_note: string[];
   skipped_binary: string[];
+  // Changed on disk during a turn that ran a shell command, by no edit tool.
+  unattributed: string[];
+  // The notes that hold their checkpoint text again, with that text.
+  restored: { note_path: string; content: string }[];
   failed: { note_path: string; error: string }[];
 };
 
@@ -148,6 +155,8 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       kept_creations: [],
       skipped_non_note: [],
       skipped_binary: [],
+      unattributed: [],
+      restored: [],
       failed: [],
     };
 
@@ -172,9 +181,11 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       }
     }
     report.proposed = native.map((proposal) => proposal_path(proposal.target));
+    const names_no_path = request.touched_paths.length === 0;
     if (
-      request.touched_paths.length === 0 &&
-      request.native_proposals?.length
+      names_no_path &&
+      request.native_proposals?.length &&
+      !request.ran_shell_command
     ) {
       if (this.vault_changed(request)) return this.abandon(report);
       if (native.length > 0) this.queue.add_many(native);
@@ -190,7 +201,9 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     if (!request.anchor) {
       if (this.vault_changed(request)) return this.abandon(report);
       if (native.length > 0) this.queue.add_many(native);
-      return { ...report, status: "no_anchor" };
+      return names_no_path && request.ran_shell_command
+        ? report
+        : { ...report, status: "no_anchor" };
     }
 
     const diff = await this.git.get_working_diff(null, request.anchor);
@@ -204,6 +217,12 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     report.approved_deletions = triage.approved_deletions;
     report.skipped_non_note = triage.skipped_non_note;
     report.skipped_binary = triage.skipped_binary;
+    if (request.ran_shell_command) {
+      report.unattributed = unattributed_changes(
+        diff.hunks,
+        request.touched_paths,
+      );
+    }
 
     // R-4: the contract carries note content at a revision and cannot express
     // a file ceasing to exist, so a deletion is restored from the checkpoint
@@ -217,6 +236,7 @@ export class AgentProposalService implements AgentTurnProposalProducer {
         request.anchor,
         request.expected_mtimes[note_path],
         triage.renames,
+        report,
       );
       if (restored.status === "vault_changed") return this.abandon(report);
       if (restored.status !== "restored") {
@@ -259,6 +279,7 @@ export class AgentProposalService implements AgentTurnProposalProducer {
         request.anchor,
         request.expected_mtimes[file.note_path],
         triage.renames,
+        report,
       );
       if (restored.status === "vault_changed") return this.abandon(report);
       // Fail closed per note: proposing a note we could not roll back would
@@ -282,6 +303,7 @@ export class AgentProposalService implements AgentTurnProposalProducer {
         edit,
         request.anchor,
         triage,
+        report,
       );
       if (rolled_back.status === "vault_changed") return this.abandon(report);
       if (rolled_back.status === "unchanged") continue;
@@ -336,6 +358,7 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     { from, to, hunks }: RenamedNoteEdit,
     anchor: string,
     { renames, vacated }: AgentTurnDiffTriage,
+    report: AgentTurnProposalReport,
   ): Promise<RenamedRestoreOutcome> {
     const at_checkpoint = is_new_file(hunks)
       ? ""
@@ -368,6 +391,9 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       content,
       request.expected_mtimes[to],
     );
+    if (written.status === "restored" && content === at_checkpoint) {
+      report.restored.push({ note_path: to, content });
+    }
     return written.status === "restored"
       ? { ...written, edited_content }
       : written;
@@ -409,6 +435,7 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     anchor: string,
     expected_mtime: number | undefined,
     renames: readonly NoteRename[],
+    report: AgentTurnProposalReport,
   ): Promise<RestoreOutcome> {
     if (this.vault_changed(request)) return { status: "vault_changed" };
 
@@ -421,7 +448,16 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       renames,
     );
     if (content === null) return { status: "failed" };
-    return this.write_restored(request, note_path, content, expected_mtime);
+    const written = await this.write_restored(
+      request,
+      note_path,
+      content,
+      expected_mtime,
+    );
+    if (written.status === "restored" && content === at_checkpoint) {
+      report.restored.push({ note_path, content });
+    }
+    return written;
   }
 
   private async read_at_anchor(

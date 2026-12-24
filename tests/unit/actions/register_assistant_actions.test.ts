@@ -79,6 +79,7 @@ function create_harness(options: HarnessOptions = {}) {
         }
       : null,
     mark_clean: vi.fn(),
+    update_mtime: vi.fn(),
   };
   const vault = { active_vault_id: "v1" };
   const services = {

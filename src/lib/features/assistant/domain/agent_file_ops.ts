@@ -1,6 +1,7 @@
 import type {
   NativeEditOperation,
   NativeProposal,
+  ToolKind,
 } from "$lib/generated/bindings";
 export type AgentToolCall = {
   id?: string;
@@ -8,6 +9,9 @@ export type AgentToolCall = {
   input_summary: string;
   paths?: string[];
   mutating?: boolean;
+  kind?: ToolKind;
+  // Whether the answer to a permission prompt kept the call from running.
+  refused?: boolean;
   // Set from the terminal event. A tool that was denied, was unavailable, or
   // never reported an outcome still carries the paths its start announced, so
   // "the agent touched this file" and "the agent wrote this file" are not the
@@ -52,6 +56,16 @@ export function is_mutating_tool(name: string): boolean {
 
 export function is_mutating_call(call: AgentToolCall): boolean {
   return call.mutating ?? is_mutating_tool(call.name);
+}
+
+// A shell command names no file that it writes, and one that failed can have
+// written some. The checkpoint tool has the same kind and changes no note.
+export function ran_shell_command(call: AgentToolCall): boolean {
+  return (
+    call.kind === "execute" &&
+    call.refused !== true &&
+    call.name.replace(MCP_TOOL_PREFIX, "") !== "create_checkpoint"
+  );
 }
 
 // Rollback scope. Only a call that reported success actually wrote, and only

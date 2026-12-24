@@ -84,6 +84,7 @@ function create_harness(
     editor: {
       open_note: null as { meta: { path: string; title: string } } | null,
     },
+    tab: { conflicted_note_paths: new Map() },
   };
   stores.ui.editor_settings.ai_providers = BUILTIN_PROVIDER_PRESETS;
   stores.ui.editor_settings.ai_default_provider_id = PROVIDER_ID;

@@ -7,6 +7,7 @@ import {
   AssistantSessionStore,
   type RunEvent,
 } from "$lib/features/assistant";
+import type { ToolKind } from "$lib/features/assistant/types/agent_events";
 import { AgentProposalService } from "$lib/features/assistant/application/agent_proposal_service";
 import type {
   GitDiffHunk,
@@ -76,10 +77,14 @@ export type Step = {
   paths: string[];
   ok?: boolean;
   run?: (disk: Disk) => void;
+  // What a call that reports a failure left on disk.
+  fail?: (disk: Disk) => void;
   before_end?: (chat: AssistantChatStore) => void;
   // How the backend let the call run. Default: a prompt the user answered when
   // auto-approve is off, and nothing when it is on.
-  consent?: "answered" | "flipped" | "unasked";
+  consent?: "answered" | "flipped" | "unasked" | "denied";
+  kind?: ToolKind;
+  mutating?: boolean;
 };
 
 function text_lines(text: string): string[] {
@@ -169,6 +174,7 @@ export async function run_turn(
     vault: VaultStore,
   ) => Promise<string> = (text, target_map) =>
     Promise.resolve(rewrite_bare_links(text, target_map)),
+  has_repo = true,
 ) {
   const disk = new Disk(files);
   const chat = new AssistantChatStore(new AssistantSessionStore());
@@ -186,10 +192,10 @@ export async function run_turn(
         type: "tool_start",
         id,
         name: step.tool,
-        kind: "other",
+        kind: step.kind ?? "other",
         input_summary: "",
         paths: step.paths,
-        mutating: true,
+        mutating: step.mutating ?? true,
         locations: [],
       };
       await Promise.resolve();
@@ -200,10 +206,10 @@ export async function run_turn(
           request_id: `ask-${id}`,
           tool_call_id: id,
           name: step.tool,
-          kind: "other",
+          kind: step.kind ?? "other",
           input_summary: "",
           paths: step.paths,
-          mutating: true,
+          mutating: step.mutating ?? true,
           options: [],
         };
       }
@@ -212,18 +218,22 @@ export async function run_turn(
         yield {
           type: "permission_resolved",
           request_id: `ask-${id}`,
-          outcome: "selected:allow_once",
+          outcome:
+            consent === "denied"
+              ? "selected:reject_once"
+              : "selected:allow_once",
           auto: consent === "flipped",
         };
       }
-      if (step.ok !== false) step.run?.(disk);
+      if (step.ok === false) step.fail?.(disk);
+      else step.run?.(disk);
       yield {
         type: "tool_end",
         id,
         name: step.tool,
         ok: step.ok !== false,
         paths: step.paths,
-        mutating: true,
+        mutating: step.mutating ?? true,
       };
     }
     yield { type: "done", stats: {} };
@@ -257,15 +267,20 @@ export async function run_turn(
         rewrite_links(text, target_map, vault),
     },
   );
+  const refresh_vault = vi.fn();
   const runner = new AgentRunner(
     create_test_run_starter(events),
     chat,
     vault,
     {
       create_checkpoint: () =>
-        Promise.resolve({ status: "created" as const, sha: "anchor-sha" }),
+        Promise.resolve(
+          has_repo
+            ? { status: "created" as const, sha: "anchor-sha" }
+            : { status: "no_repo" as const },
+        ),
     },
-    vi.fn(),
+    refresh_vault,
     vi.fn(),
     producer,
     (path) => {
@@ -276,14 +291,15 @@ export async function run_turn(
     },
     { proposals, ops: new OpStore() },
     () => Promise.resolve(),
+    () => [],
   );
   const result = await runner.run_turn(provider, "organize my notes", backend);
   expect(result.status).toBe("done");
   const notice = (chat.active?.messages ?? [])
     .map((message) => message.content)
-    .filter((content) => content.startsWith("Not everything"))
+    .filter((content) => /^(Not everything|No proposals)/.test(content))
     .join("\n");
-  return { files: disk.files(), notice, proposals, chat };
+  return { files: disk.files(), notice, proposals, chat, refresh_vault };
 }
 
 export function rename(
@@ -337,4 +353,20 @@ export function update(path: string, content: string): Step {
 
 export function create(path: string, content: string): Step {
   return { ...update(path, content), tool: "mcp__carbide__create_note" };
+}
+
+// The events that the ACP bridge sends for a shell command: the kind says that it
+// is one, and neither a path nor a write is stated.
+export function shell(
+  run: (disk: Disk) => void,
+  extra: Partial<Step> = {},
+): Step {
+  return {
+    tool: "Terminal",
+    paths: [],
+    kind: "execute",
+    mutating: false,
+    run,
+    ...extra,
+  };
 }
