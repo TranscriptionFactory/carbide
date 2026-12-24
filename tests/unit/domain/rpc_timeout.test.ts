@@ -19,6 +19,22 @@ describe("get_rpc_timeout", () => {
     expect(get_rpc_timeout("commands.register")).toBe(5_000);
     expect(get_rpc_timeout("search.fts")).toBe(5_000);
   });
+
+  it.each([
+    ["network.fetch", 30_000],
+    ["sidecar.start", 30_000],
+    ["sidecar.stop", 30_000],
+    ["sidecar.status", 30_000],
+    ["sidecar.call_tool", 120_000],
+    ["mcp.list_tools", 60_000],
+    ["mcp.call_tool", 60_000],
+  ])("gives %s %i ms", (method, limit) => {
+    expect(get_rpc_timeout(method)).toBe(limit);
+  });
+
+  it("gives an AI call no limit of its own", () => {
+    expect(get_rpc_timeout("ai.execute")).toBeNull();
+  });
 });
 
 describe("with_timeout", () => {
