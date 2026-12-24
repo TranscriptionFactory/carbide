@@ -1,8 +1,7 @@
 import type { NoteMeta } from "$lib/shared/types/note";
 import type { FileMeta, FlatTreeNode } from "$lib/shared/types/filetree";
-import { as_note_path } from "$lib/shared/types/ids";
 import { fuzzy_score } from "$lib/shared/utils/fuzzy_score";
-import { note_name_from_path } from "$lib/shared/utils/path";
+import { fallback_note_meta } from "$lib/features/folder/domain/derive_starred_tree";
 import { flatten_filetree } from "$lib/features/folder/domain/flatten_filetree";
 
 type FilterInput = {
@@ -16,21 +15,6 @@ type FilterInput = {
 };
 
 const file_name = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-
-function indexed_note(path: string): NoteMeta {
-  const name = note_name_from_path(path);
-  return {
-    id: as_note_path(path),
-    path: as_note_path(path),
-    name,
-    title: name,
-    blurb: "",
-    mtime_ms: 0,
-    ctime_ms: 0,
-    size_bytes: 0,
-    file_type: null,
-  };
-}
 
 function indexed_file(path: string): FileMeta {
   const name = file_name(path);
@@ -75,7 +59,9 @@ export function filter_filetree({
   );
   const matched_notes = [
     ...notes.filter(matches),
-    ...not_loaded.filter((path) => path.endsWith(".md")).map(indexed_note),
+    ...not_loaded
+      .filter((path) => path.endsWith(".md"))
+      .map(fallback_note_meta),
   ];
   const matched_files = [
     ...files.filter(matches),

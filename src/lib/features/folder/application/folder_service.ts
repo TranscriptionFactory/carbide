@@ -516,13 +516,6 @@ export class FolderService {
     }
   }
 
-  private repath_notes_of_folder(folder_path: string, new_path: string): void {
-    this.open_editors?.repath_open_notes({
-      old_prefix: `${folder_path}/`,
-      new_prefix: `${new_path}/`,
-    });
-  }
-
   private async move_files(
     vault_id: VaultId,
     items: MoveItem[],
@@ -638,7 +631,10 @@ export class FolderService {
 
   apply_folder_rename(folder_path: string, new_path: string): void {
     this.notes_store.rename_folder(folder_path, new_path);
-    this.repath_notes_of_folder(folder_path, new_path);
+    this.open_editors?.repath_open_notes({
+      old_prefix: `${folder_path}/`,
+      new_prefix: `${new_path}/`,
+    });
     this.notes_store.update_recent_note_path_prefix(
       `${folder_path}/`,
       `${new_path}/`,

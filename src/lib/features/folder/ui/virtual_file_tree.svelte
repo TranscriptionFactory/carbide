@@ -499,10 +499,10 @@
     );
   }
 
-  function delete_selection(node: FlatTreeNode, items = items_of(node)) {
-    if (items.length === 0 || !on_request_delete_items) return;
+  function delete_selection(node: FlatTreeNode) {
+    if (selected_rows.length === 0 || !on_request_delete_items) return;
     const deleted = (path: string) =>
-      items.some((item) => is_path_same_or_descendant(path, item.path));
+      selected_rows.some((item) => is_path_same_or_descendant(path, item.path));
     const index = filtered_nodes.indexOf(node);
     const is_kept = (entry: FlatTreeNode) =>
       !entry.is_load_more && !deleted(entry.path);
@@ -510,16 +510,12 @@
       (entry, i) => i > index && is_kept(entry),
     );
     const neighbor = next < 0 ? filtered_nodes.findLastIndex(is_kept) : next;
-    on_request_delete_items(items);
+    on_request_delete_items(selected_rows);
     if (neighbor >= 0) void focus_row(neighbor);
   }
 
   function delete_row(node: FlatTreeNode, index: number) {
-    if (is_left_out_of_range(node)) {
-      delete_selection(node, selected_rows);
-      return;
-    }
-    if (is_in_selection(node)) {
+    if (is_left_out_of_range(node) || is_in_selection(node)) {
       delete_selection(node);
       return;
     }
