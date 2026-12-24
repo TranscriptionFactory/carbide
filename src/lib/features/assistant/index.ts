@@ -454,3 +454,4 @@ export { last_edited_note } from "$lib/features/assistant/domain/last_edited_not
 export { live_proposals_under } from "./application/follow_moved_proposals";
 
 export { keyword_only_notice } from "$lib/features/assistant/domain/keyword_only_causes";
+export { dropped_mentions_notice } from "$lib/features/assistant/domain/dropped_mentions_notice";

@@ -297,7 +297,7 @@ describe("OmnibarAsk — Markdown and sources", () => {
   );
 });
 
-describe("OmnibarAsk — keyword-only search", () => {
+describe("OmnibarAsk — notices about the search", () => {
   function answered_with(stats: AssistantContextStats): AssistantSession {
     const session = answered();
     const reply = session.messages[1];
@@ -326,6 +326,22 @@ describe("OmnibarAsk — keyword-only search", () => {
     });
 
     expect(target.textContent).toContain(line);
+  });
+
+  it("names the mentions that were not sent, as the chat does", () => {
+    const { target } = render({
+      session: answered_with({ ...stats, dropped_mentions: ["ghost", "Plan"] }),
+    });
+
+    expect(target.textContent).toContain(
+      "Mentioned but not sent: ghost, Plan.",
+    );
+  });
+
+  it("shows no line about mentions when each one was sent", () => {
+    const { target } = render({ session: answered_with(stats) });
+
+    expect(target.textContent).not.toContain("Mentioned but not sent");
   });
 
   it("shows no line when the model took part in the search", () => {

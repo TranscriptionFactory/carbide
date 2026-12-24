@@ -32,6 +32,7 @@
     has_open_permission,
     is_open_permission,
   } from "$lib/features/assistant/domain/open_permission";
+  import { dropped_mentions_notice } from "$lib/features/assistant/domain/dropped_mentions_notice";
   import { keyword_only_notice } from "$lib/features/assistant/domain/keyword_only_causes";
   import { to_vault_relative_path } from "$lib/features/assistant/domain/agent_file_ops";
 
@@ -379,7 +380,7 @@
         {/if}
         {#if dropped_mentions.length > 0}
           <span class="text-xs text-muted-foreground"
-            >Mentioned but not sent: {dropped_mentions.join(", ")}</span
+            >{dropped_mentions_notice(dropped_mentions)}</span
           >
         {/if}
         {#if retrieval_budget}
