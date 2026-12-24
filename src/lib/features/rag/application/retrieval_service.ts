@@ -421,8 +421,8 @@ export class RetrievalService {
   }
 
   // The window is removed only after each search that can fill it. The section
-  // search waits for a model that loads, so a second try can have the model that
-  // the first one did not. A question with no topic has no words to match: the
+  // search waits for a model that loads, also for a new load after a failure, so a
+  // second try can have the model that the first one did not. A question with no topic has no words to match: the
   // window itself is the answer.
   private async search_window(
     search_dates: (range: DateRange | null) => Promise<SearchResult>,
@@ -430,7 +430,11 @@ export class RetrievalService {
     list_window: (() => Promise<RetrievalHit[]>) | null,
   ): Promise<WindowSearchResult> {
     let found = await search_dates(date_range);
-    if (found.hits.length === 0 && found.keyword_only === "model_loading") {
+    if (
+      found.hits.length === 0 &&
+      (found.keyword_only === "model_loading" ||
+        found.keyword_only === "model_failed")
+    ) {
       found = await search_dates(date_range);
     }
 
