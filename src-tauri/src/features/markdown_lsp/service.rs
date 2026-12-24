@@ -8,13 +8,15 @@ use crate::shared::lsp_client::{
 use crate::shared::storage;
 use crate::shared::vault_path;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Mutex;
 
-use super::provider::{provider_for, resolve_markdown_lsp_startup};
+use super::provider::{locate_iwe_config, provider_for, resolve_markdown_lsp_startup};
 use super::types::*;
+use super::vault_write::write_vault_file;
 
 pub struct MarkdownLspState {
     clients: Mutex<HashMap<String, RestartableLspClient>>,
@@ -1408,7 +1410,7 @@ pub async fn iwe_config_reset(app: AppHandle, vault_id: String) -> Result<(), St
 
     let vault_path = storage::vault_path(&app, &vault_id)?;
     let iwe_dir = vault_path.join(".iwe");
-    let config_path = iwe_dir.join("config.toml");
+    let config_path = locate_iwe_config(&vault_path)?;
 
     let default_config = app
         .path()
@@ -1754,7 +1756,14 @@ pub async fn iwe_config_rewrite_provider(
     provider_config: AiProviderConfig,
 ) -> Result<(), String> {
     let vault_path = storage::vault_path(&app, &vault_id)?;
-    let config_path = vault_path.join(".iwe").join("config.toml");
+    rewrite_iwe_config_file(&vault_path, &provider_config).await
+}
+
+pub(crate) async fn rewrite_iwe_config_file(
+    vault_path: &Path,
+    provider_config: &AiProviderConfig,
+) -> Result<(), String> {
+    let config_path = locate_iwe_config(vault_path)?;
 
     if !config_path.exists() {
         return Err("IWE config does not exist yet".to_string());
@@ -1764,7 +1773,7 @@ pub async fn iwe_config_rewrite_provider(
         .await
         .map_err(|e| format!("Failed to read IWE config: {}", e))?;
 
-    let rewritten = iwe_config_for_provider(&content, &provider_config)?;
+    let rewritten = iwe_config_for_provider(&content, provider_config)?;
 
     if rewritten == content {
         log::debug!(
@@ -1774,9 +1783,7 @@ pub async fn iwe_config_rewrite_provider(
         return Ok(());
     }
 
-    tokio::fs::write(&config_path, &rewritten)
-        .await
-        .map_err(|e| format!("Failed to write IWE config: {}", e))?;
+    write_vault_file(vault_path, &config_path, &rewritten)?;
 
     log::info!(
         "Rewrote IWE config for provider '{}' at {}",

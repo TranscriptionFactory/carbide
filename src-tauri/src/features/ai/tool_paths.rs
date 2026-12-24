@@ -204,7 +204,7 @@ impl VaultRoot {
 /// Follows links the way the operating system does when it opens `path`, whose
 /// last segments may not exist yet. `None` for a link with no target, because a
 /// write creates that target, and for `..` after a segment that does not exist.
-fn real_location(path: &Path) -> Option<PathBuf> {
+pub(crate) fn real_location(path: &Path) -> Option<PathBuf> {
     for existing in path.ancestors() {
         if let Ok(real) = std::fs::canonicalize(existing) {
             let missing = path.strip_prefix(existing).ok()?;
