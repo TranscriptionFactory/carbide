@@ -1,4 +1,5 @@
 import { Plugin, PluginKey } from "prosemirror-state";
+import { inline_text } from "./inline_text";
 
 interface TypographyRule {
   trigger: string;
@@ -58,12 +59,7 @@ export function create_typography_prose_plugin(): Plugin {
         )
           return false;
 
-        const text_before = parent.textBetween(
-          0,
-          $from.parentOffset,
-          undefined,
-          "\ufffc",
-        );
+        const text_before = inline_text(parent, $from.parentOffset);
 
         const match = find_typography_match(text_before, text);
         if (!match) return false;
