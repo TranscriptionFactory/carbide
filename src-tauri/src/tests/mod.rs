@@ -620,3 +620,6 @@ mod vault_link_approval;
 
 #[path = "../../tests/section_vectors.rs"]
 mod section_vectors;
+
+#[path = "../../tests/search_embed_pass_writes.rs"]
+mod search_embed_pass_writes;

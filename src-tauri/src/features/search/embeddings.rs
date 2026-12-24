@@ -193,6 +193,13 @@ impl EmbeddingService {
         self.embed_batch(texts, cancel, "documents")
     }
 
+    /// On a CPU a batch of full windows takes as long as its rows one at a time, so one
+    /// full window is the limit and a write that waits for the encoder waits for about
+    /// 0.2 s. A GPU works on the rows together, and only the caller limits their number.
+    pub(crate) fn max_batch_tokens(&self) -> usize {
+        if self.device.is_cpu() { MAX_SEQUENCE_TOKENS } else { usize::MAX }
+    }
+
     /// The windows that `text` is embedded as, each within the encoder's budget.
     /// One span of the full text when it already fits, so callers can treat the
     /// single-window case as free.
@@ -386,6 +393,14 @@ fn ceil_char_boundary(text: &str, index: usize) -> usize {
 /// under-estimate costs responsiveness, never correctness.
 pub(crate) fn estimated_chunk_count(text: &str) -> usize {
     text.len().min(MAX_EMBED_BYTES).div_ceil(BYTES_PER_CHUNK).max(1)
+}
+
+/// The tokens of `text`, without a tokenizer pass. High for text that is not prose: a
+/// digit, a sign or a character that is not ASCII can each be one token.
+pub(crate) fn estimated_token_count(text: &str) -> usize {
+    let letters = text.bytes().filter(u8::is_ascii_alphabetic).count();
+    let others = text.chars().filter(|c| !c.is_ascii_alphabetic() && !c.is_whitespace()).count();
+    letters.div_ceil(4) + others
 }
 
 /// Whether an embedding error reports cancellation rather than a real failure.
