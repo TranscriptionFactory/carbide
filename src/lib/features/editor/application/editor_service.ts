@@ -358,6 +358,7 @@ export class EditorService {
       note_path: note.meta.path,
       vault_id: this.vault_store.vault?.id ?? null,
       initial_markdown: note.markdown,
+      ...(note.is_dirty ? { is_dirty: true } : {}),
       restore_policy,
       ...(restore_cursor_offset !== undefined ? { restore_cursor_offset } : {}),
     });

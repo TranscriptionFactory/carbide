@@ -63,7 +63,6 @@ describe("LinkRepairService", () => {
       create_mock_index_port(),
       new EditorStore(),
       new TabStore(),
-      () => 1,
     );
 
     const text = await service.rewrite_links_in_text(
@@ -117,7 +116,6 @@ describe("LinkRepairService", () => {
       index_port,
       editor_store,
       tab_store,
-      () => 1,
     );
 
     const result = await service.repair_links(VAULT_ID, RENAME_MAP);
@@ -180,7 +178,6 @@ describe("LinkRepairService", () => {
       index_port,
       editor_store,
       tab_store,
-      () => 1,
     );
 
     await service.repair_links(VAULT_ID, RENAME_MAP);
@@ -189,7 +186,7 @@ describe("LinkRepairService", () => {
       as_markdown_text("See [Old](new.md)"),
     );
     expect(editor_store.open_note?.is_dirty).toBe(true);
-    expect(editor_store.open_note?.buffer_id).toContain(":repair-links:");
+    expect(editor_store.open_note?.buffer_id).toBe("source-buffer");
     expect(notes_port._calls.write_note).toEqual([]);
   });
 
@@ -224,7 +221,6 @@ describe("LinkRepairService", () => {
       index_port,
       editor_store,
       tab_store,
-      () => 1,
       close_editor_buffer,
     );
 
@@ -254,7 +250,6 @@ describe("LinkRepairService", () => {
       index_port,
       editor_store,
       tab_store,
-      () => 1,
     );
 
     await service.repair_links(VAULT_ID, RENAME_MAP);
@@ -306,7 +301,6 @@ describe("LinkRepairService", () => {
       index_port,
       editor_store,
       tab_store,
-      () => 1,
     );
 
     const path_map = new Map([[old_path, new_path]]);
@@ -323,7 +317,7 @@ describe("LinkRepairService", () => {
     expect(editor_store.open_note?.markdown).toBe(
       as_markdown_text("[Testing](Testing.md)"),
     );
-    expect(editor_store.open_note?.buffer_id).toContain(":repair-links:");
+    expect(editor_store.open_note?.buffer_id).toBe("buffer-a");
   });
 
   it("calls on_file_written with note path before write for closed notes", async () => {
@@ -371,7 +365,6 @@ describe("LinkRepairService", () => {
       index_port,
       editor_store,
       tab_store,
-      () => 1,
       () => {},
       on_file_written,
     );
@@ -439,7 +432,6 @@ describe("LinkRepairService", () => {
       index_port,
       editor_store,
       tab_store,
-      () => 1,
       () => {},
       on_file_written,
     );
@@ -495,7 +487,6 @@ describe("LinkRepairService", () => {
       index_port,
       editor_store,
       tab_store,
-      () => 1,
       () => {},
       on_file_written,
     );
@@ -521,7 +512,6 @@ describe("LinkRepairService", () => {
       index_port,
       editor_store,
       tab_store,
-      () => 1,
     );
 
     const result = await service.repair_links(VAULT_ID, new Map());
@@ -548,7 +538,6 @@ describe("LinkRepairService", () => {
       index_port,
       editor_store,
       tab_store,
-      () => 1,
     );
 
     const result = await service.repair_links(VAULT_ID, RENAME_MAP);
@@ -582,7 +571,6 @@ describe("LinkRepairService", () => {
       index_port,
       editor_store,
       tab_store,
-      () => 1,
     );
 
     await service.repair_links(VAULT_ID, RENAME_MAP);
@@ -619,7 +607,6 @@ describe("LinkRepairService", () => {
       index_port,
       editor_store,
       tab_store,
-      () => 1,
     );
 
     const result = await service.repair_links(VAULT_ID, RENAME_MAP);
