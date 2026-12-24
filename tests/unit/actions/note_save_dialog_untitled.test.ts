@@ -91,7 +91,9 @@ function setup() {
     on_file_written,
   );
 
+  const on_note_path_changed = vi.fn();
   register_note_actions({
+    on_note_path_changed,
     registry,
     stores,
     services: { note: note_service, editor: editor_service } as never,
@@ -123,6 +125,7 @@ function setup() {
     index_port,
     note_service,
     on_file_written,
+    on_note_path_changed,
   };
 }
 
@@ -150,6 +153,30 @@ describe("saving an untitled note from the save dialog", () => {
     expect(on_file_written).toHaveBeenCalledWith(TARGET_PATH, {
       mtime_ms: 700,
     });
+  });
+
+  it.each([
+    ACTION_IDS.note_confirm_save,
+    ACTION_IDS.note_confirm_save_overwrite,
+    ACTION_IDS.note_retry_save,
+  ])("reports the new path of the note (%s)", async (action_id) => {
+    const { registry, notes_port, on_note_path_changed } = setup();
+    notes_port.create_note = vi.fn().mockResolvedValue(note_meta());
+
+    await registry.execute(action_id);
+
+    expect(on_note_path_changed.mock.calls).toEqual([
+      [DRAFT_PATH, TARGET_PATH],
+    ]);
+  });
+
+  it("reports no new path when the save fails", async () => {
+    const { registry, notes_port, on_note_path_changed } = setup();
+    notes_port.create_note = vi.fn().mockRejectedValue(new Error("disk full"));
+
+    await registry.execute(ACTION_IDS.note_confirm_save);
+
+    expect(on_note_path_changed).not.toHaveBeenCalled();
   });
 
   it("returns saved from the service without waiting for the upsert", async () => {
