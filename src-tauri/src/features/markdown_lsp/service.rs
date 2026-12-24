@@ -1788,6 +1788,15 @@ fn build_action_toml(
     )
 }
 
+fn is_managed_command_section(line: &str) -> bool {
+    section_name(line, "commands").is_some_and(is_managed_command)
+}
+
+fn is_managed_action_section(line: &str, owned_actions: &[&str]) -> bool {
+    section_name(line, "actions")
+        .is_some_and(|name| is_managed_action(name) && !owned_actions.contains(&name))
+}
+
 /// Puts the new sections where the first managed section is, or at the end.
 fn replace_managed_sections(content: &str, commands: &[String], actions: &[String]) -> String {
     let owned_actions = user_owned_actions(content);
@@ -1798,9 +1807,8 @@ fn replace_managed_sections(content: &str, commands: &[String], actions: &[Strin
 
     for line in content.lines() {
         if line.trim().starts_with('[') {
-            let managed_command = section_name(line, "commands").is_some_and(is_managed_command);
-            let managed_action = section_name(line, "actions")
-                .is_some_and(|name| is_managed_action(name) && !owned_actions.contains(&name));
+            let managed_command = is_managed_command_section(line);
+            let managed_action = is_managed_action_section(line, &owned_actions);
             skip_section = managed_command || managed_action;
             if managed_command {
                 result.extend_from_slice(commands.take().unwrap_or_default());
@@ -1831,9 +1839,7 @@ fn replace_managed_sections(content: &str, commands: &[String], actions: &[Strin
 fn has_managed_section(content: &str) -> bool {
     let owned_actions = user_owned_actions(content);
     content.lines().any(|line| {
-        section_name(line, "commands").is_some_and(is_managed_command)
-            || section_name(line, "actions")
-                .is_some_and(|name| is_managed_action(name) && !owned_actions.contains(&name))
+        is_managed_command_section(line) || is_managed_action_section(line, &owned_actions)
     })
 }
 
