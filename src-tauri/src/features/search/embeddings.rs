@@ -294,15 +294,49 @@ pub(crate) fn token_window_spans(splitter: &Tokenizer, text: &str) -> Vec<Range<
     if text.len() <= MAX_CONTENT_TOKENS {
         return vec![0..text.len()];
     }
-    match splitter.encode(text, false) {
-        Ok(encoding) => {
-            window_spans(text, encoding.get_offsets(), MAX_CONTENT_TOKENS, WINDOW_OVERLAP_TOKENS)
-        }
+    match token_offsets(splitter, text) {
+        Ok(offsets) => window_spans(text, &offsets, MAX_CONTENT_TOKENS, WINDOW_OVERLAP_TOKENS),
         Err(e) => {
             log::warn!("embed: cannot split the text into windows: {e}");
             vec![0..text.len()]
         }
     }
+}
+
+/// Small, so that the cores share the work evenly. Parts of 32 KiB take up to twice as
+/// long for a file of 400 KB.
+const SPLIT_PART_BYTES: usize = 8 * 1024;
+
+/// The byte range of each token. A search cuts each long file that it finds into its
+/// windows again, so the parts of the text go to all cores.
+fn token_offsets(splitter: &Tokenizer, text: &str) -> tokenizers::Result<Vec<(usize, usize)>> {
+    let parts = parts_between_words(text, SPLIT_PART_BYTES);
+    let texts: Vec<&str> = parts.iter().map(|part| &text[part.clone()]).collect();
+    let encodings = splitter.encode_batch(texts, false)?;
+    Ok(parts
+        .iter()
+        .zip(&encodings)
+        .flat_map(|(part, encoding)| {
+            encoding.get_offsets().iter().map(|(from, to)| (part.start + from, part.start + to))
+        })
+        .collect())
+}
+
+/// Ranges of about `bytes` that together are the text. Each cut is before a white space,
+/// where every model of the registry ends a token, so the tokens of the parts are the
+/// tokens of the text.
+fn parts_between_words(text: &str, bytes: usize) -> Vec<Range<usize>> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    while start < text.len() {
+        let target = ceil_char_boundary(text, start + bytes);
+        let end = text[target..]
+            .find(|c: char| c.is_ascii_whitespace())
+            .map_or(text.len(), |offset| target + offset);
+        parts.push(start..end);
+        start = end;
+    }
+    parts
 }
 
 /// The model file limits the input to 512 tokens, which hides the rest of a long

@@ -81,10 +81,12 @@ note while block embedding is off, has no block embeddings. Mean-pooling an empt
 set is undefined, so such a note falls back to `embed_one` on the start of the FTS
 body. A blank body has no vector.
 
-**Block pass before note composition** (DL-006): Note composition reads block
-vectors from the DB. `run_block_embed_pass` must complete before the
-composition pass begins; `handle_embed_batch` enforces this ordering
-unconditionally.
+**Notes before files, sections before note vectors** (DL-006): `run_embed_pass`
+embeds the notes first, those that changed last at the start, then the plain files
+from short to long. A file can take minutes, and the search of the notes must not
+wait for it. A note vector is made from the block vectors in the DB as soon as the
+last section of the note is stored. If a save leaves a note to the pass while the
+files run, the note goes before the next file.
 
 **Cross-encoder rerank for context retrieval only** (DL-007): when the
 caller asks for it and `search_rerank_enabled` is on (default off),
@@ -127,9 +129,8 @@ and search graph do not. Measured on the 60-query fixture (MRR; hybrid
   different encoding space in the DB, silently degrading search quality.
 - `clear_all_embeddings` wipes both `note_embeddings` and `block_embeddings` in
   one transaction. Never clear one table without the other.
-- `block_embeddings` must be fully written before the note composition pass
-  reads them. The pipeline enforces this by calling `run_block_embed_pass`
-  first, unconditionally.
+- The `block_embeddings` of a note must be complete before its note vector is made
+  from them. `run_embed_pass` enforces this for each note.
 - Notes with zero units still receive a note embedding via the `embed_one`
   fallback on the FTS body, so each note with text has a `note_embeddings` row.
 - A new block vector deletes the note vector of its note, because that vector was

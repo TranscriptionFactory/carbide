@@ -202,6 +202,194 @@ describe("unsaved drawings", () => {
   });
 });
 
+describe("a drawing whose scene arrives after the move", () => {
+  const old_path = "docs/art.excalidraw";
+  const scene_of = (stroke: string) => ({ elements: [{ id: stroke }] });
+
+  async function save_with_a_slow_scene() {
+    ws.stop_autosave();
+    await ws.open_drawing(old_path);
+    ws.draw(old_path, "stroke");
+    let answer = (_stroke: string) => {};
+    ws.stores.canvas.register_scene_provider(
+      old_path,
+      () =>
+        new Promise((resolve) => {
+          answer = (stroke) => {
+            resolve(scene_of(stroke));
+          };
+        }),
+    );
+    const saved = ws.run(ACTION_IDS.canvas_save, old_path);
+    return {
+      saved,
+      answer: (stroke: string) => {
+        answer(stroke);
+      },
+    };
+  }
+
+  it("is written to the new path only", async () => {
+    const { saved, answer } = await save_with_a_slow_scene();
+    const path = "archive/docs/art.excalidraw";
+    const moved = ws.agent_move("docs", "archive/docs");
+    await ws.link_repair_waits();
+
+    answer("late stroke");
+    await saved;
+
+    expect(ws.disk.has(old_path)).toBe(false);
+    expect(ws.disk.get(path)).toContain("late stroke");
+    expect(ws.stores.canvas.get_state(path)?.is_dirty).toBe(false);
+    ws.finish_link_repair();
+    await moved;
+  });
+
+  it("does not replace the strokes of the new frame", async () => {
+    const { saved, answer } = await save_with_a_slow_scene();
+    const path = "archive/docs/art.excalidraw";
+    const moved = ws.agent_move("docs", "archive/docs");
+    await ws.link_repair_waits();
+    ws.draw(path, "newer");
+
+    answer("older");
+    await saved;
+
+    expect(ws.disk.get(path)).toContain("newer");
+    expect(JSON.stringify(ws.stores.canvas.get_state(path))).toContain("newer");
+    ws.finish_link_repair();
+    await moved;
+  });
+
+  it("is written when its tab closes first", async () => {
+    const { saved, answer } = await save_with_a_slow_scene();
+    await ws.run(ACTION_IDS.canvas_close, old_path);
+
+    answer("last stroke");
+    await saved;
+
+    expect(ws.disk.get(old_path)).toContain("last stroke");
+  });
+});
+
+describe("Rename File", () => {
+  const old_path = "docs/art.excalidraw";
+  const new_path = "docs/new.excalidraw";
+
+  function hold_the_index() {
+    let release = () => {};
+    const waits = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    ws.ports.index.rename_note_path = waits;
+    return {
+      waits,
+      release: () => {
+        release();
+      },
+    };
+  }
+
+  it("writes the strokes of an open drawing before the rename", async () => {
+    ws.stop_autosave();
+    await ws.open_drawing(old_path);
+    ws.draw(old_path, "stroke");
+
+    await ws.rename_file(old_path, "new.excalidraw");
+
+    expect(ws.disk.get(new_path)).toContain("stroke");
+    expect(ws.disk.has(old_path)).toBe(false);
+  });
+
+  it("does not rename a drawing that cannot be written", async () => {
+    ws.stop_autosave();
+    await ws.open_drawing(old_path);
+    ws.draw(old_path, "stroke");
+    ws.ports.canvas.write_file = () => Promise.reject(new Error("disk full"));
+
+    await ws.rename_file(old_path, "new.excalidraw");
+
+    expect(ws.disk.has(old_path)).toBe(true);
+    expect(ws.disk.has(new_path)).toBe(false);
+    expect(ws.stores.ui.file_dialog.error).toContain("disk full");
+    expect(ws.stores.canvas.get_state(old_path)?.is_dirty).toBe(true);
+  });
+
+  it.each(["during", "after"] as const)(
+    "writes strokes from %s the rename to the new path while the index is busy",
+    async (time) => {
+      const index = hold_the_index();
+      await ws.open_drawing(old_path);
+      if (time === "during") {
+        ws.after_file_move(async () => {
+          ws.draw(old_path, "late");
+          await ws.autosave_passes();
+        });
+      }
+      const renamed = ws.rename_file(old_path, "new.excalidraw");
+      await vi.waitFor(() => {
+        expect(index.waits).toHaveBeenCalled();
+      });
+
+      expect(ws.stores.tab.active_tab_id).toBe(new_path);
+      if (time === "after") ws.draw(new_path, "late");
+      await ws.autosave_passes();
+
+      expect(ws.disk.has(old_path)).toBe(false);
+      expect(ws.disk.get(new_path)).toContain("late");
+      index.release();
+      await renamed;
+    },
+  );
+
+  it("updates the links in boards after the index has the new path", async () => {
+    const index = hold_the_index();
+    const repair = vi.spyOn(ws.ports.canvas, "rewrite_refs_for_moves");
+    const renamed = ws.rename_file("docs/a.csv", "b.csv");
+    await vi.waitFor(() => {
+      expect(index.waits).toHaveBeenCalled();
+    });
+    await ws.settle();
+    expect(repair).not.toHaveBeenCalled();
+
+    index.release();
+    await renamed;
+    await ws.settle();
+
+    expect(repair).toHaveBeenCalledExactlyOnceWith(expect.anything(), [
+      { from: "docs/a.csv", to: "docs/b.csv" },
+    ]);
+  });
+
+  it("reports success when only the index update fails", async () => {
+    await ws.open_document("docs/a.csv", "csv");
+    ws.ports.index.rename_note_path = () =>
+      Promise.reject(new Error("index is broken"));
+
+    await ws.rename_file("docs/a.csv", "b.csv");
+
+    expect(ws.disk.has("docs/b.csv")).toBe(true);
+    expect(ws.stores.tab.active_tab_id).toBe("docs/b.csv");
+    expect(ws.stores.ui.file_dialog).toMatchObject({ mode: null, error: null });
+  });
+
+  it("does not change the open files of a vault that opened meanwhile", async () => {
+    await ws.open_document("docs/a.csv", "csv");
+    ws.after_file_move(() => {
+      const { vault } = ws.stores.vault;
+      if (vault) ws.stores.vault.set_vault({ ...vault, id: "other" as never });
+    });
+
+    await ws.rename_file("docs/a.csv", "b.csv");
+
+    expect(ws.stores.tab.tabs.map((tab) => tab.id)).toEqual(["docs/a.csv"]);
+    expect(ws.stores.document.get_viewer_state("docs/a.csv")).toBeDefined();
+  });
+});
+
 describe("a board that names a moved file", () => {
   it("saves the cards of the time of the link repair, then gets the new link", async () => {
     ws.close();

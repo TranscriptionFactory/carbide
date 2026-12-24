@@ -16,8 +16,8 @@ use crate::features::search::model::{
 use crate::features::search::rerank::{passage_sources, passage_texts};
 use crate::features::search::service::{
     apply_note_embedding_on_save, block_embed_work_pending, missing_links_indexed,
-    reconcile_model_version, run_block_embed_pass, search_blocks_indexed,
-    sweep_out_of_scope_full_texts, BlockEmbedPass, SaveEmbedding, SaveEncoder, WindowEncoder,
+    reconcile_model_version, run_embed_pass, search_blocks_indexed,
+    sweep_out_of_scope_full_texts, EmbedPass, SaveEmbedding, SaveEncoder, WindowEncoder,
     MAX_SAVE_WINDOWS,
 };
 use crate::features::search::vector_db::{self, block_window_key};
@@ -98,6 +98,7 @@ struct Vault {
     conn: Connection,
     notes: SharedVectorIndex,
     blocks: SharedVectorIndex,
+    note_embed_enabled: bool,
 }
 
 fn meta(path: &str) -> IndexNoteMeta {
@@ -121,7 +122,7 @@ impl Vault {
         let conn = open_search_db_at_path(&tmp.path().join("search.db")).unwrap();
         vector_db::init_vector_schema(&conn).unwrap();
         let index = || Arc::new(RwLock::new(VectorIndex::new(2)));
-        Self { tmp, conn, notes: index(), blocks: index() }
+        Self { tmp, conn, notes: index(), blocks: index(), note_embed_enabled: false }
     }
 
     fn note(&self, path: &str, body: &str) {
@@ -171,20 +172,23 @@ impl Vault {
         cancel: &AtomicBool,
         between_batches: &mut dyn FnMut(Duration),
     ) {
-        run_block_embed_pass(BlockEmbedPass {
+        run_embed_pass(EmbedPass {
             conn: &self.conn,
             cancel,
             encoder,
             vault_id: "vault",
-            facts: &search_db::note_embed_facts(&self.conn).unwrap(),
             scope,
+            note_embed_enabled: self.note_embed_enabled,
+            block_embed_enabled: true,
             note_index: &self.notes,
             block_index: &self.blocks,
             emit: &|_| {},
             between_batches,
             changes: 0,
-            embedded: 0,
-        });
+            embedded_units: 0,
+            embedded_notes: 0,
+        })
+        .unwrap();
     }
 
     fn embed(&self, needle: &str) {
@@ -610,4 +614,171 @@ fn a_save_with_too_much_new_text_leaves_the_sections_to_the_background_pass() {
     assert!(vault.is_pending());
     vault.embed("none");
     assert_eq!(vault.section_ids("log.md").len(), 2);
+}
+
+struct WatchedEncoder<'a> {
+    needles: NeedleEncoder<'a>,
+    before_window: &'a dyn Fn(&str),
+}
+
+impl WindowEncoder for WatchedEncoder<'_> {
+    fn split(&self, text: &str) -> Vec<String> {
+        self.needles.split(text)
+    }
+
+    fn encode(&self, windows: &[&str], cancel: &AtomicBool) -> Result<Vec<Vec<f32>>, String> {
+        windows.iter().for_each(|window| (self.before_window)(window));
+        self.needles.encode(windows, cancel)
+    }
+}
+
+impl Vault {
+    fn with_note_vectors() -> Self {
+        Self { note_embed_enabled: true, ..Self::new() }
+    }
+
+    fn note_changed_at(&self, path: &str, mtime_ms: i64, body: &str) {
+        let size_bytes = body.len() as i64;
+        upsert_note(&self.conn, &IndexNoteMeta { mtime_ms, size_bytes, ..meta(path) }, body).unwrap();
+    }
+
+    fn embed_watched(&self, before_window: &dyn Fn(&str), between_batches: &mut dyn FnMut(Duration)) {
+        let encoder = WatchedEncoder { needles: NeedleEncoder::new("needle"), before_window };
+        self.pass_in(EmbeddingScope::Documents, &encoder, &AtomicBool::new(false), between_batches);
+    }
+
+    fn has_note_vector(&self, path: &str) -> bool {
+        vector_db::has_embedding(&self.conn, path)
+            && self.notes.read().unwrap().get_vector(path).is_some()
+    }
+}
+
+/// The names in the order in which their text gets to the encoder.
+fn embed_order_of(vault: &Vault, names: &[&str]) -> Vec<String> {
+    let seen = RefCell::new(Vec::new());
+    vault.embed_watched(
+        &|window| {
+            for name in names.iter().filter(|name| window.contains(**name)) {
+                if !seen.borrow().iter().any(|s: &String| s == name) {
+                    seen.borrow_mut().push(name.to_string());
+                }
+            }
+        },
+        &mut |_| {},
+    );
+    seen.into_inner()
+}
+
+#[test]
+fn the_last_changed_notes_come_first_and_long_texts_do_not_stand_before_short_ones() {
+    let vault = Vault::with_note_vectors();
+    vault.file_on_disk("a.txt", &format!("bookfile\n{}", paragraphs(900)));
+    vault.file_on_disk("b.txt", "pagefile and some words");
+    vault.note_changed_at("c.md", 100, "# C\n\noldnote\n");
+    vault.note_changed_at("d.md", 300, "# D\n\nnewnote\n");
+    vault.note_changed_at("e.md", 900, &format!("# E\n\nlongnote\n\n{}", paragraphs(9000)));
+
+    let order = embed_order_of(&vault, &["bookfile", "pagefile", "oldnote", "newnote", "longnote"]);
+
+    assert_eq!(order, ["newnote", "oldnote", "longnote", "pagefile", "bookfile"]);
+}
+
+#[test]
+fn each_note_is_found_before_the_first_file_starts() {
+    let vault = Vault::with_note_vectors();
+    vault.file_on_disk("a.txt", &format!("bookfile\n{}", paragraphs(900)));
+    vault.note("only_headings.md", "# One\n\n## Two\n");
+    many_notes(&vault, 20);
+    let files_started = Cell::new(false);
+
+    vault.embed_watched(
+        &|window| {
+            if window.contains("bookfile") && !files_started.replace(true) {
+                for n in 0..20 {
+                    assert!(vault.has_note_vector(&format!("{n:02}.md")), "{n:02}.md");
+                }
+                assert!(vault.has_note_vector("only_headings.md"));
+                assert_eq!(vector_db::get_block_embedded_paths(&vault.conn).len(), 20);
+            }
+        },
+        &mut |_| {},
+    );
+
+    assert!(files_started.get());
+    assert!(vault.has_note_vector("a.txt"));
+}
+
+#[test]
+fn a_file_is_found_before_the_next_one_starts() {
+    let vault = Vault::with_note_vectors();
+    vault.file_on_disk("a.txt", &format!("bookfile\n{}", paragraphs(900)));
+    vault.file_on_disk("b.txt", &format!("pagefile\n{}", paragraphs(700)));
+    let was_ready = Cell::new(None);
+
+    vault.embed_watched(
+        &|window| {
+            if window.contains("bookfile") {
+                was_ready.set(Some(vault.has_note_vector("b.txt")));
+            }
+        },
+        &mut |_| {},
+    );
+
+    assert_eq!(was_ready.get(), Some(true));
+}
+
+#[test]
+fn a_note_that_a_save_left_to_the_pass_does_not_wait_for_the_other_files() {
+    let vault = Vault::with_note_vectors();
+    vault.file_on_disk("a.txt", &format!("bookfile\n{}", paragraphs(900)));
+    vault.file_on_disk("b.txt", &format!("pagefile\n{}", paragraphs(700)));
+    let is_page_running = Cell::new(false);
+    let was_ready = Cell::new(None);
+    let large = format!("# Log\n\n{}", paragraphs(1000));
+
+    vault.embed_watched(
+        &|window| {
+            is_page_running.set(is_page_running.get() || window.contains("pagefile"));
+            if window.contains("bookfile") {
+                was_ready.set(Some(vault.has_note_vector("log.md")));
+            }
+        },
+        &mut |_| {
+            if is_page_running.get() && vault.section_ids("log.md").is_empty() && !vault.has_note_vector("log.md") {
+                let mut stmt = vault.conn.prepare("SELECT 1 FROM notes WHERE path = 'log.md'").unwrap();
+                if !stmt.exists([]).unwrap() {
+                    assert_eq!(vault.save("log.md", &large, "none"), SaveEmbedding::Deferred);
+                }
+            }
+        },
+    );
+
+    assert_eq!(was_ready.get(), Some(true));
+    assert!(vault.has_note_vector("a.txt") && vault.has_note_vector("b.txt"));
+    assert!(!vault.is_pending());
+}
+
+#[test]
+fn a_save_of_a_long_journal_does_not_hold_the_other_writes() {
+    let vault = Vault::new();
+    let journal = |bytes: usize| format!("# Log\n\n{}", "ten bytes ".repeat(bytes / 10));
+
+    assert_eq!(vault.save("short.md", &journal(4_000), "none"), SaveEmbedding::Done);
+    assert_eq!(vault.save("long.md", &journal(25_000), "none"), SaveEmbedding::Deferred);
+}
+
+#[test]
+fn a_long_text_that_is_tokenized_in_parts_has_the_same_windows() {
+    let unbroken = "x".repeat(100_000);
+    let texts = [
+        paragraphs(8000),
+        "größer als 日本語 vorher\n".repeat(9000),
+        format!("{} {unbroken} {}", paragraphs(3000), paragraphs(3000)),
+        format!("{unbroken}{unbroken}"),
+        " ".repeat(100_000),
+    ];
+    for text in texts {
+        let whole = window_spans(&text, &word_offsets(&text), MAX_SEQUENCE_TOKENS - 2, 38);
+        assert_eq!(spans(&text), whole, "{:?}", &text.chars().take(20).collect::<String>());
+    }
 }

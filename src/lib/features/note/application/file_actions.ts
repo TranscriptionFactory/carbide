@@ -41,6 +41,32 @@ export function register_file_actions(input: ActionRegistrationInput) {
       stores.ui.system_dialog_open = false;
     }
   }
+  // The index can be busy for seconds after the file has its new path. The open
+  // files get the path before that, or a save would make the old file again. The
+  // repair of the boards reads the new path from the index.
+  async function rename_file(from: string, to: string) {
+    const unsaved = await input.save_boards_under?.(from);
+    if (unsaved) throw new Error(unsaved);
+    const vault_id = stores.vault.vault?.id;
+    const moves = [{ from, to }];
+    await services.note.rename_file(from, to, () => {
+      if (stores.vault.vault?.id !== vault_id) return;
+      input.follow_open_files?.(moves);
+      services.document.rename_document(from, to);
+      stores.tab.update_tab_path(
+        as_note_path(from),
+        as_note_path(to),
+        detect_file_type(to) ?? undefined,
+      );
+    });
+    const { on_files_moved: _, ...rest } = input;
+    const on_files_moved = input.repair_boards_after_moves;
+    follow_moved_paths(
+      on_files_moved ? { ...rest, on_files_moved } : rest,
+      vault_id,
+      moves,
+    );
+  }
   registry.register({
     id: ACTION_IDS.file_save_as,
     label: "Save As",
@@ -114,17 +140,7 @@ export function register_file_actions(input: ActionRegistrationInput) {
           if (target !== dialog.path) {
             if (stores.tab.tabs.some((tab) => tab.id === target))
               throw new Error("The destination is already open");
-            const vault_id = stores.vault.vault?.id;
-            await services.note.rename_file(dialog.path, target);
-            follow_moved_paths(input, vault_id, [
-              { from: dialog.path, to: target },
-            ]);
-            services.document.rename_document(dialog.path, target);
-            stores.tab.update_tab_path(
-              as_note_path(dialog.path),
-              as_note_path(target),
-              detect_file_type(target) ?? undefined,
-            );
+            await rename_file(dialog.path, target);
           }
         } else {
           await services.note.delete_file(dialog.path);

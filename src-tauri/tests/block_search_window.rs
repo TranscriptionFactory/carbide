@@ -136,8 +136,8 @@ fn a_match_in_the_middle_of_a_long_section_gives_the_lines_of_its_window() {
     let vault = Vault::new();
     let body = format!(
         "---\nstatus: open\n---\n# Log\n\nshort start\n\n## Work\n\n{}the needle is here\n{}",
-        log_lines(0, 200),
-        log_lines(200, 200),
+        log_lines(0, 70),
+        log_lines(70, 70),
     );
     vault.add("log.md", &body, near_the_needle);
 
@@ -211,7 +211,7 @@ fn a_section_of_one_window_has_no_matched_lines() {
 #[test]
 fn a_section_that_changed_after_its_embedding_has_no_matched_lines() {
     let vault = Vault::new();
-    let body = format!("# Work\n\n{}needle\n{}", log_lines(0, 100), log_lines(100, 100));
+    let body = format!("# Work\n\n{}needle\n{}", log_lines(0, 70), log_lines(70, 70));
     vault.add("log.md", &body, near_the_needle);
     let changed = body.replacen("# Work\n", &format!("# Work\n{}", log_lines(900, 30)), 1);
     vault.index_text("log.md", &changed);

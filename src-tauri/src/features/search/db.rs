@@ -3224,7 +3224,7 @@ pub(crate) fn get_fts_bodies(
 
 pub fn note_embed_facts(conn: &Connection) -> Result<BTreeMap<String, NoteEmbedFacts>, String> {
     let mut stmt = conn
-        .prepare("SELECT path, file_type, source, word_count FROM notes")
+        .prepare("SELECT path, file_type, source, word_count, mtime_ms, size_bytes FROM notes")
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([], |row| {
@@ -3234,6 +3234,8 @@ pub fn note_embed_facts(conn: &Connection) -> Result<BTreeMap<String, NoteEmbedF
                     file_type: row.get(1)?,
                     source: row.get(2)?,
                     word_count: row.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                    mtime_ms: row.get(4)?,
+                    size_bytes: row.get(5)?,
                 },
             ))
         })
@@ -4485,7 +4487,7 @@ pub(crate) fn embeddable_section(
 
 /// A linked file and each type but Markdown and canvas is indexed as plain text, with
 /// no rows in `note_sections`. A `# ` in one is a comment or a list, not a heading.
-fn is_plain_text(facts: &NoteEmbedFacts) -> bool {
+pub(crate) fn is_plain_text(facts: &NoteEmbedFacts) -> bool {
     facts.source.as_deref() == Some("linked")
         || !matches!(facts.file_type.as_deref(), None | Some("markdown" | "canvas"))
 }
@@ -4494,7 +4496,10 @@ fn is_plain_text_path(conn: &Connection, path: &str) -> bool {
     conn.query_row(
         "SELECT file_type, source FROM notes WHERE path = ?1",
         params![path],
-        |row| Ok(NoteEmbedFacts { file_type: row.get(0)?, source: row.get(1)?, word_count: 0 }),
+        |row| {
+            let (file_type, source) = (row.get(0)?, row.get(1)?);
+            Ok(NoteEmbedFacts { file_type, source, ..Default::default() })
+        },
     )
     .is_ok_and(|facts| is_plain_text(&facts))
 }
@@ -4520,14 +4525,34 @@ pub(crate) fn indexed_units(conn: &Connection, path: &str) -> Vec<EmbeddableSect
     embeddable_units(conn, path, &body, &title)
 }
 
-/// Units with no vector, by path. The section table gives the number of words and not
-/// the words, so a section with only a rule or a closed heading (`## A ##`) can be in
-/// the list: [`indexed_units`] decides.
+pub(crate) struct MissingUnits {
+    pub path: String,
+    pub heading_ids: Vec<String>,
+    pub is_plain_text: bool,
+}
+
+/// A note of this size can take most of a minute. A pass that stops in a long section
+/// starts it again, so such a note must not stand before the others.
+const LONG_NOTE_BYTES: i64 = 256 * 1024;
+
+/// Notes before files. The notes that changed last come first, and long ones last. The
+/// files go from short to long by their words: a PDF of 50 MB can hold one page of text.
+fn embed_order(facts: Option<&NoteEmbedFacts>) -> (bool, bool, i64) {
+    match facts {
+        Some(facts) if is_plain_text(facts) => (true, false, facts.word_count),
+        Some(facts) => (false, facts.size_bytes > LONG_NOTE_BYTES, -facts.mtime_ms),
+        None => (false, false, 0),
+    }
+}
+
+/// Units with no vector, in the order in which they are embedded. The section table
+/// gives the number of words and not the words, so a section with only a rule or a
+/// closed heading (`## A ##`) can be in the list: [`indexed_units`] decides.
 pub(crate) fn units_without_vectors(
     conn: &Connection,
     facts: &BTreeMap<String, NoteEmbedFacts>,
     scope: EmbeddingScope,
-) -> Result<BTreeMap<String, Vec<String>>, String> {
+) -> Result<Vec<MissingUnits>, String> {
     let embedded = vector_db::get_block_embedded_keys(conn);
     let is_missing =
         |path: &str, heading_id: &str| !embedded.contains(&format!("{path}\0{heading_id}"));
@@ -4567,6 +4592,14 @@ pub(crate) fn units_without_vectors(
             missing.insert(path.clone(), vec![FULL_TEXT_ID.to_string()]);
         }
     }
+    let mut missing: Vec<MissingUnits> = missing
+        .into_iter()
+        .map(|(path, heading_ids)| {
+            let is_plain_text = facts.get(&path).is_some_and(is_plain_text);
+            MissingUnits { path, heading_ids, is_plain_text }
+        })
+        .collect();
+    missing.sort_by_key(|missing| embed_order(facts.get(&missing.path)));
     Ok(missing)
 }
 

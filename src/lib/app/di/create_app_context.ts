@@ -1092,6 +1092,7 @@ export function create_app_context(input: {
       follow_open_files(moves);
       repair_boards_after_moves(moves);
     },
+    follow_open_files,
     repair_boards_after_moves,
     save_boards_under: (path: string) =>
       canvas_service.save_dirty_under(path, (tab_id) =>

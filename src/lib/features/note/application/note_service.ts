@@ -723,7 +723,11 @@ export class NoteService {
     throw new Error("No available duplicate filename");
   }
 
-  async rename_file(from: string, to: string): Promise<void> {
+  async rename_file(
+    from: string,
+    to: string,
+    show_new_path: () => void = () => undefined,
+  ): Promise<void> {
     const vault_id = this.get_active_vault_id();
     if (!vault_id) return;
     if (/\.md$/i.test(from))
@@ -732,12 +736,15 @@ export class NoteService {
       throw new Error("Use Save As to create a Markdown copy");
     this.on_file_written?.(from, { kind: "removal" });
     this.on_file_written?.(to);
-    await this.notes_port.rename_note(
-      vault_id,
-      as_note_path(from),
-      as_note_path(to),
-    );
-    await this.run_index_update(() =>
+    await this.during_move([from], async () => {
+      await this.notes_port.rename_note(
+        vault_id,
+        as_note_path(from),
+        as_note_path(to),
+      );
+      show_new_path();
+    });
+    await this.update_index_after_rename(as_note_path(to), () =>
       this.index_port.rename_note_path(
         vault_id,
         as_note_path(from),

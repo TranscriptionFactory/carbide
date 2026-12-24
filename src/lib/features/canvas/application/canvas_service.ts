@@ -36,12 +36,15 @@ type WriteOutsideMove = (
   write: () => Promise<void>,
 ) => Promise<boolean>;
 
+type DrawingSave = { vault_id: string; tab_id: string; file_path: string };
+
 export class CanvasService {
   private board_saves = new Map<string, Promise<void>>();
   private reads = new Map<string, symbol>();
   private board_status: Promise<void> | undefined;
   private changing_board = false;
   private loading_tabs = new Set<string>();
+  private drawing_saves = new Set<DrawingSave>();
 
   constructor(
     private readonly canvas_port: CanvasPort,
@@ -309,30 +312,48 @@ export class CanvasService {
       return;
     }
 
+    const save = { vault_id, tab_id, file_path: state.file_path };
+    this.drawing_saves.add(save);
     try {
-      const provider = this.canvas_store.get_scene_provider(tab_id);
-      const scene = provider ? await provider() : state.excalidraw_scene;
-      if (!scene) return;
-      if (provider) this.canvas_store.set_excalidraw_scene(tab_id, scene);
-      const is_written = await this.write_outside_move(state.file_path, () =>
-        this.canvas_port.write_file(
-          vault_id,
-          state.file_path,
-          JSON.stringify(scene, null, 2),
-        ),
-      );
-      if (!is_written) {
-        await this.save_canvas(tab_id);
-        return;
-      }
-      if (this.canvas_store.get_state(tab_id)?.excalidraw_scene === scene)
-        this.canvas_store.set_dirty(tab_id, false);
-      void this.#export_svg_preview(tab_id, vault_id, state.file_path);
+      await this.write_drawing(save, state.excalidraw_scene);
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "Failed to save canvas";
-      this.canvas_store.set_status(tab_id, "error", message);
+      this.canvas_store.set_status(save.tab_id, "error", message);
+    } finally {
+      this.drawing_saves.delete(save);
     }
+  }
+
+  // `follow_moves` changes the path of a save that waits for its scene or for a
+  // move, so each step reads the path from `save`.
+  private async write_drawing(
+    save: DrawingSave,
+    stored_scene: ExcalidrawScene | null,
+  ): Promise<void> {
+    const first_tab_id = save.tab_id;
+    const provider = this.canvas_store.get_scene_provider(first_tab_id);
+    const answer = provider ? await provider() : stored_scene;
+    // A move gives the drawing a new frame. Its strokes are newer than the
+    // answer of the old one.
+    const shown = this.canvas_store.get_state(save.tab_id)?.excalidraw_scene;
+    const is_answer_old =
+      save.tab_id !== first_tab_id && shown !== stored_scene;
+    const scene = is_answer_old ? (shown ?? answer) : answer;
+    if (!scene) return;
+    if (provider) this.canvas_store.set_excalidraw_scene(save.tab_id, scene);
+    const text = JSON.stringify(scene, null, 2);
+    let is_written = false;
+    while (!is_written) {
+      const { file_path } = save;
+      is_written = await this.write_outside_move(file_path, () =>
+        this.canvas_port.write_file(save.vault_id, file_path, text),
+      );
+    }
+    const { vault_id, tab_id, file_path } = save;
+    if (this.canvas_store.get_state(tab_id)?.excalidraw_scene === scene)
+      this.canvas_store.set_dirty(tab_id, false);
+    void this.#export_svg_preview(tab_id, vault_id, file_path);
   }
 
   async save_excalidraw_scene(
@@ -506,6 +527,12 @@ export class CanvasService {
   follow_moves(moves: readonly PathMove[], is_stored: IsStoredPath): void {
     const vault_id = this.vault_store.vault?.id;
     if (!vault_id) return;
+    for (const save of this.drawing_saves) {
+      const new_path = path_after_moves(save.file_path, moves, is_stored);
+      if (save.vault_id !== vault_id || new_path === save.file_path) continue;
+      save.tab_id = new_path;
+      save.file_path = new_path;
+    }
     for (const state of [...this.canvas_store.states.values()]) {
       const new_path = path_after_moves(state.file_path, moves, is_stored);
       if (state.vault_id !== vault_id || new_path === state.file_path) continue;
