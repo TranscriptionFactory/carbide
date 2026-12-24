@@ -3425,6 +3425,8 @@ const MATCH_CLOSE: char = '\u{2}';
 /// best match: the verbatim phrase first, then the most distinct query words,
 /// then the most matches, then the earliest. FTS marks the matches itself, so a
 /// section matches by the same case, accent and prefix rules as the note did.
+/// Matches that overlap get one pair of marks, as the word parts of a Chinese or
+/// Japanese question do.
 pub fn matched_sections(
     conn: &Connection,
     query: &str,
@@ -3516,31 +3518,38 @@ fn best_matched_section(
 ) -> Option<LineRange> {
     let mut best: Option<((bool, usize, usize), LineRange)> = None;
     for section in sections {
-        let words: Vec<Vec<String>> = matches
+        let found: Vec<Vec<String>> = matches
             .iter()
             .filter(|(line, _)| (section.start_line..=section.end_line).contains(line))
-            .map(|(_, text)| fts_terms(&text.to_lowercase()))
+            .map(|(_, text)| matched_terms(&text.to_lowercase(), terms))
             .collect();
-        if words.is_empty() {
+        if found.is_empty() {
             continue;
         }
-        let has_phrase = terms.len() > 1 && words.iter().any(|w| w.len() >= terms.len());
-        let distinct: HashSet<&str> = words
-            .iter()
-            .flatten()
-            .map(|word| {
-                terms
-                    .iter()
-                    .find(|term| word.starts_with(term.as_str()))
-                    .map_or(word.as_str(), String::as_str)
-            })
-            .collect();
-        let score = (has_phrase, distinct.len(), words.len());
+        let has_phrase = terms.len() > 1 && found.iter().any(|f| f.len() >= terms.len());
+        let distinct: HashSet<&String> = found.iter().flatten().collect();
+        let score = (has_phrase, distinct.len(), found.len());
         if best.map_or(true, |(top, _)| score > top) {
             best = Some((score, *section));
         }
     }
     best.map(|(_, section)| section)
+}
+
+/// The query terms in one marked text. A run of Chinese or Japanese has no spaces, so
+/// it can hold more than one term. Another word holds the term that it starts with.
+fn matched_terms(marked: &str, terms: &[String]) -> Vec<String> {
+    fts_terms(marked)
+        .into_iter()
+        .flat_map(|word| {
+            let in_run = |term: &&String| term.chars().any(is_cjk) && word.contains(term.as_str());
+            let mut held: Vec<String> = terms.iter().filter(in_run).cloned().collect();
+            held.extend(terms.iter().find(|term| {
+                !term.chars().any(is_cjk) && word.starts_with(term.as_str())
+            }).cloned());
+            if held.is_empty() { vec![word] } else { held }
+        })
+        .collect()
 }
 
 fn like_contains_pattern(query: &str) -> String {

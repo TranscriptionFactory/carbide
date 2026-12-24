@@ -201,6 +201,56 @@ fn a_question_without_spaces_finds_the_section_with_its_words() {
     assert_eq!(hits[0].matched_section.expect("section").start_line, 4);
 }
 
+const QUESTION: &str = "所有権と借用の違い";
+
+fn section_for_the_question(body: &str) -> u32 {
+    let vault = vault(&[("ja.md", body)]);
+    ask(&vault.conn, QUESTION).remove(0).matched_section.expect("section").start_line
+}
+
+#[test]
+fn matches_with_no_text_between_them_get_one_pair_of_marks() {
+    let vault = vault(&[("ja.md", "所有権と借用")]);
+    let marked = |query: &str| -> String {
+        vault
+            .conn
+            .query_row(
+                "SELECT highlight(notes_fts, 3, '[', ']') FROM notes_fts WHERE notes_fts MATCH ?1",
+                [query],
+                |row| row.get(0),
+            )
+            .expect("highlight")
+    };
+
+    assert_eq!(marked(r#""所有"* OR "有権"* OR "権と"*"#), "[所有権と]借用");
+    assert_eq!(marked(r#""所有"* OR "権と"*"#), "[所有権と]借用");
+    assert_eq!(marked(r#""所有"* OR "と借"*"#), "[所有]権[と借]用");
+}
+
+#[test]
+fn a_section_with_most_of_the_question_wins_over_a_repeated_part_of_it() {
+    let start = section_for_the_question("## 一\n\n所有。所有。所有。\n\n## 二\n\n所有権と借用\n");
+
+    assert_eq!(start, 4);
+}
+
+#[test]
+fn a_section_with_the_question_in_one_piece_wins_over_its_parts() {
+    let parts = "所有権。権と借。借用の。の違い。";
+    let start = section_for_the_question(&format!("## 一\n\n{parts}\n\n## 二\n\n{QUESTION}\n"));
+
+    assert_eq!(start, 4);
+}
+
+#[test]
+fn a_question_in_two_scripts_counts_the_words_of_each() {
+    let vault = vault(&[("ja.md", "## 一\n\nRust。Rust。Rust。\n\n## 二\n\nRust所有権\n")]);
+
+    let hits = ask(&vault.conn, "Rust所有権とは何ですか");
+
+    assert_eq!(hits[0].matched_section.expect("section").start_line, 4);
+}
+
 const OLD_FTS: &str = "DROP TABLE notes_fts;
     CREATE VIRTUAL TABLE notes_fts USING fts5(
         title, name, path, body,
