@@ -73,7 +73,6 @@ export {
   type AiMode,
   type AiDialogNoteContext,
   type AiExecutionResult,
-  type AiPortExecuteRequest,
   type AiProviderConfig,
   type AiProviderId,
   type AiVaultContext,

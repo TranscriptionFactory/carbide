@@ -152,6 +152,8 @@ export type PluginRpcAiBackend = {
   execute(input: {
     prompt: string;
     mode?: "edit" | "ask";
+    plugin_name: string;
+    signal: AbortSignal;
   }): Promise<{ success: boolean; output: string; error: string | null }>;
   get_provider_hint(): Promise<AiProviderHint>;
 };
@@ -549,7 +551,8 @@ export class PluginRpcHandler {
   private event_bus: PluginEventBus | null = null;
   private settings_service: PluginSettingsService | null = null;
   private sidecar_servers: Map<string, Set<string>> = new Map();
-  private sidecars_refused = new Set<string>();
+  private unloaded_plugins = new Set<string>();
+  private ai_calls = new Map<string, Set<AbortController>>();
 
   constructor(private readonly context: PluginRpcContext) {}
 
@@ -649,7 +652,7 @@ export class PluginRpcHandler {
       case "network":
         return this.handle_network(plugin_id, manifest, action, params);
       case "ai":
-        return this.handle_ai(plugin_id, action, params);
+        return this.handle_ai(plugin_id, manifest, action, params);
       case "mcp":
         return this.handle_mcp(plugin_id, action, params);
       case "export":
@@ -1110,6 +1113,7 @@ export class PluginRpcHandler {
 
   private async handle_ai(
     plugin_id: string,
+    manifest: PluginManifest,
     action: string,
     params: RpcParams,
   ) {
@@ -1127,12 +1131,34 @@ export class PluginRpcHandler {
         if (mode !== undefined && mode !== "edit" && mode !== "ask") {
           throw new Error('Invalid mode: must be "edit" or "ask"');
         }
-        return this.context.ai.execute({ prompt, mode: mode ?? "ask" });
+        return this.execute_ai(this.context.ai, plugin_id, {
+          prompt,
+          mode: mode ?? "ask",
+          plugin_name: manifest.name,
+        });
       }
       case "get_provider_hint":
         return this.context.ai.get_provider_hint();
       default:
         throw new Error(`Unknown ai action: ${action}`);
+    }
+  }
+
+  private async execute_ai(
+    ai: PluginRpcAiBackend,
+    plugin_id: string,
+    input: { prompt: string; mode: "edit" | "ask"; plugin_name: string },
+  ) {
+    if (this.unloaded_plugins.has(plugin_id)) {
+      throw new Error(`ai.execute is refused: ${plugin_id} is not loaded`);
+    }
+    const call = new AbortController();
+    const calls = this.ai_calls.get(plugin_id) ?? new Set<AbortController>();
+    this.ai_calls.set(plugin_id, calls.add(call));
+    try {
+      return await ai.execute({ ...input, signal: call.signal });
+    } finally {
+      calls.delete(call);
     }
   }
 
@@ -1290,15 +1316,20 @@ export class PluginRpcHandler {
     }
   }
 
-  allow_sidecars(plugin_id: string) {
-    this.sidecars_refused.delete(plugin_id);
+  allow_plugin_work(plugin_id: string) {
+    this.unloaded_plugins.delete(plugin_id);
+  }
+
+  stop_plugin_work(plugin_id: string) {
+    for (const call of this.ai_calls.get(plugin_id) ?? []) call.abort();
+    this.stop_sidecars(plugin_id);
   }
 
   // Returns before the servers have stopped: a stop can take seconds, and an
   // unload must not wait for it. The iframe of the plugin outlives the start of
-  // the unload, so no server can start until the next load.
+  // the unload, so no server and no AI run can start until the next load.
   stop_sidecars(plugin_id: string) {
-    this.sidecars_refused.add(plugin_id);
+    this.unloaded_plugins.add(plugin_id);
     const server_ids = this.sidecar_servers.get(plugin_id) ?? [];
     this.sidecar_servers.delete(plugin_id);
     for (const server_id of server_ids) void this.stop_sidecar(server_id);
@@ -1334,7 +1365,7 @@ export class PluginRpcHandler {
 
     switch (action) {
       case "start": {
-        if (this.sidecars_refused.has(plugin_id)) {
+        if (this.unloaded_plugins.has(plugin_id)) {
           throw new Error(
             `sidecar.start is refused: ${plugin_id} is not loaded`,
           );

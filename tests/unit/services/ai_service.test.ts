@@ -12,6 +12,12 @@ import { create_aborting_run_starter } from "../helpers/aborting_run_starter";
 
 const inert_starter = () => create_test_run_starter(() => []);
 
+function prompt_of(starter: ReturnType<typeof create_test_run_starter>) {
+  const request = starter.specs[0]?.request;
+  if (request?.mode !== "text") throw new Error("expected a text run");
+  return request.messages[0]?.content;
+}
+
 const ollama_config: AiProviderConfig = {
   id: "ollama",
   name: "Ollama",
@@ -32,11 +38,6 @@ function create_ai_port() {
       status: "present",
       resolved_path: "/usr/local/bin/claude",
       version: "1.0.0",
-      error: null,
-    }),
-    execute: vi.fn().mockResolvedValue({
-      success: true,
-      output: "# Updated",
       error: null,
     }),
     set_api_key: vi.fn().mockResolvedValue(undefined),
@@ -181,30 +182,24 @@ describe("AiService", () => {
     expect(ai_port.detect_cli).not.toHaveBeenCalled();
   });
 
-  it("builds and executes a full-note request against the active vault", async () => {
-    const ai_port = create_ai_port();
+  it("builds and executes a full-note request", async () => {
+    const starter = inert_starter();
     const vault_store = new VaultStore();
     vault_store.set_vault(create_test_vault({ path: "/vault/demo" as never }));
     const service = new AiService(
-      ai_port as never,
+      create_ai_port() as never,
       vault_store,
-      inert_starter(),
+      starter,
     );
 
-    const result = await service.execute(base_execute_input);
+    const result = await service.execute_streaming(base_execute_input);
 
     expect(result.success).toBe(true);
-    expect(ai_port.execute).toHaveBeenCalledWith(
-      expect.objectContaining({
-        provider_config: ollama_config,
-        vault_path: "/vault/demo",
-        note_path: as_note_path("docs/demo.md"),
-        timeout_seconds: 120,
-      }),
-    );
-    const call = ai_port.execute.mock.calls[0];
-    const request = call?.[0] as { prompt: string } | undefined;
-    expect(request?.prompt).toContain("Tighten this note");
+    expect(starter.specs[0]).toMatchObject({
+      provider: ollama_config,
+      request: { note_path: "docs/demo.md", timeout_seconds: 120 },
+    });
+    expect(prompt_of(starter)).toContain("Tighten this note");
   });
 
   describe("vault context", () => {
@@ -221,7 +216,7 @@ describe("AiService", () => {
         search_port as never,
       );
 
-      await service.execute({
+      await service.execute_streaming({
         ...base_execute_input,
         vault_context_settings: {
           ...vault_context_settings,
@@ -252,7 +247,7 @@ describe("AiService", () => {
         search_port as never,
       );
 
-      await service.execute({
+      await service.execute_streaming({
         ...base_execute_input,
         vault_context_settings,
       });
@@ -284,7 +279,7 @@ describe("AiService", () => {
         search_port as never,
       );
 
-      await service.execute({
+      await service.execute_streaming({
         ...base_execute_input,
         vault_context_settings: { ...vault_context_settings, enabled: false },
       });
@@ -305,7 +300,7 @@ describe("AiService", () => {
         inert_starter(),
       );
 
-      const result = await service.execute({
+      const result = await service.execute_streaming({
         ...base_execute_input,
         vault_context_settings,
       });
@@ -315,6 +310,7 @@ describe("AiService", () => {
 
     it("proceeds with empty context when search port rejects", async () => {
       const ai_port = create_ai_port();
+      const starter = inert_starter();
       const search_port = create_search_port();
       search_port.find_similar_notes.mockRejectedValue(
         new Error("Embeddings not ready"),
@@ -329,23 +325,22 @@ describe("AiService", () => {
       const service = new AiService(
         ai_port as never,
         vault_store,
-        inert_starter(),
+        starter,
         search_port as never,
       );
 
-      const result = await service.execute({
+      const result = await service.execute_streaming({
         ...base_execute_input,
         vault_context_settings,
       });
 
       expect(result.success).toBe(true);
-      const call = ai_port.execute.mock.calls[0];
-      const request = call?.[0] as { prompt: string } | undefined;
-      expect(request?.prompt).not.toContain("<similar_notes>");
+      expect(prompt_of(starter)).not.toContain("<similar_notes>");
     });
 
     it("filters by distance threshold", async () => {
       const ai_port = create_ai_port();
+      const starter = inert_starter();
       const search_port = create_search_port();
       const vault_store = new VaultStore();
       vault_store.set_vault(
@@ -354,19 +349,17 @@ describe("AiService", () => {
       const service = new AiService(
         ai_port as never,
         vault_store,
-        inert_starter(),
+        starter,
         search_port as never,
       );
 
-      await service.execute({
+      await service.execute_streaming({
         ...base_execute_input,
         vault_context_settings,
       });
 
-      const call = ai_port.execute.mock.calls[0];
-      const request = call?.[0] as { prompt: string } | undefined;
-      expect(request?.prompt).toContain("Related Note");
-      expect(request?.prompt).not.toContain("Far Note");
+      expect(prompt_of(starter)).toContain("Related Note");
+      expect(prompt_of(starter)).not.toContain("Far Note");
     });
 
     it("only calls find_similar_notes when include_links is false", async () => {
@@ -383,7 +376,7 @@ describe("AiService", () => {
         search_port as never,
       );
 
-      await service.execute({
+      await service.execute_streaming({
         ...base_execute_input,
         vault_context_settings: {
           ...vault_context_settings,
@@ -397,6 +390,7 @@ describe("AiService", () => {
 
     it("includes vault context sections in the prompt when context is available", async () => {
       const ai_port = create_ai_port();
+      const starter = inert_starter();
       const search_port = create_search_port();
       const vault_store = new VaultStore();
       vault_store.set_vault(
@@ -405,21 +399,19 @@ describe("AiService", () => {
       const service = new AiService(
         ai_port as never,
         vault_store,
-        inert_starter(),
+        starter,
         search_port as never,
       );
 
-      await service.execute({
+      await service.execute_streaming({
         ...base_execute_input,
         vault_context_settings,
       });
 
-      const call = ai_port.execute.mock.calls[0];
-      const request = call?.[0] as { prompt: string } | undefined;
-      expect(request?.prompt).toContain("<similar_notes>");
-      expect(request?.prompt).toContain("<backlinks>");
-      expect(request?.prompt).toContain("<outlinks>");
-      expect(request?.prompt).toContain(
+      expect(prompt_of(starter)).toContain("<similar_notes>");
+      expect(prompt_of(starter)).toContain("<backlinks>");
+      expect(prompt_of(starter)).toContain("<outlinks>");
+      expect(prompt_of(starter)).toContain(
         "Related notes from the vault are provided for additional context.",
       );
     });

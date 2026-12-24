@@ -30,12 +30,6 @@ function create_test_ai_adapter(): AiPort {
         version: null,
         error: null,
       }),
-    execute: () =>
-      Promise.resolve({
-        success: true,
-        output: "",
-        error: null,
-      }),
     set_api_key: () => Promise.resolve(),
     delete_api_key: () => Promise.resolve(),
     open_vault_in_agent: () => Promise.resolve(),
