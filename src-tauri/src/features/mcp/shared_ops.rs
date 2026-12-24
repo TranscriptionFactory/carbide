@@ -22,6 +22,7 @@
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -292,6 +293,32 @@ pub(crate) fn index_in_time(
     if let Err(error) = search_service::run_with_deadline(INDEX_WAIT, index) {
         log::warn!("{path} is written, but its index update is late or failed: {error}");
     }
+}
+
+/// Updates the notes one after the other, and waits while they go on. When one
+/// update is late, the others continue after the wait. The moved notes do not
+/// need the index for their repair, but a queued update of a different note can
+/// hold a link that the index does not show yet.
+pub(crate) fn index_each_in_time(
+    paths: Vec<String>,
+    index: impl Fn(&str) -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
+    let count = paths.len();
+    let (done, on_done) = mpsc::channel();
+    std::thread::spawn(move || {
+        for path in paths {
+            if let Err(error) = index(&path) {
+                log::warn!("{path} is moved, but its index update failed: {error}");
+            }
+            let _ = done.send(());
+        }
+    });
+    for _ in 0..count {
+        on_done.recv_timeout(INDEX_WAIT).map_err(|_| {
+            "the search index is late: a note that changed a short time before the move can keep its old link. Search for the old name to find it.".to_string()
+        })?;
+    }
+    Ok(())
 }
 
 impl<Index: Fn(&str)> NoteChanges<Index> {
@@ -1188,7 +1215,8 @@ impl LinkRepair {
 /// To avoid silently missing sources when the index lags the write, we
 /// `index_upsert_note` each *new* path before querying link sources. This makes
 /// the new note discoverable by downstream readers even if the indexer
-/// thread hasn't observed the rename yet. See the module docs.
+/// thread hasn't observed the rename yet. The wait has a limit, see
+/// `index_each_in_time`. See the module docs.
 pub fn repair_links_for(
     app: &AppHandle,
     vault_id: &str,
@@ -1199,12 +1227,16 @@ pub fn repair_links_for(
         return repair;
     }
 
-    for new_path in path_map.values() {
-        let _ = search_service::index_upsert_note_inner(
-            app.clone(),
-            vault_id.to_string(),
-            new_path.clone(),
-        );
+    let (index_app, index_vault) = (app.clone(), vault_id.to_string());
+    let indexed = index_each_in_time(path_map.values().cloned().collect(), move |path| {
+        search_service::index_upsert_note_inner(
+            index_app.clone(),
+            index_vault.clone(),
+            path.to_string(),
+        )
+    });
+    if let Err(late) = indexed {
+        repair.record_problem(late);
     }
 
     let lookup = storage::vault_path(app, vault_id).and_then(|vault_root| {

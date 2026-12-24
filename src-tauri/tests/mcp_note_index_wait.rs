@@ -1,9 +1,10 @@
 use std::path::Path;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use crate::features::mcp::shared_ops::{index_in_time, NoteChanges};
+use crate::features::mcp::shared_ops::{index_each_in_time, index_in_time, NoteChanges};
 
 const NOTE: &str = "note.md";
 const LIMIT: Duration = Duration::from_secs(10);
@@ -105,4 +106,43 @@ fn a_failed_index_is_not_a_failed_write() {
     };
 
     assert!(changes.append(NOTE, "line\n", None).is_ok());
+}
+
+#[test]
+fn a_move_goes_on_when_the_index_is_blocked_and_the_index_gets_each_note_later() {
+    let (model_loaded, on_loaded) = channel::<()>();
+    let (indexed, on_indexed) = channel();
+    let (answered, on_answer) = channel();
+    let paths = ["a.md", "b.md", "c.md"].map(String::from).to_vec();
+    let moved = paths.clone();
+    std::thread::spawn(move || {
+        let _ = answered.send(index_each_in_time(moved, move |path| {
+            let _ = on_loaded.recv();
+            indexed.send(path.to_string()).map_err(|e| e.to_string())
+        }));
+    });
+
+    let error = on_answer.recv_timeout(LIMIT).expect("the move waits for the index").unwrap_err();
+    assert!(error.contains("index is late"), "{error}");
+    assert!(on_indexed.try_recv().is_err());
+
+    drop(model_loaded);
+    let later: Vec<_> = paths.iter().map(|_| on_indexed.recv_timeout(LIMIT).unwrap()).collect();
+    assert_eq!(later, paths);
+}
+
+#[test]
+fn a_move_waits_for_a_slow_index_that_goes_on_and_a_failed_note_does_not_stop_it() {
+    let paths: Vec<_> = (0..5).map(|index| format!("{index}.md")).collect();
+    let indexed = Arc::new(Mutex::new(Vec::new()));
+    let seen = indexed.clone();
+
+    let result = index_each_in_time(paths.clone(), move |path| {
+        sleep(Duration::from_millis(600));
+        seen.lock().unwrap().push(path.to_string());
+        if path == "1.md" { Err("no index".into()) } else { Ok(()) }
+    });
+
+    assert_eq!(result, Ok(()));
+    assert_eq!(*indexed.lock().unwrap(), paths);
 }
