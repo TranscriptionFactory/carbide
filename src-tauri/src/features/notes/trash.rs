@@ -62,10 +62,34 @@ pub fn move_to_trash(
     let moved = write_meta(&entry_dir, &meta)
         .and_then(|()| move_path(source_abs, &entry_dir.join(PAYLOAD_NAME)));
     if let Err(error) = moved {
+        if !holds_all_of(source_abs, &entry_dir.join(PAYLOAD_NAME)) {
+            return Err(format!(
+                "cannot delete {original_rel}: {error}. Some of its files are deleted already. \
+                 A full copy is in {} for 7 days",
+                entry_dir.display()
+            ));
+        }
         let _ = std::fs::remove_dir_all(&entry_dir);
         return Err(format!("cannot delete {original_rel}: {error}"));
     }
     Ok(TrashedEntry { trash_id })
+}
+
+/// `false` also when the copy cannot be read, because the copy can then be the
+/// only place of a file.
+fn holds_all_of(source: &Path, copy: &Path) -> bool {
+    let is_present = |path: &Path| std::fs::symlink_metadata(path).is_ok();
+    if !is_present(source) || !is_present(copy) {
+        return is_present(source);
+    }
+    WalkDir::new(copy).min_depth(1).into_iter().all(|entry| {
+        entry.is_ok_and(|entry| {
+            entry
+                .path()
+                .strip_prefix(copy)
+                .is_ok_and(|relative| is_present(&source.join(relative)))
+        })
+    })
 }
 
 pub fn restore_from_trash(

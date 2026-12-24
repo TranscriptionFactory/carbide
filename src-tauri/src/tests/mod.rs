@@ -496,3 +496,6 @@ mod vault_config_links;
 
 #[path = "../../tests/iwe_vault_writes.rs"]
 mod iwe_vault_writes;
+
+#[path = "../../tests/trash_partial_delete.rs"]
+mod trash_partial_delete;
