@@ -74,7 +74,7 @@ export function lose_note(proposal: Proposal): Proposal {
   return lost;
 }
 
-export function is_replaced_by(
+function is_replaced_by(
   proposal: Proposal,
   moves: readonly PathMove[],
 ): boolean {
@@ -84,6 +84,15 @@ export function is_replaced_by(
     moves.some(({ to }) => covers(to)) &&
     !moves.some(({ from }) => covers(from))
   );
+}
+
+export function settle_after_moves(
+  proposal: Proposal,
+  moves: readonly PathMove[],
+): Proposal | null {
+  return is_replaced_by(proposal, moves)
+    ? lose_note(proposal)
+    : follow_moves(proposal, moves);
 }
 
 // For the proposals of a note that an Undo brought back.

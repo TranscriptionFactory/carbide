@@ -158,6 +158,8 @@ export class AssistantChatStore {
   // The null key is the chat that has no session yet.
   private turns = new SvelteMap<string | null, TurnView>();
   private last_turn_id = 0;
+  // What each session was called in a list of chats before it had an id.
+  private unsaved_names = new Map<string, string>();
 
   constructor(readonly store: AssistantSessionStore) {}
 
@@ -253,22 +255,35 @@ export class AssistantChatStore {
     this.patch_active({ scope });
   }
 
-  // A scope names its notes and folders by path. Null is the chat that has no
-  // session yet.
-  chats_scoped_to(path: string): (string | null)[] {
-    const ids: (string | null)[] = this.sessions
+  // The revision changes with the open conversation, so it tells one chat with no
+  // session from the next.
+  private get unsaved_name(): string {
+    return `unsaved:${String(this.revision)}`;
+  }
+
+  // A scope names its notes and folders by path.
+  chats_scoped_to(path: string): string[] {
+    const ids = this.sessions
       .filter(({ scope }) => scope_names(scope, path))
       .map(({ id }) => id);
     const is_unsaved = this.active_id === null && scope_names(this.scope, path);
-    return is_unsaved ? [...ids, null] : ids;
+    return is_unsaved ? [...ids, this.unsaved_name] : ids;
   }
 
   // Returns the sessions that changed.
   move_scope_paths(
     moves: readonly PathMove[],
-    only_ids?: readonly (string | null)[],
+    only_ids?: readonly string[],
   ): string[] {
-    const can_move = (id: string | null) => !only_ids || only_ids.includes(id);
+    const can_move = (id: string | null) => {
+      if (!only_ids) return true;
+      if (id === null) return only_ids.includes(this.unsaved_name);
+      const unsaved_name = this.unsaved_names.get(id);
+      return (
+        only_ids.includes(id) ||
+        (unsaved_name !== undefined && only_ids.includes(unsaved_name))
+      );
+    };
     if (can_move(this.active_id)) {
       this.scope = scope_after_moves(this.scope, moves);
     }
@@ -816,6 +831,7 @@ export class AssistantChatStore {
       model_choice: this.model_choice ?? undefined,
       omit_open_note: this.omit_open_note,
     });
+    this.unsaved_names.set(session.id, this.unsaved_name);
     this.turns.set(session.id, this.turn_view(null));
     this.turns.delete(null);
     this.move_queue(this.draft_key(null), session.id);

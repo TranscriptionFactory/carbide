@@ -38,7 +38,10 @@ import type { RestoredNote } from "$lib/features/assistant/domain/agent_note_syn
 import { prompt_with_open_note } from "$lib/features/assistant/domain/agent_open_note";
 import { early_stop_notice } from "$lib/features/assistant/domain/early_stop_notice";
 import { classify_outcome } from "$lib/features/assistant/domain/permission_outcome";
-import { note_moves_from_tools } from "$lib/features/assistant/domain/agent_turn_proposals";
+import {
+  note_moves_from_tools,
+  type AgentNoteMoves,
+} from "$lib/features/assistant/domain/agent_turn_proposals";
 import { is_link_repair } from "$lib/features/assistant/domain/link_repair_match";
 import { AgentRunQueue } from "$lib/features/assistant/application/agent_run_queue";
 import { create_session_run_sink } from "$lib/features/assistant/application/session_run_sink";
@@ -111,6 +114,26 @@ type AgentTurn = {
   prompted_calls: Map<string, string>;
   approved_calls: Set<string>;
 };
+
+// Null when no rename or delete of the turn ended before the proposal was made.
+function note_moves_after(
+  proposal_id: string,
+  calls: readonly AgentToolCall[],
+  vault_path: string,
+): AgentNoteMoves | null {
+  const is_earlier = ({ queued_at_end }: AgentToolCall) =>
+    queued_at_end !== undefined && !queued_at_end.has(proposal_id);
+  const earlier = note_moves_from_tools(calls.filter(is_earlier), vault_path);
+  const has_moved =
+    earlier.renames.length > 0 ||
+    earlier.approved_deletions.length > 0 ||
+    earlier.unapproved_deletions.length > 0;
+  if (!has_moved) return null;
+  return note_moves_from_tools(
+    calls.filter((call) => !is_earlier(call)),
+    vault_path,
+  );
+}
 
 export class AgentRunner {
   private readonly queue = new AgentRunQueue();
@@ -387,6 +410,9 @@ export class AgentRunner {
     call.paths = merge_tool_paths(call.paths, event.paths);
     call.mutating = (call.mutating ?? false) || event.mutating;
     call.ok = event.ok;
+    call.queued_at_end = new Set(
+      this.mutations.proposals.proposals.map(({ id }) => id),
+    );
     // Taken, not read: a provider can give a later call the same id.
     call.approved = approved_calls.delete(event.id) && event.ok;
     call.edit_operations = event.edit_operations ?? [];
@@ -580,6 +606,7 @@ export class AgentRunner {
         touched_paths,
         ran_shell_command: ran_shell,
         note_moves: note_moves_from_tools(tool_calls, vault_path),
+        note_moves_after: (id) => note_moves_after(id, tool_calls, vault_path),
         expected_mtimes,
         native_proposals,
         vault_id,

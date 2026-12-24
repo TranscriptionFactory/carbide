@@ -141,6 +141,109 @@ describe("a pending proposal of an earlier turn when the agent renames its note"
   });
 });
 
+describe("a proposal that another chat makes while the turn still runs", () => {
+  const make_proposal_at = (note_path: string): Step => ({
+    tool: "mcp__carbide__read_note",
+    paths: [],
+    mutating: false,
+    consent: "unasked",
+    before_end: (_chat, proposals) => {
+      proposals.add(earlier("p", note_path));
+    },
+  });
+
+  async function row_after(files: Record<string, string>, steps: Step[]) {
+    const rows = [];
+    for (const has_repo of [true, false]) {
+      const { proposals } = await run_turn(
+        files,
+        steps,
+        false,
+        "acp",
+        undefined,
+        has_repo,
+      );
+      const proposal = proposals.get("p");
+      rows.push(proposal && [proposal_path(proposal.target), proposal.status]);
+    }
+    return rows;
+  }
+  const both = (path: string, status: string) => [
+    [path, status],
+    [path, status],
+  ];
+
+  it("stays pending on a note that the agent renamed before", async () => {
+    expect(
+      await row_after({ "a.md": "one\n" }, [
+        rename("a.md", "b.md"),
+        make_proposal_at("b.md"),
+      ]),
+    ).toEqual(both("b.md", "pending"));
+  });
+
+  it("follows only the renames that came after it", async () => {
+    expect(
+      await row_after({ "a.md": "one\n" }, [
+        rename("a.md", "t.md"),
+        make_proposal_at("t.md"),
+        rename("t.md", "b.md"),
+      ]),
+    ).toEqual(both("b.md", "pending"));
+  });
+
+  it("stays with its note in the middle of a swap", async () => {
+    expect(
+      await row_after({ "a.md": "one\n", "b.md": "two\n" }, [
+        rename("a.md", "t.md"),
+        rename("b.md", "a.md"),
+        make_proposal_at("a.md"),
+        rename("t.md", "b.md"),
+      ]),
+    ).toEqual(both("a.md", "pending"));
+  });
+
+  it("follows a rename back to the first name", async () => {
+    expect(
+      await row_after({ "a.md": "one\n" }, [
+        rename("a.md", "b.md"),
+        make_proposal_at("b.md"),
+        rename("b.md", "a.md"),
+      ]),
+    ).toEqual(both("a.md", "pending"));
+  });
+
+  it("follows a rename that came while its edit was written", async () => {
+    expect(
+      await row_after({ "a.md": "one\n" }, [
+        rename("a.md", "b.md"),
+        make_proposal_at("a.md"),
+      ]),
+    ).toEqual(both("b.md", "pending"));
+  });
+
+  it("is missing when a later rename replaced its note", async () => {
+    expect(
+      await row_after({ "a.md": "one\n", "b.md": "two\n", "x.md": "x\n" }, [
+        rename("x.md", "y.md"),
+        make_proposal_at("b.md"),
+        remove("b.md"),
+        rename("a.md", "b.md"),
+      ]),
+    ).toEqual(both("b.md", "stale"));
+  });
+
+  it("is missing when the agent deletes the renamed note later", async () => {
+    expect(
+      await row_after({ "a.md": "one\n" }, [
+        rename("a.md", "b.md"),
+        make_proposal_at("b.md"),
+        remove("b.md"),
+      ]),
+    ).toEqual(both("b.md", "stale"));
+  });
+});
+
 describe("a typed proposal of the turn that renames its note", () => {
   async function proposed_after(disk: Record<string, string>) {
     const anchor = { "a.md": "one\n" };

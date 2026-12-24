@@ -3,16 +3,18 @@ import type { NativeProposal } from "$lib/generated/bindings";
 import { create_logger } from "$lib/shared/utils/logger";
 import { error_message } from "$lib/shared/utils/error_message";
 import type { GitDiff } from "$lib/features/git";
-import {
-  follow_moves_in_review,
-  type OnPathsMoved,
-} from "$lib/features/assistant/application/follow_moved_proposals";
+import type { OnPathsMoved } from "$lib/features/assistant/application/follow_moved_proposals";
 import {
   follow_moves,
   lose_note,
+  settle_after_moves,
 } from "$lib/features/assistant/domain/follow_moves";
 import { proposal_path } from "$lib/features/assistant";
-import type { Proposal, ProposalOrigin } from "$lib/features/assistant";
+import type {
+  Proposal,
+  ProposalId,
+  ProposalOrigin,
+} from "$lib/features/assistant";
 import {
   build_turn_proposals,
   content_after_turn,
@@ -95,6 +97,9 @@ export type AgentTurnProposalRequest = {
   // The renames and approved deletes of the turn, which stand. Absent means
   // none, so every deletion in the diff is restored.
   note_moves?: AgentNoteMoves;
+  // The moves that ended after a proposal of another chat came into the queue.
+  // Null when no move ended before that, so that the net moves apply to it.
+  note_moves_after?: (proposal_id: ProposalId) => AgentNoteMoves | null;
   // Whether that vault is still the active one, re-asked after every await
   // below. The git reads and restores are slow enough for the user to switch
   // vaults underneath them, and neither a write nor a queue publication may
@@ -351,7 +356,12 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     if (this.vault_changed(request)) return this.abandon(report);
     // One add_many for the whole turn — the store's contract is that a
     // half-arrived turn must never render.
-    this.follow_note_moves(triage.renames, triage.approved_deletions);
+    this.follow_note_moves(
+      request,
+      triage.renames,
+      triage.approved_deletions,
+      triage.vacated,
+    );
     // A proposal of this turn can name a new note at the old path of a rename,
     // unless that path holds no note after the turn.
     const queued = [
@@ -387,23 +397,48 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       approved_deletions = [],
       edited = [],
     }: Partial<AgentNoteMoves> = request.note_moves ?? {};
+    const renamed_to = new Set(renames.map(({ to }) => to));
     this.follow_note_moves(
+      request,
       renames,
       approved_deletions.filter((path) => !edited.includes(path)),
+      renames.filter(({ from }) => !renamed_to.has(from)),
     );
     if (native.length > 0) this.queue.add_many(native);
   }
 
   private follow_note_moves(
+    request: AgentTurnProposalRequest,
     renames: readonly NoteRename[],
     deleted: readonly string[],
+    vacated: readonly NoteRename[],
   ): void {
-    this.queue.update_reviewable((proposal) =>
-      deleted.includes(proposal_path(proposal.target))
-        ? lose_note(proposal)
-        : proposal,
+    const standing = new Set(renames.map(({ to }) => to));
+    const undone = new Set(
+      (request.note_moves?.renames ?? [])
+        .map(({ to }) => to)
+        .filter((to) => !standing.has(to)),
     );
-    follow_moves_in_review(this.queue, renames, this.on_paths_moved);
+    this.queue.update_reviewable((proposal) => {
+      const path = proposal_path(proposal.target);
+      const later = request.note_moves_after?.(proposal.id);
+      if (!later) {
+        return deleted.includes(path)
+          ? lose_note(proposal)
+          : settle_after_moves(proposal, renames);
+      }
+      if (
+        later.approved_deletions.includes(path) &&
+        !later.edited.includes(path)
+      )
+        return lose_note(proposal);
+      const later_renames = later.renames.filter(({ to }) => !undone.has(to));
+      const settled = settle_after_moves(proposal, later_renames);
+      // An edit that started before a rename can name the old path. When no note
+      // is there now, that path can only mean the renamed note.
+      return settled === proposal ? follow_moves(proposal, vacated) : settled;
+    });
+    if (renames.length > 0) this.on_paths_moved?.(renames);
   }
 
   private vault_changed(request: AgentTurnProposalRequest): boolean {

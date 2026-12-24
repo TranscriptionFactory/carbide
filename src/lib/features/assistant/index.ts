@@ -448,3 +448,4 @@ export type {
   OnPathsMoved,
 } from "./application/follow_moved_proposals";
 export { default as AssistantMarkdown } from "./ui/assistant_markdown.svelte";
+export { live_proposals_under } from "./application/follow_moved_proposals";
