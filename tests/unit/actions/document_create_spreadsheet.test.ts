@@ -46,7 +46,7 @@ function create_harness(existing: string[], selected_folder_path = "") {
       document: document_store,
       ui: { selected_folder_path },
     } as never,
-    services: {} as never,
+    services: { note: { keep_unsaved_open_note: vi.fn() } } as never,
     default_mount_config: {
       reset_app_state: false,
       bootstrap_default_vault_path: null,

@@ -5,6 +5,7 @@ import type { BasesStore } from "../state/bases_store.svelte";
 import type { UIStore } from "$lib/app/orchestration/ui_store.svelte";
 import type { VaultStore } from "$lib/features/vault";
 import type { TabStore } from "$lib/features/tab";
+import type { NoteService } from "$lib/features/note";
 import { BASES_TAB_ID, BASES_TAB_TITLE } from "../domain/bases_tab";
 
 function slugify(name: string): string {
@@ -22,6 +23,7 @@ export function register_bases_actions(
   vault_store: VaultStore,
   ui_store: UIStore,
   tab_store: TabStore,
+  note_service: Pick<NoteService, "keep_unsaved_open_note">,
 ) {
   registry.register({
     id: ACTION_IDS.bases_toggle_panel,
@@ -113,6 +115,7 @@ export function register_bases_actions(
     label: "Open Bases in Tab",
     execute: () => {
       ui_store.hide_view("bases");
+      note_service.keep_unsaved_open_note();
       tab_store.open_bases_tab(BASES_TAB_ID, BASES_TAB_TITLE);
     },
   });

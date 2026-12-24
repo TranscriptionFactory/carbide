@@ -69,6 +69,7 @@ describe("register_bases_actions", () => {
       vault_store,
       ui_store,
       create_mock_tab_store(),
+      { keep_unsaved_open_note: vi.fn() },
     );
 
     expect(actions.has(ACTION_IDS.bases_toggle_panel)).toBe(true);
@@ -85,6 +86,7 @@ describe("register_bases_actions", () => {
       create_mock_vault_store(),
       ui_store,
       create_mock_tab_store(),
+      { keep_unsaved_open_note: vi.fn() },
     );
 
     run(actions, ACTION_IDS.bases_toggle_panel);
@@ -102,6 +104,7 @@ describe("register_bases_actions", () => {
       create_mock_vault_store(),
       ui_store,
       create_mock_tab_store(),
+      { keep_unsaved_open_note: vi.fn() },
     );
 
     run(actions, ACTION_IDS.bases_toggle_panel);
@@ -122,6 +125,7 @@ describe("register_bases_actions", () => {
       create_mock_vault_store("v1"),
       create_ui_store(),
       create_mock_tab_store(),
+      { keep_unsaved_open_note: vi.fn() },
     );
 
     await run(actions, ACTION_IDS.bases_refresh);
@@ -140,6 +144,7 @@ describe("register_bases_actions", () => {
       create_mock_vault_store("v1"),
       create_ui_store(),
       create_mock_tab_store(),
+      { keep_unsaved_open_note: vi.fn() },
     );
 
     await run(actions, ACTION_IDS.bases_refresh_properties);
@@ -158,6 +163,7 @@ describe("register_bases_actions", () => {
       create_mock_vault_store(null),
       create_ui_store(),
       create_mock_tab_store(),
+      { keep_unsaved_open_note: vi.fn() },
     );
 
     await run(actions, ACTION_IDS.bases_refresh);

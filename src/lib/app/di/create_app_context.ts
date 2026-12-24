@@ -1677,6 +1677,7 @@ export function create_app_context(input: {
     stores.vault,
     stores.ui,
     stores.tab,
+    note_service,
   );
 
   register_recents_actions({
