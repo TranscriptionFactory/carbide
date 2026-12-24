@@ -1208,6 +1208,7 @@ export function create_prosemirror_editor_port(args?: {
               dispatch_full_scan(v);
             });
           }
+          source_match = { doc: view.state.doc, markdown };
           save_current_buffer();
         },
         get_markdown() {
