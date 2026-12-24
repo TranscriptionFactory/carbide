@@ -3,7 +3,10 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import OmnibarAsk from "$lib/features/search/ui/omnibar_ask.svelte";
-import type { AssistantSession } from "$lib/features/assistant";
+import type {
+  AssistantContextStats,
+  AssistantSession,
+} from "$lib/features/assistant";
 import type { OmnibarAskStatus } from "$lib/features/search/types/omnibar_ask";
 import {
   make_session,
@@ -292,6 +295,44 @@ describe("OmnibarAsk — Markdown and sources", () => {
       expect(reached_document).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("OmnibarAsk — keyword-only search", () => {
+  function answered_with(stats: AssistantContextStats): AssistantSession {
+    const session = answered();
+    const reply = session.messages[1];
+    if (!reply) throw new Error("no reply");
+    reply.context_stats = stats;
+    return session;
+  }
+  const stats = { retrieved: 1, used: 1, truncated: 0 };
+
+  it.each([
+    [
+      "model_loading",
+      "Answered from keyword matches. The search model is still loading.",
+    ],
+    [
+      "embeddings_disabled",
+      "Answered from keyword matches. Embeddings are off.",
+    ],
+    [
+      "model_failed",
+      "Answered from keyword matches. The search model did not load.",
+    ],
+  ] as const)("shows the line of the chat: %s", (keyword_only, line) => {
+    const { target } = render({
+      session: answered_with({ ...stats, keyword_only }),
+    });
+
+    expect(target.textContent).toContain(line);
+  });
+
+  it("shows no line when the model took part in the search", () => {
+    const { target } = render({ session: answered_with(stats) });
+
+    expect(target.textContent).not.toContain("keyword matches");
+  });
 });
 
 describe("OmnibarAsk — keymap", () => {

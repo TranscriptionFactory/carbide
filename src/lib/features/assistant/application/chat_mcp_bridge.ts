@@ -2,11 +2,16 @@ import { create_logger } from "$lib/shared/utils/logger";
 import { tauri_invoke } from "$lib/shared/adapters/tauri_invoke";
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
 import type { EditorSettings } from "$lib/shared/types/editor_settings";
-import type { AssistantScope } from "$lib/features/assistant/types/session";
+import type {
+  AssistantContextStats,
+  AssistantScope,
+} from "$lib/features/assistant/types/session";
 import type { RunHandle } from "$lib/features/assistant/types/run";
 import type { AssistantChatStreamEvent } from "$lib/features/assistant/types/chat_stream";
 import type { AssistantChatService } from "$lib/features/assistant/application/assistant_chat_service";
 import { build_chat_query_input } from "$lib/features/assistant/application/chat_query_input";
+import { keyword_only_notice } from "$lib/features/assistant/domain/keyword_only_causes";
+import { dropped_mentions_notice } from "$lib/features/assistant/domain/dropped_mentions_notice";
 
 const log = create_logger("chat_mcp_bridge");
 
@@ -26,6 +31,22 @@ export type ChatQueryResponse = {
   error: string | null;
 };
 
+// The chat shows these lines below an answer. An MCP client gets only the text.
+function with_search_notices(
+  answer: string,
+  stats: AssistantContextStats | null,
+): string {
+  if (answer === "" || !stats) return answer;
+  const { dropped_mentions = [], keyword_only } = stats;
+  return [
+    answer,
+    ...(dropped_mentions.length > 0
+      ? [dropped_mentions_notice(dropped_mentions)]
+      : []),
+    ...(keyword_only ? [keyword_only_notice(keyword_only)] : []),
+  ].join("\n\n");
+}
+
 export async function collect_chat_query_response(
   events: AsyncIterable<AssistantChatStreamEvent>,
 ): Promise<ChatQueryResponse> {
@@ -33,12 +54,15 @@ export async function collect_chat_query_response(
   const citations: ChatMcpCitation[] = [];
   let error: string | null = null;
   let is_complete = false;
+  let stats: AssistantContextStats | null = null;
 
   for await (const event of events) {
     if (event.type === "text") {
       answer += event.text;
     } else if (event.type === "citation") {
       citations.push(event.citation);
+    } else if (event.type === "sources") {
+      stats = event.stats;
     } else if (event.type === "error") {
       error = event.error;
     } else if (event.type === "done") {
@@ -47,7 +71,7 @@ export async function collect_chat_query_response(
   }
   if (!is_complete) error ??= INCOMPLETE_ANSWER_ERROR;
 
-  return { answer, citations, error };
+  return { answer: with_search_notices(answer, stats), citations, error };
 }
 
 export type ChatMcpQueryEvent = {

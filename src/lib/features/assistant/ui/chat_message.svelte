@@ -32,7 +32,7 @@
     has_open_permission,
     is_open_permission,
   } from "$lib/features/assistant/domain/open_permission";
-  import { KEYWORD_ONLY_CAUSES } from "$lib/features/assistant/domain/keyword_only_causes";
+  import { keyword_only_notice } from "$lib/features/assistant/domain/keyword_only_causes";
   import { to_vault_relative_path } from "$lib/features/assistant/domain/agent_file_ops";
 
   type Props = {
@@ -83,8 +83,8 @@
     return stats.used < stats.retrieved || stats.truncated > 0;
   });
 
-  const keyword_only_cause = $derived(
-    stats?.keyword_only ? KEYWORD_ONLY_CAUSES[stats.keyword_only] : null,
+  const keyword_only_line = $derived(
+    stats?.keyword_only ? keyword_only_notice(stats.keyword_only) : null,
   );
   const dropped_mentions = $derived(stats?.dropped_mentions ?? []);
 
@@ -366,7 +366,7 @@
       </div>
     {/if}
 
-    {#if display_citations.length > 0 || show_stats || retrieval_budget || dropped_mentions.length > 0 || keyword_only_cause}
+    {#if display_citations.length > 0 || show_stats || retrieval_budget || dropped_mentions.length > 0 || keyword_only_line}
       <div class="flex flex-col gap-1 border-t pt-2">
         <span class="text-xs font-medium text-muted-foreground">Sources</span>
         {#if show_stats && stats}
@@ -432,10 +432,8 @@
             </button>
           </div>
         {/each}
-        {#if keyword_only_cause}
-          <span class="text-xs text-muted-foreground"
-            >Answered from keyword matches. {keyword_only_cause}</span
-          >
+        {#if keyword_only_line}
+          <span class="text-xs text-muted-foreground">{keyword_only_line}</span>
         {/if}
       </div>
     {/if}
