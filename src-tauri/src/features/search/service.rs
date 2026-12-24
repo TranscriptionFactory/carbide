@@ -12,6 +12,7 @@ use crate::features::search::graph_cache::{
     update_if_resident, GraphCache, GraphKind, GraphSlot, ResidentGraph, BLOCK_IDLE,
 };
 use crate::features::search::hnsw_index::{SharedVectorIndex, VectorIndex};
+use crate::features::search::block_window::BlockCandidates;
 use crate::features::search::cross_encoder::{CrossEncoder, RerankerState, RERANKER_ID};
 use crate::features::search::model_slot::{LoadableModel, ModelLoadNotify, ModelSlot};
 use crate::features::search::link_rewrite::{self, LinkMoves};
@@ -4492,9 +4493,10 @@ pub async fn search_blocks(
     limit: Option<usize>,
     date_range: Option<DateRange>,
     scope: Option<ScopeFilter>,
+    include_linked: Option<bool>,
 ) -> Result<Vec<BlockSectionHit>, String> {
     crate::shared::blocking::blocking("search_blocks", move || {
-        search_blocks_inner(app, vault_id, query, limit, date_range, scope)
+        search_blocks_inner(app, vault_id, query, limit, date_range, scope, include_linked)
     })
     .await
 }
@@ -4506,6 +4508,7 @@ pub fn search_blocks_inner(
     limit: Option<usize>,
     date_range: Option<DateRange>,
     scope: Option<ScopeFilter>,
+    include_linked: Option<bool>,
 ) -> Result<Vec<BlockSectionHit>, String> {
     if limit == Some(0) || query.trim().is_empty() {
         return Ok(Vec::new());
@@ -4521,14 +4524,17 @@ pub fn search_blocks_inner(
     let blocks = graphs.acquire(GraphKind::Blocks)?;
     let conn = read_conn.lock().map_err(|e| e.to_string())?;
     let idx = blocks.read().map_err(|e| e.to_string())?;
-    search_blocks_indexed(
+    let candidates = search_blocks_indexed(
         &conn,
         &idx,
         &query_vec,
         limit.unwrap_or(15),
         date_range.map(|d| (d.start_ms, d.end_ms)),
         scope.as_ref(),
-    )
+        include_linked.unwrap_or(true),
+    )?;
+    drop((idx, conn));
+    Ok(candidates.into_hits(|text| model.split_to_token_budget(text)))
 }
 
 pub(crate) fn search_blocks_indexed(
@@ -4538,9 +4544,10 @@ pub(crate) fn search_blocks_indexed(
     limit: usize,
     date_range: Option<(i64, i64)>,
     scope: Option<&ScopeFilter>,
-) -> Result<Vec<BlockSectionHit>, String> {
+    include_linked: bool,
+) -> Result<BlockCandidates, String> {
     if limit == 0 {
-        return Ok(Vec::new());
+        return BlockCandidates::read(conn, idx, Vec::new());
     }
     let allowed = hybrid::resolve_allowed_paths(conn, date_range, scope, None)?;
     let scoped_keys: Option<Vec<&str>> = allowed.as_ref().map(|paths| idx.keys().filter(|key| {
@@ -4557,9 +4564,12 @@ pub(crate) fn search_blocks_indexed(
         let mut seen = HashSet::new();
         let mut results = Vec::with_capacity(limit);
         for (key, distance) in raw {
-            let Some((path, heading_id, _)) = vector_db::parse_block_window_key(&key) else {
+            let Some((path, heading_id, window_index)) = vector_db::parse_block_window_key(&key) else {
                 continue;
             };
+            if !include_linked && search_db::is_linked_path(path) {
+                continue;
+            }
             if !seen.insert((path.to_string(), heading_id.to_string())) {
                 continue;
             }
@@ -4575,20 +4585,22 @@ pub(crate) fn search_blocks_indexed(
             if date_range.is_some_and(|(start, end)| note.mtime_ms < start || note.mtime_ms >= end) {
                 continue;
             }
-            results.push(BlockSectionHit {
+            let hit = BlockSectionHit {
                 note,
                 heading_id: heading_id.to_string(),
                 heading,
                 start_line: start_line as u32,
                 end_line: end_line as u32,
+                matched_lines: None,
                 distance,
-            });
+            };
+            results.push((hit, window_index));
             if results.len() == limit {
                 break;
             }
         }
         if results.len() >= limit || fetch >= available {
-            return Ok(results);
+            return BlockCandidates::read(conn, idx, results);
         }
         fetch = fetch.saturating_mul(2).min(available);
     }

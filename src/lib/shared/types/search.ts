@@ -153,6 +153,9 @@ export type BlockSectionHit = {
   heading: string;
   start_line: number;
   end_line: number;
+  // The part of the section that is nearest the query. Absent when the section
+  // was embedded as one part, or its text changed after that.
+  matched_lines?: { start_line: number; end_line: number } | undefined;
   distance: number;
 };
 

@@ -184,3 +184,74 @@ describe("search_tauri_adapter.hybrid_search", () => {
     },
   );
 });
+
+describe("search_tauri_adapter block search", () => {
+  const NOTE = {
+    id: "log.md",
+    path: "log.md",
+    title: "Log",
+    name: "log",
+    mtime_ms: 1,
+    ctime_ms: 0,
+    size_bytes: 10,
+    blurb: "",
+  };
+  const SECTION = {
+    note: NOTE,
+    heading_id: "h-2-work-0",
+    heading: "Work",
+    start_line: 4,
+    end_line: 400,
+    distance: 0.2,
+  };
+
+  beforeEach(() => {
+    tauri_invoke_mock.mockReset();
+  });
+
+  it("keeps the matched lines of a long section", async () => {
+    tauri_invoke_mock.mockResolvedValue([
+      { ...SECTION, matched_lines: { start_line: 200, end_line: 209 } },
+      SECTION,
+    ]);
+
+    const hits = await create_search_tauri_adapter().search_blocks(
+      as_vault_id("vault-1"),
+      "work",
+    );
+
+    expect(hits.map((hit) => hit.matched_lines)).toEqual([
+      { start_line: 200, end_line: 209 },
+      undefined,
+    ]);
+  });
+
+  it.each([
+    { given: undefined, sent: true },
+    { given: true, sent: true },
+    { given: false, sent: false },
+  ])(
+    "sends includeLinked $sent when the caller gives $given",
+    async ({ given, sent }) => {
+      tauri_invoke_mock.mockResolvedValue([]);
+
+      await create_search_tauri_adapter().search_blocks(
+        as_vault_id("vault-1"),
+        "work",
+        5,
+        null,
+        null,
+        given,
+      );
+
+      expect(tauri_invoke_mock).toHaveBeenCalledWith("search_blocks", {
+        vaultId: "vault-1",
+        query: "work",
+        limit: 5,
+        dateRange: null,
+        scope: null,
+        includeLinked: sent,
+      });
+    },
+  );
+});

@@ -181,6 +181,7 @@ export interface SearchPort {
     limit?: number,
     date_range?: DateRange | null,
     scope?: ScopeFilter | null,
+    include_linked?: boolean,
   ): Promise<BlockSectionHit[]>;
   semantic_search_batch(
     vault_id: VaultId,

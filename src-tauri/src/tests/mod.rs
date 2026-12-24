@@ -598,3 +598,6 @@ mod key_store_failures;
 
 #[path = "../../tests/search_index_repair.rs"]
 mod search_index_repair;
+
+#[path = "../../tests/block_search_window.rs"]
+mod block_search_window;

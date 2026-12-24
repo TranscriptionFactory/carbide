@@ -458,8 +458,9 @@ fn run_blocks(
     };
     let idx = block_index.read().expect("index lock");
     crate::features::search::service::search_blocks_indexed(
-        conn, &idx, &query_vec, limit, date_range, scope,
+        conn, &idx, &query_vec, limit, date_range, scope, true,
     ).expect("block search")
+        .into_hits(|text| model.split_to_token_budget(text))
         .into_iter().map(|hit| (hit.note.path, Some(hit.heading_id))).collect()
 }
 

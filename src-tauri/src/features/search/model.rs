@@ -60,6 +60,10 @@ pub struct BlockSectionHit {
     pub heading: String,
     pub start_line: u32,
     pub end_line: u32,
+    /// The lines of the part that is nearest the query. `None` when the section
+    /// was embedded as one part, or its text changed after that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matched_lines: Option<LineRange>,
     pub distance: f32,
 }
 
