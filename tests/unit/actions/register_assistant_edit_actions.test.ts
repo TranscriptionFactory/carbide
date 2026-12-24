@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
-import { chat_op_key } from "$lib/features/assistant/application/chat_actions";
+import { chat_op_key } from "$lib/features/assistant/domain/chat_op_key";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import {
   ATTACHMENT_MAX_CHARS,

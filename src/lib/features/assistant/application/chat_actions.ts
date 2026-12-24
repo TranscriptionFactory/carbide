@@ -15,6 +15,9 @@ import type {
 } from "$lib/features/assistant/types/session";
 import { should_attach_open_note_images } from "$lib/features/assistant/domain/open_note_images";
 import { paths_changed_by } from "$lib/features/assistant/domain/agent_file_ops";
+import { agent_open_note_path } from "$lib/features/assistant/domain/agent_open_note";
+import { provider_for_chat } from "$lib/features/assistant/domain/chat_model";
+import { chat_op_key } from "$lib/features/assistant/domain/chat_op_key";
 import type { RestoredNote } from "$lib/features/assistant/domain/agent_note_sync";
 import { should_autotitle } from "$lib/features/assistant";
 import type { AssistantChatService } from "$lib/features/assistant/application/assistant_chat_service";
@@ -46,13 +49,6 @@ import { sync_changed_notes as sync_notes } from "$lib/features/assistant/applic
 import type { AssistantProposalStore } from "$lib/features/assistant";
 import { as_markdown_text, as_note_path } from "$lib/shared/types/ids";
 
-// An edit is a turn of the same conversation, so register_assistant_edit_actions
-// shares this in-flight slot. One slot for each chat: a turn that runs in one
-// chat must not block another.
-export function chat_op_key(session_id: string | null): string {
-  return session_id ? `rag.ask:${session_id}` : "rag.ask";
-}
-
 type ChatTurn = {
   readonly session_id: string;
   readonly op_key: string;
@@ -67,8 +63,8 @@ export type ChatTurnClaim = {
   // next vault load.
   readonly vault_id: string | null;
   is_current(): boolean;
-  // Gives the slot back when no turn starts, with the prompt that asked for it
-  // and any prompt that waited. A rerun has no prompt to give back.
+  // Gives the slot back when no turn starts, with the prompt that asked for it.
+  // A rerun has no prompt to give back.
   refuse(prompt: string | null): void;
   // Starts the turn and moves the slot to the session that holds it, which the
   // prompt can create. A null prompt answers the last question again.
@@ -94,7 +90,6 @@ export function claim_chat_turn(
     if (prompt !== null) {
       chat_store.return_prompt(prompt, { session_id: asked_in, vault_id });
     }
-    chat_store.restore_queued_prompt(asked_in);
   };
 
   return {
@@ -146,19 +141,6 @@ export async function resolve_or_refuse<T>(
     claim.refuse(prompt);
     throw error;
   }
-}
-
-// A queued prompt sends only into the chat the user is looking at. In a chat
-// they left, it goes back to that chat's composer.
-export function take_sendable_prompt(
-  chat_store: AssistantChatStore,
-  session_id: string,
-): string | null {
-  if (session_id !== chat_store.active_id) {
-    chat_store.restore_queued_prompt(session_id);
-    return null;
-  }
-  return chat_store.take_queued_prompt(session_id);
 }
 
 // Both open surfaces (sidebar rag.open, panel assistant.open_panel) prime the
@@ -344,7 +326,6 @@ export function register_chat_actions(
   // The mode the composer shows says nothing about the run in flight, so each
   // stop action ends the turn whatever its kind.
   function stop_open_turn() {
-    chat_store.restore_queued_prompt();
     stop_turn(chat_store.active_id);
   }
 
@@ -430,11 +411,12 @@ export function register_chat_actions(
       if (check.status === "missing") toast.error(check.reason);
       return null;
     }
-    return provider;
+    return provider_for_chat(provider, chat_store.model_choice);
   }
 
-  // A runner returns the chat its turn ended in, or null when no turn ran to
-  // its end there. The caller drains that chat's queued prompt.
+  // D4: a turn that was stopped or failed is not consent to send what waited.
+  // A runner returns the chat of a turn that completed, or null, and the caller
+  // continues the queue of that chat.
   async function run_ask(
     claim: ChatTurnClaim,
     question: string,
@@ -478,12 +460,14 @@ export function register_chat_actions(
       });
     const abandon = () => {
       stores.op.reset(op_key);
-      chat_store.restore_queued_prompt(session_id);
       return null;
     };
 
     let context_stats: AssistantContextStats | null = null;
     let run_started = false;
+    // The service yields `done` only on a natural finish: a stopped run ends the
+    // stream without it, and an errored one yields `error` instead.
+    let completed = false;
     try {
       const image_parts: AiImagePart[] = has_note_images
         ? await collect_open_note_image_parts(input)
@@ -501,9 +485,6 @@ export function register_chat_actions(
         : undefined;
 
       let errored = false;
-      // The service yields `done` only on a natural finish: a stopped run ends
-      // the stream without it, and an errored one yields `error` instead.
-      let completed = false;
       const query_input = () =>
         build_chat_query_input({
           question,
@@ -563,19 +544,16 @@ export function register_chat_actions(
         announce("Vault chat reply ready");
         void maybe_autotitle(provider, session_id, vault_id);
       }
-      // D4: a turn that never completed was stopped or failed, and neither is
-      // consent to send. The queued prompt goes back to the composer.
-      if (!completed) chat_store.restore_queued_prompt(session_id);
     } catch (err) {
       if (!is_live()) return abandon();
       const message = error_message(err);
       chat_store.fail_streaming(message, undefined, session_id);
       stores.op.fail(op_key, message);
-      chat_store.restore_queued_prompt(session_id);
     }
+    const continues = completed && !chat_store.is_stop_requested(session_id);
     // persist failed turns too, so the exchange survives a reload
     settle_turn(session_id, vault_id);
-    return session_id;
+    return continues ? session_id : null;
   }
 
   async function resolve_agent_run() {
@@ -592,6 +570,7 @@ export function register_chat_actions(
   async function run_agent(
     claim: ChatTurnClaim,
     prompt: string,
+    open_note: string | null,
     reuse_last_user: boolean,
   ): Promise<string | null> {
     const typed = reuse_last_user ? null : prompt;
@@ -607,6 +586,7 @@ export function register_chat_actions(
     if (reuse_last_user) chat_store.drop_last_reply();
     const turn = claim.begin(typed, {
       kind: "agent",
+      ...(open_note === null ? {} : { open_note }),
     });
     if (!turn) return null;
     const { session_id, op_key, is_live } = turn;
@@ -614,7 +594,7 @@ export function register_chat_actions(
     chat_store.set_loading_stage("generating", session_id);
 
     const result = await agent_runner
-      .run_turn(provider, prompt, backend, is_live)
+      .run_turn(provider, prompt, backend, is_live, open_note)
       .catch((err: unknown) => {
         const message = error_message(err);
         chat_store.fail_streaming(message, undefined, session_id);
@@ -622,7 +602,6 @@ export function register_chat_actions(
       });
     if (!is_live()) {
       stores.op.reset(op_key);
-      chat_store.restore_queued_prompt(session_id);
       return null;
     }
     if (result.status === "done") {
@@ -631,7 +610,6 @@ export function register_chat_actions(
       void maybe_autotitle(provider, session_id, vault_id);
     } else if (result.status === "stopped") {
       stores.op.succeed(op_key);
-      chat_store.restore_queued_prompt(session_id);
     } else if (result.status === "refused") {
       stores.op.reset(op_key);
       toast.error(result.message);
@@ -640,42 +618,57 @@ export function register_chat_actions(
         agent_session_id: agent_session_before,
       });
       if (typed !== null) chat_store.restore_to_composer(typed, session_id);
-      chat_store.restore_queued_prompt(session_id);
     } else {
       stores.op.fail(op_key, result.message);
-      chat_store.restore_queued_prompt(session_id);
     }
+    const continues =
+      result.status === "done" && !chat_store.is_stop_requested(session_id);
     settle_turn(session_id, vault_id);
-    return session_id;
+    return continues ? session_id : null;
   }
 
   function run_chat_turn(
     claim: ChatTurnClaim,
     question: string,
-    mode: AssistantChatMode,
+    run: { kind: AssistantChatMode; open_note: string | null },
     reuse_last_user: boolean,
   ): Promise<string | null> {
-    return mode === "agent"
-      ? run_agent(claim, question, reuse_last_user)
+    return run.kind === "agent"
+      ? run_agent(claim, question, run.open_note, reuse_last_user)
       : run_ask(claim, question, reuse_last_user);
   }
 
-  async function submit_prompt(prompt: string): Promise<string | null> {
-    const claim = claim_turn();
-    if (!claim) {
-      chat_store.queue_prompt(prompt);
-      return null;
-    }
-    return await run_chat_turn(claim, prompt, chat_store.mode, false);
+  function open_note_to_send(): string | null {
+    if (chat_store.omit_open_note) return null;
+    return agent_open_note_path(stores.editor.open_note, stores.tab.active_tab);
   }
 
-  async function drain_queued_prompts(ended_in: string | null) {
-    let session_id = ended_in;
-    while (session_id !== null) {
-      const queued = take_sendable_prompt(chat_store, session_id);
-      if (queued === null) return;
-      session_id = await submit_prompt(queued);
+  async function submit_prompt(
+    prompt: string,
+    open_note: string | null,
+  ): Promise<string | null> {
+    const claim = claim_turn();
+    if (!claim) {
+      chat_store.queue_prompt(prompt, open_note);
+      return null;
     }
+    const run = { kind: chat_store.mode, open_note };
+    return await run_chat_turn(claim, prompt, run, false);
+  }
+
+  // Sends the waiting prompts of the open chat, one turn each, until one does not
+  // complete or the user opens another chat.
+  async function send_queued_prompts() {
+    const { active_id } = chat_store;
+    if (stores.op.is_pending(chat_op_key(active_id))) return;
+    const next = chat_store.take_queued_prompt();
+    if (next)
+      await continue_queue(await submit_prompt(next.text, next.open_note));
+  }
+
+  async function continue_queue(completed_in: string | null) {
+    if (completed_in === null || completed_in !== chat_store.active_id) return;
+    await send_queued_prompts();
   }
 
   registry.register({
@@ -684,7 +677,29 @@ export function register_chat_actions(
     execute: async (payload: unknown) => {
       const question = payload_field(payload, "question").trim();
       if (!question) return;
-      await drain_queued_prompts(await submit_prompt(question));
+      await continue_queue(await submit_prompt(question, open_note_to_send()));
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.rag_send_queued_prompts,
+    label: "Send Queued Vault Chat Prompts",
+    execute: send_queued_prompts,
+  });
+
+  registry.register({
+    id: ACTION_IDS.rag_edit_queued_prompt,
+    label: "Edit Queued Vault Chat Prompt",
+    execute: (...args: unknown[]) => {
+      if (typeof args[0] === "string") chat_store.edit_queued_prompt(args[0]);
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.rag_remove_queued_prompt,
+    label: "Remove Queued Vault Chat Prompt",
+    execute: (...args: unknown[]) => {
+      if (typeof args[0] === "string") chat_store.remove_queued_prompt(args[0]);
     },
   });
 
@@ -694,7 +709,9 @@ export function register_chat_actions(
     const question = chat_store.last_question;
     if (!question) return;
     // A question saved before runs were recorded is asked: that changes no note.
-    const run = chat_store.last_user_message?.run ?? { kind: "ask" };
+    const run = chat_store.last_user_message?.run ?? {
+      kind: "ask" as const,
+    };
     if (run.kind === "edit") {
       await registry.execute(
         ACTION_IDS.assistant_edit_open_tab,
@@ -714,8 +731,9 @@ export function register_chat_actions(
       claim.refuse(null);
       return;
     }
-    await drain_queued_prompts(
-      await run_chat_turn(claim, question, run.kind, true),
+    const { kind, open_note = null } = run;
+    await continue_queue(
+      await run_chat_turn(claim, question, { kind, open_note }, true),
     );
   }
 

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { collect_open_note_image_parts } from "$lib/features/ai";
 import type { AiImagePart } from "$lib/features/ai";
-import { chat_op_key } from "$lib/features/assistant/application/chat_actions";
+import { chat_op_key } from "$lib/features/assistant/domain/chat_op_key";
 import {
   create_assistant_run_harness,
   settle,

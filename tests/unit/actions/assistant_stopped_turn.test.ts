@@ -53,14 +53,14 @@ describe.each(MODES)("%s: a reply the user stopped", (mode) => {
     expect(h.session_service.generate_title).not.toHaveBeenCalled();
   });
 
-  it("gives a prompt that waited back to the composer", async () => {
+  it("keeps a prompt that waited in the queue", async () => {
     const { h } = await stop_the_first_reply(async (harness) => {
       await harness.registry.execute(ACTION_IDS.rag_ask, "q2");
       harness.kernel.stop(harness.runs.all[0]?.id ?? "");
     });
 
     expect(h.channels).toHaveLength(1);
-    expect(h.chat.composer_restore).toBe("q2");
+    expect(h.chat.queued_prompts.map((p) => p.text)).toEqual(["q2"]);
   });
 
   it("lets the next finished reply name the chat", async () => {

@@ -69,7 +69,7 @@ function render_panel(error_detail: string | null): HTMLElement {
           is_loading: false,
           loading_stage: "searching",
           streaming_id: null,
-          queued_prompt: null,
+          queued_prompts: [],
           error: "Claude Code request failed — see logs for details.",
           error_detail,
           provider_id: "claude",
@@ -97,7 +97,13 @@ function render_panel(error_detail: string | null): HTMLElement {
         bases: { saved_views: [] },
         ui: {
           editor_settings: {
-            ai_providers: [{ id: "claude", name: "Claude" }],
+            ai_providers: [
+              {
+                id: "claude",
+                name: "Claude",
+                transport: { kind: "cli", command: "claude", args: [] },
+              },
+            ],
             ai_default_provider_id: "claude",
             ai_question_recipes: [],
           },
