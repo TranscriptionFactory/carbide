@@ -438,6 +438,21 @@ describe("pending proposals of the notes in a moved closed folder", () => {
       ctx.stores.assistant_proposals.proposals.map((p) => p.stale_reason),
     ).toEqual([undefined, "missing"]);
   });
+
+  it("leave the proposal of an earlier note at the path out of the Undo entry of Replace", async () => {
+    const ctx = setup({
+      vault_paths: ["docs/new.md", "dest/docs/new.md"],
+      root_folders: ["dest", "docs"],
+    });
+    ctx.stores.assistant_proposals.add(on_note("dest/docs/new.md"));
+    ctx.stores.assistant_proposals.set_stale("dest/docs/new.md", "missing");
+    ctx.stores.notes.set_folder_paths(["dest", "dest/docs", "docs"]);
+    await ctx.move(["docs"], "dest");
+
+    await ctx.registry.execute(ACTION_IDS.filetree_confirm_move_overwrite);
+
+    expect(ctx.stores.notes.deleted_items[0]?.proposal_ids).toEqual([]);
+  });
 });
 
 describe("the chat scopes after a move", () => {

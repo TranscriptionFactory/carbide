@@ -176,7 +176,7 @@ function setup() {
     chats_scoped_to: (path: string) => chat.chats_scoped_to(path),
     on_paths_moved: (
       moves: readonly PathMove[],
-      chat_ids?: readonly (string | null)[],
+      chat_ids?: readonly string[],
     ) => {
       chat.move_scope_paths(moves, chat_ids);
     },
@@ -844,6 +844,37 @@ describe("pending proposals of a deleted note", () => {
     expect(at_rename).toEqual([[["stale", "missing"]]]);
   });
 
+  it("come back only with their own note, not with a newer note that was deleted too", async () => {
+    const ctx = setup();
+    const disk = attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
+    const store = ctx.stores.assistant_proposals;
+    const rows = () => store.proposals.map((p) => [p.id, p.status]);
+    const delete_alpha = () =>
+      ctx.registry.execute(ACTION_IDS.note_request_delete, note_meta(ALPHA));
+
+    store.add(on_alpha("first"));
+    await delete_alpha();
+    occupy_note(ctx, disk, ALPHA);
+    store.add(on_alpha("second"));
+    await delete_alpha();
+
+    await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+    expect(rows()).toEqual([
+      ["first", "stale"],
+      ["second", "pending"],
+    ]);
+
+    await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+    expect(rows()).toEqual([
+      ["first", "pending"],
+      ["second", "pending"],
+    ]);
+    expect(store.proposals.map((p) => proposal_path(p.target))).toEqual([
+      ALPHA_2,
+      ALPHA,
+    ]);
+  });
+
   it("stay pending when the delete fails", async () => {
     const ctx = setup();
     ctx.stores.assistant_proposals.add(on_alpha("p"));
@@ -901,6 +932,53 @@ describe("the chat scopes of a deleted note", () => {
     await ctx.registry.execute(ACTION_IDS.note_undo_delete);
 
     expect(ctx.chat.scope.notes).toEqual([ALPHA_2]);
+  });
+});
+
+describe("the scope of a chat that had no message at the delete", () => {
+  async function scoped_delete() {
+    const ctx = setup();
+    const disk = attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
+    ctx.chat.set_scope({ notes: [ALPHA] });
+    await ctx.registry.execute(
+      ACTION_IDS.note_request_delete,
+      note_meta(ALPHA),
+    );
+    occupy_note(ctx, disk, ALPHA);
+    return ctx;
+  }
+
+  it("follows after the first prompt, and a new unsaved chat stays", async () => {
+    const ctx = await scoped_delete();
+    ctx.chat.add_user_message("question");
+    const first = ctx.chat.active_id ?? "";
+    ctx.chat.start_new_session();
+    ctx.chat.set_scope({ notes: [ALPHA] });
+
+    await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+
+    expect(ctx.chat.store.get(first)?.scope.notes).toEqual([ALPHA_2]);
+    expect(ctx.chat.scope.notes).toEqual([ALPHA]);
+  });
+
+  it("follows in the open chat after its first prompt", async () => {
+    const ctx = await scoped_delete();
+    ctx.chat.add_user_message("question");
+
+    await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+
+    expect(ctx.chat.scope.notes).toEqual([ALPHA_2]);
+    expect(ctx.chat.active?.scope.notes).toEqual([ALPHA_2]);
+  });
+
+  it("does not move a different chat after the unsaved one was left", async () => {
+    const ctx = await scoped_delete();
+    ctx.chat.start_new_session();
+    ctx.chat.set_scope({ notes: [ALPHA] });
+
+    await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+
+    expect(ctx.chat.scope.notes).toEqual([ALPHA]);
   });
 });
 

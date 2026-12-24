@@ -1,17 +1,16 @@
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import {
-  follow_moves,
-  is_replaced_by,
+  is_note_missing,
   lose_note,
   return_with_note,
+  settle_after_moves,
   type PathMove,
 } from "$lib/features/assistant/domain/follow_moves";
 import type { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import type { ProposalId } from "$lib/features/assistant/types/proposal";
 import type { VaultId } from "$lib/shared/types/ids";
 
-// Null names the chat that has no session yet.
-export type ChatId = string | null;
+export type ChatId = string;
 
 export type OnPathsMoved = (
   moves: readonly PathMove[],
@@ -40,11 +39,21 @@ export function follow_moves_in_review(
         ? return_with_note(proposal, moves)
         : proposal;
     }
-    return is_replaced_by(proposal, moves)
-      ? lose_note(proposal)
-      : follow_moves(proposal, moves);
+    return settle_after_moves(proposal, moves);
   });
   if (moves.length > 0) on_paths_moved?.(moves, only?.chat_ids);
+}
+
+// A missing proposal belongs to an earlier note of the same path, so the Undo of
+// a later delete does not bring it back.
+export function live_proposals_under(
+  proposals: Pick<AssistantProposalStore, "ids_under" | "get">,
+  path: string,
+): ProposalId[] {
+  return proposals.ids_under(path).filter((id) => {
+    const proposal = proposals.get(id);
+    return proposal !== null && !is_note_missing(proposal);
+  });
 }
 
 export function lose_deleted_notes(

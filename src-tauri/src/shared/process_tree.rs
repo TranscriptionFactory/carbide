@@ -3,7 +3,8 @@ use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 use tokio::process::{Child, Command};
 
-const EXIT_CHECK: Duration = Duration::from_millis(50);
+const FIRST_EXIT_CHECK: Duration = Duration::from_millis(50);
+const LAST_EXIT_CHECK: Duration = Duration::from_secs(1);
 const KILL_LIMIT: Duration = Duration::from_secs(1);
 
 /// `kill_process_tree` reaches only the processes of the group that this starts.
@@ -14,14 +15,19 @@ pub fn start_process_group(cmd: &mut Command) {
 }
 
 /// Waits for the exit and leaves the process to be reaped. Until then the system
-/// gives its id, which is also the id of its group, to no other process.
+/// gives its id, which is also the id of its group, to no other process. The checks
+/// become rare, because an external server can run for days.
 pub async fn wait_for_exit(child: &mut Child) -> io::Result<()> {
     #[cfg(unix)]
-    while let Some(pid) = child.id() {
-        if has_exited(pid)? {
-            return Ok(());
+    {
+        let mut pause = FIRST_EXIT_CHECK;
+        while let Some(pid) = child.id() {
+            if has_exited(pid)? {
+                return Ok(());
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(LAST_EXIT_CHECK);
         }
-        tokio::time::sleep(EXIT_CHECK).await;
     }
     // An open handle keeps the id on Windows. On Unix, the process is reaped here.
     child.wait().await.map(drop)

@@ -3,6 +3,7 @@ import type { ActionRegistrationInput } from "$lib/app/action_registry/action_re
 import { clear_folder_filetree_state } from "$lib/features/folder/application/filetree_action_helpers";
 import {
   follow_moved_paths,
+  live_proposals_under,
   lose_deleted_notes,
 } from "$lib/features/assistant";
 import type {
@@ -153,7 +154,10 @@ export async function delete_with_undo(
     return false;
   }
   const closed_tabs = stores.tab.close_tabs_under_path(target.path);
-  const proposal_ids = stores.assistant_proposals.ids_under(target.path);
+  const proposal_ids = live_proposals_under(
+    stores.assistant_proposals,
+    target.path,
+  );
   const chat_ids = input.chats_scoped_to?.(target.path) ?? [];
 
   const result = await run_delete();
@@ -214,7 +218,7 @@ export async function close_replace_targets(
     label: note_name_from_path(path),
     removed: input.stores.notes.capture_subtree(path),
     closed_tabs: input.stores.tab.close_tabs_under_path(path),
-    proposal_ids: input.stores.assistant_proposals.ids_under(path),
+    proposal_ids: live_proposals_under(input.stores.assistant_proposals, path),
     chat_ids: input.chats_scoped_to?.(path) ?? [],
   }));
   if (targets.some((target) => target.closed_tabs)) {

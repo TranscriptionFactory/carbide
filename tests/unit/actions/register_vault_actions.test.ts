@@ -182,6 +182,38 @@ describe("register_vault_actions", () => {
     },
   );
 
+  it.each([
+    ["a loaded settings draft", true, 1],
+    ["no settings draft", false, 0],
+  ])(
+    "discards the draft one time before the vault changes with %s",
+    async (_case, draft_loaded, times) => {
+      const { registry, stores, services } = create_vault_actions_harness();
+      const next = create_test_vault({ id: as_vault_id("vault-next") });
+      const draft_at_close: boolean[] = [];
+      registry.register({
+        id: ACTION_IDS.settings_close,
+        label: "Discard Settings Draft",
+        execute: () => {
+          draft_at_close.push(stores.ui.settings_dialog.draft_loaded);
+        },
+      });
+      stores.ui.settings_dialog.draft_loaded = draft_loaded;
+      services.vault.change_vault_by_id.mockResolvedValue({
+        status: "opened",
+        editor_settings: { ...DEFAULT_EDITOR_SETTINGS, autosave_delay_ms: 77 },
+        opened_from_vault_switch: true,
+        root_total_count: 0,
+      });
+
+      await registry.execute(ACTION_IDS.vault_select, next.id);
+
+      expect(draft_at_close).toEqual(Array(times).fill(true));
+      expect(stores.ui.settings_dialog.draft_loaded).toBe(false);
+      expect(stores.ui.editor_settings.autosave_delay_ms).toBe(77);
+    },
+  );
+
   it("prompts before switching when current note has unsaved changes", async () => {
     const { registry, stores, services } = create_vault_actions_harness();
     const note = create_test_note("docs/current", "Current");

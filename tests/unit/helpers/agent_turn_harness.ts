@@ -82,7 +82,10 @@ export type Step = {
   run?: (disk: Disk) => void;
   // What a call that reports a failure left on disk.
   fail?: (disk: Disk) => void;
-  before_end?: (chat: AssistantChatStore) => void;
+  before_end?: (
+    chat: AssistantChatStore,
+    proposals: AssistantProposalStore,
+  ) => void;
   // How the backend let the call run. Default: a prompt the user answered when
   // auto-approve is off, and nothing when it is on.
   consent?: "answered" | "flipped" | "unasked" | "denied";
@@ -221,7 +224,7 @@ export async function run_turn(
           options: [],
         };
       }
-      step.before_end?.(chat);
+      step.before_end?.(chat, proposals);
       if (consent !== "unasked") {
         yield {
           type: "permission_resolved",

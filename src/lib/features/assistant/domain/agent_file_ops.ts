@@ -20,6 +20,9 @@ export type AgentToolCall = {
   // Whether the backend reported that the user answered yes to this very call.
   // Auto-approve and a standing grant let a call run with no such answer.
   approved?: boolean;
+  // The proposals in the queue at the end of the call. One that is not here was
+  // made later, so it already names its note by the path that the call left.
+  queued_at_end?: ReadonlySet<string>;
   edit_operations?: NativeEditOperation[];
   proposals?: NativeProposal[];
 };

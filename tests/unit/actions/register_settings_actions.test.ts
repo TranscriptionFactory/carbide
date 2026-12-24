@@ -615,6 +615,48 @@ describe("API keys of removed providers", () => {
     expect(deleted()).toEqual(["new"]);
   });
 
+  describe("with a provider that runs a CLI", () => {
+    const cli = (id: string): AiProviderConfig => ({
+      id,
+      name: id,
+      transport: { kind: "cli", command: id, args: [] },
+    });
+    const update = (
+      { registry }: ReturnType<typeof open_with>,
+      ...ai_providers: AiProviderConfig[]
+    ) =>
+      registry.execute(ACTION_IDS.settings_update, {
+        ...DEFAULT_EDITOR_SETTINGS,
+        ai_providers,
+      });
+
+    it("deletes no key when that provider is removed", async () => {
+      const harness = open_with();
+      await update(harness, cli("codex"));
+      await harness.save();
+      await update(harness);
+      await harness.save();
+      expect(harness.deleted()).toEqual([]);
+    });
+
+    it("deletes no key when that provider is discarded", async () => {
+      const harness = open_with();
+      await update(harness, cli("codex"));
+      await harness.discard();
+      expect(harness.deleted()).toEqual([]);
+    });
+
+    it("deletes the key of a provider that called an API before", async () => {
+      const harness = open_with("a");
+      await update(harness, cli("a"));
+      await harness.save();
+      expect(harness.deleted()).toEqual([]);
+      await update(harness);
+      await harness.save();
+      expect(harness.deleted()).toEqual(["a"]);
+    });
+  });
+
   it("tells the user when a key can still be stored", async () => {
     const error = vi.spyOn(toast, "error");
     const { edit, save, services } = open_with("a");
