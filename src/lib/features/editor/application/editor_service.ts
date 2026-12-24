@@ -971,16 +971,34 @@ export class EditorService {
 
   /** `line` is a 0-based markdown line, the index's own section coordinate. */
   scroll_to_line(line: number) {
+    this.editor_store.set_pending_line_scroll(line);
+    this.show_pending_place();
+  }
+
+  // A new session reports its outline while it starts, before it can scroll. So
+  // the place waits for the session and for the outline of its note.
+  private show_pending_place() {
     const outline = this.outline_store;
     if (
-      outline &&
-      this.session &&
-      outline.note_path === this.get_active_note_path()
+      !outline ||
+      !this.session ||
+      outline.note_path !== this.get_active_note_path()
     ) {
-      this.scroll_markdown_line_into_view(line);
       return;
     }
-    this.editor_store.set_pending_line_scroll(line);
+
+    const fragment = this.editor_store.pending_heading_fragment;
+    if (fragment) {
+      this.editor_store.set_pending_heading_fragment(null);
+      const pos = this.resolve_fragment_position(fragment);
+      if (pos !== null) this.scroll_to_position(pos);
+    }
+
+    const line = this.editor_store.pending_line_scroll;
+    if (line !== null) {
+      this.editor_store.set_pending_line_scroll(null);
+      this.scroll_markdown_line_into_view(line);
+    }
   }
 
   private scroll_markdown_line_into_view(line: number) {
@@ -993,19 +1011,8 @@ export class EditorService {
   }
 
   scroll_to_heading_fragment(fragment: string) {
-    const outline = this.outline_store;
-    if (
-      outline &&
-      this.session &&
-      outline.note_path === this.get_active_note_path()
-    ) {
-      const pos = this.resolve_fragment_position(fragment);
-      if (pos !== null) {
-        this.scroll_to_position(pos);
-      }
-      return;
-    }
     this.editor_store.set_pending_heading_fragment(fragment);
+    this.show_pending_place();
   }
 
   private resolve_fragment_position(fragment: string): number | null {
@@ -1853,20 +1860,7 @@ export class EditorService {
         const note_path = this.get_active_note_path();
         outline_store.set_headings(headings, note_path ?? undefined);
 
-        const fragment = this.editor_store.pending_heading_fragment;
-        if (fragment) {
-          this.editor_store.set_pending_heading_fragment(null);
-          const pos = this.resolve_fragment_position(fragment);
-          if (pos !== null) {
-            this.scroll_to_position(pos);
-          }
-        }
-
-        const pending_line = this.editor_store.pending_line_scroll;
-        if (pending_line !== null) {
-          this.editor_store.set_pending_line_scroll(null);
-          this.scroll_markdown_line_into_view(pending_line);
-        }
+        this.show_pending_place();
       };
       events.on_active_heading_change = (id) => {
         if (!this.is_generation_current(generation)) return;
@@ -2095,6 +2089,7 @@ export class EditorService {
     if (this.toolbar_visibility) {
       next_session.set_toolbar_visibility?.(this.toolbar_visibility);
     }
+    this.show_pending_place();
   }
 
   private teardown_session() {
