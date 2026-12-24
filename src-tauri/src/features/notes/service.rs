@@ -709,7 +709,6 @@ pub fn write_and_index_note_inner(
     let root = storage::vault_path(&app, &args.vault_id)?;
     let abs = safe_vault_abs_for_write(&root, &args.note_id)?;
 
-    // Opens the index before the lock. The save does not depend on its result.
     let index = NoteTextIndex::open(&app, &args.vault_id, &args.note_id);
     // The writer emits metadata-changed post-commit for this upsert; the save
     // reply depends only on the file write.

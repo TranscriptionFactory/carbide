@@ -27,6 +27,8 @@ use crate::features::search::tag_promotion::{
 use crate::features::search::{hybrid, vector_db};
 use crate::features::settings::service as settings_service;
 use crate::features::vault_settings::service::get_vault_setting_value;
+use crate::shared::buffer::read_note_text;
+use crate::shared::note_lock::lock_note;
 use crate::shared::storage::{self, VaultMode};
 use crate::shared::vault_ignore;
 use rusqlite::Connection;
@@ -555,6 +557,12 @@ pub struct SearchDbState {
 }
 
 impl SearchDbState {
+    /// The map is locked for the full open of an index, so a save must not wait for it.
+    fn sender_if_open(&self, vault_id: &str) -> Option<Sender<DbCommand>> {
+        let map = self.workers.try_lock().ok()?;
+        map.get(vault_id).map(|worker| worker.write_tx.clone())
+    }
+
     /// Stops every vault worker and joins the writer threads so their
     /// post-loop `maybe_dump_indices` persists dirty HNSW graphs. Called from
     /// app exit because `Drop` never runs in the shipped app: tao's macOS loop
@@ -3608,22 +3616,24 @@ pub fn index_upsert_note_inner(
     })
 }
 
-/// The way of one note text into the index queue. `open` does all the work that
-/// can wait, so `queue` is safe under a note lock: the queue has no limit. A
-/// caller that does not wait for the reply can drop it: the writer logs a failure,
+/// The way of one note text into the index queue. Neither step waits for the index,
+/// so a save can call `open` before the write and `queue` under the note lock. A
+/// caller that does not wait for the reply can drop it: a failure goes to the log,
 /// and the next mtime-diff sync repairs it. `metadata-changed` fires post-commit.
 pub(crate) struct NoteTextIndex {
-    sender: Sender<DbCommand>,
+    sender: Option<Sender<DbCommand>>,
     app: AppHandle,
     vault_root: PathBuf,
     vault_id: String,
     note_id: String,
 }
 
+type IndexReply = SyncSender<Result<(), String>>;
+
 impl NoteTextIndex {
     pub(crate) fn open(app: &AppHandle, vault_id: &str, note_id: &str) -> Result<Self, String> {
         Ok(Self {
-            sender: write_sender(app, vault_id)?,
+            sender: app.state::<SearchDbState>().sender_if_open(vault_id),
             app: app.clone(),
             vault_root: storage::vault_path(app, vault_id)?,
             vault_id: vault_id.to_string(),
@@ -3632,12 +3642,42 @@ impl NoteTextIndex {
     }
 
     pub(crate) fn queue(
-        self,
+        mut self,
         markdown: String,
         mtime_ms: Option<i64>,
     ) -> Result<Receiver<Result<(), String>>, String> {
         let (reply, on_reply) = mpsc::sync_channel(1);
-        self.sender
+        match self.sender.take() {
+            Some(sender) => self.send(&sender, markdown, mtime_ms, reply)?,
+            None => {
+                std::thread::spawn(move || self.queue_when_open(reply));
+            }
+        }
+        Ok(on_reply)
+    }
+
+    fn queue_when_open(self, reply: IndexReply) {
+        let note_id = self.note_id.clone();
+        let queued = write_sender(&self.app, &self.vault_id).and_then(|sender| {
+            let abs = notes_service::safe_vault_abs(&self.vault_root, &self.note_id)?;
+            queue_text_on_disk(&abs, |markdown, mtime_ms| {
+                self.send(&sender, markdown, Some(mtime_ms), reply.clone())
+            })
+        });
+        if let Err(e) = queued {
+            log::warn!("{note_id}: saved, but not indexed: {e}");
+            let _ = reply.send(Err(e));
+        }
+    }
+
+    fn send(
+        self,
+        sender: &Sender<DbCommand>,
+        markdown: String,
+        mtime_ms: Option<i64>,
+        reply: IndexReply,
+    ) -> Result<(), String> {
+        sender
             .send(DbCommand::UpsertNoteWithContent {
                 vault_root: self.vault_root,
                 vault_id: self.vault_id,
@@ -3647,9 +3687,21 @@ impl NoteTextIndex {
                 app_handle: self.app,
                 reply,
             })
-            .map_err(|e| e.to_string())?;
-        Ok(on_reply)
+            .map_err(|e| e.to_string())
     }
+}
+
+/// For a text that gets to the queue after its save. A later save can be in the queue
+/// already, so the text comes from the disk again, under the note lock: the last text
+/// in the queue is then always the text of the disk.
+pub(crate) fn queue_text_on_disk<T>(
+    abs: &Path,
+    queue: impl FnOnce(String, i64) -> Result<T, String>,
+) -> Result<T, String> {
+    let _lock = lock_note(abs);
+    let markdown = read_note_text(abs).map_err(|e| format!("{}: {e}", abs.display()))?;
+    let (mtime_ms, _, _) = notes_service::file_meta(abs)?;
+    queue(markdown, mtime_ms)
 }
 
 #[tauri::command]
@@ -5162,6 +5214,47 @@ pub fn index_note_links_snapshot_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_save_does_not_wait_while_an_index_opens() {
+        let state = Arc::new(SearchDbState::default());
+        let opening = state.workers.lock().unwrap();
+        let (done, on_done) = mpsc::channel();
+        let saver = Arc::clone(&state);
+        std::thread::spawn(move || done.send(saver.sender_if_open("vault").is_none()));
+
+        let answer = on_done.recv_timeout(Duration::from_secs(2));
+        drop(opening);
+
+        assert_eq!(answer, Ok(true));
+    }
+
+    #[test]
+    fn a_save_takes_the_queue_of_an_open_index() {
+        let state = SearchDbState::default();
+        let dir = tempfile::tempdir().unwrap();
+        let (write_tx, on_command) = mpsc::channel();
+        let conn = search_db::open_search_db_at_path(&dir.path().join("vault.db")).unwrap();
+        let worker = VaultWorker {
+            write_tx,
+            read_conn: Arc::new(Mutex::new(conn)),
+            cancel: Arc::default(),
+            embed_cancel: Arc::default(),
+            is_embedding: Arc::default(),
+            embed_queued: Arc::default(),
+            embed_rearm: Arc::default(),
+            embed_attempts: AtomicU64::new(0),
+            embed_attempt_scope: AtomicU8::new(0),
+            join_handle: None,
+            graphs: Arc::new(GraphCache::new(dir.path().into(), "vault".into(), 2)),
+        };
+        state.workers.lock().unwrap().insert("vault".into(), worker);
+
+        state.sender_if_open("vault").expect("open").send(DbCommand::Shutdown).unwrap();
+
+        assert!(matches!(on_command.try_recv(), Ok(DbCommand::Shutdown)));
+        assert!(state.sender_if_open("other").is_none());
+    }
 
     fn rewrite_note_links(
         markdown: String,
