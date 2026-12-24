@@ -3538,8 +3538,8 @@ const MATCH_CLOSE: char = '\u{2}';
 /// best match: the verbatim phrase first, then the most distinct query words,
 /// then the most matches, then the earliest. FTS marks the matches itself, so a
 /// section matches by the same case, accent and prefix rules as the note did.
-/// Matches that overlap get one pair of marks, as the word parts of a Chinese or
-/// Japanese question do.
+/// Matches with no text between them get one pair of marks, as the parts of a Chinese
+/// or Japanese question do.
 pub fn matched_sections(
     conn: &Connection,
     query: &str,
