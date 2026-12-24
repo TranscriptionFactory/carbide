@@ -51,10 +51,10 @@ function moved_operation(
 function rename_destination(
   operations: readonly EditOperation[] | undefined,
 ): string | null {
-  const rename = operations?.find(
-    (operation) => operation.kind === "rename_with_repair",
+  return (
+    operations?.find((operation) => operation.kind === "rename_with_repair")
+      ?.to_path ?? null
   );
-  return rename?.kind === "rename_with_repair" ? rename.to_path : null;
 }
 
 // The note of a missing proposal was deleted or replaced, so a note at its path is

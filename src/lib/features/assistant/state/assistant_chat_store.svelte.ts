@@ -27,6 +27,7 @@ import { dismiss_open_permissions } from "$lib/features/assistant/types/tool_eve
 import {
   is_path_same_or_descendant,
   normalize_path_key,
+  type PathMove,
 } from "$lib/shared/utils/path";
 
 const CHAT_KIND = "chat";
@@ -92,8 +93,6 @@ export type DeletedChat = {
   // The new chat of the vault, whose draft took the unsent text.
   heir: { key: string; before: string | undefined; after: string | undefined };
 };
-
-type PathMove = { from: string; to: string };
 
 function is_at_or_under(path: string, parent: string): boolean {
   return is_path_same_or_descendant(

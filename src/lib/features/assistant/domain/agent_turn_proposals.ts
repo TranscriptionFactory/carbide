@@ -9,6 +9,7 @@ import { operation_hunks } from "$lib/features/assistant/domain/edit_operations"
 import { build_proposal } from "$lib/features/ai";
 import type { GitDiff } from "$lib/features/git";
 import { is_excluded_folder } from "$lib/shared/constants/special_folders";
+import type { PathMove } from "$lib/shared/utils/path";
 import {
   compute_note_revision,
   type Proposal,
@@ -34,13 +35,13 @@ export type AgentTurnFileDiff = {
   hunks: GitDiffHunk[];
 };
 
-export type RenamedNoteEdit = NoteRename & { hunks: GitDiffHunk[] };
+export type RenamedNoteEdit = PathMove & { hunks: GitDiffHunk[] };
 
 export type AgentTurnDiffTriage = {
-  renames: NoteRename[];
+  renames: PathMove[];
   // The renames whose old path holds no note after the turn. A link to that path
   // in the text of the agent can only mean the renamed note.
-  vacated: NoteRename[];
+  vacated: PathMove[];
   renamed_edits: RenamedNoteEdit[];
   modified: AgentTurnFileDiff[];
   created_paths: string[];
@@ -50,10 +51,8 @@ export type AgentTurnDiffTriage = {
   skipped_binary: string[];
 };
 
-export type NoteRename = { from: string; to: string };
-
 export type AgentNoteMoves = {
-  renames: NoteRename[];
+  renames: PathMove[];
   approved_deletions: string[];
   unapproved_deletions: string[];
   // Paths at the checkpoint of the notes that a call other than a rename or a
@@ -140,7 +139,7 @@ export function is_note_path(path: string): boolean {
 function standing_renames(
   files: ReadonlyMap<string, GitDiffHunk[]>,
   moves: AgentNoteMoves,
-): NoteRename[] {
+): PathMove[] {
   const deleted = new Set(moves.unapproved_deletions);
   return moves.renames.filter(
     ({ to }) => !deleted.has(to) || is_new_file(files.get(to) ?? []),
@@ -156,7 +155,7 @@ export function is_new_file(hunks: readonly GitDiffHunk[]): boolean {
 // a rename that text can hold an old link.
 function restated_notes(
   files: ReadonlyMap<string, GitDiffHunk[]>,
-  renames: readonly NoteRename[],
+  renames: readonly PathMove[],
   moves: AgentNoteMoves,
 ): AgentTurnFileDiff[] {
   if (renames.length === 0) return [];
@@ -181,7 +180,7 @@ function is_removed_file(hunks: readonly GitDiffHunk[] = []): boolean {
 // created, so there is no earlier text to propose its edits against.
 function renamed_edits(
   files: ReadonlyMap<string, GitDiffHunk[]>,
-  renames: readonly NoteRename[],
+  renames: readonly PathMove[],
   moves: AgentNoteMoves,
 ): RenamedNoteEdit[] {
   const edited = new Set(moves.edited);

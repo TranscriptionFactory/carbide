@@ -2,6 +2,7 @@ import { build_native_proposal } from "$lib/features/assistant/domain/native_pro
 import type { NativeProposal } from "$lib/generated/bindings";
 import { create_logger } from "$lib/shared/utils/logger";
 import { error_message } from "$lib/shared/utils/error_message";
+import type { PathMove } from "$lib/shared/utils/path";
 import type { GitDiff } from "$lib/features/git";
 import type { OnPathsMoved } from "$lib/features/assistant/application/follow_moved_proposals";
 import {
@@ -24,7 +25,6 @@ import {
   type AgentNoteMoves,
   type AgentTurnDiffTriage,
   type AgentTurnProposalInput,
-  type NoteRename,
   type RenamedNoteEdit,
 } from "$lib/features/assistant/domain/agent_turn_proposals";
 
@@ -117,7 +117,7 @@ export type AgentTurnProposalReport = {
   status: "produced" | "no_anchor" | "vault_changed";
   proposed: string[];
   reverted_deletions: string[];
-  renamed: NoteRename[];
+  renamed: PathMove[];
   approved_deletions: string[];
   kept_creations: string[];
   skipped_non_note: string[];
@@ -407,9 +407,9 @@ export class AgentProposalService implements AgentTurnProposalProducer {
 
   private follow_note_moves(
     request: AgentTurnProposalRequest,
-    renames: readonly NoteRename[],
+    renames: readonly PathMove[],
     deleted: readonly string[],
-    vacated: readonly NoteRename[],
+    vacated: readonly PathMove[],
   ): void {
     const standing = new Set(renames.map(({ to }) => to));
     const undone = new Set(
@@ -502,8 +502,8 @@ export class AgentProposalService implements AgentTurnProposalProducer {
   private async follow_renames(
     request: AgentTurnProposalRequest,
     markdown: string,
-    source: NoteRename,
-    renames: readonly NoteRename[],
+    source: PathMove,
+    renames: readonly PathMove[],
   ): Promise<string | null> {
     if (renames.length === 0) return markdown;
     try {
@@ -533,7 +533,7 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     request: AgentTurnProposalRequest,
     note_path: string,
     anchor: string,
-    renames: readonly NoteRename[],
+    renames: readonly PathMove[],
     report: AgentTurnProposalReport,
   ): Promise<RestoreOutcome> {
     if (this.vault_changed(request)) return { status: "vault_changed" };
