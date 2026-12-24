@@ -3195,9 +3195,15 @@ pub(crate) fn run_with_deadline<T: Send + 'static>(
 const MODEL_LOAD_WAIT: Duration = Duration::from_secs(10);
 
 fn wait_for_model(app: &AppHandle) -> Result<Arc<EmbeddingService>, String> {
+    let is_load_deferred = app
+        .state::<EmbeddingServiceState>()
+        .failed_recently(&resolve_embedding_model_id(app));
     match query_model(app) {
-        Err(KeywordOnlyReason::ModelLoading) => {}
-        other => return other.map_err(|reason| reason.to_string()),
+        Ok(model) => return Ok(model),
+        Err(reason) if is_load_deferred || reason == KeywordOnlyReason::EmbeddingsDisabled => {
+            return Err(reason.to_string())
+        }
+        Err(_) => {}
     }
     let app = app.clone();
     run_with_deadline(MODEL_LOAD_WAIT, move || {
@@ -3225,7 +3231,7 @@ fn query_model(app: &AppHandle) -> Result<Arc<EmbeddingService>, KeywordOnlyReas
         return Err(KeywordOnlyReason::EmbeddingsDisabled);
     }
     let reason = absent_model_reason(&embedding_state, &short_id);
-    if reason == KeywordOnlyReason::ModelLoading {
+    if !embedding_state.failed_recently(&short_id) {
         embedding_state.init_in_background(cache_dir, short_id, app);
     }
     Err(reason)
@@ -3235,7 +3241,7 @@ pub(crate) fn absent_model_reason<M: LoadableModel>(
     slot: &ModelSlot<M>,
     id: &str,
 ) -> KeywordOnlyReason {
-    if slot.failed_recently(id) {
+    if slot.did_last_load_fail(id) {
         KeywordOnlyReason::ModelFailed
     } else {
         KeywordOnlyReason::ModelLoading

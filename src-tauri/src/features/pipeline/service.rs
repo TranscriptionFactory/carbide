@@ -1,13 +1,16 @@
 use super::cli_process::{read_lossy, stdin_write_error, CliProcess};
+use super::probe_process::APP_PROBES;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::ffi::OsString;
 use std::future::Future;
 use std::io::Read;
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
+use std::process::Stdio;
 use std::time::Duration;
 use tokio::sync::oneshot;
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct PipelineResult {
@@ -177,25 +180,6 @@ fn scan_path_dirs(command: &str, path: &str) -> Option<PathBuf> {
     None
 }
 
-fn wait_with_timeout(
-    child: &mut Child,
-    timeout: std::time::Duration,
-) -> Option<std::process::ExitStatus> {
-    let start = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
-            Ok(None) if start.elapsed() >= timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
-            Err(_) => return None,
-        }
-    }
-}
-
 #[cfg(unix)]
 enum ShellLookup {
     Found(PathBuf),
@@ -207,24 +191,14 @@ enum ShellLookup {
 fn login_shell_lookup(command: &str) -> ShellLookup {
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
     let quoted = format!("'{}'", command.replace('\'', "'\\''"));
-    let spawned = no_window_cmd(&shell)
-        .arg("-lc")
-        .arg(format!("command -v {quoted}"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn();
-    let Ok(mut child) = spawned else {
-        return ShellLookup::Failed;
-    };
-    let reader = child.stdout.take().map(read_stream_to_string);
-    let Some(status) = wait_with_timeout(&mut child, std::time::Duration::from_secs(5)) else {
+    let mut cmd = no_window_cmd(&shell);
+    cmd.arg("-lc").arg(format!("command -v {quoted}"));
+    let Some((status, output)) = APP_PROBES.run(cmd, PROBE_TIMEOUT) else {
         return ShellLookup::Failed;
     };
     if !status.success() {
         return ShellLookup::NotFound;
     }
-    let output = reader.and_then(|r| r.join().ok()).unwrap_or_default();
     for line in output.lines() {
         let candidate = PathBuf::from(line.trim());
         if candidate.is_absolute() && is_executable(&candidate) {
@@ -289,18 +263,11 @@ pub fn probe_cli(command: &str) -> CliProbe {
 
 fn read_cli_version(program: &str) -> Option<String> {
     let mut cmd = no_window_cmd(program);
-    cmd.arg("--version")
-        .env("PATH", get_expanded_path())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    let mut child = cmd.spawn().ok()?;
-    let reader = child.stdout.take().map(read_stream_to_string);
-    let status = wait_with_timeout(&mut child, std::time::Duration::from_secs(5))?;
+    cmd.arg("--version").env("PATH", get_expanded_path());
+    let (status, output) = APP_PROBES.run(cmd, PROBE_TIMEOUT)?;
     if !status.success() {
         return None;
     }
-    let output = reader.and_then(|r| r.join().ok()).unwrap_or_default();
     extract_version_token(&strip_ansi(&output))
 }
 

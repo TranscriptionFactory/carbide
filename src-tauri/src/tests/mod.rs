@@ -607,3 +607,9 @@ mod trash_links;
 
 #[path = "../../tests/tag_prefix_scope.rs"]
 mod tag_prefix_scope;
+
+#[path = "../../tests/trash_partial_delete.rs"]
+mod trash_partial_delete;
+
+#[path = "../../tests/cli_probe_processes.rs"]
+mod cli_probe_processes;
