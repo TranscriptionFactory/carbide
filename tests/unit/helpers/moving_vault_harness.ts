@@ -155,6 +155,12 @@ export async function open_moving_vault(files: Record<string, string>) {
     return results;
   };
 
+  ports.notes.rename_note = async (_vault, from, to) => {
+    await on_file_move();
+    move_on_disk(from, to);
+    await on_files_moved();
+  };
+
   const app = create_app_context({
     ports,
     default_mount_config: {
@@ -261,6 +267,11 @@ export async function open_moving_vault(files: Record<string, string>) {
       );
       await action_registry.execute(ACTION_IDS.file_update_inline_rename, name);
       await action_registry.execute(ACTION_IDS.folder_commit_inline_rename);
+    },
+    async rename_file(path: string, name: string) {
+      await action_registry.execute(ACTION_IDS.file_request_rename, path);
+      await action_registry.execute(ACTION_IDS.file_update_name, name);
+      await action_registry.execute(ACTION_IDS.file_confirm);
     },
     async agent_move(path: string, new_path: string) {
       const event = { vault_id: vault.id, path, is_folder: true };

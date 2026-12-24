@@ -32,7 +32,12 @@ function harness() {
   const note = {
     save_file_as: vi.fn().mockResolvedValue(undefined),
     duplicate_file: vi.fn().mockResolvedValue(undefined),
-    rename_file: vi.fn().mockResolvedValue(undefined),
+    rename_file: vi.fn(
+      (_from: string, _to: string, show_new_path: () => void) => {
+        show_new_path();
+        return Promise.resolve();
+      },
+    ),
     delete_file: vi.fn().mockResolvedValue(undefined),
     keep_unsaved_open_note: vi.fn(),
   };
@@ -48,12 +53,12 @@ function harness() {
   const document = new DocumentService(port, stores.vault, stores.document);
   const reconcile = vi.fn().mockResolvedValue(undefined);
   const on_paths_moved = vi.fn();
-  const on_files_moved = vi.fn();
+  const repair_boards_after_moves = vi.fn();
   register_file_actions({
     registry,
     stores,
     on_paths_moved,
-    on_files_moved,
+    repair_boards_after_moves,
     services: { note, document },
     workspace_reconcile: reconcile,
   } as unknown as ActionRegistrationInput);
@@ -66,7 +71,7 @@ function harness() {
     copy_markdown,
     reconcile,
     on_paths_moved,
-    on_files_moved,
+    repair_boards_after_moves,
   };
 }
 
@@ -89,7 +94,11 @@ describe("file actions", () => {
     expect(stores.ui.file_dialog.new_name).toBe("a.csv");
     await registry.execute(ACTION_IDS.file_update_name, "b.tsv");
     await registry.execute(ACTION_IDS.file_confirm);
-    expect(note.rename_file).toHaveBeenCalledExactlyOnceWith("a.csv", "b.tsv");
+    expect(note.rename_file).toHaveBeenCalledExactlyOnceWith(
+      "a.csv",
+      "b.tsv",
+      expect.any(Function),
+    );
     expect(stores.tab.active_tab).toMatchObject({
       id: "b.tsv",
       kind: "document",
@@ -282,13 +291,13 @@ describe("a pending proposal of a renamed file", () => {
   });
 
   it("gives the boards the new path of an image", async () => {
-    const { registry, on_files_moved } = harness();
+    const { registry, repair_boards_after_moves } = harness();
 
     await registry.execute(ACTION_IDS.file_request_rename, "img/a.png");
     await registry.execute(ACTION_IDS.file_update_name, "b.png");
     await registry.execute(ACTION_IDS.file_confirm);
 
-    expect(on_files_moved.mock.calls).toEqual([
+    expect(repair_boards_after_moves.mock.calls).toEqual([
       [[{ from: "img/a.png", to: "img/b.png" }]],
     ]);
   });

@@ -81,6 +81,7 @@ export type ActionRegistrationInput = {
   secondary_editor?: () => EditorService | null;
   on_paths_moved?: OnPathsMoved;
   on_files_moved?: (moves: readonly PathMove[]) => void;
+  follow_open_files?: (moves: readonly PathMove[]) => void;
   repair_boards_after_moves?: (moves: readonly PathMove[]) => void;
   save_boards_under?: (path: string) => Promise<string | null>;
   chats_scoped_to?: (path: string) => ChatId[];
