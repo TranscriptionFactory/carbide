@@ -242,7 +242,7 @@ describe("Ctrl+S directly after a key", () => {
 
   it("writes the text typed while a save runs at the next Ctrl+S", async () => {
     const { ws, disk } = await workspace_on("a.md");
-    const write = ws.ports.notes.write_and_index_note;
+    const write = ws.ports.notes.write_and_index_note.bind(ws.ports.notes);
     const { release, released } = deferred();
     ws.ports.notes.write_and_index_note = async (...args) => {
       await released;
