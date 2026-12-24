@@ -46,16 +46,15 @@ export function create_typography_prose_plugin(): Plugin {
 
         const { state } = view;
         const $from = state.doc.resolve(from);
+        const marks = state.storedMarks ?? $from.marks();
         const parent = $from.parent;
 
         if (parent.type.name === "code_block") return false;
         if (parent.type.name === "math_block") return false;
         if (
-          $from
-            .marks()
-            .some(
-              (m) => m.type.name === "code_inline" || m.type.name === "code",
-            )
+          marks.some(
+            (m) => m.type.name === "code_inline" || m.type.name === "code",
+          )
         )
           return false;
 
@@ -70,7 +69,7 @@ export function create_typography_prose_plugin(): Plugin {
         const tr = state.tr.replaceWith(
           replace_from,
           replace_to,
-          state.schema.text(match.replacement),
+          state.schema.text(match.replacement, marks),
         );
         view.dispatch(tr);
         return true;

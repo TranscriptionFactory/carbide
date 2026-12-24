@@ -180,6 +180,13 @@ export function create_markdown_paste_prose_plugin(
         if (mode === "native") return false;
 
         if (mode === "none") {
+          if (text_plain.trim() !== "") {
+            return insert_parsed_content(
+              view,
+              text_plain.replace(/\r\n/g, "\n"),
+              parse_fn,
+            );
+          }
           if (!has_clipboard_files(clipboardData)) {
             event.preventDefault();
             void read_and_paste_async(view, parse_fn);

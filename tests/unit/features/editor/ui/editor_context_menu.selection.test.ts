@@ -12,6 +12,9 @@ vi.mock(
   async () => import("../../../helpers/ui_stubs/context_menu_full"),
 );
 
+const toast_info = vi.hoisted(() => vi.fn());
+vi.mock("svelte-sonner", () => ({ toast: { info: toast_info } }));
+
 import type { RichClipboardPayload } from "$lib/features/clipboard";
 import { block_selection_plugin_key } from "$lib/features/editor/adapters/block_selection_plugin";
 import {
@@ -47,7 +50,23 @@ function right_click_at(pos: number) {
   menu.right_click();
 }
 
+function open_menu_with_clipboard(
+  read_rich: () => Promise<RichClipboardPayload>,
+  initial: Partial<EditorContextMenuState> = {},
+) {
+  menu = render_editor_context_menu(initial, {
+    session: editor.session,
+    read_rich,
+  });
+}
+
+const copied =
+  (text: string, html = "") =>
+  () =>
+    Promise.resolve({ html, text });
+
 beforeEach(async () => {
+  toast_info.mockReset();
   written = [];
   editor = await start_typed_session(NOTE);
 });
@@ -166,5 +185,96 @@ describe("right-click with no selection under the pointer", () => {
       expect(written[0]?.text.trim()).toBe(NOTE.trim());
     });
     expect(menu.has_item("Cut")).toBe(false);
+  });
+});
+
+describe("Paste in the menu", () => {
+  it.each([
+    ["plain text", copied("new"), "one new three"],
+    ["Markdown", copied("**new**"), "one **new** three"],
+    ["rich text", copied("new", "<p><em>new</em></p>"), "one *new* three"],
+    [
+      "a link address",
+      copied("https://d.example/"),
+      "one [two](https://d.example/) three",
+    ],
+  ])("puts %s in the selection", async (_name, read_rich, expected) => {
+    editor.select_text("two");
+    open_menu_with_clipboard(read_rich);
+    right_click_at(editor.view.state.selection.from + 1);
+    menu.click_item("Paste");
+
+    await vi.waitFor(() => {
+      expect(editor.markdown()).toBe(`${expected}\n\nfour **five** six\n`);
+    });
+  });
+
+  it("pastes at the pointer when the click is outside the selection", async () => {
+    editor.select_text("two");
+    open_menu_with_clipboard(copied("new"));
+    right_click_at(editor.view.state.doc.child(0).nodeSize + 1);
+    menu.click_item("Paste");
+
+    await vi.waitFor(() => {
+      expect(editor.markdown()).toBe("one two three\n\nnewfour **five** six\n");
+    });
+  });
+
+  it.each([
+    ["is refused", () => Promise.reject(new Error("clipboard: read denied"))],
+    ["holds no text", copied("")],
+  ])("says so when the clipboard %s", async (_name, read_rich) => {
+    editor.select_text("two");
+    open_menu_with_clipboard(read_rich);
+    right_click_at(editor.view.state.selection.from + 1);
+    menu.click_item("Paste");
+
+    await vi.waitFor(() => {
+      expect(toast_info).toHaveBeenCalledTimes(1);
+    });
+    expect(editor.markdown()).toBe(NOTE);
+  });
+
+  it("is not shown in read-only mode or for selected blocks", () => {
+    open_menu_with_clipboard(copied("new"), { editor_mode: "read_only" });
+    right_click_at(1);
+    expect(menu.has_item("Paste")).toBe(false);
+    menu.cleanup();
+
+    const second = editor.view.state.doc.child(0).nodeSize;
+    editor.view.dispatch(
+      editor.view.state.tr.setMeta(block_selection_plugin_key, {
+        action: "set",
+        positions: [0, second],
+      }),
+    );
+    open_menu_with_clipboard(copied("new"));
+    right_click_at(1);
+    expect(menu.has_item("Paste")).toBe(false);
+  });
+});
+
+describe("Link in the menu", () => {
+  it("opens the link input for the selected words", () => {
+    editor.select_text("two");
+    open_menu();
+    right_click_at(editor.view.state.selection.from + 1);
+    menu.click_item("Link");
+
+    expect(document.querySelector(".LinkPopover__input")).not.toBeNull();
+    expect(toast_info).not.toHaveBeenCalled();
+  });
+
+  it("is shown only for selected text that can change", () => {
+    editor.cursor_before("two");
+    open_menu();
+    right_click_at(editor.view.state.selection.from);
+    expect(menu.has_item("Link")).toBe(false);
+    menu.cleanup();
+
+    editor.select_text("two");
+    open_menu({ editor_mode: "read_only" });
+    right_click_at(editor.view.state.selection.from + 1);
+    expect(menu.has_item("Link")).toBe(false);
   });
 });

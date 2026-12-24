@@ -1,6 +1,7 @@
 import { split_image_alt_width } from "../domain/image_size";
+import { CLOSING_DELIMITER_TYPED_META } from "./paired_delimiter_plugin";
 import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
-import type { Transaction } from "prosemirror-state";
+import type { Selection, Transaction } from "prosemirror-state";
 import type { Node as ProseNode, NodeType } from "prosemirror-model";
 
 const IMAGE_MARKDOWN_REGEX = /!\[([^\]]*)\]\(([^)\s]+)\)/;
@@ -25,12 +26,14 @@ export function create_image_input_rule_prose_plugin(): Plugin {
   return new Plugin({
     key: new PluginKey("image-block-converter"),
     appendTransaction(transactions, _oldState, newState) {
-      if (!transactions.some((tr) => tr.docChanged)) return null;
-
       const image_block_type = newState.schema.nodes["image-block"];
       if (!image_block_type) return null;
 
       const changed_ranges = collect_changed_ranges(transactions);
+      if (transactions.some((tr) => tr.getMeta(CLOSING_DELIMITER_TYPED_META))) {
+        const { head } = newState.selection;
+        changed_ranges.push({ from: head, to: head });
+      }
       if (changed_ranges.length === 0) return null;
 
       const from = Math.max(0, Math.min(...changed_ranges.map((r) => r.from)));
@@ -56,12 +59,16 @@ export function create_image_input_rule_prose_plugin(): Plugin {
 
         const text_match = find_solo_image_text(node, node.content.size);
         if (text_match) {
+          const { start, end } = trimmed_text_range(node, pos);
+          if (is_cursor_between(newState.selection, start, end)) return false;
           candidates.push({ pos, size: node.nodeSize, attrs: text_match });
           return false;
         }
 
         inline_candidates.push(
-          ...find_inline_image_texts(node, pos, changed_ranges),
+          ...find_inline_image_texts(node, pos, changed_ranges).filter(
+            ({ from, to }) => !is_cursor_between(newState.selection, from, to),
+          ),
         );
         return false;
       });
@@ -116,6 +123,25 @@ function collect_changed_ranges(
     });
   }
   return ranges;
+}
+
+// Auto-pairing puts the closing parenthesis after the cursor, so the source is
+// complete only when the cursor is outside it.
+function is_cursor_between(
+  { empty, head }: Selection,
+  from: number,
+  to: number,
+): boolean {
+  return empty && head > from && head < to;
+}
+
+function trimmed_text_range(paragraph: ProseNode, pos: number) {
+  const text = paragraph.textContent;
+  const text_start = pos + 1;
+  return {
+    start: text_start + text.length - text.trimStart().length,
+    end: text_start + text.trimEnd().length,
+  };
 }
 
 function is_convertible_text(node: ProseNode): boolean {

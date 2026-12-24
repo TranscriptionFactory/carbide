@@ -120,6 +120,14 @@ async function open(markdown: string) {
       });
       view().dispatch(state.tr.insertText(typed, end));
     },
+    undo_once: () => {
+      undo(view().state, view().dispatch);
+      return text();
+    },
+    redo_once: () => {
+      redo(view().state, view().dispatch);
+      return text();
+    },
     undo_all: () => {
       while (undo(view().state, view().dispatch));
       return text();
@@ -150,10 +158,13 @@ const SOURCE_TEXT = "\nfirst paragraph\n\nsecond paragraph\n";
 
 describe("undo after a source edit", () => {
   it.each([1, 2, 3])(
-    "keeps the source text after %i added properties",
+    "takes back the source text alone, then each of %i added properties",
     async (count) => {
       const app = await open("hello\n");
       add_properties(app, count);
+      const with_properties = serialize_markdown(
+        parse_markdown(app.text() ?? ""),
+      );
       await app.toggle_mode();
       app.write_source((markdown) => markdown + SOURCE_TEXT);
       await app.toggle_mode();
@@ -161,7 +172,9 @@ describe("undo after a source edit", () => {
       expect(expected).toContain("first paragraph\n\nsecond paragraph");
       expect(expected).toContain("status: todo");
 
-      expect(app.undo_all()).toBe(expected);
+      expect(app.undo_once()).toBe(with_properties);
+      expect(app.redo_once()).toBe(expected);
+      expect(app.undo_all()).toBe("hello\n");
       expect(app.redo_all()).toBe(expected);
     },
   );
@@ -178,19 +191,20 @@ describe("undo after a source edit", () => {
       const expected = `hello\n${SOURCE_TEXT}`;
 
       expect(app.redo_all()).toBe(expected);
-      expect(app.undo_all()).toBe(expected);
+      expect(app.undo_all()).toBe("hello\n");
     },
   );
 
-  it("does not put a removed property back over a source edit", async () => {
+  it("puts a removed property back only after the source edit is undone", async () => {
     const app = await open("---\nstatus: todo\n---\n\nhello\n");
     app.metadata.remove_property("status");
+    const without_property = app.text();
     await app.toggle_mode();
     app.write_source(() => "---\nauthor: Ann\n---\n\nhello there\n");
     await app.toggle_mode();
-    const expected = app.text();
 
-    expect(app.undo_all()).toBe(expected);
+    expect(app.undo_once()).toBe(without_property);
+    expect(app.undo_once()).toBe("---\nstatus: todo\n---\n\nhello\n");
   });
 
   it("keeps source text when the property was added in source mode", async () => {
@@ -233,7 +247,7 @@ describe("undo after a source edit", () => {
     expect(app.undo_all()).toBe("hello fixed\n\nsource words\n");
   });
 
-  it("undoes only what was typed after the change of mode", async () => {
+  it("undoes what was typed after the change of mode before the source edit", async () => {
     const app = await open("hello\n");
     add_properties(app, 1);
     await app.toggle_mode();
@@ -243,7 +257,96 @@ describe("undo after a source edit", () => {
     app.type_at_end(" more");
     expect(app.text()).toContain("second paragraph more");
 
-    expect(app.undo_all()).toBe(expected);
+    expect(app.undo_once()).toBe(expected);
+    expect(app.undo_once()).not.toContain("second paragraph");
+  });
+
+  it("keeps typing right after the change of mode as its own step", async () => {
+    const app = await open("hello\n");
+    await app.toggle_mode();
+    app.write_source(() => "hello world\n");
+    await app.toggle_mode();
+    app.view().dispatch(app.view().state.tr.insertText("!", 12));
+    expect(app.text()).toBe("hello world!\n");
+
+    expect(app.undo_once()).toBe("hello world\n");
+    expect(app.undo_once()).toBe("hello\n");
+  });
+
+  it("keeps typing just before the change of mode as its own step", async () => {
+    const app = await open("hello\n");
+    app.view().dispatch(app.view().state.tr.insertText(" one", 6));
+    await app.toggle_mode();
+    app.write_source(() => "hello one two\n");
+    await app.toggle_mode();
+
+    expect(app.undo_once()).toBe("hello one\n");
+    expect(app.undo_once()).toBe("hello\n");
+  });
+
+  it("takes back two source edits one at a time", async () => {
+    const app = await open("hello\n");
+    for (const text of ["hello one\n", "hello one two\n"]) {
+      await app.toggle_mode();
+      app.write_source(() => text);
+      await app.toggle_mode();
+    }
+
+    expect(app.undo_once()).toBe("hello one\n");
+    expect(app.undo_once()).toBe("hello\n");
+    expect(app.redo_all()).toBe("hello one two\n");
+  });
+
+  it.each([
+    ["the split view", ACTION_IDS.editor_toggle_split_view],
+    ["read-only mode", ACTION_IDS.editor_toggle_read_only],
+  ])(
+    "takes back the source edit after a change to %s",
+    async (_name, action) => {
+      const app = await open("hello\n");
+      app.type_at_end(" one");
+      await app.toggle_mode();
+      app.write_source(() => "hello one\n\nsource\n");
+      await app.registry.execute(action);
+
+      undo(app.view().state, app.view().dispatch);
+      expect(app.editor.get_markdown()).toBe("hello one\n");
+      undo(app.view().state, app.view().dispatch);
+      expect(app.editor.get_markdown()).toBe("hello\n");
+    },
+  );
+
+  it("takes back a source edit that adds links, a table and a callout", async () => {
+    const app = await open("hello\n");
+    app.type_at_end(" one");
+    const before = app.text();
+    await app.toggle_mode();
+    app.write_source(
+      () =>
+        "---\na: b\n---\n\nhello [d](https://d.example/) [[zebra]]\n\n| a | b |\n| --- | --- |\n| c | d |\n\n> [!note] T\n> x\n",
+    );
+    await app.toggle_mode();
+    const after = app.text();
+    expect(after).toContain("[[zebra]]");
+
+    expect(app.undo_once()).toBe(before);
+    expect(app.redo_once()).toBe(after);
+    app.view().state.doc.check();
+  });
+
+  it("leaves the note unsaved when a saved source edit is undone", async () => {
+    const app = await open("hello\n");
+    await app.toggle_mode();
+    app.write_source(() => "hello source\n");
+    app.editor_store.mark_clean(path);
+    app.editor.mark_clean("hello source\n");
+    await app.toggle_mode();
+    expect(app.editor_store.open_note?.is_dirty).toBe(false);
+
+    expect(app.undo_once()).toBe("hello\n");
+    expect(app.editor_store.open_note?.is_dirty).toBe(true);
+    expect(app.redo_once()).toBe("hello source\n");
+    expect(app.editor_store.open_note?.is_dirty).toBe(false);
   });
 });
 

@@ -18,7 +18,21 @@ export function register_find_in_file_actions(input: ActionRegistrationInput) {
 
   let find_debounce_timer: ReturnType<typeof setTimeout> | null = null;
 
+  function focused_pane() {
+    return stores.tab.active_pane === "secondary" && input.secondary_editor?.()
+      ? "secondary"
+      : "primary";
+  }
+
+  function is_open_in_focused_pane() {
+    const { open, pane } = stores.ui.find_in_file;
+    return open && pane === focused_pane();
+  }
+
   function find_target() {
+    const secondary_editor =
+      stores.ui.find_in_file.pane === "secondary" && input.secondary_editor?.();
+    if (secondary_editor) return secondary_editor;
     return stores.tab.active_tab?.kind === "document"
       ? services.document
       : services.editor;
@@ -81,6 +95,7 @@ export function register_find_in_file_actions(input: ActionRegistrationInput) {
   // Read before the bar steals focus: the selection is gone by the time the
   // input is focused, so scope and seed query have to be captured on open.
   function open_find() {
+    update_find_state({ pane: focused_pane() });
     const open_state = resolve_find_open_state(
       find_target().get_selection_range(),
     );
@@ -98,7 +113,7 @@ export function register_find_in_file_actions(input: ActionRegistrationInput) {
     label: "Toggle Find in File",
     shortcut: "CmdOrCtrl+F",
     execute: () => {
-      if (stores.ui.find_in_file.open) {
+      if (is_open_in_focused_pane()) {
         update_find_state({
           open: false,
           scope: "document",
@@ -159,9 +174,10 @@ export function register_find_in_file_actions(input: ActionRegistrationInput) {
     label: "Find and Replace",
     shortcut: "CmdOrCtrl+H",
     execute: () => {
-      const currently_showing = stores.ui.find_in_file.show_replace;
-      if (!stores.ui.find_in_file.open) open_find();
-      update_find_state({ show_replace: !currently_showing });
+      const { open, show_replace } = stores.ui.find_in_file;
+      const moves_to_other_pane = open && !is_open_in_focused_pane();
+      if (!open || moves_to_other_pane) open_find();
+      update_find_state({ show_replace: moves_to_other_pane || !show_replace });
     },
   });
 

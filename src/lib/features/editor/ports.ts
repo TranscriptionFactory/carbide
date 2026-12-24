@@ -56,7 +56,7 @@ export type BlockSuggestion = {
 
 export type EditorSession = {
   destroy: () => void;
-  set_markdown: (markdown: string) => void;
+  set_markdown: (markdown: string, options?: { undoable?: boolean }) => void;
   apply_markdown_diff?: (new_markdown: string) => boolean;
   replace_doc_undoable?: (markdown: string) => void;
   get_markdown: () => string;
@@ -161,6 +161,10 @@ export type EditorSession = {
   selection_at_coords?: (x: number, y: number) => boolean;
   copy_selection_payload?: () => RichClipboardPayload | null;
   delete_selection?: () => void;
+  paste_payload?: (
+    payload: RichClipboardPayload,
+    at?: { x: number; y: number },
+  ) => void;
   batch_duplicate?: (positions: Set<number>) => void;
   batch_delete?: (positions: Set<number>) => void;
   get_block_selection?: () => Set<number>;

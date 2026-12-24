@@ -158,6 +158,7 @@ const INITIAL_OMNIBAR: {
 
 const INITIAL_FIND_IN_FILE = {
   open: false,
+  pane: "primary",
   query: "",
   selected_match_index: 0,
   replace_text: "",
@@ -470,6 +471,7 @@ export class UIStore {
 
   find_in_file = $state<{
     open: boolean;
+    pane: "primary" | "secondary";
     query: string;
     selected_match_index: number;
     replace_text: string;
