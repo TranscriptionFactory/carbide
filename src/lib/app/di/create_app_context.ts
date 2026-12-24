@@ -809,6 +809,7 @@ export function create_app_context(input: {
     input.ports.tag,
     note_service,
     stores.tab,
+    input.ports.index,
   );
 
   const tab_service = new TabService(

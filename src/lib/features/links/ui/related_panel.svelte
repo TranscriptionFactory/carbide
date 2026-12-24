@@ -3,7 +3,11 @@
   import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
   import type { NoteMeta } from "$lib/shared/types/note";
   import SuggestedLinksSection from "$lib/features/links/ui/suggested_links_section.svelte";
-  import { collect_same_day_notes } from "$lib/features/links/domain/related_context";
+  import {
+    collect_same_day_notes,
+    collect_sibling_notes,
+  } from "$lib/features/links/domain/related_context";
+  import { parent_folder_path } from "$lib/shared/utils/path";
   import FileText from "@lucide/svelte/icons/file-text";
   import Hash from "@lucide/svelte/icons/hash";
   import History from "@lucide/svelte/icons/history";
@@ -21,28 +25,22 @@
     open_note?.meta.title || open_note?.meta.name || "",
   );
 
-  const current_folder = $derived.by(() => {
-    if (!open_note_path) return "";
-    const idx = open_note_path.lastIndexOf("/");
-    return idx >= 0 ? open_note_path.slice(0, idx) : "";
-  });
-
-  function folder_of(path: string): string {
-    const idx = path.lastIndexOf("/");
-    return idx >= 0 ? path.slice(0, idx) : "";
-  }
+  const current_folder = $derived(parent_folder_path(open_note_path));
 
   const shared_tag_notes = $derived(stores.links.related_shared_tag);
   const unlinked_mentions = $derived(stores.links.related_unlinked);
 
   const siblings = $derived.by(() => {
     if (!open_note_path) return [];
-    return stores.notes.notes
-      .filter(
-        (n) =>
-          n.path !== open_note_path && folder_of(n.path) === current_folder,
-      )
-      .slice(0, 30);
+    return collect_sibling_notes(
+      open_note_path,
+      stores.notes.notes,
+      stores.links.folder_note_paths(
+        stores.vault.active_vault_id,
+        current_folder,
+      ),
+      30,
+    );
   });
 
   const same_day_notes = $derived.by(() => {

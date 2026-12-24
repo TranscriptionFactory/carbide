@@ -2,6 +2,10 @@ import type { EditorStore } from "$lib/features/editor";
 import type { UIStore } from "$lib/app";
 import type { LinksService } from "$lib/features/links";
 import type { MetadataStore } from "$lib/features/metadata";
+import type { NotesStore } from "$lib/features/note";
+import type { SearchStore } from "$lib/features/search";
+import type { VaultStore } from "$lib/features/vault";
+import { parent_folder_path } from "$lib/shared/utils/path";
 import { create_debounced_task_controller } from "$lib/reactors/debounced_task";
 
 const DEBOUNCE_MS = 300;
@@ -11,6 +15,9 @@ export function create_related_panel_refresh_reactor(
   ui_store: UIStore,
   metadata_store: MetadataStore,
   links_service: LinksService,
+  vault_store: VaultStore,
+  search_store: SearchStore,
+  notes_store: NotesStore,
 ): () => void {
   let last_key: string | null = null;
 
@@ -32,7 +39,32 @@ export function create_related_panel_refresh_reactor(
     },
   });
 
+  const folder_notes = create_debounced_task_controller<string>({
+    run: (folder) => {
+      void links_service.load_folder_notes(folder);
+    },
+  });
+
   return $effect.root(() => {
+    const note_path = $derived(editor_store.open_note?.meta.path);
+
+    $effect(() => {
+      if (
+        !note_path ||
+        !vault_store.active_vault_id ||
+        !vault_store.is_vault_mode ||
+        !ui_store.is_view_visible("related")
+      ) {
+        folder_notes.cancel();
+        return;
+      }
+
+      void search_store.index_completions;
+      void notes_store.notes;
+
+      folder_notes.schedule(parent_folder_path(note_path), DEBOUNCE_MS);
+    });
+
     $effect(() => {
       const note_path = editor_store.open_note?.meta.path ?? null;
       const panel_open = ui_store.is_view_visible("related");
@@ -61,5 +93,9 @@ export function create_related_panel_refresh_reactor(
         );
       }
     });
+
+    return () => {
+      folder_notes.cancel();
+    };
   });
 }

@@ -466,6 +466,9 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
       context.ui_store,
       context.metadata_store,
       context.links_service,
+      context.vault_store,
+      context.search_store,
+      context.notes_store,
     ),
     create_lint_reactor(
       context.vault_store,
