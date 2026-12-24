@@ -7,6 +7,8 @@ import {
   type ReadyTurnRevertPlan,
   type TurnRevertPlan,
 } from "$lib/features/assistant/domain/proposal_turns";
+import { follow_moves_in_review } from "$lib/features/assistant/application/follow_moved_proposals";
+import type { PathMove } from "$lib/features/assistant/domain/follow_moves";
 import type { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import type {
   ProposalCheckpointPort,
@@ -197,6 +199,10 @@ export class ProposalRevertService {
         await this.deps.mutations.apply_mutations(restore_mutations);
         for (const proposal of plan.proposals)
           this.deps.proposals.set_status(proposal.id, "reverted");
+        if (vault === this.deps.mutations.current_vault()) {
+          for (const move of undone_renames(plan))
+            follow_moves_in_review(this.deps.proposals, [move]);
+        }
         return {
           status: "reverted",
           plan,
@@ -283,6 +289,19 @@ export class ProposalRevertService {
       (await this.deps.git.get_file_at_commit(note_path, plan.anchor))
     );
   }
+}
+
+// The last rename goes first, so a chain of renames ends at the first name.
+function undone_renames(plan: ReadyTurnRevertPlan): PathMove[] {
+  return plan.proposals
+    .flatMap(({ target, operations, mutations }) =>
+      (mutations ? (operations ?? []) : []).flatMap((operation) =>
+        operation.kind === "rename_with_repair"
+          ? [{ from: operation.to_path, to: proposal_path(target) }]
+          : [],
+      ),
+    )
+    .reverse();
 }
 
 function covers_plan(

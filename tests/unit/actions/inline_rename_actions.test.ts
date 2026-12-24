@@ -1,4 +1,8 @@
+import { make_proposal } from "../helpers/assistant_proposal_fixtures";
+import { proposal_path } from "$lib/features/assistant/types/proposal";
+import type { VaultId } from "$lib/shared/types/ids";
 import { describe, expect, it, vi } from "vitest";
+import { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { register_note_actions } from "$lib/features/note/application/note_actions";
@@ -41,6 +45,7 @@ function setup() {
     op: new OpStore(),
     search: new SearchStore(),
     tab: new TabStore(),
+    assistant_proposals: new AssistantProposalStore(),
     git: new GitStore(),
   };
   stores.ui.set_editor_settings({ ...DEFAULT_EDITOR_SETTINGS });
@@ -248,5 +253,84 @@ describe("inline rename of a folder", () => {
 
     expect(services.folder.rename_folder).not.toHaveBeenCalled();
     expect(stores.ui.inline_rename?.error).toBeTruthy();
+  });
+});
+
+describe("a pending proposal after a rename", () => {
+  const on_note = (id: string, note_path: string) =>
+    make_proposal({ id, target: { kind: "note", note_path } });
+  const paths = (stores: ReturnType<typeof setup>["stores"]) =>
+    stores.assistant_proposals.proposals.map((proposal) =>
+      proposal_path(proposal.target),
+    );
+
+  it("follows a note that the file tree renamed", async () => {
+    const { registry, stores } = setup();
+    stores.assistant_proposals.add_many([
+      on_note("p1", "docs/beta.md"),
+      on_note("p2", "docs/beta.md.md"),
+    ]);
+
+    await start(registry, "note", NOTE_PATH, "gamma");
+    await registry.execute(ACTION_IDS.note_commit_inline_rename);
+
+    expect(paths(stores)).toEqual(["docs/gamma.md", "docs/beta.md.md"]);
+  });
+
+  it("follows a note that the rename dialog renamed", async () => {
+    const { registry, stores } = setup();
+    stores.assistant_proposals.add(on_note("p1", "docs/beta.md"));
+
+    await registry.execute(ACTION_IDS.note_request_rename, note_meta());
+    await registry.execute(ACTION_IDS.note_update_rename_name, "gamma");
+    await registry.execute(ACTION_IDS.note_confirm_rename);
+
+    expect(paths(stores)).toEqual(["docs/gamma.md"]);
+  });
+
+  it("stays when the rename fails", async () => {
+    const { registry, stores, services } = setup();
+    stores.assistant_proposals.add(on_note("p1", "docs/beta.md"));
+    services.note.rename_note.mockResolvedValue({
+      status: "failed",
+      error: "disk full",
+    });
+
+    await start(registry, "note", NOTE_PATH, "gamma");
+    await registry.execute(ACTION_IDS.note_commit_inline_rename);
+
+    expect(paths(stores)).toEqual(["docs/beta.md"]);
+  });
+
+  it("follows each note of a renamed folder and no note beside it", async () => {
+    const { registry, stores } = setup();
+    stores.assistant_proposals.add_many([
+      on_note("p1", "docs/beta.md"),
+      on_note("p2", "docs/deep/x.md"),
+      on_note("p3", "docs-2/beta.md"),
+    ]);
+
+    await start(registry, "folder", "docs", "papers");
+    await registry.execute(ACTION_IDS.folder_commit_inline_rename);
+
+    expect(paths(stores)).toEqual([
+      "papers/beta.md",
+      "papers/deep/x.md",
+      "docs-2/beta.md",
+    ]);
+  });
+
+  it("does not change the proposals of a vault that opened during the rename", async () => {
+    const { registry, stores, services } = setup();
+    services.note.rename_note.mockImplementation(() => {
+      stores.vault.set_vault(create_test_vault({ id: "other" as VaultId }));
+      stores.assistant_proposals.hydrate([on_note("p1", "docs/beta.md")]);
+      return Promise.resolve({ status: "renamed" });
+    });
+
+    await start(registry, "note", NOTE_PATH, "gamma");
+    await registry.execute(ACTION_IDS.note_commit_inline_rename);
+
+    expect(paths(stores)).toEqual(["docs/beta.md"]);
   });
 });

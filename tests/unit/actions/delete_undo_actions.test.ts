@@ -1,4 +1,7 @@
+import { make_proposal } from "../helpers/assistant_proposal_fixtures";
+import { proposal_path } from "$lib/features/assistant/types/proposal";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { register_note_actions } from "$lib/features/note/application/note_actions";
@@ -93,6 +96,7 @@ function setup() {
     outline: new OutlineStore(),
     parsed_note_cache: new ParsedNoteCache(),
     reference: new ReferenceStore(),
+    assistant_proposals: new AssistantProposalStore(),
   };
   stores.ui.set_editor_settings({ ...DEFAULT_EDITOR_SETTINGS });
   const vault = create_test_vault();
@@ -765,5 +769,48 @@ describe("undoable delete", () => {
       expect(ctx.secondary_store.open_note?.is_dirty).toBe(true);
       expect(ctx.stores.notes.deleted_items).toEqual([]);
     });
+  });
+});
+
+describe("pending proposals of a deleted note", () => {
+  const on_alpha = (id: string) =>
+    make_proposal({ id, target: { kind: "note", note_path: ALPHA } });
+
+  async function delete_and_undo(before_undo: (ctx: Context) => void) {
+    const ctx = setup();
+    const disk = attach_disk(ctx.notes_port, [ALPHA, BETA, OTHER]);
+    ctx.stores.assistant_proposals.add(on_alpha("deleted"));
+    await ctx.registry.execute(
+      ACTION_IDS.note_request_delete,
+      note_meta(ALPHA),
+    );
+    before_undo({ ctx, disk });
+    await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+    return ctx.stores.assistant_proposals.proposals.map(
+      ({ id, target, status }) => [id, proposal_path(target), status],
+    );
+  }
+  type Context = {
+    ctx: ReturnType<typeof setup>;
+    disk: Map<string, string>;
+  };
+
+  it("follow the note when Undo gives it a new name, and a newer note keeps its own", async () => {
+    expect(
+      await delete_and_undo(({ ctx, disk }) => {
+        occupy_note(ctx, disk, ALPHA);
+        ctx.stores.assistant_proposals.add(on_alpha("newer"));
+        ctx.stores.assistant_proposals.set_stale("deleted", "missing");
+      }),
+    ).toEqual([
+      ["deleted", ALPHA_2, "pending"],
+      ["newer", ALPHA, "pending"],
+    ]);
+  });
+
+  it("stay when Undo gives the note its old name", async () => {
+    expect(await delete_and_undo(() => undefined)).toEqual([
+      ["deleted", ALPHA, "pending"],
+    ]);
   });
 });

@@ -5,6 +5,7 @@ import {
   AssistantChatStore,
   AssistantProposalStore,
   AssistantSessionStore,
+  type Proposal,
   type RunEvent,
 } from "$lib/features/assistant";
 import type { ToolKind } from "$lib/features/assistant/types/agent_events";
@@ -175,6 +176,7 @@ export async function run_turn(
   ) => Promise<string> = (text, target_map) =>
     Promise.resolve(rewrite_bare_links(text, target_map)),
   has_repo = true,
+  queued: readonly Proposal[] = [],
 ) {
   const disk = new Disk(files);
   const chat = new AssistantChatStore(new AssistantSessionStore());
@@ -184,6 +186,7 @@ export async function run_turn(
   const vault = new VaultStore();
   vault.set_vault(create_test_vault());
   const proposals = new AssistantProposalStore();
+  proposals.add_many([...queued]);
 
   async function* events(): AsyncIterable<RunEvent> {
     for (const [index, step] of steps.entries()) {

@@ -21,6 +21,10 @@ type FrontmatterOperation = Extract<EditOperation, { kind: "set_frontmatter" }>;
 
 type Span = { start: number; end: number; text: string; hunk_id: string };
 
+export function rename_hunk_header(to_path: string): string {
+  return `Rename to ${to_path}`;
+}
+
 export function valid_note_operation_path(path: unknown): path is string {
   return (
     typeof path === "string" &&
@@ -119,7 +123,7 @@ export function validate_edit_operations(proposal: Proposal): void {
     if (!first) throw new Error("Review hunk has no operation");
     if (first.kind === "rename_with_repair") {
       if (
-        hunk.header !== `Rename to ${first.to_path}` ||
+        hunk.header !== rename_hunk_header(first.to_path) ||
         hunk.lines.length !== 0
       )
         throw new Error("Rename review does not match operation");
@@ -534,7 +538,7 @@ export function operation_hunks(
       if (rename?.kind === "rename_with_repair")
         return {
           id,
-          header: `Rename to ${rename.to_path}`,
+          header: rename_hunk_header(rename.to_path),
           selected: true,
           lines: [],
         };

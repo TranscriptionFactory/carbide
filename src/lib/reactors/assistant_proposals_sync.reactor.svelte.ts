@@ -43,17 +43,19 @@ export function create_assistant_proposals_sync_reactor(
   const persist = create_persisted_snapshot_controller<ProposalsSnapshot>({
     delay_ms: PROPOSALS_PERSIST_DELAY_MS,
     // Dedup key, not the payload: everything on a proposal except its
-    // review state and hunk selection is immutable per id (the store only ever
-    // flips those), so these fields identify the persisted content without
-    // serializing every diff line on each store change.
+    // review state, hunk selection and paths is immutable per id (the store only
+    // ever changes those, and a hunk header holds the destination of a rename), so
+    // these fields identify the persisted content without serializing every diff
+    // line on each store change.
     serialize: ({ reviewable }) =>
       JSON.stringify(
         reviewable.map((p) => [
           p.id,
+          p.target,
           p.status,
           p.stale_reason,
           p.conflict,
-          p.hunks.map((h) => h.selected),
+          p.hunks.map((h) => [h.header, h.selected]),
         ]),
       ),
     save: ({ vault_id, reviewable }) =>

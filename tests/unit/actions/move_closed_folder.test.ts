@@ -1,4 +1,7 @@
+import { make_proposal } from "../helpers/assistant_proposal_fixtures";
+import { proposal_path } from "$lib/features/assistant/types/proposal";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { OpStore } from "$lib/app/orchestration/op_store.svelte";
@@ -140,6 +143,7 @@ function setup(options: {
     editor: new EditorStore(),
     op: new OpStore(),
     tab: new TabStore(),
+    assistant_proposals: new AssistantProposalStore(),
   };
   stores.ui.set_editor_settings({ ...DEFAULT_EDITOR_SETTINGS });
   const folder = new FolderService(
@@ -352,5 +356,80 @@ describe("conflict choice for closed folders", () => {
 
     expect(ctx.repairs()).toHaveLength(1);
     expect(ctx.index.under("docs/")).toEqual(["docs/new.md"]);
+  });
+});
+
+describe("pending proposals of the notes in a moved closed folder", () => {
+  const on_note = (note_path: string) =>
+    make_proposal({ id: note_path, target: { kind: "note", note_path } });
+  const paths = (ctx: ReturnType<typeof setup>) =>
+    ctx.stores.assistant_proposals.proposals.map((proposal) =>
+      proposal_path(proposal.target),
+    );
+
+  it("follow the move and its Undo", async () => {
+    const ctx = setup({
+      vault_paths: ["top/sub/a.md", "top/sub/deep/b.md", "top/sub-2/c.md"],
+      root_folders: ["dest", "top"],
+    });
+    ctx.stores.assistant_proposals.add_many(
+      ["top/sub/a.md", "top/sub/deep/b.md", "top/sub-2/c.md"].map(on_note),
+    );
+
+    await ctx.move(["top/sub"], "dest");
+
+    expect(paths(ctx)).toEqual([
+      "dest/sub/a.md",
+      "dest/sub/deep/b.md",
+      "top/sub-2/c.md",
+    ]);
+
+    const undo = vi.mocked(toast).mock.calls.at(-1)?.[1] as unknown as {
+      action: { onClick: () => void };
+    };
+    undo.action.onClick();
+
+    await vi.waitFor(() => {
+      expect(paths(ctx)).toEqual([
+        "top/sub/a.md",
+        "top/sub/deep/b.md",
+        "top/sub-2/c.md",
+      ]);
+    });
+  });
+
+  it("follow to the new name with Keep both, and stay with Skip", async () => {
+    const ctx = setup({
+      vault_paths: ["docs/new.md", "dest/docs/old.md"],
+      root_folders: ["dest", "docs"],
+    });
+    ctx.stores.assistant_proposals.add(on_note("docs/new.md"));
+    ctx.stores.notes.set_folder_paths(["dest", "dest/docs", "docs"]);
+
+    await ctx.move(["docs"], "dest");
+    expect(paths(ctx)).toEqual(["docs/new.md"]);
+
+    await ctx.registry.execute(ACTION_IDS.filetree_keep_both_move_conflicts);
+    expect(paths(ctx)).toEqual(["dest/docs-2/new.md"]);
+  });
+
+  it("follow with Replace, and the replaced note keeps its own in the Undo entry", async () => {
+    const ctx = setup({
+      vault_paths: ["docs/new.md", "dest/docs/new.md"],
+      root_folders: ["dest", "docs"],
+    });
+    ctx.stores.assistant_proposals.add_many([
+      on_note("docs/new.md"),
+      on_note("dest/docs/new.md"),
+    ]);
+    ctx.stores.notes.set_folder_paths(["dest", "dest/docs", "docs"]);
+    await ctx.move(["docs"], "dest");
+
+    await ctx.registry.execute(ACTION_IDS.filetree_confirm_move_overwrite);
+
+    expect(paths(ctx)).toEqual(["dest/docs/new.md", "dest/docs/new.md"]);
+    expect(ctx.stores.notes.deleted_items[0]?.proposal_ids).toEqual([
+      "dest/docs/new.md",
+    ]);
   });
 });

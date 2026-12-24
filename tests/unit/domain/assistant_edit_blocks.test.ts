@@ -97,6 +97,38 @@ describe("parse_edit_blocks", () => {
   );
 });
 
+describe("parse_edit_blocks on a reply that was cut after a complete block", () => {
+  const complete = format_edit_block("a", "A");
+
+  it.each([
+    ["before the next search tag", `${complete}\n<edit>\n`],
+    ["inside the next search tag", `${complete}\n<edit>\n<sea`],
+    ["inside the next edit tag", `${complete}\n<ed`],
+    ["before the closing edit tag", complete.replace(/\n<\/edit>$/, "")],
+    ["inside the closing edit tag", complete.replace(/dit>$/, "")],
+  ])("refuses a cut %s", (_case, reply) => {
+    expect(parse_edit_blocks(reply)).toEqual({ status: "malformed" });
+  });
+
+  it("accepts blocks that never use the edit tag", () => {
+    const reply = "<search>\na\n</search>\n<replace>\nA\n</replace>";
+
+    expect(parse_edit_blocks(reply)).toEqual({
+      status: "edits",
+      blocks: [{ search: "a", replace: "A" }],
+    });
+  });
+
+  it("accepts a replace text that names the edit tag", () => {
+    const replace = "Each block starts with <edit> and holds two parts.";
+
+    expect(parse_edit_blocks(format_edit_block("a", replace))).toEqual({
+      status: "edits",
+      blocks: [{ search: "a", replace }],
+    });
+  });
+});
+
 describe("apply_edit_blocks", () => {
   it("replaces the one matching span and leaves every other byte alone", () => {
     const content = "# Plan\n\n- tomatos\n- herbs\n";

@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { register_note_actions } from "$lib/features/note/application/note_actions";
@@ -82,6 +83,7 @@ export function create_note_open_harness() {
     outline: new OutlineStore(),
     parsed_note_cache: new ParsedNoteCache(),
     reference: new ReferenceStore(),
+    assistant_proposals: new AssistantProposalStore(),
   };
 
   stores.ui.set_editor_settings({ ...DEFAULT_EDITOR_SETTINGS });

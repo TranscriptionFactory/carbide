@@ -30,6 +30,7 @@ import type { ParsedNoteCache } from "$lib/features/note";
 import type { WorkspaceReconcile } from "$lib/app/orchestration/workspace_reconcile";
 import type { ReferenceStore } from "$lib/features/reference";
 import type { ReferenceService } from "$lib/features/reference";
+import type { AssistantProposalStore } from "$lib/features/assistant";
 import type { DocumentService } from "$lib/features/document";
 
 export type ActionRegistrationInput = {
@@ -51,6 +52,7 @@ export type ActionRegistrationInput = {
     // stt: SttStore;
     parsed_note_cache: ParsedNoteCache;
     reference: ReferenceStore;
+    assistant_proposals: AssistantProposalStore;
   };
   services: {
     vault: VaultService;

@@ -59,7 +59,10 @@ import {
 import { find_frontmatter_span } from "$lib/shared/domain/frontmatter_parser";
 import { inject_initial_frontmatter } from "$lib/features/metadata";
 import { local_date_key } from "$lib/shared/utils/local_date";
-import { is_session_link } from "$lib/features/assistant";
+import {
+  follow_moved_proposals,
+  is_session_link,
+} from "$lib/features/assistant";
 import { toast } from "$lib/shared/ui/toast";
 import { toast_error } from "$lib/shared/ui/error_toast";
 
@@ -493,8 +496,12 @@ export function register_note_actions(input: ActionRegistrationInput) {
       });
       return { status: "failed", error: flush_failure };
     }
+    const vault_id = stores.vault.vault?.id;
     const result = await services.note.rename_note(note, new_path, overwrite);
     if (result.status === "renamed") {
+      follow_moved_proposals(input, vault_id, [
+        { from: note.path, to: new_path },
+      ]);
       apply_note_rename(note.path, new_path);
       close_rename_dialog(input);
       await registry.execute(

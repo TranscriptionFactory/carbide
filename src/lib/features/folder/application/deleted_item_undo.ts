@@ -1,6 +1,7 @@
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import { clear_folder_filetree_state } from "$lib/features/folder/application/filetree_action_helpers";
+import { follow_moved_proposals } from "$lib/features/assistant";
 import type { DeletedItem, TrashDeleteResult } from "$lib/features/note";
 import {
   open_active_tab_note,
@@ -143,6 +144,7 @@ export async function delete_with_undo(
     return false;
   }
   const closed_tabs = stores.tab.close_tabs_under_path(target.path);
+  const proposal_ids = stores.assistant_proposals.ids_under(target.path);
 
   const result = await run_delete();
   if (result.status !== "deleted") {
@@ -166,6 +168,7 @@ export async function delete_with_undo(
       trash_id: result.trash_id,
       removed: result.removed,
       closed_tabs,
+      proposal_ids,
     },
     `Deleted ${target.label}`,
   );
@@ -185,6 +188,7 @@ export async function close_replace_targets(
     label: note_name_from_path(path),
     removed: input.stores.notes.capture_subtree(path),
     closed_tabs: input.stores.tab.close_tabs_under_path(path),
+    proposal_ids: input.stores.assistant_proposals.ids_under(path),
   }));
   if (targets.some((target) => target.closed_tabs)) {
     await open_active_tab_note(input);
@@ -301,6 +305,7 @@ export async function undo_deleted_item(
     return;
   }
 
+  const vault_id = stores.vault.vault?.id;
   const result = await services.note.restore_deleted_item(item);
   if (result.status === "skipped") {
     return;
@@ -310,6 +315,12 @@ export async function undo_deleted_item(
     return;
   }
 
+  follow_moved_proposals(
+    input,
+    vault_id,
+    [{ from: item.path, to: result.path }],
+    item.proposal_ids ?? [],
+  );
   clear_folder_filetree_state(input, parent_folder_path(result.path));
   if (item.closed_tabs && stores.tab.restore_closed_tabs(item.closed_tabs)) {
     repath_tabs(input, item.closed_tabs.tabs, [

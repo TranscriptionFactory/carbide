@@ -850,3 +850,111 @@ describe("assistant_proposals_tab_view stale proposals", () => {
     view.cleanup();
   });
 });
+
+describe("assistant_proposals_tab_view accept labels", () => {
+  const accept_button = (target: HTMLElement) =>
+    target.querySelector<HTMLButtonElement>(
+      '[data-testid="assistant-proposal-accept-all"]',
+    );
+  const accept_pending_button = (target: HTMLElement) =>
+    target.querySelector<HTMLButtonElement>(
+      '[data-testid="assistant-proposals-accept-all-pending"]',
+    );
+  const with_selection = (
+    id: string,
+    selection: boolean[],
+    overrides: Partial<Proposal> = {},
+  ) =>
+    make_proposal({
+      id,
+      hunks: selection.map((selected) => make_proposal_hunk({ selected })),
+      ...overrides,
+    });
+
+  it("names the number of hunks that the card button accepts", () => {
+    const view = render({
+      proposals: [with_selection("p1", [true, true, true])],
+    });
+    expect(accept_button(view.target)?.textContent.trim()).toBe("Accept all");
+
+    view.replace({ proposals: [with_selection("p1", [true, false, true])] });
+    flushSync();
+
+    expect(accept_button(view.target)?.textContent.trim()).toBe(
+      "Accept 2 of 3",
+    );
+    expect(accept_button(view.target)?.disabled).toBe(false);
+    view.cleanup();
+  });
+
+  it.each([
+    ["pending", {}],
+    ["stale", { status: "stale", stale_reason: "changed" }],
+  ] as const)(
+    "does not accept a %s card with no selected hunk",
+    (_status, overrides) => {
+      const on_accept_proposal = vi.fn();
+      const view = render({
+        proposals: [with_selection("p1", [false, false], overrides)],
+        on_accept_proposal,
+      });
+
+      accept_button(view.target)?.click();
+
+      expect(accept_button(view.target)?.disabled).toBe(true);
+      expect(on_accept_proposal).not.toHaveBeenCalled();
+      view.cleanup();
+    },
+  );
+
+  it("keeps Try again on a stale card with a part of the hunks", () => {
+    const view = render({
+      proposals: [
+        with_selection("p1", [true, false], {
+          status: "stale",
+          stale_reason: "changed",
+        }),
+      ],
+    });
+
+    expect(accept_button(view.target)?.textContent.trim()).toBe("Try again");
+    view.cleanup();
+  });
+
+  it("accepts only the pending proposals that have a selected hunk", () => {
+    const on_accept_all_pending = vi.fn();
+    const view = render({
+      proposals: [
+        with_selection("part", [true, false]),
+        with_selection("none", [false]),
+        with_selection("full", [true, true]),
+      ],
+      on_accept_all_pending,
+    });
+
+    expect(accept_pending_button(view.target)?.textContent.trim()).toBe(
+      "Accept 3 of 5 pending hunks",
+    );
+    accept_pending_button(view.target)?.click();
+
+    expect(on_accept_all_pending).toHaveBeenCalledExactlyOnceWith([
+      "part",
+      "full",
+    ]);
+    view.cleanup();
+  });
+
+  it("disables the header button when no pending hunk is selected", () => {
+    const on_accept_all_pending = vi.fn();
+    const view = render({
+      proposals: [with_selection("none", [false])],
+      on_accept_all_pending,
+    });
+
+    accept_pending_button(view.target)?.click();
+
+    expect(accept_pending_button(view.target)?.disabled).toBe(true);
+    expect(on_accept_all_pending).not.toHaveBeenCalled();
+    view.cleanup();
+  });
+});

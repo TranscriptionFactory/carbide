@@ -61,6 +61,7 @@ export type DeletedItem = {
   label: string;
   removed: RemovedSubtree;
   closed_tabs: ClosedTabsSnapshot | null;
+  proposal_ids?: string[];
 };
 
 function merge_by_path<T extends { path: string }>(

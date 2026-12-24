@@ -3,6 +3,8 @@ import type { NativeProposal } from "$lib/generated/bindings";
 import { create_logger } from "$lib/shared/utils/logger";
 import { error_message } from "$lib/shared/utils/error_message";
 import type { GitDiff } from "$lib/features/git";
+import { follow_moves_in_review } from "$lib/features/assistant/application/follow_moved_proposals";
+import { follow_moves } from "$lib/features/assistant/domain/follow_moves";
 import { proposal_path } from "$lib/features/assistant";
 import type { Proposal, ProposalOrigin } from "$lib/features/assistant";
 import {
@@ -71,6 +73,7 @@ export type AgentProposalLinks = {
 
 export type AgentProposalQueue = {
   add_many(proposals: Proposal[]): void;
+  update_reviewable(transform: (proposal: Proposal) => Proposal | null): void;
 };
 
 export type AgentTurnProposalRequest = {
@@ -200,6 +203,7 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     // the checkpoint was skipped because no commit exists yet.
     if (!request.anchor) {
       if (this.vault_changed(request)) return this.abandon(report);
+      follow_moves_in_review(this.queue, request.note_moves?.renames ?? []);
       if (native.length > 0) this.queue.add_many(native);
       return names_no_path && request.ran_shell_command
         ? report
@@ -328,10 +332,17 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     if (this.vault_changed(request)) return this.abandon(report);
     // One add_many for the whole turn — the store's contract is that a
     // half-arrived turn must never render.
-    this.queue.add_many([...native, ...proposals]);
-    report.proposed.push(
-      ...proposals.map((proposal) => proposal_path(proposal.target)),
-    );
+    follow_moves_in_review(this.queue, triage.renames);
+    // A proposal of this turn can name a new note at the old path of a rename,
+    // unless that path holds no note after the turn.
+    const queued = [
+      ...native.flatMap(
+        (proposal) => follow_moves(proposal, triage.vacated) ?? [],
+      ),
+      ...proposals,
+    ];
+    this.queue.add_many(queued);
+    report.proposed = queued.map((proposal) => proposal_path(proposal.target));
 
     return report;
   }

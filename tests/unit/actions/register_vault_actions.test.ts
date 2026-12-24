@@ -10,6 +10,7 @@ vi.mock("svelte-sonner", () => ({
     loading: vi.fn(),
   },
 }));
+import { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { register_vault_actions } from "$lib/features/vault/application/vault_actions";
@@ -53,6 +54,7 @@ function create_vault_actions_harness() {
     outline: new OutlineStore(),
     parsed_note_cache: new ParsedNoteCache(),
     reference: new ReferenceStore(),
+    assistant_proposals: new AssistantProposalStore(),
   };
 
   const services = {

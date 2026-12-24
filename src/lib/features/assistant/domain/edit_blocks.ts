@@ -26,6 +26,9 @@ const EDIT_BLOCK =
   /<search>\n?([\s\S]*?)\n?<\/search>\s*<replace>\n?([\s\S]*?)\n?<\/replace>/g;
 const SEARCH_OPEN = /<search>/g;
 const REPLACE_CLOSE = /<\/replace>/g;
+const EDIT_OPEN = /<edit>/g;
+const EDIT_CLOSE = /<\/edit>/g;
+const CUT_EDIT_OPEN = /<(?:e(?:d(?:it?)?)?)?$/;
 
 export function format_edit_block(search: string, replace: string): string {
   return section(
@@ -45,10 +48,23 @@ export function parse_edit_blocks(reply: string): ParsedEditReply {
   // applying the rest would propose only part of what the model meant. A
   // replace text that holds its own closing tag ends too early in the same way.
   const closed = reply.match(REPLACE_CLOSE)?.length ?? 0;
-  if (blocks.length !== opened || blocks.length !== closed) {
+  if (
+    blocks.length !== opened ||
+    blocks.length !== closed ||
+    is_cut_between_blocks(reply)
+  ) {
     return { status: "malformed" };
   }
   return { status: "edits", blocks };
+}
+
+// The text of a block can name the edit tag, so only the text around the blocks
+// counts.
+function is_cut_between_blocks(reply: string): boolean {
+  const around = reply.replace(EDIT_BLOCK, "");
+  const opened = around.match(EDIT_OPEN)?.length ?? 0;
+  const closed = around.match(EDIT_CLOSE)?.length ?? 0;
+  return opened !== closed || CUT_EDIT_OPEN.test(around.trimEnd());
 }
 
 export function apply_edit_blocks(
