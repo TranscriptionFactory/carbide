@@ -401,7 +401,7 @@ pub fn run() {
             features::canvas::extract_canvas_links,
             features::canvas::extract_canvas_text,
             features::canvas::rewrite_canvas_file_refs,
-            features::canvas::rewrite_canvas_refs_for_rename,
+            features::canvas::rewrite_canvas_refs_for_moves,
             features::canvas::watched_board::watched_board_status,
             features::canvas::watched_board::watched_board_issue,
             features::canvas::watched_board::watched_board_revoke,

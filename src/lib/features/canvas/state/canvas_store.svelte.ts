@@ -100,6 +100,22 @@ export class CanvasStore {
     this.#svg_export_providers.delete(tab_id);
   }
 
+  rename_state(tab_id: string, new_path: string): void {
+    const state = this.get_state(tab_id);
+    if (!state) return;
+    const scene_provider = this.#scene_providers.get(tab_id);
+    const svg_provider = this.#svg_export_providers.get(tab_id);
+    this.remove_state(tab_id);
+    this.set_state(new_path, {
+      ...state,
+      tab_id: new_path,
+      file_path: new_path,
+      ...(state.board ? { board: { ...state.board, saving: false } } : {}),
+    });
+    if (scene_provider) this.#scene_providers.set(new_path, scene_provider);
+    if (svg_provider) this.#svg_export_providers.set(new_path, svg_provider);
+  }
+
   init_state(
     tab_id: string,
     file_path: string,

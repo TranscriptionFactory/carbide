@@ -66,11 +66,13 @@ function setup() {
     },
   };
   const on_paths_moved = vi.fn();
+  const on_files_moved = vi.fn();
   const input = {
     registry,
     stores,
     services,
     on_paths_moved,
+    on_files_moved,
     default_mount_config: {
       reset_app_state: false,
       bootstrap_default_vault_path: null,
@@ -83,7 +85,7 @@ function setup() {
   });
   register_note_actions(input);
   register_folder_actions(input);
-  return { registry, stores, services, on_paths_moved };
+  return { registry, stores, services, on_paths_moved, on_files_moved };
 }
 
 async function start(
@@ -390,4 +392,33 @@ describe("the chat scopes after a rename", () => {
     expect(services.note.rename_note).toHaveBeenCalledTimes(2);
     expect(on_paths_moved).not.toHaveBeenCalled();
   });
+});
+
+describe("the boards and the open files after a rename", () => {
+  it.each([
+    [
+      "note",
+      ACTION_IDS.note_commit_inline_rename,
+      NOTE_PATH,
+      "gamma",
+      { from: "docs/beta.md", to: "docs/gamma.md" },
+    ],
+    [
+      "folder",
+      ACTION_IDS.folder_commit_inline_rename,
+      "docs",
+      "papers",
+      { from: "docs", to: "papers" },
+    ],
+  ] as const)(
+    "follow the %s one time",
+    async (kind, commit, path, name, move) => {
+      const { registry, on_files_moved } = setup();
+
+      await start(registry, kind, path, name);
+      await registry.execute(commit);
+
+      expect(on_files_moved.mock.calls).toEqual([[[move]]]);
+    },
+  );
 });

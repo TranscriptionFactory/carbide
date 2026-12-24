@@ -500,11 +500,6 @@ export function register_note_actions(input: ActionRegistrationInput) {
       follow_moved_paths(input, vault_id, [{ from: note.path, to: new_path }]);
       apply_note_rename(note.path, new_path);
       close_rename_dialog(input);
-      await registry.execute(
-        ACTION_IDS.canvas_repair_refs,
-        note.path,
-        new_path,
-      );
     }
     return result;
   }

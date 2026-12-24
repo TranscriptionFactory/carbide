@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { PathMove } from "$lib/shared/utils/path";
 import type { CanvasPort } from "$lib/features/canvas/ports";
 import type { Camera } from "$lib/features/canvas/types/canvas";
 
@@ -44,15 +45,13 @@ export function create_canvas_tauri_adapter(): CanvasPort {
       _camera: Camera,
     ): Promise<void> {},
 
-    async rewrite_refs_for_rename(
+    async rewrite_refs_for_moves(
       vault_id: string,
-      old_path: string,
-      new_path: string,
+      moves: readonly PathMove[],
     ): Promise<number> {
-      return invoke<number>("rewrite_canvas_refs_for_rename", {
+      return invoke<number>("rewrite_canvas_refs_for_moves", {
         vaultId: vault_id,
-        oldPath: old_path,
-        newPath: new_path,
+        moves,
       });
     },
 

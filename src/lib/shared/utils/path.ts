@@ -35,6 +35,20 @@ export function paths_equal_ignore_case(a: string, b: string): boolean {
   return normalize_path_key(a) === normalize_path_key(b);
 }
 
+export type PathMove = { from: string; to: string };
+
+// The moves happened together, so a path takes one move only.
+export function path_after_moves(
+  path: string,
+  moves: readonly PathMove[],
+): string {
+  const key = normalize_path_key(path);
+  const move = moves.find(({ from }) =>
+    is_path_same_or_descendant(key, normalize_path_key(from)),
+  );
+  return move ? `${move.to}${path.slice(move.from.length)}` : path;
+}
+
 export function rebase_path(path: string, from: string, to: string): string {
   return is_path_same_or_descendant(path, from)
     ? `${to}${path.slice(from.length)}`

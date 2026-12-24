@@ -31,7 +31,11 @@ import {
 } from "$lib/features/document/domain/note_epub";
 import { to_xhtml_document } from "$lib/shared/html";
 import { error_message } from "$lib/shared/utils/error_message";
-import { paths_equal_ignore_case } from "$lib/shared/utils/path";
+import {
+  path_after_moves,
+  paths_equal_ignore_case,
+  type PathMove,
+} from "$lib/shared/utils/path";
 import {
   pdf_page_dimensions,
   type PdfExportOptions,
@@ -643,6 +647,15 @@ export class DocumentService {
       ...(image_resolver ? { image_resolver } : {}),
       ...(pdf ? { pdf } : {}),
     });
+  }
+
+  follow_moves(moves: readonly PathMove[]): void {
+    for (const { file_path } of [
+      ...this.document_store.viewer_states.values(),
+    ]) {
+      const new_path = path_after_moves(file_path, moves);
+      if (new_path !== file_path) this.rename_document(file_path, new_path);
+    }
   }
 
   rename_document(old_path: string, new_path: string): void {

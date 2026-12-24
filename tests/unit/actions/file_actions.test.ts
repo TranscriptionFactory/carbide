@@ -48,10 +48,12 @@ function harness() {
   const document = new DocumentService(port, stores.vault, stores.document);
   const reconcile = vi.fn().mockResolvedValue(undefined);
   const on_paths_moved = vi.fn();
+  const on_files_moved = vi.fn();
   register_file_actions({
     registry,
     stores,
     on_paths_moved,
+    on_files_moved,
     services: { note, document },
     workspace_reconcile: reconcile,
   } as unknown as ActionRegistrationInput);
@@ -64,6 +66,7 @@ function harness() {
     copy_markdown,
     reconcile,
     on_paths_moved,
+    on_files_moved,
   };
 }
 
@@ -275,6 +278,18 @@ describe("a pending proposal of a renamed file", () => {
 
     expect(on_paths_moved.mock.calls).toEqual([
       [[{ from: "a.csv", to: "b.csv" }], undefined],
+    ]);
+  });
+
+  it("gives the boards the new path of an image", async () => {
+    const { registry, on_files_moved } = harness();
+
+    await registry.execute(ACTION_IDS.file_request_rename, "img/a.png");
+    await registry.execute(ACTION_IDS.file_update_name, "b.png");
+    await registry.execute(ACTION_IDS.file_confirm);
+
+    expect(on_files_moved.mock.calls).toEqual([
+      [[{ from: "img/a.png", to: "img/b.png" }]],
     ]);
   });
 });

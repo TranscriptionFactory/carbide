@@ -45,7 +45,11 @@ export function follow_moved_paths(
   {
     stores,
     on_paths_moved,
-  }: Pick<ActionRegistrationInput, "stores" | "on_paths_moved">,
+    on_files_moved,
+  }: Pick<
+    ActionRegistrationInput,
+    "stores" | "on_paths_moved" | "on_files_moved"
+  >,
   vault_id: VaultId | undefined,
   moves: readonly PathMove[],
   only?: PathFollowers,
@@ -57,4 +61,5 @@ export function follow_moved_paths(
     on_paths_moved,
     only,
   );
+  if (!only && moves.length > 0) on_files_moved?.(moves);
 }

@@ -161,7 +161,7 @@ export function create_test_ports(): Ports {
       write_file: () => Promise.resolve(),
       read_camera: () => Promise.resolve(null),
       write_camera: () => Promise.resolve(),
-      rewrite_refs_for_rename: () => Promise.resolve(0),
+      rewrite_refs_for_moves: () => Promise.resolve(0),
       read_svg_preview: () => Promise.resolve(null),
       write_svg_preview: () => Promise.resolve(),
     },

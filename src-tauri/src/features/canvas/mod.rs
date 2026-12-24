@@ -2,9 +2,7 @@ pub mod board_links;
 pub mod canvas_link_extractor;
 pub mod watched_board;
 
-use std::collections::HashMap;
-
-use crate::features::search::link_rewrite::{list_note_paths, LinkMoves};
+use crate::features::search::link_rewrite::list_note_paths;
 use crate::features::search::service::with_read_conn;
 use crate::shared::storage;
 use tauri::{AppHandle, Manager};
@@ -137,32 +135,29 @@ pub fn rewrite_canvas_file_refs_inner(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn rewrite_canvas_refs_for_rename(
+pub async fn rewrite_canvas_refs_for_moves(
     app: AppHandle,
     vault_id: String,
-    old_path: String,
-    new_path: String,
+    moves: Vec<board_links::MovedPath>,
 ) -> Result<u32, String> {
-    crate::shared::blocking::blocking("rewrite_canvas_refs_for_rename", move || {
-        rewrite_canvas_refs_for_rename_inner(app, vault_id, old_path, new_path)
+    crate::shared::blocking::blocking("rewrite_canvas_refs_for_moves", move || {
+        rewrite_canvas_refs_for_moves_inner(app, vault_id, moves)
     })
     .await
 }
 
-pub fn rewrite_canvas_refs_for_rename_inner(
+pub fn rewrite_canvas_refs_for_moves_inner(
     app: AppHandle,
     vault_id: String,
-    old_path: String,
-    new_path: String,
+    moves: Vec<board_links::MovedPath>,
 ) -> Result<u32, String> {
     let root = storage::vault_path(&app, &vault_id)?;
     let note_paths = with_read_conn(&app, &vault_id, list_note_paths)?;
-    let moves = HashMap::from([(old_path, new_path)]);
-    let links = LinkMoves::new(note_paths, &moves);
-    let boards = board_links::rewrite_vault_boards(
+    let boards = board_links::rewrite_boards_after_moves(
         &root,
         &app.state::<watched_board::WatchedBoard>(),
-        &links,
+        note_paths,
+        &moves,
     );
     for problem in &boards.skipped {
         log::warn!("Board links are not updated: {problem}");

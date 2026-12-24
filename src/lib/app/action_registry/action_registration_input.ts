@@ -35,6 +35,7 @@ import type {
   ChatId,
   OnPathsMoved,
 } from "$lib/features/assistant";
+import type { PathMove } from "$lib/shared/utils/path";
 import type { DocumentService } from "$lib/features/document";
 
 export type ActionRegistrationInput = {
@@ -77,6 +78,7 @@ export type ActionRegistrationInput = {
   };
   secondary_editor?: () => EditorService | null;
   on_paths_moved?: OnPathsMoved;
+  on_files_moved?: (moves: readonly PathMove[]) => void;
   chats_scoped_to?: (path: string) => ChatId[];
   default_mount_config: AppMountConfig;
 };

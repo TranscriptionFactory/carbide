@@ -4,6 +4,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 use tempfile::TempDir;
 
+use crate::features::canvas::board_links::{rewrite_boards_after_moves, BoardRewrite, MovedPath};
 use crate::features::canvas::watched_board::WatchedBoard;
 use crate::features::mcp::shared_ops::{repair_vault_links, LinkRepair};
 use crate::features::search::link_rewrite::LinkMoves;
@@ -43,6 +44,15 @@ impl Vault {
         let mut repair = LinkRepair::default();
         repair_vault_links(self.root(), guard, &[], &moves, &links, &mut repair);
         repair
+    }
+
+    fn repair_app_move(&self, note_paths: &[&str], moves: &[(&str, &str)]) -> BoardRewrite {
+        let moves: Vec<MovedPath> = moves
+            .iter()
+            .map(|(from, to)| MovedPath { from: from.to_string(), to: to.to_string() })
+            .collect();
+        let note_paths = note_paths.iter().map(|path| path.to_string()).collect();
+        rewrite_boards_after_moves(self.root(), &self.guard(), note_paths, &moves)
     }
 
     fn text(&self, path: &str) -> String {
@@ -168,4 +178,90 @@ fn a_board_that_cannot_be_updated_is_named_and_the_others_are_updated() {
     assert_eq!(repair.problems.len(), 2, "{:?}", repair.problems);
     assert!(repair.problems[0].starts_with("broken.canvas: "), "{:?}", repair.problems);
     assert!(repair.problems[1].starts_with("watched.canvas: "), "{:?}", repair.problems);
+}
+
+fn file_cards(files: &[&str]) -> String {
+    let nodes: Vec<Value> = files
+        .iter()
+        .enumerate()
+        .map(|(id, file)| json!({"id": id.to_string(), "type": "file", "file": file}))
+        .collect();
+    json!({"nodes": nodes, "edges": []}).to_string()
+}
+
+fn card_files(board: &Value) -> Vec<&str> {
+    board["nodes"].as_array().unwrap().iter().filter_map(|card| card["file"].as_str()).collect()
+}
+
+#[test]
+fn an_app_move_of_a_folder_updates_the_cards_of_each_file_in_it() {
+    let vault = Vault::new(&[
+        ("archive/docs/a.md", "".into()),
+        ("archive/docs/deep/photo.png", "".into()),
+        ("archive/docs/paper.pdf", "".into()),
+        ("docs-2/a.md", "".into()),
+        (
+            "plan.canvas",
+            file_cards(&["docs/a.md", "docs/deep/photo.png", "docs/paper.pdf", "docs-2/a.md"]),
+        ),
+    ]);
+
+    let boards = vault.repair_app_move(&["docs/a.md", "docs-2/a.md"], &[("docs", "archive/docs")]);
+
+    assert_eq!((boards.updated, boards.failed), (1, vec![]));
+    assert_eq!(
+        card_files(&vault.json("plan.canvas")),
+        ["archive/docs/a.md", "archive/docs/deep/photo.png", "archive/docs/paper.pdf", "docs-2/a.md"]
+    );
+}
+
+#[test]
+fn an_app_move_back_restores_the_bytes_of_the_cards() {
+    let vault = Vault::new(&[
+        ("archive/docs/paper.pdf", "".into()),
+        ("plan.canvas", file_cards(&["docs/paper.pdf"])),
+    ]);
+    vault.repair_app_move(&[], &[("docs", "archive/docs")]);
+    assert_eq!(card_files(&vault.json("plan.canvas")), ["archive/docs/paper.pdf"]);
+
+    std::fs::rename(vault.root().join("archive/docs"), vault.root().join("docs")).unwrap();
+    vault.repair_app_move(&[], &[("archive/docs", "docs")]);
+
+    assert_eq!(card_files(&vault.json("plan.canvas")), ["docs/paper.pdf"]);
+}
+
+#[test]
+fn a_board_in_a_moved_folder_gets_its_cards_and_relative_links() {
+    let board = json!({
+        "nodes": [
+            {"id": "1", "type": "file", "file": "docs/a.md"},
+            {"id": "2", "type": "text", "text": "[a](a.md) [other](../notes/other.md)"},
+        ],
+        "edges": [],
+    });
+    let vault = Vault::new(&[
+        ("archive/docs/a.md", "".into()),
+        ("archive/docs/plan.canvas", board.to_string()),
+        ("notes/other.md", "".into()),
+    ]);
+
+    vault.repair_app_move(&["docs/a.md", "notes/other.md"], &[("docs", "archive/docs")]);
+
+    let moved = vault.json("archive/docs/plan.canvas");
+    assert_eq!(card_files(&moved), ["archive/docs/a.md"]);
+    assert_eq!(moved["nodes"][1]["text"], "[a](a.md) [other](../../notes/other.md)");
+}
+
+#[test]
+fn an_app_move_of_several_items_reads_each_board_with_all_moves() {
+    let vault = Vault::new(&[
+        ("dest/one/x.png", "".into()),
+        ("dest/b.pdf", "".into()),
+        ("plan.canvas", file_cards(&["one/x.png", "b.pdf"])),
+    ]);
+
+    let boards = vault.repair_app_move(&[], &[("one", "dest/one"), ("b.pdf", "dest/b.pdf")]);
+
+    assert_eq!(boards.updated, 1);
+    assert_eq!(card_files(&vault.json("plan.canvas")), ["dest/one/x.png", "dest/b.pdf"]);
 }

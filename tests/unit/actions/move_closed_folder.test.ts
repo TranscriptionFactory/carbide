@@ -159,10 +159,12 @@ function setup(options: {
   );
   const registry = new ActionRegistry();
   const on_paths_moved = vi.fn();
+  const on_files_moved = vi.fn();
   register_folder_actions({
     registry,
     stores,
     on_paths_moved,
+    on_files_moved,
     services: { folder, note: { secondary_open_note: () => null } },
     default_mount_config: {
       reset_app_state: false,
@@ -176,6 +178,7 @@ function setup(options: {
     index_port,
     index,
     on_paths_moved,
+    on_files_moved,
     move_items,
     repairs: () =>
       repair_links.mock.calls.map(([, path_map]) =>
@@ -459,5 +462,54 @@ describe("the chat scopes after a move", () => {
         undefined,
       ]);
     });
+  });
+});
+
+describe("the open files and the boards after a move", () => {
+  function run_undo() {
+    const undo = vi.mocked(toast).mock.calls.at(-1)?.[1] as unknown as {
+      action: { onClick: () => void };
+    };
+    undo.action.onClick();
+  }
+
+  it("follow the closed folder, and follow it back after Undo", async () => {
+    const ctx = setup({
+      vault_paths: ["top/sub/a.md"],
+      root_folders: ["dest", "top"],
+    });
+    ctx.stores.tab.open_document_tab("top/sub/p.pdf", "p.pdf", "pdf");
+
+    await ctx.move(["top/sub"], "dest");
+    expect(ctx.on_files_moved.mock.calls).toEqual([
+      [[{ from: "top/sub", to: "dest/sub" }]],
+    ]);
+    expect(ctx.stores.tab.active_tab_id).toBe("dest/sub/p.pdf");
+
+    run_undo();
+    await vi.waitFor(() => {
+      expect(ctx.on_files_moved.mock.calls[1]).toEqual([
+        [{ from: "dest/sub", to: "top/sub" }],
+      ]);
+    });
+    expect(ctx.stores.tab.active_tab_id).toBe("top/sub/p.pdf");
+  });
+
+  it("follow two folders in one call", async () => {
+    const ctx = setup({
+      vault_paths: ["a/1.md", "b/2.md"],
+      root_folders: ["a", "b", "dest"],
+    });
+
+    await ctx.move(["a", "b"], "dest");
+
+    expect(ctx.on_files_moved.mock.calls).toEqual([
+      [
+        [
+          { from: "a", to: "dest/a" },
+          { from: "b", to: "dest/b" },
+        ],
+      ],
+    ]);
   });
 });
