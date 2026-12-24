@@ -5,6 +5,7 @@ import {
   type AppContext,
 } from "$lib/app/di/create_app_context";
 import NoteEditor from "$lib/features/note/ui/note_editor.svelte";
+import { SecondaryNoteEditor } from "$lib/features/tab";
 import { as_markdown_text, as_note_path } from "$lib/shared/types/ids";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { vi } from "vitest";
@@ -69,6 +70,7 @@ export async function open_note_workspace(files: Record<string, string>) {
     autosave_enabled: false,
   });
   const view = render_with_app_context(NoteEditor, { app_context: app });
+  let side_pane: ReturnType<typeof render_with_app_context> | null = null;
 
   const visual_text = () =>
     view.target.querySelector(".ProseMirror")?.textContent ?? null;
@@ -115,11 +117,48 @@ export async function open_note_workspace(files: Record<string, string>) {
     place_source_cursor(offset: number) {
       source_view().dispatch({ selection: { anchor: offset } });
     },
+    async show_side_pane() {
+      side_pane = render_with_app_context(SecondaryNoteEditor, {
+        app_context: app,
+      });
+      await settle();
+    },
+    async side_view() {
+      return vi.waitFor(() => {
+        const side_editor = app.secondary_editor_manager.get_editor();
+        const side_view = side_editor?.get_editor_view();
+        if (!side_view) throw new Error("no side editor");
+        return side_view;
+      }, FIRST_IMPORT_TIMEOUT);
+    },
+    hold_read(path: string) {
+      const read = ports.notes.read_note.bind(ports.notes);
+      let release = () => {};
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const read_note = vi
+        .spyOn(ports.notes, "read_note")
+        .mockImplementation(async (vault_id, note_id) => {
+          if (note_id === as_note_path(path)) await released;
+          return read(vault_id, note_id);
+        });
+      return {
+        release,
+        started: () =>
+          vi.waitFor(() => {
+            if (!read_note.mock.calls.some(([, note_id]) => note_id === path)) {
+              throw new Error(`${path}: no read`);
+            }
+          }),
+      };
+    },
     async read(path: string): Promise<string> {
       return (await ports.notes.read_note(vault.id, as_note_path(path)))
         .markdown;
     },
     close() {
+      side_pane?.cleanup();
       view.cleanup();
       app.destroy();
     },

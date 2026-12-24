@@ -75,6 +75,7 @@ import type {
   DslSuggestProvider,
 } from "$lib/shared/types/dsl_suggestion";
 import { error_message } from "$lib/shared/utils/error_message";
+import { compute_text_change } from "$lib/features/editor/domain/source_editor_sync";
 import { create_logger } from "$lib/shared/utils/logger";
 
 const log = create_logger("editor_service");
@@ -302,6 +303,14 @@ export class EditorService {
   get_live_markdown(): MarkdownText | null {
     const open_note = this.editor_store.open_note;
     if (!open_note) return null;
+    if (this.is_source_only()) {
+      this.editor_store.source_pending_flush?.();
+      return this.editor_store.open_note?.markdown ?? open_note.markdown;
+    }
+    this.flush_pending_source_edit();
+    if (this.active_note?.meta.id !== open_note.meta.id) {
+      return open_note.markdown;
+    }
     return as_markdown_text(this.session?.get_markdown() ?? open_note.markdown);
   }
 
@@ -396,8 +405,27 @@ export class EditorService {
   insert_text(text: string) {
     const open_note = this.editor_store.open_note;
     if (!open_note) return;
-    this.session?.insert_text_at_cursor(text);
+    const source_view = this.source_view_for_insert();
+    if (source_view) {
+      source_view.dispatch(source_view.state.replaceSelection(text), {
+        scrollIntoView: true,
+      });
+      source_view.focus();
+    } else {
+      this.flush_pending_source_edit();
+      this.session?.insert_text_at_cursor(text);
+    }
     this.editor_store.set_dirty(open_note.meta.id, true);
+  }
+
+  // The visual document is hidden and older in source mode, so an insert there
+  // would publish that older text over the source text.
+  private source_view_for_insert() {
+    const source_view = this.editor_store.source_view_getter?.() ?? null;
+    if (this.is_source_only()) return source_view;
+    return this.editor_store.split_view && source_view?.hasFocus
+      ? source_view
+      : null;
   }
 
   get_ai_context(): EditorAiContext | null {
@@ -522,12 +550,24 @@ export class EditorService {
   replace_markdown_undoable(markdown: string) {
     this.sync_visual_from_markdown_undoable(markdown);
     const open_note = this.editor_store.open_note;
-    if (!open_note || this.is_visual_behind_source()) return;
+    if (!open_note) return;
     this.editor_store.set_markdown(
       open_note.meta.id,
       as_markdown_text(markdown),
     );
     this.editor_store.set_dirty(open_note.meta.id, true);
+  }
+
+  // A save reads the source pane, which takes a store change only at the next
+  // effect run.
+  sync_source_from_markdown(markdown: string) {
+    const source_view = this.editor_store.source_view_getter?.();
+    if (!source_view) return;
+    const changes = compute_text_change(
+      source_view.state.doc.toString(),
+      markdown,
+    );
+    if (changes) source_view.dispatch({ changes });
   }
 
   private is_visual_behind_source(): boolean {

@@ -3,10 +3,13 @@ import type { ActionRegistrationInput } from "$lib/app/action_registry/action_re
 import {
   capture_active_tab_snapshot,
   ensure_tab_capacity,
+  open_active_tab_note,
   open_existing_note_tab,
   open_note_in_secondary,
   try_open_tab,
+  type NotePlace,
 } from "$lib/features/tab";
+import type { NoteOpenResult } from "$lib/features/note/types/note_service_result";
 import {
   clear_folder_filetree_state,
   delete_with_undo,
@@ -233,7 +236,16 @@ export function register_note_actions(input: ActionRegistrationInput) {
         result.error,
       );
     }
+    await show_active_tab_after(result);
     return result;
+  }
+
+  // The open stopped the read of the active tab, so the editor can still show
+  // the note of the tab before it.
+  async function show_active_tab_after(result: NoteOpenResult) {
+    if (result.status !== "failed" && result.status !== "not_found") return;
+    if (stores.tab.active_tab?.kind !== "note") return;
+    await open_active_tab_note(input);
   }
 
   async function handle_resolved_internal_target(
@@ -551,17 +563,21 @@ export function register_note_actions(input: ActionRegistrationInput) {
 
   async function try_open_in_secondary_pane(
     note_path: string,
+    place: NotePlace,
   ): Promise<boolean> {
     const opens_there =
       stores.tab.active_pane === "secondary" &&
       note_path.endsWith(".md") &&
       stores.notes.notes.some((note) => note.path === note_path);
     if (!opens_there) return false;
-    await open_note_in_secondary(
+    const tab = await open_note_in_secondary(
       input,
       note_path as NotePath,
       note_name_from_path(note_path),
     );
+    if (tab && (place.fragment || place.line !== undefined)) {
+      services.note.scroll_secondary_to_place(note_path as NotePath, place);
+    }
     return true;
   }
 
@@ -674,7 +690,8 @@ export function register_note_actions(input: ActionRegistrationInput) {
           return;
         }
 
-        if (await try_open_in_secondary_pane(note_path)) return;
+        const place = { fragment: initial_fragment, line: parsed.line };
+        if (await try_open_in_secondary_pane(note_path, place)) return;
 
         const existing = await open_existing_note_tab(
           input,
@@ -775,7 +792,8 @@ export function register_note_actions(input: ActionRegistrationInput) {
           return;
         }
 
-        if (await try_open_in_secondary_pane(resolved)) return;
+        const place = { fragment: suffix.fragment, line: parsed.line };
+        if (await try_open_in_secondary_pane(resolved, place)) return;
 
         const existing = await open_existing_note_tab(
           input,
@@ -814,6 +832,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
         if (result.status === "failed") {
           toast_error("Couldn't open the linked note", result.error);
         }
+        await show_active_tab_after(result);
       },
     });
 

@@ -256,7 +256,11 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
       context.plugin_service,
     ),
     create_editor_sync_reactor(context.editor_store, context.editor_service),
-    create_editor_appearance_reactor(context.ui_store, context.editor_service),
+    create_editor_appearance_reactor(
+      context.ui_store,
+      context.editor_service,
+      context.secondary_editor_manager,
+    ),
     create_editor_width_reactor(context.ui_store),
     create_autosave_reactor(
       () => context.editor_store,

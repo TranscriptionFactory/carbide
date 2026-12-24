@@ -143,6 +143,8 @@ export async function capture_active_tab_snapshot(
       stores.tab.clear_cached_note(active_id);
     }
     stores.tab.set_dirty(active_id, latest_note.is_dirty);
+  } else {
+    services.note.keep_unsaved_open_note();
   }
 }
 
@@ -162,6 +164,7 @@ export async function capture_secondary_tab_note(
   const { stores, services } = input;
   const secondary = stores.tab.secondary_tab;
   if (!secondary) return;
+  services.note.flush_secondary_note();
   const open_note = secondary_note_for(input, secondary);
   if (!open_note) return;
 
@@ -189,8 +192,11 @@ type OpenNoteTabOptions = {
 export async function open_active_tab_note(
   input: ActionRegistrationInput,
 ): Promise<boolean> {
-  const { stores } = input;
+  const { stores, services } = input;
   const active_tab = stores.tab.active_tab;
+  if (active_tab?.kind !== "note" || !is_note_shown(stores, active_tab)) {
+    services.note.keep_unsaved_open_note();
+  }
   if (!active_tab || active_tab.kind !== "note") {
     stores.editor.clear_open_note();
     stores.outline.clear();
@@ -200,6 +206,7 @@ export async function open_active_tab_note(
   if (is_note_shown(stores, active_tab)) return true;
 
   stores.ui.clear_selected_items();
+  seed_from_side_pane(input, active_tab);
   if (show_unsaved_note(stores, active_tab)) {
     stores.ui.set_selected_folder_path(
       parent_folder_path(active_tab.note_path),
@@ -210,21 +217,50 @@ export async function open_active_tab_note(
   return result.status !== "failed";
 }
 
-/** Returns null when the note has no tab in the primary pane. */
+/** Returns null when the note has no primary tab and no unsaved side text. */
 export async function open_existing_note_tab(
   input: ActionRegistrationInput,
   note_path: NotePath,
   options: OpenNoteTabOptions = {},
 ): Promise<NoteOpenResult | null> {
   const { stores } = input;
-  const tab = stores.tab.find_tab_in_pane("primary", note_path);
-  if (tab?.kind !== "note") return null;
-  if (stores.tab.active_tab_id !== tab.id) {
+  let tab = stores.tab.find_tab_in_pane("primary", note_path);
+  if (!tab && !has_unsaved_side_text(stores, note_path)) return null;
+  if (!tab || stores.tab.active_tab_id !== tab.id) {
     await capture_active_tab_snapshot(input);
   }
-  stores.tab.activate_tab(tab.id);
+  tab = try_open_tab(input, note_path, note_name_from_path(note_path));
+  if (tab?.kind !== "note") return { status: "skipped" };
+  seed_from_side_pane(input, tab);
   if (!is_note_shown(stores, tab)) show_unsaved_note(stores, tab, options);
   return read_tab_note(input, tab, options);
+}
+
+function has_unsaved_side_text(
+  stores: ActionRegistrationInput["stores"],
+  note_path: NotePath,
+): boolean {
+  return stores.tab.find_tab_in_pane("secondary", note_path)?.is_dirty === true;
+}
+
+// A note can have its unsaved text only in the side pane. The primary tab then
+// opens on that text, because the file has the older text.
+function seed_from_side_pane(
+  input: ActionRegistrationInput,
+  tab: NoteTab,
+): void {
+  const { stores, services } = input;
+  if (is_note_shown(stores, tab)) return;
+  if (stores.tab.get_cached_note(tab.id)?.is_dirty) return;
+  const side_tab = stores.tab.find_tab_in_pane("secondary", tab.note_path);
+  if (!side_tab?.is_dirty) return;
+  services.note.flush_secondary_note();
+  const side_note =
+    secondary_note_for(input, side_tab) ??
+    stores.tab.get_cached_note(side_tab.id);
+  if (!side_note?.is_dirty) return;
+  stores.tab.set_cached_note(tab.id, { ...side_note });
+  stores.tab.set_dirty(tab.id, true);
 }
 
 function is_note_shown(

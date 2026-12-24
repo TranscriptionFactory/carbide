@@ -6,7 +6,10 @@ import {
   type NotePath,
 } from "$lib/shared/types/ids";
 import type { PastedImagePayload } from "$lib/shared/types/editor";
-import { sanitize_note_name } from "$lib/features/note/domain/sanitize_note_name";
+import {
+  sanitize_note_name,
+  without_typed_md_extension,
+} from "$lib/features/note/domain/sanitize_note_name";
 import { to_markdown_asset_target } from "$lib/features/note/domain/asset_markdown_path";
 import { format_note_name } from "$lib/features/note/domain/format_note_name";
 import { detect_file_type } from "$lib/features/document";
@@ -61,7 +64,7 @@ export function build_note_path_from_name(
   parent: string,
   name: string,
 ): NotePath {
-  const filename = `${name.replace(/(.)\.md$/i, "$1")}.md`;
+  const filename = `${without_typed_md_extension(name)}.md`;
   return as_note_path(parent ? `${parent}/${filename}` : filename);
 }
 

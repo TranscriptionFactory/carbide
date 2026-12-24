@@ -33,6 +33,7 @@ function harness() {
     duplicate_file: vi.fn().mockResolvedValue(undefined),
     rename_file: vi.fn().mockResolvedValue(undefined),
     delete_file: vi.fn().mockResolvedValue(undefined),
+    keep_unsaved_open_note: vi.fn(),
   };
   const port = {
     read_file: vi.fn().mockResolvedValue("saved"),
