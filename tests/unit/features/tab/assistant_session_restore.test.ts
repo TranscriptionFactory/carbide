@@ -30,7 +30,6 @@ function create_setup() {
     vault_settings_port as never,
     vault_store,
     tab_store,
-    notes_store,
     note_service as never,
   );
 

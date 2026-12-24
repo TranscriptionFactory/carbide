@@ -513,3 +513,29 @@ describe("the open files and the boards after a move", () => {
     ]);
   });
 });
+
+describe("the recent notes after a move of a note that is not loaded", () => {
+  it("get the new path and keep their place", async () => {
+    const ctx = setup({ vault_paths: [], root_folders: ["dest", "top"] });
+    for (const path of ["top/a.md", "top/b.md"]) {
+      ctx.stores.notes.add_recent_note(note_meta(path));
+    }
+
+    await ctx.registry.execute(ACTION_IDS.filetree_move_items, {
+      items: [{ path: "top/a.md", is_folder: false }],
+      target_folder: "dest",
+      overwrite: false,
+    });
+
+    expect(
+      ctx.stores.notes.recent_notes.map(({ id, path, name }) => ({
+        id,
+        path,
+        name,
+      })),
+    ).toEqual([
+      { id: "top/b.md", path: "top/b.md", name: "b" },
+      { id: "dest/a.md", path: "dest/a.md", name: "a" },
+    ]);
+  });
+});

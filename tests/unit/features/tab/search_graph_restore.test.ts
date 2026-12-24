@@ -25,7 +25,6 @@ function create_setup() {
     vault_settings_port as never,
     vault_store,
     tab_store,
-    new NotesStore(),
     note_service as never,
   );
   return { service, vault_settings_port, tab_store, note_service };

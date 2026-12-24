@@ -9,22 +9,22 @@ import {
 export function register_navigation_history_actions(
   input: ActionRegistrationInput,
 ) {
-  const { registry, stores } = input;
+  const { registry, stores, services } = input;
 
   function is_tab_open(entry: NavigationEntry): boolean {
     return stores.tab.tabs.some((tab) => tab.id === entry.tab_id);
   }
 
-  function can_reopen(entry: NavigationEntry): boolean {
-    const note_path = entry.note_path;
-    if (note_path === null) return false;
-    return stores.notes.notes.some((note) => note.path === note_path);
+  async function can_reopen({ note_path }: NavigationEntry): Promise<boolean> {
+    return (
+      note_path !== null && (await services.note.find_note(note_path)) !== null
+    );
   }
 
   async function visit(entry: NavigationEntry): Promise<boolean> {
     if (is_tab_open(entry)) {
       await registry.execute(ACTION_IDS.tab_activate, entry.tab_id);
-    } else if (can_reopen(entry)) {
+    } else if (await can_reopen(entry)) {
       await registry.execute(ACTION_IDS.note_open, {
         note_path: entry.note_path,
         cleanup_if_missing: false,

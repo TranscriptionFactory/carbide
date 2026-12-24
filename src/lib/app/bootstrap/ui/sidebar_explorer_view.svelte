@@ -153,12 +153,11 @@
           section.icon,
           section.color,
         )}
-      on_delete={(section) => {
-        const note = stores.notes.notes.find((n) => n.path === section.path);
-        if (note) {
-          void action_registry.execute(ACTION_IDS.note_request_delete, note);
-        }
-      }}
+      on_delete={(section) =>
+        void action_registry.execute(
+          ACTION_IDS.note_request_delete,
+          section.path,
+        )}
     />
   </div>
 {:else if stores.ui.editor_settings.file_tree_mode === "recents"}

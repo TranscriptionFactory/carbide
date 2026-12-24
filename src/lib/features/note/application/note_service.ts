@@ -241,6 +241,27 @@ export class NoteService {
     return committed;
   }
 
+  // The notes store lists only the folders that the tree loaded.
+  async find_note(note_path: NotePath): Promise<NoteMeta | null> {
+    const loaded = this.notes_store.notes.find(
+      (note) => note.path === note_path,
+    );
+    if (loaded) return loaded;
+    const vault_id = this.get_active_vault_id();
+    if (!vault_id) return null;
+    try {
+      return (await this.notes_port.read_note(vault_id, note_path)).meta;
+    } catch (error) {
+      if (!this.is_not_found_error(error)) {
+        log.warn("Note lookup failed", {
+          note_path,
+          error: error_message(error),
+        });
+      }
+      return null;
+    }
+  }
+
   async read_note(vault_id: VaultId, note_id: NoteId): Promise<NoteDoc> {
     return this.notes_port.read_note(vault_id, note_id);
   }

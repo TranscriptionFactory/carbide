@@ -818,7 +818,6 @@ export function create_app_context(input: {
     input.ports.vault_settings,
     stores.vault,
     stores.tab,
-    stores.notes,
     note_service,
   );
 
@@ -1167,9 +1166,7 @@ export function create_app_context(input: {
           );
         },
         async delete_note(note_path) {
-          const note = stores.notes.notes.find(
-            (entry) => entry.path === note_path,
-          );
+          const note = await note_service.find_note(as_note_path(note_path));
           if (!note) throw new Error("Note not found");
           return note_service.delete_note(note);
         },

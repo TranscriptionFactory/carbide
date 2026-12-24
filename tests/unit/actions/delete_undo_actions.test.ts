@@ -523,6 +523,32 @@ describe("undoable delete", () => {
     });
   });
 
+  describe("a note that the caller knows only by its path", () => {
+    it.each([
+      ["loaded", [ALPHA, BETA, OTHER]],
+      ["in a folder that the tree did not load", [OTHER]],
+    ])("goes to the trash with Undo when it is %s", async (_case, loaded) => {
+      const ctx = setup();
+      ctx.stores.notes.set_notes(loaded.map(note_meta));
+
+      await ctx.registry.execute(ACTION_IDS.note_request_delete, ALPHA);
+
+      expect(ctx.vault_notes()).toEqual([BETA, OTHER]);
+      expect(ctx.stores.notes.deleted_items).toMatchObject([{ path: ALPHA }]);
+    });
+
+    it("shows a message when the note does not exist", async () => {
+      const ctx = setup();
+      ctx.notes_port.read_note = () =>
+        Promise.reject(new Error("note not found"));
+
+      await ctx.registry.execute(ACTION_IDS.note_request_delete, "gone.md");
+
+      expect(toast.error).toHaveBeenCalledWith("Note no longer exists");
+      expect(ctx.stores.notes.deleted_items).toEqual([]);
+    });
+  });
+
   describe("a folder with two notes", () => {
     it("closes the tabs of the notes inside and offers Undo", async () => {
       const ctx = setup();

@@ -6,12 +6,16 @@ import { register_navigation_history_actions } from "$lib/features/tab/applicati
 import { TabStore } from "$lib/features/tab/state/tab_store.svelte";
 import { as_note_path } from "$lib/shared/types/ids";
 
-function setup(existing_notes: string[]) {
+function setup(existing_notes: string[], unloaded_notes: string[] = []) {
   const registry = new ActionRegistry();
   const tab = new TabStore();
   const notes = {
     notes: existing_notes.map((path) => ({ path: as_note_path(path) })),
   };
+  const find_note = (path: string) =>
+    Promise.resolve(
+      [...existing_notes, ...unloaded_notes].includes(path) ? { path } : null,
+    );
   const note_open = vi.fn((input: unknown) => {
     const { note_path } = input as { note_path: string };
     tab.open_tab(as_note_path(note_path), note_path);
@@ -32,6 +36,7 @@ function setup(existing_notes: string[]) {
   register_navigation_history_actions({
     registry,
     stores: { tab, notes },
+    services: { note: { find_note } },
   } as unknown as ActionRegistrationInput);
 
   const visit = (path: string) => tab.open_tab(as_note_path(path), path);
@@ -104,6 +109,17 @@ describe("navigation back and forward", () => {
     expect(tab.active_tab_id).toBe("a.md");
     expect(visited()).toEqual(["a.md", "b.md"]);
     expect(tab.navigation_history.index).toBe(0);
+  });
+
+  it("reopen a closed note of a folder that the tree did not load", async () => {
+    const { tab, visit, back } = setup(["b.md"], ["closed/a.md"]);
+    visit("closed/a.md");
+    visit("b.md");
+    tab.close_tab("closed/a.md");
+
+    await back();
+
+    expect(tab.active_tab_id).toBe("closed/a.md");
   });
 
   it("skip a closed note whose file is gone and forget it", async () => {

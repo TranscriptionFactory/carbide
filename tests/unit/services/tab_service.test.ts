@@ -48,7 +48,6 @@ function create_setup() {
     vault_settings_port as never,
     vault_store,
     tab_store,
-    notes_store,
     note_service as never,
   );
 
@@ -204,12 +203,13 @@ describe("TabService", () => {
       );
     });
 
-    it("excludes tabs not found in notes index", async () => {
+    it("excludes the drafts, and keeps a note of a folder that is not loaded", async () => {
       const { service, vault_settings_port, tab_store, notes_store } =
         create_setup();
 
       const known = as_note_path("docs/known.md");
-      const missing = as_note_path("docs/missing.md");
+      const not_loaded = as_note_path("closed/other.md");
+      const draft = as_note_path("draft:1:Untitled-1");
       notes_store.set_notes([
         {
           id: known,
@@ -225,7 +225,8 @@ describe("TabService", () => {
       ]);
 
       tab_store.open_tab(known, "known");
-      tab_store.open_tab(missing, "missing");
+      tab_store.open_tab(not_loaded, "other");
+      tab_store.open_tab(draft, "Untitled-1");
 
       await service.save_tabs();
 
@@ -237,11 +238,38 @@ describe("TabService", () => {
           split_direction: "horizontal",
           tabs: [
             { kind: "note", note_path: known, is_pinned: false, cursor: null },
+            {
+              kind: "note",
+              note_path: not_loaded,
+              is_pinned: false,
+              cursor: null,
+            },
           ],
           active_tab_path: null,
           secondary_active_tab_path: null,
         },
       );
+    });
+
+    it("keeps a restored tab after its closed folder moves", async () => {
+      const { service, tab_store } = create_setup();
+      await service.restore_tabs({
+        tabs: [
+          {
+            kind: "note",
+            note_path: "docs/a.md",
+            is_pinned: false,
+            cursor: null,
+          },
+        ],
+        active_tab_path: "docs/a.md",
+      } as unknown as PersistedTabState);
+
+      tab_store.update_tab_path_prefix("docs/", "archive/docs/");
+
+      const state = service.capture_tabs();
+      expect(state.active_tab_path).toBe("archive/docs/a.md");
+      expect(state.tabs).toMatchObject([{ note_path: "archive/docs/a.md" }]);
     });
 
     it("persists active tab path", async () => {
@@ -468,7 +496,6 @@ describe("TabService", () => {
         vault_settings_port as never,
         restore_vault_store,
         new_tab_store,
-        notes_store,
         { open_note: vi.fn().mockResolvedValue({ status: "opened" }) } as never,
       );
 
@@ -562,7 +589,6 @@ describe("TabService", () => {
         vault_settings_port as never,
         restore_vault_store,
         new_tab_store,
-        notes_store,
         { open_note: vi.fn().mockResolvedValue({ status: "opened" }) } as never,
       );
 

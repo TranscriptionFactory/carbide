@@ -1102,7 +1102,14 @@ export function register_note_actions(input: ActionRegistrationInput) {
       id: ACTION_IDS.note_request_delete,
       label: "Request Delete Note",
       execute: async (note_input: unknown) => {
-        const note = note_input as NoteMeta;
+        const note =
+          typeof note_input === "string"
+            ? await services.note.find_note(note_input as NotePath)
+            : (note_input as NoteMeta);
+        if (!note) {
+          toast.error("Note no longer exists");
+          return;
+        }
         await delete_with_undo(
           input,
           { path: note.path, label: note.title || note.name },
