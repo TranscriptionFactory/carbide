@@ -1,7 +1,8 @@
 use crate::shared::io_utils;
+use crate::shared::note_lock::lock_note;
 use crate::shared::storage;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tauri::AppHandle;
 
 const CROSSREF_CSL_BASE: &str = "https://api.crossref.org/works";
@@ -389,7 +390,12 @@ pub fn reference_save_annotation_note_inner(
         return Err("not available in browse mode".to_string());
     }
     let path = annotation_path(&app, &vault_id, &citekey)?;
-    io_utils::atomic_write(&path, markdown.as_bytes())
+    write_annotation_note(&path, &markdown)
+}
+
+pub(crate) fn write_annotation_note(path: &Path, markdown: &str) -> Result<(), String> {
+    let _lock = lock_note(path);
+    io_utils::atomic_write(path, markdown.as_bytes())
 }
 
 #[tauri::command]

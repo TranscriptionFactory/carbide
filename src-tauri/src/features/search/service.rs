@@ -36,7 +36,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 #[cfg(test)]
 use std::sync::RwLock;
@@ -437,7 +437,7 @@ pub(crate) enum DbCommand {
         // file changed on disk before this command drains.
         mtime_ms: Option<i64>,
         app_handle: AppHandle,
-        reply: Option<SyncSender<Result<(), String>>>,
+        reply: SyncSender<Result<(), String>>,
     },
     RemoveNote {
         note_id: String,
@@ -1125,9 +1125,7 @@ fn dispatch_command(
                 ),
                 Err(e) => log::warn!("writer: upsert_with_content failed for {note_id}: {e}"),
             }
-            if let Some(reply) = reply {
-                let _ = reply.send(result);
-            }
+            let _ = reply.send(result);
         }
         DbCommand::RemoveNote { note_id, reply } => {
             let result = search_db::remove_note(conn, &note_id);
@@ -3140,15 +3138,16 @@ pub(crate) fn read_handles(
     Ok((worker.read_conn.clone(), worker.graphs.clone()))
 }
 
+fn write_sender(app: &AppHandle, vault_id: &str) -> Result<Sender<DbCommand>, String> {
+    ensure_worker(app, vault_id)?;
+    let state = app.state::<SearchDbState>();
+    let map = state.workers.lock().map_err(|e| e.to_string())?;
+    let worker = map.get(vault_id).ok_or("vault worker not found")?;
+    Ok(worker.write_tx.clone())
+}
+
 fn send_write(app: &AppHandle, vault_id: &str, cmd: DbCommand) -> Result<(), String> {
-    let tx = {
-        ensure_worker(app, vault_id)?;
-        let state = app.state::<SearchDbState>();
-        let map = state.workers.lock().map_err(|e| e.to_string())?;
-        let worker = map.get(vault_id).ok_or("vault worker not found")?;
-        worker.write_tx.clone()
-    };
-    tx.send(cmd).map_err(|e| e.to_string())
+    write_sender(app, vault_id)?.send(cmd).map_err(|e| e.to_string())
 }
 
 fn send_write_reply<T>(
@@ -3595,32 +3594,47 @@ pub fn index_upsert_note_inner(
     })
 }
 
-/// With `wait_for_index: false` the upsert (FTS row, embeddings, HNSW
-/// inserts, possible compaction) drains on the writer thread after the caller
-/// has moved on; failures are logged by the writer and repaired by the next
-/// mtime-diff sync. Either way `metadata-changed` fires post-commit.
-pub fn index_upsert_note_with_content(
-    app: &AppHandle,
-    vault_id: &str,
-    note_id: &str,
-    markdown: String,
-    mtime_ms: Option<i64>,
-    wait_for_index: bool,
-) -> Result<(), String> {
-    let vault_root = storage::vault_path(app, vault_id)?;
-    let make_cmd = |reply| DbCommand::UpsertNoteWithContent {
-        vault_root,
-        vault_id: vault_id.to_string(),
-        note_id: note_id.to_string(),
-        markdown,
-        mtime_ms,
-        app_handle: app.clone(),
-        reply,
-    };
-    if wait_for_index {
-        send_write_blocking(app, vault_id, |reply| make_cmd(Some(reply)))
-    } else {
-        send_write(app, vault_id, make_cmd(None))
+/// The way of one note text into the index queue. `open` does all the work that
+/// can wait, so `queue` is safe under a note lock: the queue has no limit. A
+/// caller that does not wait for the reply can drop it: the writer logs a failure,
+/// and the next mtime-diff sync repairs it. `metadata-changed` fires post-commit.
+pub(crate) struct NoteTextIndex {
+    sender: Sender<DbCommand>,
+    app: AppHandle,
+    vault_root: PathBuf,
+    vault_id: String,
+    note_id: String,
+}
+
+impl NoteTextIndex {
+    pub(crate) fn open(app: &AppHandle, vault_id: &str, note_id: &str) -> Result<Self, String> {
+        Ok(Self {
+            sender: write_sender(app, vault_id)?,
+            app: app.clone(),
+            vault_root: storage::vault_path(app, vault_id)?,
+            vault_id: vault_id.to_string(),
+            note_id: note_id.to_string(),
+        })
+    }
+
+    pub(crate) fn queue(
+        self,
+        markdown: String,
+        mtime_ms: Option<i64>,
+    ) -> Result<Receiver<Result<(), String>>, String> {
+        let (reply, on_reply) = mpsc::sync_channel(1);
+        self.sender
+            .send(DbCommand::UpsertNoteWithContent {
+                vault_root: self.vault_root,
+                vault_id: self.vault_id,
+                note_id: self.note_id,
+                markdown,
+                mtime_ms,
+                app_handle: self.app,
+                reply,
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(on_reply)
     }
 }
 

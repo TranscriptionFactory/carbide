@@ -1,20 +1,17 @@
 use crate::features::canvas::watched_board::WatchedBoard;
 use crate::features::notes::service::safe_vault_abs_for_write;
-use crate::shared::buffer::BufferManager;
-use crate::shared::storage::vault_id_for_path;
+use crate::shared::buffer::{open_note, save_note, BufferManager};
 use std::path::PathBuf;
 use tempfile::TempDir;
 
 struct Vault {
     dir: TempDir,
-    id: String,
 }
 
 impl Vault {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
-        let id = vault_id_for_path(&dir.path().to_string_lossy());
-        Self { dir, id }
+        Self { dir }
     }
 
     fn path(&self, note: &str) -> PathBuf {
@@ -47,13 +44,12 @@ impl App {
     }
 
     fn open(&self, vault: &Vault, note: &str) -> Result<String, String> {
-        self.buffers.open_note(vault.dir.path(), &vault.id, note)
+        open_note(vault.dir.path(), note)
     }
 
     fn save(&self, vault: &Vault, note: &str, text: &str) -> Result<(), String> {
         let abs = safe_vault_abs_for_write(vault.dir.path(), note)?;
-        self.buffers
-            .save_note(&self.board, &vault.id, note, &abs, text)
+        save_note(&self.board, &abs, text)
     }
 }
 
@@ -108,16 +104,81 @@ fn saving_over_a_binary_document_is_refused() {
 }
 
 #[test]
-fn saving_an_open_note_at_the_buffer_limit_evicts_no_other_note() {
+fn saving_a_note_at_the_buffer_limit_evicts_no_document() {
     let (app, vault) = (App::new(), Vault::new());
     for index in 0..20 {
         let note = format!("{index}.md");
         vault.write(&note, "text");
-        app.open(&vault, &note).expect("open");
+        app.buffers.create_buffer(format!("document-{index}"), &vault.path(&note), "text");
     }
 
     app.save(&vault, "19.md", "edited").expect("save");
 
     assert_eq!(app.buffers.buffers.lock().unwrap().len(), 20);
     assert_eq!(vault.read("19.md"), "edited");
+}
+
+#[test]
+fn an_open_and_a_save_of_a_note_leave_no_buffer_in_memory() {
+    let (app, vault) = (App::new(), Vault::new());
+    vault.write("a.md", "text");
+
+    app.open(&vault, "a.md").expect("open");
+    app.save(&vault, "a.md", "edited").expect("save");
+
+    assert!(app.buffers.buffers.lock().unwrap().is_empty());
+}
+
+#[test]
+fn many_saves_at_one_time_each_write_their_own_text() {
+    let (app, vault) = (App::new(), Vault::new());
+
+    std::thread::scope(|scope| {
+        for index in 0..60 {
+            let (app, vault) = (&app, &vault);
+            scope.spawn(move || {
+                let note = format!("{index}.md");
+                for round in 0..5 {
+                    let text = format!("{index} {round}");
+                    app.save(vault, &note, &text).expect("save");
+                    assert_eq!(vault.read(&note), text);
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn a_note_that_became_binary_while_it_was_open_is_not_replaced() {
+    let (app, vault) = (App::new(), Vault::new());
+    let binary = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+    vault.write("a.md", "text");
+    app.open(&vault, "a.md").expect("open");
+    std::fs::write(vault.path("a.md"), binary).expect("write");
+
+    let error = app.save(&vault, "a.md", "edited").expect_err("a binary file");
+
+    assert!(error.contains("a.md") && error.contains("not text"), "{error}");
+    assert_eq!(std::fs::read(vault.path("a.md")).expect("read"), binary);
+}
+
+#[test]
+fn a_note_that_carbide_wrote_with_a_nul_can_be_saved_again() {
+    let (app, vault) = (App::new(), Vault::new());
+
+    app.save(&vault, "a.md", "one\0two").expect("first save");
+    app.save(&vault, "a.md", "one two").expect("second save");
+
+    assert_eq!(vault.read("a.md"), "one two");
+}
+
+#[test]
+fn a_note_in_an_old_encoding_can_be_saved() {
+    let (app, vault) = (App::new(), Vault::new());
+    std::fs::write(vault.path("a.md"), b"Le caf\xe9 est tr\xe8s bon").expect("write");
+
+    let text = app.open(&vault, "a.md").expect("open");
+    app.save(&vault, "a.md", &format!("{text}!")).expect("save");
+
+    assert_eq!(vault.read("a.md"), "Le café est très bon!");
 }

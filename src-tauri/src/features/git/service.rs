@@ -1,5 +1,6 @@
 use crate::features::canvas::watched_board::{parse_board, WatchedBoard};
 use crate::features::notes::service::safe_vault_abs;
+use crate::shared::note_lock::lock_note;
 use git2::{
     build::CheckoutBuilder, Delta, DiffFindOptions, DiffFormat, DiffLineType, DiffOptions,
     IndexAddOption, ObjectType, Repository, RepositoryState, Signature, Sort, StatusOptions,
@@ -1142,6 +1143,7 @@ pub fn git_restore_file_inner(
     let abs = safe_vault_abs(Path::new(&vault_path), &file_path)?;
     let repo = open_repo_with_visible_edits(&vault_path)?;
     ensure_no_unfinished_pull(&repo)?;
+    let lock = lock_note(&abs);
     ensure_matches_head(&repo, &vault_path, &file_path)?;
     let content = read_blob_at_ref(&repo, &file_path, &commit_hash)?;
     if abs.extension().is_some_and(|ext| ext == "canvas") {
@@ -1158,6 +1160,7 @@ pub fn git_restore_file_inner(
     }
 
     std::fs::write(&abs, &content).map_err(|e| format!("failed to write file: {}", e))?;
+    drop(lock);
 
     let short_hash = abbreviated_hash(&commit_hash);
     let title = Path::new(&file_path)

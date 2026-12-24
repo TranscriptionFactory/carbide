@@ -509,19 +509,21 @@ pub fn bases_update_property_inner(
     value: String,
 ) -> Result<(), String> {
     let root = storage::vault_path(&app, &vault_id)?;
-    let updated = write_note_property(&root, &note_path, &key, &value)?;
-
-    search_service::index_upsert_note_with_content(&app, &vault_id, &note_path, updated, None, true)?;
-
-    Ok(())
+    let index = search_service::NoteTextIndex::open(&app, &vault_id, &note_path);
+    let queued = write_note_property(&root, &note_path, &key, &value, |updated| {
+        index?.queue(updated, None)
+    })?;
+    queued?.recv().map_err(|e| e.to_string())?
 }
 
-pub(crate) fn write_note_property(
+/// `queue` gets the new text under the note lock, as in `save_and_queue`.
+pub(crate) fn write_note_property<T>(
     root: &Path,
     note_path: &str,
     key: &str,
     value: &str,
-) -> Result<String, String> {
+    queue: impl FnOnce(String) -> T,
+) -> Result<T, String> {
     if !note_path.to_lowercase().ends_with(".md") {
         return Err(format!(
             "{note_path}: properties work only on Markdown notes"
@@ -529,10 +531,10 @@ pub(crate) fn write_note_property(
     }
     let abs = notes_service::safe_vault_abs_for_write(root, note_path)?;
     let _lock = crate::shared::note_lock::lock_note(&abs);
-    let content = crate::shared::io_utils::read_file_to_string(&abs)?;
+    let content = crate::shared::buffer::read_note_text(&abs)?;
     let updated = update_frontmatter_key(&content, key, value)?;
     crate::shared::io_utils::atomic_write(&abs, updated.as_bytes())?;
-    Ok(updated)
+    Ok(queue(updated))
 }
 
 fn update_frontmatter_key(markdown: &str, key: &str, value: &str) -> Result<String, String> {
