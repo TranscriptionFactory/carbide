@@ -56,6 +56,26 @@ describe("parse_mentions", () => {
     expect(result.mentions).toEqual(["spaced title"]);
   });
 
+  it("does not read an email address as a mention", () => {
+    const question = "What did foo@bar.com and first.last@mail.example ask?";
+
+    expect(parse_mentions(question)).toEqual({
+      mentions: [],
+      cleaned_question: question,
+    });
+  });
+
+  it.each([
+    ["in brackets", "the plan (@note)", ["note"]],
+    ["after a line end", "Compare these:\n@note", ["note"]],
+    ["after CJK text with no space", "总结@note", ["note"]],
+    ["at the start", "@note says what?", ["note"]],
+    ["in quotes, which only [ ] can replace", '@"two words"', []],
+    ["with spaces, after a word", "see@[two words]", ["two words"]],
+  ])("reads a mention %s", (_name, question, mentions) => {
+    expect(parse_mentions(question).mentions).toEqual(mentions);
+  });
+
   it("does not treat an unclosed bracket as a mention", () => {
     const result = parse_mentions("read @[unclosed now");
     expect(result.mentions).toEqual([]);
