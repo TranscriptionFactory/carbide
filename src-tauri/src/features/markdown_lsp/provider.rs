@@ -9,6 +9,7 @@ use std::time::Instant;
 use tauri::{AppHandle, Manager};
 
 use super::types::MarkdownLspProvider;
+use super::vault_write::{real_file_in_vault, write_vault_file};
 
 pub struct MarkdownLspStartupResolution {
     pub effective_provider: MarkdownLspProvider,
@@ -50,28 +51,30 @@ async fn preflight_iwe_startup(vault_path: &Path, binary_path: &Path) -> Result<
     Ok(())
 }
 
-pub async fn ensure_iwe_config(app: &AppHandle, vault_path: &Path) -> Result<(), String> {
-    let iwe_dir = vault_path.join(".iwe");
-    let iwe_config = iwe_dir.join("config.toml");
-    let needs_copy = if iwe_config.exists() {
-        let content = std::fs::read_to_string(&iwe_config).unwrap_or_default();
-        !content.contains("[commands]")
-    } else {
-        true
+/// The config file behind each link. An error if it is not in the vault.
+pub(crate) fn locate_iwe_config(vault_path: &Path) -> Result<PathBuf, String> {
+    real_file_in_vault(vault_path, &vault_path.join(".iwe").join("config.toml"))
+}
+
+/// A config that exists keeps its text. `iwes` can fail to start with a config that
+/// has no `commands` table.
+pub(crate) fn ensure_iwe_config(default_config: &Path, vault_path: &Path) -> Result<(), String> {
+    let iwe_config = locate_iwe_config(vault_path)?;
+    let read = |path: &Path| {
+        std::fs::read_to_string(path)
+            .map_err(|e| format!("Failed to read the IWE config {}: {}", path.display(), e))
     };
-    if needs_copy {
-        if let Ok(default_config) = app.path().resolve(
-            "resources/iwe-default-config.toml",
-            tauri::path::BaseDirectory::Resource,
-        ) {
-            std::fs::create_dir_all(&iwe_dir)
-                .map_err(|e| format!("Failed to create .iwe directory: {}", e))?;
-            std::fs::copy(&default_config, &iwe_config)
-                .map_err(|e| format!("Failed to copy default IWE config: {}", e))?;
-            log::info!("Wrote IWE config at {}", iwe_config.display());
+    let content = if iwe_config.exists() {
+        let current = read(&iwe_config)?;
+        if current.contains("[commands]") {
+            return Ok(());
         }
-    }
-    log::info!("IWE config path: {}", iwe_config.display());
+        format!("{current}\n[commands]\n")
+    } else {
+        read(default_config)?
+    };
+    write_vault_file(vault_path, &iwe_config, &content)?;
+    log::info!("Wrote IWE config at {}", iwe_config.display());
     Ok(())
 }
 
@@ -168,7 +171,14 @@ impl LspProvider for IweProvider {
         app: &AppHandle,
         vault_path: &Path,
     ) -> Result<(), String> {
-        ensure_iwe_config(app, vault_path).await
+        let default_config = app
+            .path()
+            .resolve(
+                "resources/iwe-default-config.toml",
+                tauri::path::BaseDirectory::Resource,
+            )
+            .map_err(|e| format!("Failed to resolve default config: {}", e))?;
+        ensure_iwe_config(&default_config, vault_path)
     }
 
     fn completion_trigger_characters(&self) -> Vec<String> {
@@ -185,7 +195,6 @@ impl LspProvider for IweProvider {
 
     async fn reset_config(&self, app: &AppHandle, vault_path: &Path) -> Result<(), String> {
         let iwe_dir = vault_path.join(".iwe");
-        let config_path = iwe_dir.join("config.toml");
 
         let default_config = app
             .path()
@@ -195,6 +204,7 @@ impl LspProvider for IweProvider {
             )
             .map_err(|e| format!("Failed to resolve default config: {}", e))?;
 
+        let config_path = locate_iwe_config(vault_path)?;
         tokio::fs::create_dir_all(&iwe_dir)
             .await
             .map_err(|e| format!("Failed to create .iwe directory: {}", e))?;
@@ -290,6 +300,7 @@ impl LspProvider for MarkdownOxideProvider {
     ) -> Result<(), String> {
         let moxide_config = vault_path.join(".moxide.toml");
         if !moxide_config.exists() {
+            let moxide_config = real_file_in_vault(vault_path, &moxide_config)?;
             if let Ok(default_config) = app.path().resolve(
                 "resources/markdown-oxide-default-config.toml",
                 tauri::path::BaseDirectory::Resource,
@@ -320,7 +331,7 @@ impl LspProvider for MarkdownOxideProvider {
     }
 
     async fn reset_config(&self, app: &AppHandle, vault_path: &Path) -> Result<(), String> {
-        let config_path = vault_path.join(".moxide.toml");
+        let config_path = real_file_in_vault(vault_path, &vault_path.join(".moxide.toml"))?;
         let default_config = app
             .path()
             .resolve(
@@ -414,7 +425,7 @@ impl LspProvider for MarksmanProvider {
     }
 
     async fn reset_config(&self, app: &AppHandle, vault_path: &Path) -> Result<(), String> {
-        let config_path = vault_path.join(".marksman.toml");
+        let config_path = real_file_in_vault(vault_path, &vault_path.join(".marksman.toml"))?;
         let default_config = app
             .path()
             .resolve(
@@ -493,6 +504,8 @@ pub async fn resolve_markdown_lsp_startup(
         match entry.lsp_provider.resolve_binary(app, custom).await {
             Ok(binary_path) => {
                 if matches!(entry.provider_id, MarkdownLspProvider::Iwes) {
+                    // The user must see the cause, so no other server starts here.
+                    locate_iwe_config(vault_path)?;
                     match preflight_iwe_startup(vault_path, &binary_path).await {
                         Ok(()) => {}
                         Err(error) => {

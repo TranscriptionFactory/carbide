@@ -1,0 +1,379 @@
+#![cfg(unix)]
+use crate::features::ai::service::{AiProviderConfig, AiTransport};
+use crate::features::markdown_lsp::provider::ensure_iwe_config;
+use crate::features::markdown_lsp::service::{apply_workspace_edit, rewrite_iwe_config_file};
+use serde_json::json;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+const DEFAULT_CONFIG: &str = include_str!("../resources/iwe-default-config.toml");
+const OUTSIDE_TEXT: &str = "alias ll='ls -l'\n";
+
+struct Setup {
+    dir: tempfile::TempDir,
+}
+
+fn setup() -> Setup {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("vault/.iwe")).unwrap();
+    std::fs::create_dir_all(dir.path().join("home")).unwrap();
+    std::fs::write(dir.path().join("default.toml"), DEFAULT_CONFIG).unwrap();
+    Setup { dir }
+}
+
+fn opencode() -> AiProviderConfig {
+    AiProviderConfig {
+        id: "custom".to_string(),
+        name: "custom".to_string(),
+        transport: AiTransport::Cli {
+            command: "opencode".to_string(),
+            args: vec!["run".to_string()],
+            stream_args: None,
+            acp: None,
+        },
+        model: None,
+        context_window_tokens: None,
+        install_url: None,
+        is_preset: None,
+    }
+}
+
+impl Setup {
+    fn vault(&self) -> PathBuf {
+        self.dir.path().join("vault")
+    }
+
+    fn config(&self) -> PathBuf {
+        self.vault().join(".iwe/config.toml")
+    }
+
+    fn outside(&self, name: &str) -> PathBuf {
+        self.dir.path().join("home").join(name)
+    }
+
+    fn prepare(&self) -> Result<(), String> {
+        ensure_iwe_config(&self.dir.path().join("default.toml"), &self.vault())
+    }
+
+    async fn use_opencode(&self) -> Result<(), String> {
+        rewrite_iwe_config_file(&self.vault(), &opencode()).await
+    }
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap()
+}
+
+fn uri(path: &Path) -> String {
+    url::Url::from_file_path(path).unwrap().to_string()
+}
+
+async fn assert_refused(setup: &Setup, named: &Path) {
+    for result in [setup.prepare(), setup.use_opencode().await] {
+        let error = result.expect_err("not refused");
+        assert!(error.contains(&named.display().to_string()), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn a_config_link_out_of_the_vault_gets_no_write_and_no_start() {
+    for text in [OUTSIDE_TEXT, "# my commands\n", DEFAULT_CONFIG] {
+        let setup = setup();
+        let target = setup.outside("bashrc");
+        std::fs::write(&target, text).unwrap();
+        symlink("../../home/bashrc", setup.config()).unwrap();
+
+        assert_refused(&setup, &setup.config()).await;
+        assert_eq!(read(&target), text);
+        assert_eq!(read(&setup.config()), text);
+    }
+}
+
+#[tokio::test]
+async fn a_chain_of_config_links_out_of_the_vault_gets_no_write_and_no_start() {
+    let setup = setup();
+    let target = setup.outside("bashrc");
+    std::fs::write(&target, OUTSIDE_TEXT).unwrap();
+    symlink(&target, setup.vault().join("second")).unwrap();
+    symlink("../second", setup.config()).unwrap();
+
+    assert_refused(&setup, &setup.config()).await;
+    assert_eq!(read(&target), OUTSIDE_TEXT);
+}
+
+#[tokio::test]
+async fn a_linked_iwe_folder_gets_no_write_and_no_start() {
+    let setup = setup();
+    std::fs::remove_dir(setup.vault().join(".iwe")).unwrap();
+    symlink("../home", setup.vault().join(".iwe")).unwrap();
+
+    assert_refused(&setup, &setup.vault().join(".iwe")).await;
+    assert!(!setup.outside("config.toml").exists());
+
+    std::fs::write(setup.outside("config.toml"), OUTSIDE_TEXT).unwrap();
+    assert_refused(&setup, &setup.vault().join(".iwe")).await;
+    assert_eq!(read(&setup.outside("config.toml")), OUTSIDE_TEXT);
+
+    let inside = setup.vault().join("real.toml");
+    std::fs::write(&inside, "[library]\n").unwrap();
+    std::fs::remove_file(setup.outside("config.toml")).unwrap();
+    symlink(&inside, setup.outside("config.toml")).unwrap();
+    assert_refused(&setup, &setup.vault().join(".iwe")).await;
+    assert_eq!(read(&inside), "[library]\n");
+}
+
+#[tokio::test]
+async fn a_link_with_no_target_gets_no_write_and_no_start() {
+    let config_link = setup();
+    symlink("../../home/new", config_link.config()).unwrap();
+    assert_refused(&config_link, &config_link.config()).await;
+    assert!(!config_link.outside("new").exists());
+    assert!(config_link.config().symlink_metadata().unwrap().is_symlink());
+
+    let folder_link = setup();
+    let folder = folder_link.vault().join(".iwe");
+    std::fs::remove_dir(&folder).unwrap();
+    symlink("../home/new", &folder).unwrap();
+    assert_refused(&folder_link, &folder).await;
+    assert!(!folder_link.outside("new").exists());
+}
+
+#[tokio::test]
+async fn a_config_link_in_the_vault_stays_a_link() {
+    let setup = setup();
+    let real = setup.vault().join("iwe.toml");
+    std::fs::write(&real, "[library]\npath = \"notes\"\n").unwrap();
+    symlink("../iwe.toml", setup.config()).unwrap();
+
+    setup.prepare().unwrap();
+    setup.use_opencode().await.unwrap();
+
+    assert!(setup.config().symlink_metadata().unwrap().is_symlink());
+    assert!(read(&real).starts_with("[library]\npath = \"notes\"\n"));
+    assert!(read(&real).contains("run = \"opencode\""));
+}
+
+#[test]
+fn a_vault_with_no_config_gets_the_default_config() {
+    let setup = setup();
+    std::fs::remove_dir(setup.vault().join(".iwe")).unwrap();
+
+    setup.prepare().unwrap();
+
+    assert_eq!(read(&setup.config()), DEFAULT_CONFIG);
+}
+
+#[tokio::test]
+async fn a_config_with_no_commands_table_keeps_each_line_of_the_user() {
+    for user in [
+        "# mine\n[library]\npath = \"notes\"\n\n[markdown]\nrefs_extension = \".md\"",
+        "[commands.fetch]\nrun = \"fetch\"\n",
+    ] {
+        let setup = setup();
+        std::fs::write(setup.config(), user).unwrap();
+        std::fs::set_permissions(setup.config(), std::fs::Permissions::from_mode(0o640)).unwrap();
+
+        setup.prepare().unwrap();
+
+        let config = read(&setup.config());
+        assert_eq!(config, format!("{user}\n[commands]\n"));
+        setup.prepare().unwrap();
+        assert_eq!(read(&setup.config()), config);
+        setup.use_opencode().await.unwrap();
+        for line in user.lines() {
+            assert!(read(&setup.config()).contains(line), "{line}");
+        }
+        assert!(read(&setup.config()).contains("[commands.ai_rewrite]"));
+        let mode = std::fs::metadata(setup.config()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o640);
+    }
+}
+
+#[tokio::test]
+async fn an_edit_of_the_server_does_not_leave_the_vault() {
+    let setup = setup();
+    let vault = setup.vault();
+    let note = setup.outside("note.md");
+    std::fs::write(&note, "one\n").unwrap();
+    symlink(&note, vault.join("linked.md")).unwrap();
+    symlink("../home", vault.join("folder")).unwrap();
+    symlink("../home/new.md", vault.join("dead.md")).unwrap();
+    std::fs::write(vault.join("own.md"), "own\n").unwrap();
+    let edits = json!([{
+        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}},
+        "newText": "two"
+    }]);
+
+    let mut operations = vec![
+        json!({"kind": "rename", "oldUri": uri(&vault.join("own.md")), "newUri": uri(&vault.join("folder/own.md"))}),
+        json!({"kind": "rename", "oldUri": uri(&vault.join("folder/note.md")), "newUri": uri(&vault.join("taken.md"))}),
+        json!({"kind": "delete", "uri": uri(&vault.join("folder/note.md"))}),
+        json!({"kind": "delete", "uri": uri(&note)}),
+        json!({"kind": "create", "uri": uri(&vault.join("dead.md"))}),
+        json!({"kind": "create", "uri": uri(&vault.join("folder/sub/new.md"))}),
+    ];
+    for path in [vault.join("linked.md"), vault.join("folder/note.md"), note.clone()] {
+        operations.push(json!({"kind": "create", "uri": uri(&path)}));
+        operations.push(json!({"textDocument": {"uri": uri(&path)}, "edits": edits}));
+        operations.push(json!({"changes": {uri(&path): edits}}));
+    }
+    for operation in operations {
+        let edit = match operation.get("changes") {
+            Some(_) => operation.clone(),
+            None => json!({"documentChanges": [operation]}),
+        };
+        let result = apply_workspace_edit(&vault, &edit).await.unwrap();
+        assert_eq!(result.errors.len(), 1, "{operation}");
+        assert!(result.files_modified.is_empty(), "{operation}");
+        assert_eq!(read(&note), "one\n", "{operation}");
+        assert_eq!(std::fs::read_dir(setup.outside("")).unwrap().count(), 1, "{operation}");
+        assert_eq!(read(&vault.join("own.md")), "own\n", "{operation}");
+    }
+}
+
+#[tokio::test]
+async fn an_edit_of_the_server_in_the_vault_is_applied() {
+    let setup = setup();
+    let vault = setup.vault();
+    std::fs::write(vault.join("real.md"), "one\n").unwrap();
+    symlink("real.md", vault.join("alias.md")).unwrap();
+    let outside = setup.outside("note.md");
+    std::fs::write(&outside, "one\n").unwrap();
+    symlink(&outside, vault.join("linked.md")).unwrap();
+
+    let result = apply_workspace_edit(
+        &vault,
+        &json!({"documentChanges": [
+            {"textDocument": {"uri": uri(&vault.join("alias.md"))}, "edits": [{
+                "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}},
+                "newText": "two"
+            }]},
+            {"kind": "create", "uri": uri(&vault.join("a/b/new.md"))},
+            {"kind": "rename", "oldUri": uri(&vault.join("real.md")), "newUri": uri(&vault.join("c/moved.md"))},
+            {"kind": "delete", "uri": uri(&vault.join("linked.md"))},
+        ]}),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.errors, Vec::<String>::new());
+    assert_eq!(read(&vault.join("c/moved.md")), "two\n");
+    assert_eq!(read(&vault.join("a/b/new.md")), "");
+    assert!(vault.join("linked.md").symlink_metadata().is_err());
+    assert_eq!(read(&outside), "one\n");
+}
+
+fn replace_one(path: &Path) -> serde_json::Value {
+    json!({"textDocument": {"uri": uri(path)}, "edits": [{
+        "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 3}},
+        "newText": "two"
+    }]})
+}
+
+#[tokio::test]
+async fn an_edit_with_one_refused_path_changes_nothing() {
+    let setup = setup();
+    let vault = setup.vault();
+    let outside = setup.outside("note.md");
+    std::fs::write(&outside, "one\n").unwrap();
+    symlink("../home", vault.join("work")).unwrap();
+    std::fs::write(vault.join("index.md"), "one\n").unwrap();
+    std::fs::write(vault.join("own.md"), "own\n").unwrap();
+    let linked = vault.join("work/note.md");
+
+    for refused in [
+        json!({"kind": "delete", "uri": uri(&linked)}),
+        json!({"kind": "create", "uri": uri(&vault.join("work/new.md"))}),
+        json!({"kind": "rename", "oldUri": uri(&linked), "newUri": uri(&vault.join("in.md"))}),
+        json!({"kind": "rename", "oldUri": uri(&vault.join("own.md")), "newUri": uri(&vault.join("work/own.md"))}),
+        replace_one(&linked),
+    ] {
+        let edit = json!({"documentChanges": [
+            replace_one(&vault.join("index.md")),
+            {"kind": "create", "uri": uri(&vault.join("new.md"))},
+            {"kind": "delete", "uri": uri(&vault.join("own.md"))},
+            refused,
+        ]});
+        let result = apply_workspace_edit(&vault, &edit).await.unwrap();
+
+        assert_eq!(result.errors.len(), 1, "{refused}: {:?}", result.errors);
+        assert!(result.errors[0].contains("/vault/work"), "{:?}", result.errors);
+        assert!(result.files_modified.is_empty(), "{refused}");
+        assert!(result.files_created.is_empty(), "{refused}");
+        assert!(result.files_deleted.is_empty(), "{refused}");
+        assert_eq!(read(&vault.join("index.md")), "one\n", "{refused}");
+        assert_eq!(read(&vault.join("own.md")), "own\n", "{refused}");
+        assert!(!vault.join("new.md").exists(), "{refused}");
+        assert_eq!(read(&outside), "one\n", "{refused}");
+    }
+}
+
+#[tokio::test]
+async fn a_refused_path_in_the_changes_map_stops_the_full_edit() {
+    let setup = setup();
+    let vault = setup.vault();
+    std::fs::write(setup.outside("note.md"), "one\n").unwrap();
+    symlink("../home", vault.join("work")).unwrap();
+    std::fs::write(vault.join("index.md"), "one\n").unwrap();
+    let edits = &replace_one(&vault.join("index.md"))["edits"];
+
+    let result = apply_workspace_edit(
+        &vault,
+        &json!({
+            "documentChanges": [replace_one(&vault.join("index.md"))],
+            "changes": { uri(&vault.join("work/note.md")): edits },
+        }),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.errors.len(), 1);
+    assert!(result.files_modified.is_empty());
+    assert_eq!(read(&vault.join("index.md")), "one\n");
+}
+
+#[tokio::test]
+async fn an_edit_after_a_rename_of_a_link_out_of_the_vault_changes_nothing() {
+    let setup = setup();
+    let vault = setup.vault();
+    let outside = setup.outside("note.md");
+    std::fs::write(&outside, "one\n").unwrap();
+    symlink(&outside, vault.join("linked.md")).unwrap();
+    std::fs::write(vault.join("index.md"), "one\n").unwrap();
+
+    let result = apply_workspace_edit(
+        &vault,
+        &json!({"documentChanges": [
+            replace_one(&vault.join("index.md")),
+            {"kind": "rename", "oldUri": uri(&vault.join("linked.md")), "newUri": uri(&vault.join("moved.md"))},
+            replace_one(&vault.join("moved.md")),
+        ]}),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.errors.len(), 1);
+    assert_eq!(read(&vault.join("index.md")), "one\n");
+    assert!(vault.join("linked.md").symlink_metadata().is_ok());
+    assert_eq!(read(&outside), "one\n");
+}
+
+#[tokio::test]
+async fn a_rename_and_an_edit_of_the_new_name_are_applied() {
+    let setup = setup();
+    let vault = setup.vault();
+    std::fs::write(vault.join("old.md"), "one\n").unwrap();
+
+    let result = apply_workspace_edit(
+        &vault,
+        &json!({"documentChanges": [
+            {"kind": "rename", "oldUri": uri(&vault.join("old.md")), "newUri": uri(&vault.join("a/new.md"))},
+            replace_one(&vault.join("a/new.md")),
+        ]}),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result.errors, Vec::<String>::new());
+    assert_eq!(read(&vault.join("a/new.md")), "two\n");
+}

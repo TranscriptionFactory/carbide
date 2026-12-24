@@ -483,3 +483,19 @@ mod menu_recording_accelerators;
 
 #[path = "../../tests/note_text_guard.rs"]
 mod note_text_guard;
+
+#[path = "../../tests/trash_links.rs"]
+mod trash_links;
+
+#[path = "../../tests/atomic_write_staging.rs"]
+mod atomic_write_staging;
+
+#[cfg(unix)]
+#[path = "../../tests/vault_config_links.rs"]
+mod vault_config_links;
+
+#[path = "../../tests/iwe_vault_writes.rs"]
+mod iwe_vault_writes;
+
+#[path = "../../tests/trash_partial_delete.rs"]
+mod trash_partial_delete;

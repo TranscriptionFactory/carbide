@@ -2102,10 +2102,10 @@ pub fn delete_folder_inner(args: FolderDeleteArgs, app: AppHandle) -> Result<Tra
         return Err("path is not a directory".to_string());
     }
 
-    let trashed =
-        trash::move_to_trash(&trash_root, &abs, &args.folder_path, storage::now_ms())?;
+    // A delete that stops in the middle also changes the folder.
+    let trashed = trash::move_to_trash(&trash_root, &abs, &args.folder_path, storage::now_ms());
     invalidate_folder_parent_cache(&args.vault_id, &args.folder_path);
-    Ok(trashed)
+    trashed
 }
 
 #[derive(Debug, Deserialize, Type)]
