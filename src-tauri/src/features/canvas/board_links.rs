@@ -1,6 +1,9 @@
+use std::collections::HashMap;
 use std::path::Path;
 
+use serde::Deserialize;
 use serde_json::Value;
+use specta::Type;
 use walkdir::WalkDir;
 
 use super::watched_board::WatchedBoard;
@@ -25,6 +28,46 @@ enum BoardStatus {
     Unchanged,
     Updated,
     Skipped(String),
+}
+
+/// A file or a folder that is at its new path now.
+#[derive(Debug, Clone, Deserialize, Type)]
+pub struct MovedPath {
+    pub from: String,
+    pub to: String,
+}
+
+/// Old path to new path of each file. A board can show a file of any type, so a
+/// folder gives all the files that are in it now.
+fn moved_files(root: &Path, moves: &[MovedPath]) -> HashMap<String, String> {
+    moves.iter().flat_map(|moved| files_of_move(root, moved)).collect()
+}
+
+fn files_of_move(root: &Path, moved: &MovedPath) -> Vec<(String, String)> {
+    let new_root = root.join(&moved.to);
+    if !new_root.is_dir() {
+        return vec![(moved.from.clone(), moved.to.clone())];
+    }
+    WalkDir::new(&new_root)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|entry| !entry.file_type().is_dir())
+        .filter_map(|entry| {
+            let rest = entry.path().strip_prefix(&new_root).ok()?;
+            let rest = rest.to_string_lossy().replace('\\', "/");
+            Some((format!("{}/{rest}", moved.from), format!("{}/{rest}", moved.to)))
+        })
+        .collect()
+}
+
+pub fn rewrite_boards_after_moves(
+    root: &Path,
+    guard: &WatchedBoard,
+    note_paths: Vec<String>,
+    moves: &[MovedPath],
+) -> BoardRewrite {
+    let files = moved_files(root, moves);
+    rewrite_vault_boards(root, guard, &LinkMoves::new(note_paths, &files))
 }
 
 pub fn is_board(path: &Path) -> bool {

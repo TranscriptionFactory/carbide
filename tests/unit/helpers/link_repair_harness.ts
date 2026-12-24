@@ -245,7 +245,6 @@ export function create_link_repair_harness(options: {
     {} as VaultSettingsPort,
     vault_store,
     tab_store,
-    notes_store,
     note_service,
   );
   set_mock_app_context({

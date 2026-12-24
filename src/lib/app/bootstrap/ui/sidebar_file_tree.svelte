@@ -14,11 +14,20 @@
     on_toggle_folder_node = undefined,
     on_select_folder = default_select_folder,
     manage_actions = true,
+    shows_reveal = true,
+    filter_nodes = undefined,
   }: {
     nodes: FlatTreeNode[];
     on_toggle_folder_node?: ((node: FlatTreeNode) => void) | undefined;
     on_select_folder?: (path: string) => void;
     manage_actions?: boolean;
+    shows_reveal?: boolean;
+    filter_nodes?:
+      | ((
+          query: string,
+          collapsed_paths: ReadonlySet<string>,
+        ) => FlatTreeNode[])
+      | undefined;
   } = $props();
 
   function default_select_folder(path: string) {
@@ -42,8 +51,11 @@
   show_blurb={stores.ui.editor_settings.file_tree_show_blurb}
   blurb_position={stores.ui.editor_settings.file_tree_blurb_position}
   {nodes}
+  {filter_nodes}
+  on_start_filter={() =>
+    void action_registry.execute(ACTION_IDS.filetree_start_filter)}
   selected_path={stores.ui.selected_folder_path}
-  revealed_note_path={stores.ui.filetree_revealed_note_path}
+  revealed_note_path={shows_reveal ? stores.ui.filetree_revealed_note_path : ""}
   open_note_path={stores.editor.open_note?.meta.path ?? ""}
   selected_items={Array.from(stores.ui.selected_items)}
   starred_paths={stores.notes.starred_paths}
@@ -78,6 +90,14 @@
           ACTION_IDS.folder_request_rename,
           folder_path,
         )
+    : undefined}
+  on_request_move_items={manage_actions
+    ? (items) =>
+        void action_registry.execute(ACTION_IDS.filetree_request_move, items)
+    : undefined}
+  on_request_delete_items={manage_actions
+    ? (items) =>
+        void action_registry.execute(ACTION_IDS.filetree_delete_items, items)
     : undefined}
   on_request_create_note={(folder_path: string) =>
     void action_registry.execute(ACTION_IDS.note_create, folder_path)}

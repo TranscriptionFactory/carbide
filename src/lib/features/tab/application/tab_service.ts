@@ -5,8 +5,7 @@ import {
   tab_file_path,
   type TabStore,
 } from "$lib/features/tab/state/tab_store.svelte";
-import type { NotesStore } from "$lib/features/note";
-import type { NoteService } from "$lib/features/note";
+import { is_draft_note_path, type NoteService } from "$lib/features/note";
 import type { Tab, PersistedTabState } from "$lib/features/tab/types/tab";
 import type { NotePath, VaultId } from "$lib/shared/types/ids";
 import {
@@ -39,12 +38,12 @@ const TABS_KEY = "open_tabs";
 
 type NoteLoadFailure = { note_path: NotePath; error: unknown };
 
-function persisted_active_path(
-  tab: Tab | null,
-  known_paths: Set<string>,
-): string | null {
-  if (!tab) return null;
-  if (tab.kind === "note" && !known_paths.has(tab.note_path)) return null;
+function is_draft_tab(tab: Tab): boolean {
+  return tab.kind === "note" && is_draft_note_path(tab.note_path);
+}
+
+function persisted_active_path(tab: Tab | null): string | null {
+  if (!tab || is_draft_tab(tab)) return null;
   return tab_file_path(tab) ?? tab.id;
 }
 
@@ -53,15 +52,11 @@ export class TabService {
   // The store does not hold the saved tabs of this vault yet, so a save would
   // replace them.
   private vault_with_unrestored_tabs: VaultId | null = null;
-  // The notes store lists only the loaded folders, and a restored tab can show
-  // a note of a folder that is not loaded.
-  private restored_note_paths: NotePath[] = [];
 
   constructor(
     private readonly vault_settings_port: VaultSettingsPort,
     private readonly vault_store: VaultStore,
     private readonly tab_store: TabStore,
-    private readonly notes_store: NotesStore,
     private readonly note_service: NoteService,
   ) {}
 
@@ -69,19 +64,10 @@ export class TabService {
     return this.vault_store.vault?.id ?? null;
   }
 
-  private list_known_note_paths(): Set<string> {
-    return new Set([
-      ...this.notes_store.notes.map((note) => note.path),
-      ...this.restored_note_paths,
-    ]);
-  }
-
   capture_tabs(): PersistedTabState {
-    const known_paths = this.list_known_note_paths();
-    const persistable_tabs = this.tab_store.tabs.filter((tab) => {
-      if (tab.kind === "note") return known_paths.has(tab.note_path);
-      return true;
-    });
+    const persistable_tabs = this.tab_store.tabs.filter(
+      (tab) => !is_draft_tab(tab),
+    );
 
     return {
       tabs: persistable_tabs.map((tab) => {
@@ -147,13 +133,9 @@ export class TabService {
           file_type: tab.file_type,
         };
       }),
-      active_tab_path: persisted_active_path(
-        this.tab_store.active_tab,
-        known_paths,
-      ),
+      active_tab_path: persisted_active_path(this.tab_store.active_tab),
       secondary_active_tab_path: persisted_active_path(
         this.tab_store.secondary_tab,
-        known_paths,
       ),
       active_pane: this.tab_store.active_pane,
       split_direction: this.tab_store.split_direction,
@@ -299,7 +281,6 @@ export class TabService {
     const vault_id = this.get_active_vault_id();
     if (!vault_id) return null;
 
-    this.restored_note_paths = [];
     this.vault_with_unrestored_tabs = vault_id;
     const stored = await this.read_saved_tabs(vault_id);
     if (this.get_active_vault_id() !== vault_id) return null;
@@ -445,9 +426,6 @@ export class TabService {
     this.vault_with_unrestored_tabs = null;
     if (restored_tabs.length === 0) return null;
 
-    this.restored_note_paths = restored_tabs.flatMap((tab) =>
-      tab.kind === "note" ? [tab.note_path] : [],
-    );
     this.tab_store.restore_tabs(
       restored_tabs,
       persisted.active_tab_path,

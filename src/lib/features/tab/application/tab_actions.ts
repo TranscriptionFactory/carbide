@@ -28,6 +28,8 @@ import {
   other_pane,
 } from "$lib/features/tab/state/tab_store.svelte";
 import type { NotePath } from "$lib/shared/types/ids";
+import { is_note_file } from "$lib/features/document";
+import { is_draft_note_path } from "$lib/features/note";
 import { note_name_from_path } from "$lib/shared/utils/path";
 import { toast } from "$lib/shared/ui/toast";
 
@@ -587,6 +589,10 @@ export function register_tab_actions(input: ActionRegistrationInput) {
     label: "Open to Side",
     execute: async (note_path_raw: unknown) => {
       const note_path = String(note_path_raw) as NotePath;
+      if (!is_note_file(note_path) && !is_draft_note_path(note_path)) {
+        await registry.execute(ACTION_IDS.document_open, note_path);
+        return;
+      }
       if (stores.tab.active_pane === "secondary") {
         await open_note_in_primary(note_path);
         return;

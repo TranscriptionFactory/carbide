@@ -2,6 +2,7 @@
   import SidebarFileTree from "$lib/app/bootstrap/ui/sidebar_file_tree.svelte";
   import { DrillDownFileTree, RecentsFileView } from "$lib/features/folder";
   import {
+    filter_filetree,
     flatten_filetree,
     is_external_file_drag,
     resolve_entry_target,
@@ -72,6 +73,17 @@
     if (files.length > 0) {
       import_external_files(files, "");
     }
+  }
+
+  function filter_nodes(query: string, collapsed_paths: ReadonlySet<string>) {
+    return filter_filetree({
+      query,
+      collapsed_paths,
+      notes: stores.notes.notes,
+      files: stores.notes.files,
+      indexed_paths: stores.notes.indexed_paths,
+      show_hidden_files: stores.ui.editor_settings.show_hidden_files,
+    });
   }
 
   const flat_nodes = $derived(
@@ -153,12 +165,11 @@
           section.icon,
           section.color,
         )}
-      on_delete={(section) => {
-        const note = stores.notes.notes.find((n) => n.path === section.path);
-        if (note) {
-          void action_registry.execute(ACTION_IDS.note_request_delete, note);
-        }
-      }}
+      on_delete={(section) =>
+        void action_registry.execute(
+          ACTION_IDS.note_request_delete,
+          section.path,
+        )}
     />
   </div>
 {:else if stores.ui.editor_settings.file_tree_mode === "recents"}
@@ -263,7 +274,7 @@
   <OpenEditorsSection />
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="flex-1 min-h-0" data-vim-nav-region="file_tree" tabindex="-1">
-    <SidebarFileTree nodes={flat_nodes} />
+    <SidebarFileTree nodes={flat_nodes} {filter_nodes} />
   </div>
   <TimelineSection />
 {/if}

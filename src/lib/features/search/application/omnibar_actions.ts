@@ -100,6 +100,7 @@ export const COMMAND_TO_ACTION_ID: Record<CommandId, string> = {
   delete_note: ACTION_IDS.note_request_delete,
   undo_delete: ACTION_IDS.note_undo_delete,
   recently_deleted: ACTION_IDS.trash_open,
+  move_to_folder: ACTION_IDS.filetree_request_move,
   duplicate_note: ACTION_IDS.file_duplicate,
   copy_as_markdown: ACTION_IDS.note_copy_markdown,
   copy_as_html: ACTION_IDS.note_copy_html,

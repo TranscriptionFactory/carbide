@@ -60,6 +60,7 @@ export type CommandId =
   | "delete_note"
   | "undo_delete"
   | "recently_deleted"
+  | "move_to_folder"
   | "duplicate_note"
   | "copy_as_markdown"
   | "copy_as_html"

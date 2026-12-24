@@ -285,7 +285,7 @@ mod specta_export {
                 crate::features::canvas::extract_canvas_links,
                 crate::features::canvas::extract_canvas_text,
                 crate::features::canvas::rewrite_canvas_file_refs,
-                crate::features::canvas::rewrite_canvas_refs_for_rename,
+                crate::features::canvas::rewrite_canvas_refs_for_moves,
                 crate::features::canvas::watched_board::watched_board_status,
                 crate::features::canvas::watched_board::watched_board_issue,
                 crate::features::canvas::watched_board::watched_board_revoke,

@@ -12,9 +12,10 @@ import type { EditOperation } from "$lib/features/assistant/types/edit_operation
 import {
   is_path_same_or_descendant,
   rebase_path,
+  type PathMove,
 } from "$lib/shared/utils/path";
 
-export type PathMove = { from: string; to: string };
+export type { PathMove };
 
 // The moves happened together, so each path takes one move: a swap of two notes
 // must not bring a proposal back to its old note.

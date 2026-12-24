@@ -72,4 +72,5 @@
   on_select_folder={(path: string) =>
     void action_registry.execute(ACTION_IDS.ui_select_folder, path)}
   manage_actions={false}
+  shows_reveal={false}
 />

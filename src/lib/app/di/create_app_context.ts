@@ -1,6 +1,7 @@
 import { set_toast_sink } from "$lib/shared/ui/toast_sink";
 import type { Ports } from "$lib/app/di/app_ports";
 import { create_app_stores } from "$lib/app/bootstrap/create_app_stores";
+import type { PathMove } from "$lib/shared/utils/path";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { register_actions } from "$lib/app/action_registry/register_actions";
@@ -823,7 +824,6 @@ export function create_app_context(input: {
     input.ports.vault_settings,
     stores.vault,
     stores.tab,
-    stores.notes,
     note_service,
   );
 
@@ -1073,6 +1073,10 @@ export function create_app_context(input: {
     workspace_reconcile,
     secondary_editor: () => secondary_editor_manager.get_editor(),
     on_paths_moved,
+    on_files_moved: (moves: readonly PathMove[]) => {
+      document_service.follow_moves(moves);
+      void action_registry.execute(ACTION_IDS.canvas_repair_refs, moves);
+    },
     chats_scoped_to: (path: string) =>
       stores.assistant_chat.chats_scoped_to(path),
     stores: {
@@ -1168,9 +1172,7 @@ export function create_app_context(input: {
           );
         },
         async delete_note(note_path) {
-          const note = stores.notes.notes.find(
-            (entry) => entry.path === note_path,
-          );
+          const note = await note_service.find_note(as_note_path(note_path));
           if (!note) throw new Error("Note not found");
           return note_service.delete_note(note);
         },

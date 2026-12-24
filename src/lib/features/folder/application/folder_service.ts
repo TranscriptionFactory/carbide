@@ -16,14 +16,20 @@ import type {
 } from "$lib/features/folder/types/folder_service_result";
 import type { MoveConflictPolicy, MoveItem } from "$lib/shared/types/filetree";
 import { PAGE_SIZE } from "$lib/shared/constants/pagination";
+import { is_linked_note_path } from "$lib/shared/types/note";
 import { error_message } from "$lib/shared/utils/error_message";
 import {
   is_path_same_or_descendant,
+  note_name_from_path,
   paths_equal_ignore_case,
 } from "$lib/shared/utils/path";
 import { create_logger } from "$lib/shared/utils/logger";
 import { move_destination_path } from "$lib/features/folder/domain/filetree";
-import { as_note_path, type VaultId } from "$lib/shared/types/ids";
+import {
+  as_note_path,
+  type NotePath,
+  type VaultId,
+} from "$lib/shared/types/ids";
 import {
   run_link_repair_operation,
   type LinkRepairService,
@@ -260,12 +266,7 @@ export class FolderService {
       new_path: new_note_path,
     });
 
-    const renamed_note = this.notes_store.notes.find(
-      (note) => note.path === new_note_path,
-    );
-    if (renamed_note) {
-      this.notes_store.rename_recent_note(old_note_path, renamed_note);
-    }
+    this.repath_recent_note(old_note_path, new_note_path);
 
     this.tab_store.update_tab_path(old_note_path, new_note_path);
   }
@@ -274,6 +275,22 @@ export class FolderService {
   // the index.
   follow_move(item: MoveItem, new_path: string): void {
     this.apply_move_result_sync(item, { path: item.path, new_path });
+  }
+
+  private repath_recent_note(old_path: NotePath, new_path: NotePath): void {
+    const { notes, recent_notes } = this.notes_store;
+    const renamed_note = notes.find((note) => note.path === new_path);
+    const recent_note = recent_notes.find((note) => note.path === old_path);
+    if (renamed_note) {
+      this.notes_store.rename_recent_note(old_path, renamed_note);
+    } else if (recent_note) {
+      this.notes_store.rename_recent_note(old_path, {
+        ...recent_note,
+        id: new_path,
+        path: new_path,
+        name: note_name_from_path(new_path),
+      });
+    }
   }
 
   private async apply_move_result_index(
@@ -633,6 +650,25 @@ export class FolderService {
       },
       show_hidden_files,
     );
+  }
+
+  async load_indexed_paths(): Promise<void> {
+    const vault_id = this.get_active_vault_id();
+    if (!vault_id) return;
+    try {
+      const paths = await this.index_port.list_note_paths_by_prefix(
+        vault_id,
+        "",
+      );
+      if (this.get_active_vault_id() !== vault_id) return;
+      this.notes_store.set_indexed_paths(
+        paths.filter((path) => !is_linked_note_path(path)),
+      );
+    } catch (error) {
+      log.warn("List of the indexed files failed", {
+        error: error_message(error),
+      });
+    }
   }
 
   async clear_folder_cache(): Promise<void> {

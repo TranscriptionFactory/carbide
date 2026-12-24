@@ -1,3 +1,4 @@
+import { path_after_moves, type PathMove } from "$lib/shared/utils/path";
 import type { CanvasPort } from "$lib/features/canvas/ports";
 import type {
   CanvasStore,
@@ -475,16 +476,34 @@ export class CanvasService {
     return this.canvas_port.read_svg_preview(vault_id, file_path);
   }
 
-  async repair_canvas_refs(
-    vault_id: string,
-    old_path: string,
-    new_path: string,
-  ): Promise<void> {
-    await this.canvas_port.rewrite_refs_for_rename(
-      vault_id,
-      old_path,
-      new_path,
-    );
+  // The open boards take their new path before the first await, so that no save
+  // can write to the old one.
+  async follow_moves(moves: readonly PathMove[]): Promise<void> {
+    const vault_id = this.vault_store.vault?.id;
+    if (!vault_id || moves.length === 0) return;
+    const reloads = [...this.canvas_store.states.values()].flatMap((state) => {
+      const new_path = path_after_moves(state.file_path, moves);
+      if (state.vault_id !== vault_id || new_path === state.file_path) {
+        return [];
+      }
+      this.reads.delete(state.tab_id);
+      this.canvas_store.rename_state(state.tab_id, new_path);
+      return state.status === "loading"
+        ? [
+            this.load_canvas(
+              new_path,
+              new_path,
+              vault_id,
+              state.file_type,
+              true,
+            ),
+          ]
+        : [];
+    });
+    await Promise.all([
+      ...reloads,
+      this.canvas_port.rewrite_refs_for_moves(vault_id, moves),
+    ]);
   }
 
   async load_file_node_contents(tab_id: string): Promise<void> {

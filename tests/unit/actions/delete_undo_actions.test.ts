@@ -524,6 +524,129 @@ describe("undoable delete", () => {
     });
   });
 
+  describe("several items of the file tree", () => {
+    const delete_items = (ctx: ReturnType<typeof setup>, paths: string[]) =>
+      ctx.registry.execute(
+        ACTION_IDS.filetree_delete_items,
+        paths.map((path) => ({ path, is_folder: !path.includes(".") })),
+      );
+
+    it("go to the trash with one message, and one Undo restores all", async () => {
+      const ctx = setup();
+      ctx.stores.tab.open_tab(ALPHA, "alpha");
+      ctx.stores.tab.open_tab(OTHER, "other");
+      ctx.stores.notes.set_starred_paths([BETA]);
+
+      await delete_items(ctx, [ALPHA, BETA, OTHER]);
+
+      expect(ctx.vault_notes()).toEqual([]);
+      expect(ctx.tab_ids()).toEqual([]);
+      expect(vi.mocked(toast).mock.calls.map(([message]) => message)).toEqual([
+        "Deleted 3 items",
+      ]);
+
+      const [, options] = vi.mocked(toast).mock.calls[0] as unknown as [
+        string,
+        { action: { onClick: () => void } },
+      ];
+      options.action.onClick();
+      await vi.waitFor(() => {
+        expect(toast.success).toHaveBeenCalledWith("Restored 3 items");
+      });
+      expect(ctx.vault_notes().sort()).toEqual([ALPHA, BETA, OTHER]);
+      expect(ctx.tab_ids()).toEqual([ALPHA, OTHER]);
+      expect(ctx.stores.tab.active_tab_id).toBe(OTHER);
+      expect(ctx.stores.notes.starred_paths).toEqual([BETA]);
+      expect(ctx.stores.notes.deleted_items).toEqual([]);
+    });
+
+    it("are one step for the Undo Delete command, also past the limit of the list", async () => {
+      const ctx = setup();
+      const many = Array.from({ length: 30 }, (_, i) =>
+        as_note_path(`import/n-${String(i)}.md`),
+      );
+      const metas = [OTHER, ...many].map(note_meta);
+      ctx.notes_port._mock_notes.set(ctx.vault.id, metas);
+      ctx.stores.notes.set_notes(metas);
+      await delete_items(ctx, [OTHER]);
+      await delete_items(ctx, many);
+
+      await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+      expect(ctx.vault_notes()).toHaveLength(30);
+      await ctx.registry.execute(ACTION_IDS.note_undo_delete);
+      expect(ctx.vault_notes()).toHaveLength(31);
+    });
+
+    it("take a note one time when its folder is selected too", async () => {
+      const ctx = setup();
+
+      await delete_items(ctx, ["docs", ALPHA]);
+
+      expect(ctx.stores.notes.deleted_items.map((item) => item.path)).toEqual([
+        "docs",
+      ]);
+      expect(ctx.vault_notes()).toEqual([OTHER]);
+    });
+
+    it("include a file that is not a note", async () => {
+      const ctx = setup();
+
+      await delete_items(ctx, ["docs/a.pdf", OTHER]);
+
+      expect(ctx.stores.notes.deleted_items.map((item) => item.path)).toEqual([
+        "docs/a.pdf",
+        OTHER,
+      ]);
+      expect(ctx.vault_notes()).toEqual([ALPHA, BETA]);
+    });
+
+    it("stay one by one when a delete fails, and the others go", async () => {
+      const ctx = setup();
+      const delete_note = ctx.notes_port.delete_note.bind(ctx.notes_port);
+      ctx.notes_port.delete_note = (vault_id, path) =>
+        path === BETA
+          ? Promise.reject(new Error("permission denied"))
+          : delete_note(vault_id, path);
+
+      await delete_items(ctx, [ALPHA, BETA, OTHER]);
+
+      expect(ctx.vault_notes()).toEqual([BETA]);
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+        "Couldn't delete beta",
+        expect.anything(),
+      );
+      expect(vi.mocked(toast).mock.calls.map(([message]) => message)).toEqual([
+        "Deleted 2 items",
+      ]);
+    });
+  });
+
+  describe("a note that the caller knows only by its path", () => {
+    it.each([
+      ["loaded", [ALPHA, BETA, OTHER]],
+      ["in a folder that the tree did not load", [OTHER]],
+    ])("goes to the trash with Undo when it is %s", async (_case, loaded) => {
+      const ctx = setup();
+      ctx.stores.notes.set_notes(loaded.map(note_meta));
+
+      await ctx.registry.execute(ACTION_IDS.note_request_delete, ALPHA);
+
+      expect(ctx.vault_notes()).toEqual([BETA, OTHER]);
+      expect(ctx.stores.notes.deleted_items).toMatchObject([{ path: ALPHA }]);
+    });
+
+    it("shows a message when the note does not exist", async () => {
+      const ctx = setup();
+      ctx.notes_port.read_note = () =>
+        Promise.reject(new Error("note not found"));
+
+      await ctx.registry.execute(ACTION_IDS.note_request_delete, "gone.md");
+
+      expect(toast.error).toHaveBeenCalledWith("Note no longer exists");
+      expect(ctx.stores.notes.deleted_items).toEqual([]);
+    });
+  });
+
   describe("a folder with two notes", () => {
     it("closes the tabs of the notes inside and offers Undo", async () => {
       const ctx = setup();
@@ -675,7 +798,7 @@ describe("undoable delete", () => {
         "Couldn't delete alpha",
         expect.objectContaining({
           description:
-            "Its unsaved changes could not be saved. Nothing was deleted.",
+            "Its unsaved changes could not be saved. It was not deleted.",
         }),
       );
       expect(toast).not.toHaveBeenCalled();
@@ -776,7 +899,7 @@ describe("undoable delete", () => {
         "Couldn't delete docs",
         expect.objectContaining({
           description:
-            "Its unsaved changes could not be saved. Nothing was deleted.",
+            "Its unsaved changes could not be saved. It was not deleted.",
         }),
       );
       expect(toast).not.toHaveBeenCalled();

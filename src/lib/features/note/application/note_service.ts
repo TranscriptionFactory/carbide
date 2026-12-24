@@ -30,10 +30,12 @@ import { error_message } from "$lib/shared/utils/error_message";
 import {
   create_untitled_open_note,
   is_draft_note_path,
+  replace_untitled_title,
 } from "$lib/features/note/domain/ensure_open_note";
 import {
   is_path_same_or_descendant,
   normalize_path_key,
+  note_name_from_path,
   parent_folder_path,
   paths_equal_ignore_case,
 } from "$lib/shared/utils/path";
@@ -118,6 +120,7 @@ export class NoteService {
   private readonly enqueue_write = create_write_queue();
   private readonly moves = new Set<PathWork>();
   private readonly writes = new Set<PathWork>();
+  private readonly names_of_drafts = new Map<NotePath, string>();
   private open_abort: AbortController | null = null;
   private readonly latest_reloads = new Map<NotePath, symbol>();
   private active_save_count = 0;
@@ -251,6 +254,27 @@ export class NoteService {
       committed = true;
     });
     return committed;
+  }
+
+  // The notes store lists only the folders that the tree loaded.
+  async find_note(note_path: NotePath): Promise<NoteMeta | null> {
+    const loaded = this.notes_store.notes.find(
+      (note) => note.path === note_path,
+    );
+    if (loaded) return loaded;
+    const vault_id = this.get_active_vault_id();
+    if (!vault_id) return null;
+    try {
+      return (await this.notes_port.read_note(vault_id, note_path)).meta;
+    } catch (error) {
+      if (!this.is_not_found_error(error)) {
+        log.warn("Note lookup failed", {
+          note_path,
+          error: error_message(error),
+        });
+      }
+      return null;
+    }
   }
 
   async read_note(vault_id: VaultId, note_id: NoteId): Promise<NoteDoc> {
@@ -735,6 +759,28 @@ export class NoteService {
     this.notes_store.remove_recent_note(as_note_path(path));
   }
 
+  async trash_file(path: string): Promise<TrashDeleteResult> {
+    const vault_id = this.get_active_vault_id();
+    if (!vault_id) return { status: "skipped" };
+    const file_path = as_note_path(path);
+    try {
+      const removed = this.notes_store.capture_subtree(path);
+      this.on_file_written?.(path, { kind: "removal" });
+      const { trash_id } = await this.notes_port.delete_note(
+        vault_id,
+        file_path,
+      );
+      this.run_index_update_in_background(`Index removal for ${path}`, () =>
+        this.index_port.remove_note(vault_id, file_path),
+      );
+      this.notes_store.remove_recent_note(file_path);
+      this.notes_store.forget_indexed_path(path);
+      return { status: "deleted", trash_id, removed };
+    } catch (error) {
+      return { status: "failed", error: error_message(error) };
+    }
+  }
+
   async delete_note(note: NoteMeta): Promise<TrashDeleteResult> {
     const vault_id = this.get_active_vault_id();
     if (!vault_id) {
@@ -1083,6 +1129,7 @@ export class NoteService {
     this.begin_save_operation();
 
     try {
+      this.name_untitled_note(save_context.session, plan_decision.plan);
       if (!options.raw) {
         await this.apply_format_on_save(
           save_context.session,
@@ -1288,6 +1335,23 @@ export class NoteService {
       return;
     }
     session.editor_store.set_markdown(flushed.note_id, flushed.markdown);
+  }
+
+  private name_untitled_note(
+    { editor_store, editor_service }: SaveSession,
+    plan: SavePlan,
+  ) {
+    if (plan.kind !== "save_untitled") return;
+    const { meta, markdown } = plan.open_note;
+    const name = note_name_from_path(plan.target_path);
+    const refused_name = this.names_of_drafts.get(meta.path);
+    const named = replace_untitled_title(markdown, name, refused_name);
+    if (named === markdown) return;
+    this.names_of_drafts.set(meta.path, name);
+    const named_markdown = as_markdown_text(named);
+    editor_store.set_markdown(meta.id, named_markdown);
+    editor_service.sync_visual_from_markdown_undoable(named_markdown);
+    plan.open_note = { ...plan.open_note, markdown: named_markdown };
   }
 
   // Runs the formatter on the snapshot about to be written and pushes the

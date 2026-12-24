@@ -38,12 +38,25 @@ type DeleteTarget = {
   label: string;
 };
 
+type Deletion = {
+  target: DeleteTarget;
+  run_delete: () => Promise<TrashDeleteResult>;
+};
+
 function announce_deleted_item(
   input: ActionRegistrationInput,
   item: DeletedItem,
   message: string,
 ) {
   input.stores.notes.push_deleted_item(item);
+  offer_undo(input, item, message);
+}
+
+function offer_undo(
+  input: ActionRegistrationInput,
+  item: DeletedItem,
+  message: string,
+) {
   toast(message, {
     duration: UNDO_TOAST_DURATION_MS,
     action: {
@@ -144,14 +157,53 @@ export async function delete_with_undo(
   target: DeleteTarget,
   run_delete: () => Promise<TrashDeleteResult>,
 ): Promise<boolean> {
+  const item = await move_to_trash(input, { target, run_delete });
+  if (!item) return false;
+  announce_deleted_item(input, item, `Deleted ${target.label}`);
+  return true;
+}
+
+// An item that cannot be deleted shows its own message and stays. The others go
+// to the trash, with one Undo for all of them.
+export async function delete_batch_with_undo(
+  input: ActionRegistrationInput,
+  deletions: Deletion[],
+): Promise<void> {
+  const { notes, vault } = input.stores;
+  const vault_id = vault.vault?.id;
+  const batch_id = crypto.randomUUID();
+  const items: DeletedItem[] = [];
+  for (const deletion of deletions) {
+    if (vault.vault?.id !== vault_id) return;
+    const item = await move_to_trash(input, deletion);
+    if (vault.vault?.id !== vault_id) return;
+    if (!item) continue;
+    items.push(item);
+    notes.push_deleted_item({ ...item, batch_id });
+  }
+  const last = items.at(-1);
+  if (!last) return;
+  offer_undo(
+    input,
+    last,
+    items.length === 1
+      ? `Deleted ${last.label}`
+      : `Deleted ${String(items.length)} items`,
+  );
+}
+
+async function move_to_trash(
+  input: ActionRegistrationInput,
+  { target, run_delete }: Deletion,
+): Promise<DeletedItem | null> {
   const { stores } = input;
   const flush_failure = await flush_dirty_buffers_under(input, target.path);
   if (flush_failure) {
     toast_error(`Couldn't delete ${target.label}`, flush_failure, {
       description:
-        "Its unsaved changes could not be saved. Nothing was deleted.",
+        "Its unsaved changes could not be saved. It was not deleted.",
     });
-    return false;
+    return null;
   }
   const closed_tabs = stores.tab.close_tabs_under_path(target.path);
   const proposal_ids = live_proposals_under(
@@ -168,7 +220,7 @@ export async function delete_with_undo(
     if (result.status === "failed") {
       toast_error(`Couldn't delete ${target.label}`, result.error);
     }
-    return false;
+    return null;
   }
 
   lose_deleted_notes(stores.assistant_proposals, proposal_ids);
@@ -176,19 +228,14 @@ export async function delete_with_undo(
   if (closed_tabs) {
     await open_active_tab_note(input);
   }
-  announce_deleted_item(
-    input,
-    {
-      ...target,
-      trash_id: result.trash_id,
-      removed: result.removed,
-      closed_tabs,
-      proposal_ids,
-      chat_ids,
-    },
-    `Deleted ${target.label}`,
-  );
-  return true;
+  return {
+    ...target,
+    trash_id: result.trash_id,
+    removed: result.removed,
+    closed_tabs,
+    proposal_ids,
+    chat_ids,
+  };
 }
 
 // A saved view or a saved query: a file with its own list, not a row of the
@@ -328,23 +375,54 @@ export async function undo_deleted_item(
   input: ActionRegistrationInput,
   trash_id?: string,
 ) {
-  const item = input.stores.notes.take_deleted_item(trash_id);
-  if (item) await restore_item(input, item);
+  const { notes, vault } = input.stores;
+  const vault_id = vault.vault?.id;
+  const batch = notes.take_deleted_batch(trash_id);
+  const [only] = batch;
+  if (only && batch.length === 1) {
+    await restore_and_announce(input, only);
+    return;
+  }
+
+  let restored = 0;
+  let renamed = 0;
+  // A snapshot of closed tabs fits only the tabs that its own delete left.
+  for (const item of batch.toReversed()) {
+    if (vault.vault?.id !== vault_id) return;
+    const restored_path = await restore_item(input, item);
+    if (restored_path === null) continue;
+    restored += 1;
+    if (restored_path !== item.path) renamed += 1;
+  }
+  if (restored === 0) return;
+  toast.success(
+    renamed === 0
+      ? `Restored ${String(restored)} items`
+      : `Restored ${String(restored)} items, ${String(renamed)} with a new name`,
+  );
+}
+
+async function restore_and_announce(
+  input: ActionRegistrationInput,
+  item: DeletedItem,
+): Promise<void> {
+  const restored_path = await restore_item(input, item);
+  if (restored_path !== null) announce_restored_item(item, restored_path);
 }
 
 async function restore_item(
   input: ActionRegistrationInput,
   item: DeletedItem,
-): Promise<void> {
+): Promise<string | null> {
   const { stores, services } = input;
   const vault_id = stores.vault.vault?.id;
   const result = await services.note.restore_deleted_item(item);
   if (result.status === "skipped") {
-    return;
+    return null;
   }
   if (result.status === "failed") {
     toast_error(`Couldn't restore ${item.label}`, result.error);
-    return;
+    return null;
   }
 
   follow_moved_paths(input, vault_id, [{ from: item.path, to: result.path }], {
@@ -359,7 +437,7 @@ async function restore_item(
     await open_active_tab_note(input);
   }
   await list_saved_files_again(input, result.path);
-  announce_restored_item(item, result.path);
+  return result.path;
 }
 
 async function list_saved_files_again(
@@ -387,5 +465,5 @@ export async function restore_trashed_entry(
     removed: { notes: [], files: [], folder_paths: [], starred_paths: [] },
     closed_tabs: null,
   };
-  await restore_item(input, item);
+  await restore_and_announce(input, item);
 }

@@ -73,7 +73,7 @@ function mount() {
       watched_board_revoke: vi.fn(),
       read_camera: () => Promise.resolve(null),
       write_camera: vi.fn(),
-      rewrite_refs_for_rename: vi.fn(),
+      rewrite_refs_for_moves: vi.fn(),
       read_svg_preview: vi.fn(),
       write_svg_preview: vi.fn(),
     },

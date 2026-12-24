@@ -650,25 +650,34 @@ export class TabStore {
     }
   }
 
+  private rename_document_tabs(
+    rename_path: (path: string) => string | null,
+    file_type?: string,
+  ): boolean {
+    const renames = new Map<TabId, TabId>();
+    this.tabs = this.#tabs.map((tab) => {
+      if (tab.kind !== "document") return tab;
+      const new_path = rename_path(tab.file_path);
+      if (new_path === null) return tab;
+      renames.set(tab.id, new_path);
+      return {
+        ...tab,
+        id: new_path,
+        file_path: new_path,
+        title: note_name_from_path(new_path),
+        file_type: file_type ?? tab.file_type,
+      };
+    });
+    this.rekey(renames);
+    return renames.size > 0;
+  }
+
   update_tab_path(old_path: NotePath, new_path: NotePath, file_type?: string) {
-    const document = this.#tabs.find(
-      (tab) => tab.kind === "document" && tab.file_path === old_path,
+    const is_document = this.rename_document_tabs(
+      (path) => (path === old_path ? new_path : null),
+      file_type,
     );
-    if (document?.kind === "document") {
-      this.tabs = this.#tabs.map((tab) =>
-        tab.id === document.id && tab.kind === "document"
-          ? {
-              ...tab,
-              id: new_path,
-              file_path: new_path,
-              title: note_name_from_path(new_path),
-              file_type: file_type ?? document.file_type,
-            }
-          : tab,
-      );
-      this.rekey(new Map([[document.id, new_path]]));
-      return;
-    }
+    if (is_document) return;
     this.rename_note_tabs((path) =>
       paths_equal_ignore_case(path, old_path) ? new_path : null,
     );
@@ -676,11 +685,12 @@ export class TabStore {
 
   update_tab_path_prefix(old_prefix: string, new_prefix: string) {
     const lower_prefix = old_prefix.toLowerCase();
-    this.rename_note_tabs((path) =>
+    const rename_path = (path: string) =>
       path.toLowerCase().startsWith(lower_prefix)
-        ? (`${new_prefix}${path.slice(old_prefix.length)}` as NotePath)
-        : null,
-    );
+        ? `${new_prefix}${path.slice(old_prefix.length)}`
+        : null;
+    this.rename_document_tabs(rename_path);
+    this.rename_note_tabs((path) => rename_path(path) as NotePath | null);
   }
 
   remove_tab_by_path(note_path: NotePath): TabId | null {

@@ -100,6 +100,7 @@ function setup(options: {
   vault_paths: string[];
   loaded_notes?: string[];
   root_folders: string[];
+  all_folders?: string[];
 }) {
   const vault = create_test_vault();
   const vault_store = new VaultStore();
@@ -159,11 +160,19 @@ function setup(options: {
   );
   const registry = new ActionRegistry();
   const on_paths_moved = vi.fn();
+  const on_files_moved = vi.fn();
   register_folder_actions({
     registry,
     stores,
     on_paths_moved,
-    services: { folder, note: { secondary_open_note: () => null } },
+    on_files_moved,
+    services: {
+      folder,
+      note: {
+        secondary_open_note: () => null,
+        list_all_folders: () => Promise.resolve(options.all_folders ?? []),
+      },
+    },
     default_mount_config: {
       reset_app_state: false,
       bootstrap_default_vault_path: null,
@@ -176,6 +185,7 @@ function setup(options: {
     index_port,
     index,
     on_paths_moved,
+    on_files_moved,
     move_items,
     repairs: () =>
       repair_links.mock.calls.map(([, path_map]) =>
@@ -477,5 +487,170 @@ describe("the chat scopes after a move", () => {
         undefined,
       ]);
     });
+  });
+});
+
+describe("the open files and the boards after a move", () => {
+  function run_undo() {
+    const undo = vi.mocked(toast).mock.calls.at(-1)?.[1] as unknown as {
+      action: { onClick: () => void };
+    };
+    undo.action.onClick();
+  }
+
+  it("follow the closed folder, and follow it back after Undo", async () => {
+    const ctx = setup({
+      vault_paths: ["top/sub/a.md"],
+      root_folders: ["dest", "top"],
+    });
+    ctx.stores.tab.open_document_tab("top/sub/p.pdf", "p.pdf", "pdf");
+
+    await ctx.move(["top/sub"], "dest");
+    expect(ctx.on_files_moved.mock.calls).toEqual([
+      [[{ from: "top/sub", to: "dest/sub" }]],
+    ]);
+    expect(ctx.stores.tab.active_tab_id).toBe("dest/sub/p.pdf");
+
+    run_undo();
+    await vi.waitFor(() => {
+      expect(ctx.on_files_moved.mock.calls[1]).toEqual([
+        [{ from: "dest/sub", to: "top/sub" }],
+      ]);
+    });
+    expect(ctx.stores.tab.active_tab_id).toBe("top/sub/p.pdf");
+  });
+
+  it("follow two folders in one call", async () => {
+    const ctx = setup({
+      vault_paths: ["a/1.md", "b/2.md"],
+      root_folders: ["a", "b", "dest"],
+    });
+
+    await ctx.move(["a", "b"], "dest");
+
+    expect(ctx.on_files_moved.mock.calls).toEqual([
+      [
+        [
+          { from: "a", to: "dest/a" },
+          { from: "b", to: "dest/b" },
+        ],
+      ],
+    ]);
+  });
+});
+
+describe("the recent notes after a move of a note that is not loaded", () => {
+  it("get the new path and keep their place", async () => {
+    const ctx = setup({ vault_paths: [], root_folders: ["dest", "top"] });
+    for (const path of ["top/a.md", "top/b.md"]) {
+      ctx.stores.notes.add_recent_note(note_meta(path));
+    }
+
+    await ctx.registry.execute(ACTION_IDS.filetree_move_items, {
+      items: [{ path: "top/a.md", is_folder: false }],
+      target_folder: "dest",
+      overwrite: false,
+    });
+
+    expect(
+      ctx.stores.notes.recent_notes.map(({ id, path, name }) => ({
+        id,
+        path,
+        name,
+      })),
+    ).toEqual([
+      { id: "top/b.md", path: "top/b.md", name: "b" },
+      { id: "dest/a.md", path: "dest/a.md", name: "a" },
+    ]);
+  });
+});
+
+describe("the move dialog", () => {
+  const VAULT = {
+    vault_paths: ["top/sub/a.md", "a/b/c/x.md"],
+    root_folders: ["top", "a"],
+    all_folders: ["a", "a/b", "a/b/c", "top", "top/sub"],
+  };
+
+  async function open_dialog(ctx: ReturnType<typeof setup>, items: MoveItem[]) {
+    await ctx.registry.execute(ACTION_IDS.filetree_request_move, items);
+    await vi.waitFor(() => {
+      expect(ctx.stores.notes.folder_paths).toEqual(VAULT.all_folders);
+    });
+  }
+  const choose = (ctx: ReturnType<typeof setup>, folder: string) =>
+    ctx.registry.execute(ACTION_IDS.filetree_update_move_target, folder);
+  const confirm = (ctx: ReturnType<typeof setup>) =>
+    ctx.registry.execute(ACTION_IDS.filetree_confirm_move);
+
+  it("moves the items into a folder that the tree did not load, with one Undo", async () => {
+    const ctx = setup(VAULT);
+    await open_dialog(ctx, [
+      { path: "top/sub", is_folder: true },
+      { path: "top/n.md", is_folder: false },
+    ]);
+
+    await choose(ctx, "a/b/c");
+    await confirm(ctx);
+
+    expect(ctx.stores.ui.move_items_dialog.open).toBe(false);
+    expect(ctx.move_items.mock.calls.map((call) => call.slice(1))).toEqual([
+      [
+        [
+          { path: "top/sub", is_folder: true },
+          { path: "top/n.md", is_folder: false },
+        ],
+        "a/b/c",
+        "fail",
+      ],
+    ]);
+    expect(vi.mocked(toast).mock.calls.at(-1)?.[0]).toBe("Moved 2 items to c");
+  });
+
+  it("does not move to a folder that does not exist", async () => {
+    const ctx = setup(VAULT);
+    await open_dialog(ctx, [{ path: "top/sub", is_folder: true }]);
+
+    await choose(ctx, "a/bb");
+    await confirm(ctx);
+
+    expect(ctx.stores.ui.move_items_dialog.open).toBe(true);
+    expect(ctx.move_items).not.toHaveBeenCalled();
+  });
+
+  it("leaves out the items that are in the folder already", async () => {
+    const ctx = setup(VAULT);
+    await open_dialog(ctx, [
+      { path: "a/y.md", is_folder: false },
+      { path: "top/n.md", is_folder: false },
+    ]);
+
+    await choose(ctx, "a");
+    await confirm(ctx);
+
+    expect(ctx.move_items.mock.calls[0]?.[1]).toEqual([
+      { path: "top/n.md", is_folder: false },
+    ]);
+  });
+
+  it("takes the open file for the command of the palette", async () => {
+    const ctx = setup(VAULT);
+    ctx.stores.tab.open_document_tab("top/p.pdf", "p.pdf", "pdf");
+
+    await ctx.registry.execute(ACTION_IDS.filetree_request_move);
+
+    expect(ctx.stores.ui.move_items_dialog).toMatchObject({
+      open: true,
+      items: [{ path: "top/p.pdf", is_folder: false }],
+    });
+  });
+
+  it("does not open for a draft or with no open file", async () => {
+    const ctx = setup(VAULT);
+    await ctx.registry.execute(ACTION_IDS.filetree_request_move);
+    ctx.stores.tab.open_tab(as_note_path("draft:1:Untitled-1"), "Untitled-1");
+    await ctx.registry.execute(ACTION_IDS.filetree_request_move);
+
+    expect(ctx.stores.ui.move_items_dialog.open).toBe(false);
   });
 });

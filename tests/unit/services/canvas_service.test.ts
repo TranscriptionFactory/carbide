@@ -13,7 +13,7 @@ type CanvasPortMocks = {
   write_file: ReturnType<typeof vi.fn>;
   read_camera: ReturnType<typeof vi.fn>;
   write_camera: ReturnType<typeof vi.fn>;
-  rewrite_refs_for_rename: ReturnType<typeof vi.fn>;
+  rewrite_refs_for_moves: ReturnType<typeof vi.fn>;
   read_svg_preview: ReturnType<typeof vi.fn>;
   write_svg_preview: ReturnType<typeof vi.fn>;
 };
@@ -24,7 +24,7 @@ function make_port(overrides: Partial<CanvasPort> = {}) {
     write_file: vi.fn().mockResolvedValue(undefined),
     read_camera: vi.fn().mockResolvedValue(null),
     write_camera: vi.fn().mockResolvedValue(undefined),
-    rewrite_refs_for_rename: vi.fn().mockResolvedValue(0),
+    rewrite_refs_for_moves: vi.fn().mockResolvedValue(0),
     read_svg_preview: vi.fn().mockResolvedValue(null),
     write_svg_preview: vi.fn().mockResolvedValue(undefined),
   };
@@ -37,8 +37,8 @@ function make_port(overrides: Partial<CanvasPort> = {}) {
       base_mocks.read_camera) as CanvasPortMocks["read_camera"],
     write_camera: (overrides.write_camera ??
       base_mocks.write_camera) as CanvasPortMocks["write_camera"],
-    rewrite_refs_for_rename: (overrides.rewrite_refs_for_rename ??
-      base_mocks.rewrite_refs_for_rename) as CanvasPortMocks["rewrite_refs_for_rename"],
+    rewrite_refs_for_moves: (overrides.rewrite_refs_for_moves ??
+      base_mocks.rewrite_refs_for_moves) as CanvasPortMocks["rewrite_refs_for_moves"],
     read_svg_preview: (overrides.read_svg_preview ??
       base_mocks.read_svg_preview) as CanvasPortMocks["read_svg_preview"],
     write_svg_preview: (overrides.write_svg_preview ??
