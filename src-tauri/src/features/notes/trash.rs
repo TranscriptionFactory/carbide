@@ -123,6 +123,8 @@ pub fn restore_from_trash(
     let meta = read_meta(&entry_dir)
         .map_err(|e| format!("cannot restore trash entry {trash_id}: {e}"))?;
     let original = super::service::safe_vault_abs(vault_root, &meta.original_path)?;
+    check_restore_target(vault_root, &original)
+        .map_err(|e| format!("cannot restore {}: {e}", meta.original_path))?;
     if let Some(parent) = original.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot restore {}: {e}", meta.original_path))?;
@@ -137,6 +139,46 @@ pub fn restore_from_trash(
         path: restored_path,
         is_dir: meta.is_dir,
     })
+}
+
+/// A vault from another person can hold a planted entry. Git puts no file below
+/// `.git` on a clone, so a restore must not do it either.
+fn check_restore_target(vault_root: &Path, target: &Path) -> Result<(), String> {
+    let vault = super::service::canonical_vault_root(vault_root)?;
+    let present = target
+        .ancestors()
+        .skip(1)
+        .find(|folder| std::fs::symlink_metadata(folder).is_ok())
+        .ok_or("its folder has no parent")?;
+    let real = present
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", present.display()))?;
+    let real_folder = real
+        .strip_prefix(&vault)
+        .map_err(|_| format!("its folder leads to {}, which is not in the vault", real.display()))?;
+    let written = target.strip_prefix(&vault).map_err(|e| e.to_string())?;
+    let is_in_git = |path: &Path| path.to_string_lossy().split(['/', '\\']).any(is_git_name);
+    if is_in_git(real_folder) || is_in_git(written) {
+        return Err("it is in a .git folder".to_string());
+    }
+    Ok(())
+}
+
+/// Windows and macOS open `.git` also under these names: other letter case, dots
+/// and spaces at the end, a stream after `:`, the short name `git~1`, and
+/// characters that the file system of macOS ignores.
+fn is_git_name(segment: &str) -> bool {
+    let is_ignored = |c: char| {
+        matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{206a}'..='\u{206f}' | '\u{feff}')
+    };
+    let plain: String = segment.chars().filter(|c| !is_ignored(*c)).collect();
+    let name = plain.split(':').next().unwrap_or_default();
+    let name = name.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    let is_short_name = name
+        .strip_prefix("git~")
+        .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()));
+    name == ".git" || is_short_name
 }
 
 // An occupied original path restores next to it under the same de-duplicated

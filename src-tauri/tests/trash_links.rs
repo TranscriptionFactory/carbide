@@ -262,3 +262,92 @@ fn a_browsed_folder_keeps_its_trash_in_the_home_folder_also_behind_a_state_folde
         assert!(!fixture.vault.join(".carbide").exists());
     }
 }
+
+fn plant_entry(fixture: &Fixture, original_path: &str) -> String {
+    let id = format!("{OLD_MS}-0");
+    write_entry(&fixture.trash().join(&id), original_path);
+    id
+}
+
+fn assert_restore_is_refused(fixture: &Fixture, original_path: &str) {
+    let id = plant_entry(fixture, original_path);
+
+    let error = restore_from_trash(&fixture.trash(), &fixture.vault, &id)
+        .map(|restored| restored.path)
+        .expect_err(original_path);
+
+    assert!(error.contains(original_path), "{error}");
+    assert!(fixture.trash().join(&id).join("payload").is_file(), "{original_path}");
+}
+
+#[test]
+fn a_restore_puts_nothing_into_a_git_folder() {
+    let fixture = Fixture::new();
+    fs::create_dir_all(fixture.vault.join(".git/hooks")).expect("git folder");
+    fs::create_dir_all(fixture.vault.join("sub")).expect("folder");
+    symlink("../.git/hooks", fixture.vault.join("sub/tools")).expect("link");
+
+    for path in [
+        ".git/hooks/pre-commit",
+        ".GIT/hooks/pre-commit",
+        ".git",
+        "sub/.git/config",
+        "sub/tools/pre-commit",
+        "sub/.git./config",
+        "sub/.git /config",
+        "sub/GIT~1/config",
+        "sub/.git::$INDEX_ALLOCATION/config",
+        "sub/.g\u{200c}it/config",
+    ] {
+        assert_restore_is_refused(&fixture, path);
+    }
+
+    assert_eq!(fs::read_dir(fixture.vault.join(".git/hooks")).expect("hooks").count(), 0);
+    assert_eq!(fs::read_dir(fixture.vault.join("sub")).expect("sub").count(), 1);
+}
+
+#[test]
+fn a_restore_does_not_leave_the_vault_through_a_folder_link() {
+    let fixture = Fixture::new();
+    symlink(&fixture.area, fixture.vault.join("docs")).expect("link");
+    symlink("../missing", fixture.vault.join("dead")).expect("link");
+
+    for path in ["docs/x.md", "docs/new/deep/x.md", "dead/x.md"] {
+        assert_restore_is_refused(&fixture, path);
+    }
+
+    fixture.assert_nothing_outside_changed();
+}
+
+#[test]
+fn a_restore_accepts_a_folder_link_that_stays_in_the_vault_and_a_hidden_file() {
+    let fixture = Fixture::new();
+    fs::create_dir_all(fixture.vault.join("real")).expect("folder");
+    symlink("real", fixture.vault.join("alias")).expect("link");
+
+    for path in [
+        "alias/x.md",
+        ".github/x.md",
+        ".gitignore",
+        ".carbide/bases/mine.json",
+        "digit~1/git~x.md",
+    ] {
+        let id = plant_entry(&fixture, path);
+        let restored = restore_from_trash(&fixture.trash(), &fixture.vault, &id).expect(path);
+        assert_eq!(restored.path, path);
+        assert_eq!(read(&fixture.vault.join(path)), "old text");
+    }
+}
+
+#[test]
+fn a_restore_of_a_hidden_file_replaces_no_file() {
+    let fixture = Fixture::new();
+    write(&fixture.vault.join(".envrc"), "present");
+    let id = plant_entry(&fixture, ".envrc");
+
+    let restored = restore_from_trash(&fixture.trash(), &fixture.vault, &id).expect("restore");
+
+    assert_eq!(read(&fixture.vault.join(".envrc")), "present");
+    assert_ne!(restored.path, ".envrc");
+    assert_eq!(read(&fixture.vault.join(&restored.path)), "old text");
+}
