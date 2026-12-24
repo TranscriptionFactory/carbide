@@ -42,6 +42,7 @@ fn handle_file_open(app: &tauri::AppHandle, path: String) {
 }
 
 async fn shutdown_managed_processes(app: &tauri::AppHandle) {
+    features::pipeline::probe_process::APP_PROBES.shutdown();
     let ai_streams = app.state::<features::ai::stream::AiStreamState>();
     let ai_runs = app.state::<features::ai::service::AiExecState>();
     tokio::join!(ai_streams.shutdown(), ai_runs.shutdown());
