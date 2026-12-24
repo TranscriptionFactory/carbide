@@ -38,14 +38,7 @@ impl McpRouter {
     }
 
     pub fn with_app(app: AppHandle) -> Self {
-        Self {
-            initialized: false,
-            app: Some(app),
-            session_vault: None,
-            session_policy: Arc::default(),
-            rag_answer_limit: tools::rag::DEFAULT_ANSWER_LIMIT,
-            run_ended: Arc::default(),
-        }
+        Self { app: Some(app), ..Self::new() }
     }
 
     /// The vault for a call that names none. Without it, the vault that is open

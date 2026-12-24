@@ -6,7 +6,7 @@ use tauri::Manager;
 
 use crate::features::mcp::auth;
 use crate::features::mcp::http::{HttpServerState, DEFAULT_PORT};
-use crate::shared::io_utils::atomic_write_with_mode;
+use crate::shared::io_utils::{atomic_write_with_mode, current_mode};
 use crate::shared::storage;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -164,18 +164,6 @@ fn write_config(path: &Path, content: &str, mode: Option<u32>) -> Result<(), Str
     let target = config_target(path)?;
     atomic_write_with_mode(&target, content.as_bytes(), mode)
         .map_err(|e| format!("Failed to write {}: {}", path.display(), e))
-}
-
-#[cfg(unix)]
-fn current_mode(path: &Path) -> Option<u32> {
-    use std::os::unix::fs::PermissionsExt;
-    let metadata = std::fs::metadata(path).ok()?;
-    Some(metadata.permissions().mode() & 0o777)
-}
-
-#[cfg(not(unix))]
-fn current_mode(_path: &Path) -> Option<u32> {
-    None
 }
 
 pub fn write_claude_desktop_config(token: &str) -> Result<SetupResult, String> {

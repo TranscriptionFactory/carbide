@@ -333,6 +333,16 @@ pub fn resolve_node_for_shim(shim_path: &str, path_env: &str) -> Option<String> 
     }
 }
 
+/// The program to start, and the PATH that also has the folder of the program.
+pub fn program_and_path(probe: CliProbe, command: &str, path: String) -> (String, String) {
+    let program = probe.resolved_path.unwrap_or_else(|| command.to_string());
+    let path = std::path::Path::new(&program)
+        .parent()
+        .map(|parent| path_with_dir_prepended(parent, &path))
+        .unwrap_or(path);
+    (program, path)
+}
+
 pub fn path_with_dir_prepended(dir: &std::path::Path, path: &str) -> String {
     let mut dirs = vec![dir.to_path_buf()];
     dirs.extend(std::env::split_paths(path).filter(|p| p != dir));
@@ -480,13 +490,7 @@ fn pipeline_command(run: &PipelineRun) -> Result<std::process::Command, String> 
             _ => format!("Command not found: {}", run.command),
         });
     }
-    let program = resolved
-        .resolved_path
-        .unwrap_or_else(|| run.command.clone());
-    let path = std::path::Path::new(&program)
-        .parent()
-        .map(|parent| path_with_dir_prepended(parent, &path))
-        .unwrap_or(path);
+    let (program, path) = program_and_path(resolved, &run.command, path);
 
     let mut cmd = no_window_cmd(&program);
     cmd.args(&run.args)

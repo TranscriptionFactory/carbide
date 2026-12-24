@@ -10,7 +10,7 @@ use tokio::sync::{oneshot, OnceCell};
 
 use crate::features::mcp::auth;
 use crate::features::mcp::router::McpRouter;
-use crate::features::mcp::tools::notes::{page_note, shown_mtime, NotePage};
+use crate::features::mcp::tools::notes::{page_note, shown_mtime, NotePage, PAGED_READS};
 use crate::features::mcp::types::{ContentBlock, ToolDefinition, ToolResult};
 
 use super::permissions::{
@@ -235,9 +235,6 @@ fn with_data(text: String, data: &str) -> String {
     format!("{text}\n{data}")
 }
 
-/// The tools whose result is the text of a note.
-const PAGED_TOOLS: [&str; 2] = ["read_note", "read_note_version"];
-
 fn note_key(vault: &VaultRoot, args: &Value, path_field: &str) -> Option<NoteKey> {
     let path = args.get(path_field)?.as_str()?;
     let vault_id = args
@@ -304,7 +301,7 @@ impl NoteReads {
         };
         let mut call = PreparedCall { args: args.cloned(), page: None, changed, renamed_to };
         let fields = call.args.as_mut().and_then(Value::as_object_mut);
-        let Some(fields) = fields.filter(|_| PAGED_TOOLS.contains(&name)) else {
+        let Some(fields) = fields.filter(|_| PAGED_READS.contains(&name)) else {
             return call;
         };
         let number = |value: Option<&Value>| value.and_then(Value::as_u64).map(|n| n as usize);
@@ -741,6 +738,25 @@ where
     Some(FinishedCall { result, was_stopped })
 }
 
+fn refused_tool_end(
+    id: &str,
+    name: &str,
+    paths: Vec<String>,
+    mutating: bool,
+    denial: &str,
+) -> AgentEvent {
+    AgentEvent::ToolEnd {
+        id: id.to_string(),
+        name: name.to_string(),
+        ok: false,
+        result_summary: Some(summarize_chars(denial, SUMMARY_MAX_CHARS)),
+        paths,
+        mutating,
+        edit_operations: None,
+        proposals: None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn run_native_turn<C, D, E, A>(
     client: C,
@@ -909,16 +925,7 @@ pub async fn run_native_turn<C, D, E, A>(
                     .or_else(|| note_reads.overwrite_refusal(&vault, &name, args_value.as_ref()?))
             };
             if let Some(denial) = refusal {
-                emit(AgentEvent::ToolEnd {
-                    id: id.clone(),
-                    name: name.clone(),
-                    ok: false,
-                    result_summary: Some(summarize_chars(&denial, SUMMARY_MAX_CHARS)),
-                    paths,
-                    mutating,
-                    edit_operations: None,
-                    proposals: None,
-                });
+                emit(refused_tool_end(&id, &name, paths, mutating, &denial));
                 turn.push(tool_result_message(&id, denial));
                 continue;
             }
@@ -974,16 +981,7 @@ pub async fn run_native_turn<C, D, E, A>(
             if !approved {
                 let denial =
                     format!("Tool '{name}' was denied by the user and was not executed.");
-                emit(AgentEvent::ToolEnd {
-                    id: id.clone(),
-                    name: name.clone(),
-                    ok: false,
-                    result_summary: Some(summarize_chars(&denial, SUMMARY_MAX_CHARS)),
-                    paths,
-                    mutating,
-                    edit_operations: None,
-                    proposals: None,
-                });
+                emit(refused_tool_end(&id, &name, paths, mutating, &denial));
                 turn.push(tool_result_message(&id, denial));
                 continue;
             }

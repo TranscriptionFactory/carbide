@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use regex::{Captures, Regex};
 use rusqlite::Connection;
 
-use super::db::{mask_inline_code, simple_percent_decode, WIKI_LINK_RE};
+use super::db::{mask_inline_code, query_texts, simple_percent_decode, WIKI_LINK_RE};
 use super::service::{
     resolve_note_link, resolve_relative_path, resolve_wiki_link, source_dir, RewriteLinksResult,
 };
@@ -506,11 +506,9 @@ fn for_each_pair(
 }
 
 pub fn list_note_paths(conn: &Connection) -> Result<Vec<String>, String> {
-    let mut stmt = conn
-        .prepare("SELECT path FROM notes WHERE path LIKE '%.md' AND path NOT LIKE '@linked/%'")
-        .map_err(|e| e.to_string())?;
-    let paths = stmt
-        .query_map([], |row| row.get(0))
-        .map_err(|e| e.to_string())?;
-    paths.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    query_texts(
+        conn,
+        "SELECT path FROM notes WHERE path LIKE '%.md' AND path NOT LIKE '@linked/%'",
+        [],
+    )
 }

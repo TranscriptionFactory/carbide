@@ -694,16 +694,15 @@ fn rrf_merge(
     query: &str,
     content_words: Option<&str>,
 ) -> Vec<HybridSearchHit> {
-    const K: f64 = RRF_K;
-    // Title boosts act like one extra RRF list (max ~1/K total) so rank fusion
+    // Title boosts act like one extra RRF list (max ~1/RRF_K total) so rank fusion
     // stays the primary signal; whole-word matching keeps substring/stopword
     // hits ("the" in "theory") from counting.
-    const TITLE_BONUS: f64 = 0.5 / K;
+    const TITLE_BONUS: f64 = 0.5 / RRF_K;
 
     let mut scores: HashMap<String, (f64, HitSource)> = HashMap::new();
 
     for (rank, hit) in fts_hits.iter().enumerate() {
-        let rrf_score = 1.0 / (K + rank as f64 + 1.0);
+        let rrf_score = 1.0 / (RRF_K + rank as f64 + 1.0);
         let entry = scores
             .entry(hit.note.path.clone())
             .or_insert((0.0, HitSource::Fts));
@@ -711,7 +710,7 @@ fn rrf_merge(
     }
 
     for (rank, (path, _distance)) in vector_hits.iter().enumerate() {
-        let rrf_score = 1.0 / (K + rank as f64 + 1.0);
+        let rrf_score = 1.0 / (RRF_K + rank as f64 + 1.0);
         let entry = scores
             .entry(path.clone())
             .or_insert((0.0, HitSource::Vector));
@@ -726,7 +725,7 @@ fn rrf_merge(
         .filter(|h| phrase_paths.contains(&h.note.path));
     for (rank, hit) in phrase_ranked.enumerate() {
         if let Some(entry) = scores.get_mut(&hit.note.path) {
-            entry.0 += 1.0 / (K + rank as f64 + 1.0);
+            entry.0 += 1.0 / (RRF_K + rank as f64 + 1.0);
         }
     }
 

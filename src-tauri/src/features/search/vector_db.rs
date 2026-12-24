@@ -1,3 +1,4 @@
+use super::db::query_texts;
 use super::embedding_model;
 use super::hnsw_index::{is_usable_vector, VectorIndex};
 use rusqlite::{params, Connection};
@@ -330,11 +331,11 @@ pub(crate) fn get_paths_with_block(
     conn: &Connection,
     heading_id: &str,
 ) -> Result<Vec<String>, String> {
-    let mut stmt = conn
-        .prepare("SELECT DISTINCT path FROM block_embeddings WHERE heading_id = ?1")
-        .map_err(|e| e.to_string())?;
-    let rows = stmt.query_map(params![heading_id], |row| row.get(0)).map_err(|e| e.to_string())?;
-    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    query_texts(
+        conn,
+        "SELECT DISTINCT path FROM block_embeddings WHERE heading_id = ?1",
+        params![heading_id],
+    )
 }
 
 pub fn get_block_hashes(conn: &Connection, path: &str) -> HashMap<String, String> {

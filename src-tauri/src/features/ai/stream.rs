@@ -520,12 +520,7 @@ async fn locate_cli(provider_name: &str, command: &str) -> Result<(String, Strin
             _ => format!("{provider_name} CLI not found"),
         });
     }
-    let program = probe.resolved_path.unwrap_or_else(|| command.to_string());
-    let path = std::path::Path::new(&program)
-        .parent()
-        .map(|parent| pipeline::path_with_dir_prepended(parent, &path))
-        .unwrap_or(path);
-    Ok((program, path))
+    Ok(pipeline::program_and_path(probe, command, path))
 }
 
 async fn run_streaming_api<F: FnMut(AiStreamEvent)>(
@@ -1111,16 +1106,10 @@ pub(crate) async fn test_chat_model(
         response = post_test_request(url, &body, auth_token.as_deref()).await?;
     }
 
-    let status = response.status();
-    if status.is_success() {
+    if response.status().is_success() {
         return Ok("OK".to_string());
     }
-    let detail = clamp_stderr(&response.text().await.unwrap_or_default());
-    Err(if detail.is_empty() {
-        format!("AI server returned {status}")
-    } else {
-        format!("AI server returned {status}: {detail}")
-    })
+    Err(refusal_of(response, None).await?)
 }
 
 async fn post_test_request(

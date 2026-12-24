@@ -1,11 +1,10 @@
 use crate::features::git::service::has_held_edits;
 use crate::features::notes::service as notes_service;
 use crate::features::search::cjk_tokenizer::{self, is_cjk};
-use crate::features::search::link_rewrite::{LinkResolver, LinkTarget};
+use crate::features::search::link_rewrite::{FenceTracker, LinkResolver, LinkTarget};
 use crate::features::search::model::{IndexNoteMeta, LineRange, ScopeFilter, SearchHit, SearchScope};
 use crate::features::search::embed_scope::{note_embed_eligible, EmbeddingScope, NoteEmbedFacts};
 use crate::features::search::embedding_model;
-use crate::features::search::link_rewrite::FenceTracker;
 use crate::features::search::text_extractor::{classify_file, FileCategory};
 use crate::features::search::vector_db;
 use crate::shared::constants;
@@ -870,7 +869,7 @@ pub(crate) fn simple_percent_decode(input: &str) -> String {
 pub(crate) static WIKI_LINK_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(!?)\[\[([^\]\n]+?)]]").unwrap());
 
-pub(crate) static MD_LINK_RE: LazyLock<Regex> =
+static MD_LINK_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(!?)\[([^\]\n]*)\]\(<?([^>)\n]+)>?\)").unwrap());
 
 fn extract_links(markdown: &str, headings: &[ExtractedHeading]) -> Vec<ExtractedLink> {
@@ -1582,6 +1581,16 @@ fn commit_or_rollback(conn: &Connection) -> Result<(), String> {
     })
 }
 
+fn finish_transaction<T>(conn: &Connection, result: Result<T, String>) -> Result<T, String> {
+    match result {
+        Ok(value) => commit_or_rollback(conn).map(|()| value),
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
+}
+
 /// Task rows stay scoped to markdown notes: a `.canvas` file reaches this
 /// module as either raw JSON or flattened node text, and a checkbox found in
 /// either would get a `line_number` that no writer could map back to the file.
@@ -1663,26 +1672,13 @@ pub fn upsert_note_with_links(
         }
         Ok(())
     })();
-    match result {
-        Ok(()) => commit_or_rollback(conn),
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            Err(e)
-        }
-    }
+    finish_transaction(conn, result)
 }
 
 pub fn upsert_note(conn: &Connection, meta: &IndexNoteMeta, body: &str) -> Result<(), String> {
     conn.execute_batch("BEGIN IMMEDIATE")
         .map_err(|e| e.to_string())?;
-    let result = upsert_note_simple(conn, meta, body);
-    match result {
-        Ok(_targets) => commit_or_rollback(conn),
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            Err(e)
-        }
-    }
+    finish_transaction(conn, upsert_note_simple(conn, meta, body)).map(|_targets| ())
 }
 
 fn upsert_note_inner(
@@ -2562,10 +2558,19 @@ fn is_indexed(conn: &Connection, path: &str) -> Result<bool, String> {
         .map_err(|e| e.to_string())
 }
 
+/// The first column of each row.
+pub(crate) fn query_texts(
+    conn: &Connection,
+    sql: &str,
+    params: impl rusqlite::Params,
+) -> Result<Vec<String>, String> {
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let texts = stmt.query_map(params, |row| row.get(0)).map_err(|e| e.to_string())?;
+    texts.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
 fn all_note_paths(conn: &Connection) -> Result<Vec<String>, String> {
-    let mut stmt = conn.prepare("SELECT path FROM notes").map_err(|e| e.to_string())?;
-    let paths = stmt.query_map([], |row| row.get(0)).map_err(|e| e.to_string())?;
-    paths.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    query_texts(conn, "SELECT path FROM notes", [])
 }
 
 pub fn resolve_batch_outlinks(
@@ -2627,11 +2632,7 @@ fn link_planned_notes(conn: &Connection, made: Option<&str>) -> Result<(), Strin
 }
 
 fn outlink_paths(conn: &Connection, source: &str) -> Result<Vec<String>, String> {
-    let mut stmt = conn
-        .prepare("SELECT target_path FROM outlinks WHERE source_path = ?1")
-        .map_err(|e| e.to_string())?;
-    let paths = stmt.query_map(params![source], |row| row.get(0)).map_err(|e| e.to_string())?;
-    paths.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    query_texts(conn, "SELECT target_path FROM outlinks WHERE source_path = ?1", params![source])
 }
 
 fn link_planned_notes_in_transaction(conn: &Connection) -> Result<(), String> {
@@ -7405,21 +7406,14 @@ pub fn notes_indexed_at_both_paths(
     if old_prefix == new_prefix {
         return Ok(Vec::new());
     }
-    let mut stmt = conn
-        .prepare(
-            "SELECT path FROM notes AS old
-             WHERE path LIKE ?1 ESCAPE '\\' AND substr(path, 1, ?2) = ?3
-               AND EXISTS (SELECT 1 FROM notes WHERE path = ?4 || substr(old.path, ?2 + 1))",
-        )
-        .map_err(|e| e.to_string())?;
     let old_len = old_prefix.chars().count() as i64;
-    let paths = stmt
-        .query_map(
-            params![like_prefix_pattern(old_prefix), old_len, old_prefix, new_prefix],
-            |row| row.get(0),
-        )
-        .map_err(|e| e.to_string())?;
-    paths.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    query_texts(
+        conn,
+        "SELECT path FROM notes AS old
+         WHERE path LIKE ?1 ESCAPE '\\' AND substr(path, 1, ?2) = ?3
+           AND EXISTS (SELECT 1 FROM notes WHERE path = ?4 || substr(old.path, ?2 + 1))",
+        params![like_prefix_pattern(old_prefix), old_len, old_prefix, new_prefix],
+    )
 }
 
 pub fn is_indexed_at_both_paths(
@@ -7538,24 +7532,14 @@ pub fn rename_folder_paths(
     ))
     .map_err(|e| e.to_string()));
 
-    match result {
-        Ok(_) => {
-            commit_or_rollback(conn)?;
-            if let Err(e) = vector_db::rename_embeddings_by_prefix(conn, old_prefix, new_prefix) {
-                log::debug!("vector_db::rename_embeddings_by_prefix skipped: {e}");
-            }
-            if let Err(e) =
-                vector_db::rename_block_embeddings_by_prefix(conn, old_prefix, new_prefix)
-            {
-                log::debug!("vector_db::rename_block_embeddings_by_prefix skipped: {e}");
-            }
-            Ok(count)
-        }
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            Err(e)
-        }
+    finish_transaction(conn, result)?;
+    if let Err(e) = vector_db::rename_embeddings_by_prefix(conn, old_prefix, new_prefix) {
+        log::debug!("vector_db::rename_embeddings_by_prefix skipped: {e}");
     }
+    if let Err(e) = vector_db::rename_block_embeddings_by_prefix(conn, old_prefix, new_prefix) {
+        log::debug!("vector_db::rename_block_embeddings_by_prefix skipped: {e}");
+    }
+    Ok(count)
 }
 
 /// Renames a single note. Returns whether its title changed with the name, in
@@ -7568,13 +7552,9 @@ pub fn rename_note_path(conn: &Connection, old_path: &str, new_path: &str) -> Re
         .map_err(|e| e.to_string())?;
 
     if replaced {
-        return match remove_note(conn, old_path).and_then(|()| retarget_outlinks(conn, old_path, new_path)) {
-            Ok(()) => commit_or_rollback(conn).map(|()| false),
-            Err(e) => {
-                let _ = conn.execute_batch("ROLLBACK");
-                Err(e)
-            }
-        };
+        let result = remove_note(conn, old_path)
+            .and_then(|()| retarget_outlinks(conn, old_path, new_path));
+        return finish_transaction(conn, result).map(|()| false);
     }
 
     let result = conn
@@ -7641,21 +7621,13 @@ pub fn rename_note_path(conn: &Connection, old_path: &str, new_path: &str) -> Re
         .and_then(|()| retarget_outlinks(conn, old_path, new_path))
         .and_then(|()| retitle_renamed_note(conn, old_path, new_path));
 
-    match result {
-        Ok(retitled) => {
-            commit_or_rollback(conn)?;
-            if retitled {
-                drop_note_vectors(conn, old_path);
-            } else {
-                rekey_note_vectors(conn, old_path, new_path);
-            }
-            Ok(retitled)
-        }
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            Err(e)
-        }
+    let retitled = finish_transaction(conn, result)?;
+    if retitled {
+        drop_note_vectors(conn, old_path);
+    } else {
+        rekey_note_vectors(conn, old_path, new_path);
     }
+    Ok(retitled)
 }
 
 fn retarget_outlinks(conn: &Connection, old_path: &str, new_path: &str) -> Result<(), String> {
