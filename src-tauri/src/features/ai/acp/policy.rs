@@ -62,6 +62,7 @@ pub fn build_request_spec(
         input_summary: raw_input
             .map(|input| summarize_json(input, INPUT_SUMMARY_CHARS))
             .unwrap_or_default(),
+        arguments: raw_input.cloned(),
         paths,
         target,
         vault: vault.clone(),

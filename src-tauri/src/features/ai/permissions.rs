@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use serde_json::{json, Value};
 use tauri::State;
 use tokio::sync::oneshot;
 
@@ -12,7 +13,7 @@ use crate::features::ai::agent_stream::{
     AgentEvent, PermissionOptionKind, PermissionOptionSpec, ToolKind,
 };
 
-use super::harness::MCP_TOOL_PREFIX;
+use super::harness::{strip_mcp_prefix, MCP_TOOL_PREFIX};
 use super::native_agent::NATIVE_AGENT_ID;
 use super::permission_store::{
     default_store_dir, random_hex_id, Grant, GrantScope, GrantStore, GrantTool,
@@ -37,9 +38,9 @@ pub struct SessionPolicy {
     /// ACP and then calls over HTTP — two gates on one intention — and the
     /// ticket is what carries the first gate's answer to the second, so the
     /// user is never asked twice and never approves a call that is then
-    /// refused. Keyed by bare tool name: the window between the two is one
-    /// round trip, and a name is the most the HTTP layer can match on.
-    tickets: Mutex<VecDeque<String>>,
+    /// refused. It holds the arguments of the approved call, so it does not
+    /// pay for the same tool on a different note.
+    tickets: Mutex<VecDeque<Ticket>>,
     /// Request ids this session has parked, so turning auto-approve on answers
     /// exactly its own prompts and no other session's.
     parked: Mutex<Vec<String>>,
@@ -64,31 +65,30 @@ impl SessionPolicy {
     }
 
     /// Records that an approval was produced for `spec`, so the HTTP dispatch
-    /// layer can spend it instead of asking again. Only Carbide's own mutating
-    /// MCP tools are asked for over one channel and called over another, so
-    /// they are the only ones that need a ticket — and with consent already
+    /// layer can spend it instead of asking again. With consent already
     /// granted the HTTP gate short-circuits ahead of the ticket check, so a
     /// ticket minted then could never be read.
     pub fn grant_for(&self, spec: &PermissionRequestSpec) {
-        if !spec.mutating || self.auto_approve() {
+        if self.auto_approve() {
             return;
         }
-        if let Some(name) = spec.name.strip_prefix(MCP_TOOL_PREFIX) {
-            self.grant_ticket(name);
+        if let Some(name) = spec.ticket_tool() {
+            self.grant_ticket(name, spec.arguments.as_ref());
         }
     }
 
-    pub fn grant_ticket(&self, name: &str) {
+    pub fn grant_ticket(&self, name: &str, arguments: Option<&Value>) {
         let mut tickets = self.lock_tickets();
         if tickets.len() == MAX_TICKETS {
             tickets.pop_front();
         }
-        tickets.push_back(name.to_string());
+        tickets.push_back(Ticket::new(name, arguments));
     }
 
-    pub fn consume_ticket(&self, name: &str) -> bool {
+    pub fn consume_ticket(&self, name: &str, arguments: Option<&Value>) -> bool {
+        let call = Ticket::new(name, arguments);
         let mut tickets = self.lock_tickets();
-        match tickets.iter().position(|t| t == name) {
+        match tickets.iter().position(|ticket| *ticket == call) {
             Some(index) => {
                 tickets.remove(index);
                 true
@@ -115,12 +115,31 @@ impl SessionPolicy {
         self.lock_parked().clone()
     }
 
-    fn lock_tickets(&self) -> MutexGuard<'_, VecDeque<String>> {
+    fn lock_tickets(&self) -> MutexGuard<'_, VecDeque<Ticket>> {
         self.tickets.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn lock_parked(&self) -> MutexGuard<'_, Vec<String>> {
         self.parked.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[derive(PartialEq)]
+struct Ticket {
+    name: String,
+    arguments: Value,
+}
+
+impl Ticket {
+    /// A call with no arguments is the same call as one with an empty object.
+    fn new(name: &str, arguments: Option<&Value>) -> Self {
+        Self {
+            name: name.to_string(),
+            arguments: arguments
+                .filter(|arguments| !arguments.is_null())
+                .cloned()
+                .unwrap_or_else(|| json!({})),
+        }
     }
 }
 
@@ -131,6 +150,8 @@ pub struct PermissionRequestSpec {
     pub name: String,
     pub kind: ToolKind,
     pub input_summary: String,
+    /// The full input of the call, when the agent states it.
+    pub arguments: Option<Value>,
     pub paths: Vec<String>,
     pub target: ToolTarget,
     pub vault: VaultRoot,
@@ -387,12 +408,26 @@ impl PermissionRequestSpec {
 
     /// Carbide's tools take a vault id, so a session can reach another vault.
     fn names_another_vault(&self) -> bool {
-        self.is_carbide_tool()
-            && self
-                .target
-                .vault_id
-                .as_deref()
-                .is_some_and(|id| id != self.vault.id())
+        self.is_carbide_tool() && self.has_other_vault_id()
+    }
+
+    fn has_other_vault_id(&self) -> bool {
+        self.target
+            .vault_id
+            .as_deref()
+            .is_some_and(|id| id != self.vault.id())
+    }
+
+    /// The Carbide tool that the HTTP gate stops until it finds a ticket: one
+    /// that changes notes, or a call to another vault. Some agents state a read
+    /// tool by its bare name.
+    fn ticket_tool(&self) -> Option<&str> {
+        if self.has_other_vault_id() {
+            return Some(strip_mcp_prefix(&self.name));
+        }
+        self.name
+            .strip_prefix(MCP_TOOL_PREFIX)
+            .filter(|_| self.mutating)
     }
 
     fn is_carbide_tool(&self) -> bool {

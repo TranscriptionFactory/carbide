@@ -281,9 +281,8 @@ impl McpRouter {
     /// session, and the review of the turn does not cover the other vault.
     fn refuse_other_vault(&self, name: &str, arguments: Option<&Value>) -> Option<ToolResult> {
         let session_vault = self.session_vault.as_deref()?;
-        let named = arguments?.get("vault_id")?.as_str()?;
-        let is_other = !named.trim().is_empty() && named != session_vault;
-        (is_other && self.session_policy.auto_approve()).then(|| {
+        let named = named_other_vault(session_vault, arguments)?;
+        self.session_policy.auto_approve().then(|| {
             ToolResult::error(format!(
                 "Tool `{name}` was not executed. The call names the vault `{named}`, which is \
 different from the vault of this session (`{session_vault}`). While Auto-approve is on, only the \
@@ -333,6 +332,7 @@ impl Default for McpRouter {
         Self::new()
     }
 }
+
 fn negotiate_version(requested: &str) -> &'static str {
     PROTOCOL_VERSIONS
         .into_iter()
@@ -357,7 +357,6 @@ pub(crate) fn named_other_vault<'a>(
     let named = arguments?.get("vault_id")?.as_str()?;
     (!named.trim().is_empty() && named != session_vault).then_some(named)
 }
-
 
 fn resource_error_to_jsonrpc(error: ResourceError) -> JsonRpcError {
     let code = match &error {

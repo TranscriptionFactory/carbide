@@ -1,3 +1,4 @@
+use serde_json::json;
 use std::path::Path;
 
 use crate::features::ai::permission_store::{GrantScope, GrantStore, GrantTool};
@@ -53,6 +54,7 @@ fn spec(name: &str, kind: ToolKind, paths: &[&str]) -> PermissionRequestSpec {
         name: name.to_string(),
         kind,
         input_summary: "summary".to_string(),
+        arguments: None,
         paths: paths.iter().map(|p| p.to_string()).collect(),
         target: ToolTarget::default(),
         vault: VaultRoot::new(VAULT),
@@ -199,32 +201,77 @@ fn an_mcp_shaped_name_alone_does_not_bypass_the_preset() {
 #[test]
 fn a_ticket_is_single_use() {
     let policy = off();
-    policy.grant_ticket("note_write");
+    policy.grant_ticket("note_write", None);
 
-    assert!(policy.consume_ticket("note_write"));
-    assert!(!policy.consume_ticket("note_write"));
+    assert!(policy.consume_ticket("note_write", None));
+    assert!(!policy.consume_ticket("note_write", None));
 }
 
 #[test]
 fn a_ticket_does_not_answer_for_a_different_tool() {
     let policy = off();
-    policy.grant_ticket("note_write");
+    policy.grant_ticket("note_write", None);
 
-    assert!(!policy.consume_ticket("delete_note"));
-    assert!(policy.consume_ticket("note_write"));
+    assert!(!policy.consume_ticket("delete_note", None));
+    assert!(policy.consume_ticket("note_write", None));
+}
+
+#[test]
+fn a_ticket_pays_only_for_the_arguments_that_the_user_approved() {
+    let policy = off();
+    let approved = json!({ "path": "a.md", "content": "x" });
+    policy.grant_ticket("update_note", Some(&approved));
+
+    for other in [
+        Some(json!({ "path": "b.md", "content": "x" })),
+        Some(json!({ "path": "a.md", "content": "y" })),
+        Some(json!({ "path": "a.md", "content": "x", "vault_id": "other" })),
+        Some(json!({ "path": "a.md" })),
+        None,
+    ] {
+        assert!(!policy.consume_ticket("update_note", other.as_ref()), "{other:?}");
+    }
+    let reordered = json!({ "content": "x", "path": "a.md" });
+    assert!(policy.consume_ticket("update_note", Some(&reordered)));
+    assert!(!policy.consume_ticket("update_note", Some(&approved)));
+}
+
+#[test]
+fn two_equal_calls_need_two_tickets() {
+    let policy = off();
+    let call = json!({ "path": "a.md" });
+    policy.grant_ticket("append_note", Some(&call));
+    policy.grant_ticket("append_note", Some(&call));
+
+    assert!(policy.consume_ticket("append_note", Some(&call)));
+    assert!(policy.consume_ticket("append_note", Some(&call)));
+    assert!(!policy.consume_ticket("append_note", Some(&call)));
+}
+
+#[test]
+fn absent_null_and_empty_arguments_are_the_same_call() {
+    let policy = off();
+    for (approved, called) in [
+        (None, Some(json!({}))),
+        (Some(json!({})), None),
+        (Some(json!(null)), Some(json!({}))),
+    ] {
+        policy.grant_ticket("create_checkpoint", approved.as_ref());
+        assert!(policy.consume_ticket("create_checkpoint", called.as_ref()), "{approved:?}");
+    }
 }
 
 #[test]
 fn unconsumed_tickets_do_not_grow_without_bound() {
     let policy = off();
     for index in 0..100 {
-        policy.grant_ticket(&format!("tool_{index}"));
+        policy.grant_ticket(&format!("tool_{index}"), None);
     }
 
     // The oldest are dropped, so an agent that asks and never calls cannot
     // accumulate approvals forever.
-    assert!(!policy.consume_ticket("tool_0"));
-    assert!(policy.consume_ticket("tool_99"));
+    assert!(!policy.consume_ticket("tool_0", None));
+    assert!(policy.consume_ticket("tool_99", None));
 }
 
 #[test]

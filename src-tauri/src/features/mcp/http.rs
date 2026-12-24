@@ -1,13 +1,14 @@
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header::ORIGIN, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::IntoResponse;
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use futures_util::stream;
 use rand::RngCore;
 use serde::Serialize;
+use serde_json::Value;
 use specta::Type;
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -23,10 +24,10 @@ use crate::features::ai::permissions::SessionPolicy;
 use crate::features::mcp::auth::{self, GlobalToken, ScopedTokenTable, TokenScope};
 use crate::features::canvas::watched_board::WatchedBoard;
 use crate::features::mcp::{cli_routes, tools::canvas};
-use crate::features::mcp::router::McpRouter;
+use crate::features::mcp::router::{named_other_vault, McpRouter};
 use crate::features::settings::service::{load_settings, SettingsStore};
 use crate::features::mcp::types::{
-    method, JsonRpcError, JsonRpcRequest, JsonRpcResponse, ToolResult, PARSE_ERROR,
+    method, JsonRpcError, JsonRpcRequest, JsonRpcResponse, ToolResult, INVALID_REQUEST, PARSE_ERROR,
 };
 use crate::shared::blocking::blocking;
 
@@ -202,6 +203,23 @@ async fn mcp_setting_middleware(
     next.run(request).await
 }
 
+/// A browser sends the origin of the page with each POST, and a client that is no
+/// browser sends none. So a page of a different site gets no answer, also when a
+/// DNS change points its host name at this computer.
+async fn origin_middleware(request: Request, next: Next) -> axum::response::Response {
+    let is_foreign = request
+        .headers()
+        .get(ORIGIN)
+        .is_some_and(|origin| !origin.to_str().is_ok_and(is_local_origin));
+    if is_foreign {
+        return cli_routes::json_err(
+            StatusCode::FORBIDDEN,
+            "Carbide refuses MCP requests from web pages that are not local.",
+        );
+    }
+    next.run(request).await
+}
+
 /// Runs the handlers on a blocking thread: they read files, databases and git
 /// synchronously, and the async runtime also serves the commands of the webview.
 async fn blocking_thread_middleware(request: Request, next: Next) -> axum::response::Response {
@@ -245,6 +263,7 @@ fn protected_routes(
             auth_middleware,
         ))
         .layer(refuse_when_off)
+        .layer(middleware::from_fn(origin_middleware))
     .nest("/cli", cli)
 }
 
@@ -331,14 +350,16 @@ static TOOL_MUTABILITY: LazyLock<HashMap<String, bool>> = LazyLock::new(|| {
 /// through so it can report them as unknown rather than as blocked.
 ///
 /// Two independent questions, in order: does this surface offer the tool at
-/// all, and did the session consent to a mutation. A ticket answers the second
-/// for a call the user already approved through the harness's permission
-/// prompt, so approving there and being refused here cannot happen.
+/// all, and did the user consent to a change or to a call that leaves the vault
+/// of the session. A ticket answers the second for a call that the user approved
+/// with these arguments in the harness's permission prompt.
 fn refuse_out_of_scope_call(
     request: &JsonRpcRequest,
     scope: &TokenScope,
 ) -> Option<JsonRpcResponse> {
-    let name = request.params.as_ref()?.get("name")?.as_str()?;
+    let params = request.params.as_ref()?;
+    let name = params.get("name")?.as_str()?;
+    let arguments = params.get("arguments");
     let mutating = *TOOL_MUTABILITY.get(name)?;
 
     if !auth::selector_allows(&scope.selector, name) {
@@ -348,17 +369,31 @@ fn refuse_out_of_scope_call(
         ));
     }
 
-    if !mutating || scope.policy.auto_approve() || scope.policy.consume_ticket(name) {
+    let other_vault = scope
+        .vault_id
+        .as_deref()
+        .and_then(|session_vault| named_other_vault(session_vault, arguments));
+    let needs_consent = mutating || other_vault.is_some();
+    if !needs_consent
+        || scope.policy.auto_approve()
+        || scope.policy.consume_ticket(name, arguments)
+    {
         return None;
     }
 
-    Some(refusal(
-        request,
-        format!(
-            "Tool `{name}` writes to the vault and auto-approve is off for this session. \
-Ask the user to turn on Auto-approve, or use a read-only tool."
+    let message = match other_vault {
+        Some(vault) => format!(
+            "Tool `{name}` was not executed. The call names the vault `{vault}`, which is not the \
+vault of this session, auto-approve is off, and the user did not approve this call with these \
+arguments. Call the tool again without `vault_id`."
         ),
-    ))
+        None => format!(
+            "Tool `{name}` writes to the vault, auto-approve is off for this session, and the user \
+did not approve this call with these arguments. Ask the user to turn on Auto-approve, or use a \
+read-only tool."
+        ),
+    };
+    Some(refusal(request, message))
 }
 
 fn refusal(request: &JsonRpcRequest, message: String) -> JsonRpcResponse {
@@ -390,8 +425,36 @@ pub(crate) fn handle_scoped_request(
 
 fn mcp_routes(app: Option<AppHandle>) -> Router {
     Router::new()
-        .route("/mcp", get(mcp_get_handler).post(mcp_post_handler))
+        .route("/mcp", post(mcp_post_handler))
         .with_state(app)
+}
+
+/// `None` for a reply: Carbide sends no request to a client, so no call waits
+/// for it.
+fn read_message(body: &str) -> Result<Option<JsonRpcRequest>, JsonRpcResponse> {
+    let error = |id, code, message| {
+        JsonRpcResponse::error(id, JsonRpcError { code, message, data: None })
+    };
+    let message: Value = serde_json::from_str(body)
+        .map_err(|e| error(None, PARSE_ERROR, format!("Parse error: {e}")))?;
+    let is_reply = message.get("method").is_none()
+        && (message.get("result").is_some() || message.get("error").is_some());
+    if is_reply {
+        return Ok(None);
+    }
+    if message.is_array() {
+        return Err(error(
+            None,
+            INVALID_REQUEST,
+            "Carbide does not accept a JSON-RPC batch. Send each request in its own message.".into(),
+        ));
+    }
+    let id = message
+        .get("id")
+        .and_then(|id| serde_json::from_value(id.clone()).ok());
+    serde_json::from_value(message)
+        .map(Some)
+        .map_err(|e| error(id, INVALID_REQUEST, format!("Invalid request: {e}")))
 }
 
 async fn mcp_post_handler(
@@ -400,22 +463,10 @@ async fn mcp_post_handler(
     headers: HeaderMap,
     body: String,
 ) -> impl IntoResponse {
-    let request = match serde_json::from_str::<JsonRpcRequest>(&body) {
-        Ok(req) => req,
-        Err(e) => {
-            return (
-                StatusCode::OK,
-                Json(JsonRpcResponse::error(
-                    None,
-                    JsonRpcError {
-                        code: PARSE_ERROR,
-                        message: format!("Parse error: {}", e),
-                        data: None,
-                    },
-                )),
-            )
-                .into_response();
-        }
+    let request = match read_message(&body) {
+        Ok(Some(request)) => request,
+        Ok(None) => return StatusCode::ACCEPTED.into_response(),
+        Err(error) => return Json(error).into_response(),
     };
 
     let is_initialize = request.method == "initialize";
@@ -431,7 +482,7 @@ async fn mcp_post_handler(
     let mut router = app.map(McpRouter::with_app).unwrap_or_else(McpRouter::new);
     router.set_rag_answer_limit(RAG_ANSWER_LIMIT);
     match handle_scoped_request(&mut router, &request, &scope) {
-        None => StatusCode::NO_CONTENT.into_response(),
+        None => StatusCode::ACCEPTED.into_response(),
         Some(resp) if wants_sse(&headers) => {
             let mut response = sse_response(resp).into_response();
             if is_initialize {
@@ -451,15 +502,6 @@ async fn mcp_post_handler(
             response
         }
     }
-}
-
-async fn mcp_get_handler(Extension(access): Extension<McpAccess>) -> impl IntoResponse {
-    if matches!(access, McpAccess::Board(..)) {
-        return StatusCode::METHOD_NOT_ALLOWED.into_response();
-    }
-    Sse::new(stream::empty::<Result<Event, std::convert::Infallible>>())
-        .keep_alive(KeepAlive::default())
-        .into_response()
 }
 
 pub fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
@@ -698,6 +740,7 @@ pub fn http_server_auto_start(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::mcp::types::INVALID_PARAMS;
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt;
@@ -914,11 +957,12 @@ mod tests {
             rpc("resources/read", json!({"uri":"carbide://vaults"})).await["error"].is_object()
         );
         let call = |name, arguments| rpc("tools/call", json!({"name":name,"arguments":arguments}));
-        for (name, args) in [
-            ("list_vaults", json!({})),
-            ("canvas_read", json!({"path":"other.canvas"})),
-        ] {
-            assert_eq!(call(name, args).await["result"]["isError"], true);
+        assert_eq!(call("list_vaults", json!({})).await["error"]["code"], INVALID_PARAMS);
+        let other_board = call("canvas_read", json!({"path":"other.canvas"})).await;
+        assert_eq!(other_board["result"]["isError"], true);
+        for version in ["2024-11-05", "2025-03-26", "2025-11-25"] {
+            let params = json!({"protocolVersion":version,"capabilities":{},"clientInfo":{"name":"test"}});
+            assert_eq!(rpc("initialize", params).await["result"]["protocolVersion"], version);
         }
         let batch = json!({"operations":[
             {"op":"add","id":"a","text":"first"},{"op":"add","id":"b","text":"second"},
@@ -1184,14 +1228,70 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_mcp_endpoint_notification_returns_no_content() {
+    async fn test_mcp_endpoint_notification_returns_accepted() {
         let router = test_mcp_router("secret");
         let body = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
         let req = mcp_request(router.clone(), "secret", body);
         let resp = ServiceExt::<Request<Body>>::oneshot(router, req)
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::NO_CONTENT);
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        assert!(axum::body::to_bytes(resp.into_body(), 4096).await.unwrap().is_empty());
+    }
+
+    async fn answer_to(body: &str) -> (StatusCode, String) {
+        let router = test_mcp_router("secret");
+        let request = mcp_request(router.clone(), "secret", body);
+        let response = router.oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_reply_that_a_client_posts_is_accepted_with_no_answer() {
+        for reply in [
+            r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"no"}}"#,
+        ] {
+            assert_eq!(answer_to(reply).await, (StatusCode::ACCEPTED, String::new()), "{reply}");
+        }
+    }
+
+    #[tokio::test]
+    async fn valid_json_that_is_no_request_is_an_invalid_request() {
+        for (body, id) in [
+            (r#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#, serde_json::json!(null)),
+            (r#"{"jsonrpc":"2.0","id":"a"}"#, serde_json::json!("a")),
+            ("{}", serde_json::json!(null)),
+            ("1", serde_json::json!(null)),
+        ] {
+            let (status, answer) = answer_to(body).await;
+            let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(answer["error"]["code"], INVALID_REQUEST, "{body}: {answer}");
+            assert_eq!(answer["id"], id, "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_local_origin_or_none_reaches_the_mcp_endpoint() {
+        for (origin, expected) in [
+            (None, StatusCode::OK),
+            (Some("http://localhost:5173"), StatusCode::OK),
+            (Some("tauri://localhost"), StatusCode::OK),
+            (Some("http://attacker.example"), StatusCode::FORBIDDEN),
+            (Some("http://localhost.attacker.example"), StatusCode::FORBIDDEN),
+            (Some("null"), StatusCode::FORBIDDEN),
+        ] {
+            let router = test_mcp_router("secret");
+            let mut request =
+                mcp_request(router.clone(), "secret", r#"{"jsonrpc":"2.0","method":"ping","id":1}"#);
+            if let Some(origin) = origin {
+                request.headers_mut().insert(ORIGIN, origin.parse().unwrap());
+            }
+            assert_eq!(router.oneshot(request).await.unwrap().status(), expected, "{origin:?}");
+        }
     }
 
     #[test]
@@ -1390,25 +1490,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_get_mcp_returns_event_stream() {
+    async fn test_get_mcp_is_not_allowed() {
         let router = test_mcp_router("secret");
-        let req = Request::builder()
-            .method("GET")
-            .uri("/mcp")
-            .header("Authorization", "Bearer secret")
-            .body(Body::empty())
-            .unwrap();
-        let resp = ServiceExt::<Request<Body>>::oneshot(router, req)
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let ct = resp
-            .headers()
-            .get("content-type")
-            .unwrap()
-            .to_str()
-            .unwrap();
-        assert!(ct.contains("text/event-stream"));
+        assert_eq!(
+            status_with_token(&router, "/mcp", "secret").await,
+            StatusCode::METHOD_NOT_ALLOWED
+        );
     }
 
     #[tokio::test]

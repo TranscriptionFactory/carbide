@@ -625,6 +625,7 @@ pub async fn run_native_turn<C, D, E, A>(
                 name: name.clone(),
                 kind: infer_tool_kind(&name),
                 input_summary: input_summary.clone(),
+                arguments: None,
                 paths: paths.clone(),
                 target: args_value.as_ref().map(extract_tool_target).unwrap_or_default(),
                 vault: vault.clone(),
