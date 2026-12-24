@@ -9,6 +9,7 @@ import { OpStore } from "$lib/app/orchestration/op_store.svelte";
 import { as_note_path } from "$lib/shared/types/ids";
 import { create_test_vault } from "../helpers/test_fixtures";
 
+const NONE_STORED = () => false;
 const EMPTY_BOARD = '{"nodes":[],"edges":[]}';
 
 function open_vault() {
@@ -109,7 +110,7 @@ describe("open documents after a move", () => {
     await service.open_document("docs-2/b.csv", "docs-2/b.csv", "csv");
     store.set_edited_content("docs/a.csv", "unsaved");
 
-    service.follow_moves([{ from: "docs", to: "archive/docs" }]);
+    service.follow_moves([{ from: "docs", to: "archive/docs" }], NONE_STORED);
 
     expect(store.get_viewer_state("docs/a.csv")).toBeUndefined();
     expect(store.get_viewer_state("docs-2/b.csv")).toBeDefined();
@@ -126,7 +127,7 @@ describe("open documents after a move", () => {
     const { service, store } = setup_documents();
     await service.open_document("a.csv", "a.csv", "csv");
 
-    service.follow_moves([{ from: "a.csv", to: "dest/a.csv" }]);
+    service.follow_moves([{ from: "a.csv", to: "dest/a.csv" }], NONE_STORED);
 
     expect(store.get_viewer_state("dest/a.csv")?.file_path).toBe("dest/a.csv");
   });
@@ -140,7 +141,7 @@ describe("open boards after a move", () => {
     await service.open_canvas("docs/plan.canvas", "docs/plan.canvas");
     service.add_card("docs/plan.canvas", 0, 0);
 
-    await service.follow_moves(MOVES);
+    service.follow_moves(MOVES, NONE_STORED);
 
     expect(store.get_state("docs/plan.canvas")).toBeUndefined();
     expect(
@@ -166,7 +167,7 @@ describe("open boards after a move", () => {
       Promise.resolve(scene),
     );
 
-    await service.follow_moves(MOVES);
+    service.follow_moves(MOVES, NONE_STORED);
     await service.save_canvas("archive/docs/a.excalidraw");
 
     expect(port.write_file).toHaveBeenCalledExactlyOnceWith(
@@ -187,9 +188,9 @@ describe("open boards after a move", () => {
       ),
     );
     const opened = service.open_canvas("docs/plan.canvas", "docs/plan.canvas");
-    const followed = service.follow_moves(MOVES);
+    service.follow_moves(MOVES, NONE_STORED);
     for (const resolve of reads) resolve(EMPTY_BOARD);
-    await Promise.all([opened, followed]);
+    await opened;
 
     await vi.waitFor(() => {
       expect(store.get_state("archive/docs/plan.canvas")?.status).toBe("ready");
@@ -203,7 +204,7 @@ describe("open boards after a move", () => {
     service.add_card("docs/plan.canvas", 0, 0);
     store.patch_board("docs/plan.canvas", { saving: true });
 
-    await service.follow_moves(MOVES);
+    service.follow_moves(MOVES, NONE_STORED);
 
     expect(store.get_state("archive/docs/plan.canvas")?.board?.saving).toBe(
       false,
@@ -216,7 +217,7 @@ describe("open boards after a move", () => {
     await service.open_canvas("docs/plan.canvas", "docs/plan.canvas");
     vault_store.set_vault({ ...create_test_vault(), id: "other" as never });
 
-    await service.follow_moves(MOVES);
+    service.follow_moves(MOVES, NONE_STORED);
 
     expect(store.get_state("docs/plan.canvas")).toBeDefined();
   });
@@ -225,7 +226,7 @@ describe("open boards after a move", () => {
     const { service, port } = setup_boards();
     const moves = [...MOVES, { from: "a.png", to: "dest/a.png" }];
 
-    await service.follow_moves(moves);
+    await service.repair_refs(moves);
 
     expect(port.rewrite_refs_for_moves.mock.calls).toEqual([
       ["vault-1", moves],

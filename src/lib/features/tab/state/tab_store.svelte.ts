@@ -10,10 +10,12 @@ import type {
 } from "$lib/features/tab/types/tab";
 import type { OpenNoteState } from "$lib/shared/types/editor";
 import {
+  is_moved_with,
   is_path_same_or_descendant,
   normalize_path_key,
   note_name_from_path,
   paths_equal_ignore_case,
+  type IsStoredPath,
 } from "$lib/shared/utils/path";
 import {
   empty_navigation_history,
@@ -672,21 +674,33 @@ export class TabStore {
     return renames.size > 0;
   }
 
-  update_tab_path(old_path: NotePath, new_path: NotePath, file_type?: string) {
+  update_tab_path(
+    old_path: NotePath,
+    new_path: NotePath,
+    file_type?: string,
+    is_stored: IsStoredPath = () => false,
+  ) {
     const is_document = this.rename_document_tabs(
       (path) => (path === old_path ? new_path : null),
       file_type,
     );
     if (is_document) return;
     this.rename_note_tabs((path) =>
-      paths_equal_ignore_case(path, old_path) ? new_path : null,
+      path.length === old_path.length &&
+      is_moved_with(path, old_path, is_stored)
+        ? new_path
+        : null,
     );
   }
 
-  update_tab_path_prefix(old_prefix: string, new_prefix: string) {
-    const lower_prefix = old_prefix.toLowerCase();
+  update_tab_path_prefix(
+    old_prefix: string,
+    new_prefix: string,
+    is_stored: IsStoredPath = () => false,
+  ) {
+    const old_folder = old_prefix.slice(0, -1);
     const rename_path = (path: string) =>
-      path.toLowerCase().startsWith(lower_prefix)
+      is_moved_with(path, old_folder, is_stored)
         ? `${new_prefix}${path.slice(old_prefix.length)}`
         : null;
     this.rename_document_tabs(rename_path);

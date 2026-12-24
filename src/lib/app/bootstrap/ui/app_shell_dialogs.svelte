@@ -415,7 +415,7 @@
   open={stores.ui.move_items_dialog.open}
   items={stores.ui.move_items_dialog.items}
   target_folder={stores.ui.move_items_dialog.target_folder}
-  folder_paths={stores.notes.folder_paths}
+  folder_paths={stores.notes.vault_folder_paths}
   on_update_target={(folder: string) =>
     void action_registry.execute(
       ACTION_IDS.filetree_update_move_target,
@@ -445,7 +445,7 @@
   open={stores.ui.save_note_dialog.open}
   new_path={stores.ui.save_note_dialog.new_path}
   folder_path={stores.ui.save_note_dialog.folder_path}
-  folder_paths={stores.notes.folder_paths}
+  folder_paths={stores.notes.vault_folder_paths}
   is_saving={stores.op.is_pending("note.save")}
   is_checking={stores.ui.save_note_dialog.is_checking_existence}
   show_overwrite_confirm={stores.ui.save_note_dialog.show_overwrite_confirm}
@@ -466,7 +466,7 @@
   url={stores.ui.clip_web_page_dialog.url}
   name={stores.ui.clip_web_page_dialog.name}
   folder_path={stores.ui.clip_web_page_dialog.folder_path}
-  folder_paths={stores.notes.folder_paths}
+  folder_paths={stores.notes.vault_folder_paths}
   formats={stores.ui.clip_web_page_dialog.formats}
   capture={stores.ui.clip_web_page_dialog.capture}
   is_clipping={stores.op.is_pending("clip.page")}

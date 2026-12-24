@@ -149,7 +149,7 @@ export async function flush_dirty_buffers_under(
     const failure = await write();
     if (failure) return failure;
   }
-  return null;
+  return (await input.save_boards_under?.(path)) ?? null;
 }
 
 export async function delete_with_undo(

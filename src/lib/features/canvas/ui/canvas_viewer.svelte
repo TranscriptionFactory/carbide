@@ -50,7 +50,9 @@
 
   $effect(() => {
     if (file_type !== "excalidraw") return;
-    stores.canvas.register_scene_provider(tab_id, async () => {
+    // The tab has its new path already when a move ends this effect.
+    const registered_id = tab_id;
+    stores.canvas.register_scene_provider(registered_id, async () => {
       return excalidraw_host
         ? await excalidraw_host.get_scene()
         : (canvas_state?.excalidraw_scene ?? {
@@ -61,12 +63,12 @@
             appState: {},
           });
     });
-    stores.canvas.register_svg_export_provider(tab_id, async () => {
+    stores.canvas.register_svg_export_provider(registered_id, async () => {
       return excalidraw_host ? await excalidraw_host.export_svg() : "";
     });
     return () => {
-      stores.canvas.unregister_scene_provider(tab_id);
-      stores.canvas.unregister_svg_export_provider(tab_id);
+      stores.canvas.unregister_scene_provider(registered_id);
+      stores.canvas.unregister_svg_export_provider(registered_id);
     };
   });
 

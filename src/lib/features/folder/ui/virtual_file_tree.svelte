@@ -45,6 +45,7 @@
       | ((payload: {
           path: string;
           ordered_paths: string[];
+          range_excluded_paths: string[];
           shift_key: boolean;
           additive_key: boolean;
         }) => void)
@@ -370,6 +371,7 @@
     on_select_item?.({
       path: node.path,
       ordered_paths,
+      range_excluded_paths,
       shift_key: extend_selection,
       additive_key: false,
     });
@@ -488,8 +490,16 @@
       : [{ path: node.path, is_folder: node.is_folder }];
   }
 
-  function delete_selection(node: FlatTreeNode) {
-    const items = items_of(node);
+  // A range that ends on a folder of the filter result leaves the focus there.
+  function is_left_out_of_range(node: FlatTreeNode): boolean {
+    return (
+      range_excluded_paths.includes(node.path) &&
+      selected_items.length > 0 &&
+      !selected_items.includes(node.path)
+    );
+  }
+
+  function delete_selection(node: FlatTreeNode, items = items_of(node)) {
     if (items.length === 0 || !on_request_delete_items) return;
     const deleted = (path: string) =>
       items.some((item) => is_path_same_or_descendant(path, item.path));
@@ -505,6 +515,10 @@
   }
 
   function delete_row(node: FlatTreeNode, index: number) {
+    if (is_left_out_of_range(node)) {
+      delete_selection(node, selected_rows);
+      return;
+    }
     if (is_in_selection(node)) {
       delete_selection(node);
       return;
@@ -583,6 +597,7 @@
     on_select_item?.({
       path: node.path,
       ordered_paths,
+      range_excluded_paths,
       shift_key: event.shiftKey,
       additive_key: event.metaKey || event.ctrlKey,
     });
@@ -595,6 +610,7 @@
     on_select_item?.({
       path: node.path,
       ordered_paths,
+      range_excluded_paths,
       shift_key: event.shiftKey,
       additive_key: event.metaKey || event.ctrlKey,
     });
@@ -803,6 +819,13 @@
       return fuzzy_score(q, node.name) !== null;
     });
   });
+
+  // A folder of the filter result can hold files that the filter hides.
+  const range_excluded_paths = $derived(
+    debounced_filter.trim()
+      ? filtered_nodes.filter((node) => node.is_folder).map(({ path }) => path)
+      : [],
+  );
 
   const match_count = $derived(
     filtered_nodes.filter((node) => !node.is_folder && !node.is_load_more)

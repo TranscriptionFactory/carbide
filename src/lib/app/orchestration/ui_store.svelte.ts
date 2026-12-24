@@ -661,7 +661,11 @@ export class UIStore {
     this.selection_anchor = path;
   }
 
-  select_item_range(ordered_paths: string[], to_path: string) {
+  select_item_range(
+    ordered_paths: string[],
+    to_path: string,
+    excluded_paths: string[] = [],
+  ) {
     if (!to_path || ordered_paths.length === 0) {
       return;
     }
@@ -674,10 +678,11 @@ export class UIStore {
     }
     const start = Math.min(from_index, to_index);
     const end = Math.max(from_index, to_index);
+    const excluded = new Set(excluded_paths);
     const selected = new SvelteSet<string>();
     for (let i = start; i <= end; i += 1) {
       const path = ordered_paths[i];
-      if (path) {
+      if (path && !excluded.has(path)) {
         selected.add(path);
       }
     }

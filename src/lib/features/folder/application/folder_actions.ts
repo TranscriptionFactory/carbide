@@ -78,6 +78,7 @@ const log = create_logger("folder_actions");
 type FileTreeSelectionPayload = {
   path: string;
   ordered_paths: string[];
+  range_excluded_paths: string[];
   shift_key: boolean;
   additive_key: boolean;
 };
@@ -118,14 +119,14 @@ function parse_filetree_selection_payload(
   if (!path) {
     return null;
   }
-  const ordered_paths = Array.isArray(record.ordered_paths)
-    ? record.ordered_paths.filter(
-        (item): item is string => typeof item === "string",
-      )
-    : [];
+  const string_list = (value: unknown) =>
+    Array.isArray(value)
+      ? value.filter((item): item is string => typeof item === "string")
+      : [];
   return {
     path,
-    ordered_paths,
+    ordered_paths: string_list(record.ordered_paths),
+    range_excluded_paths: string_list(record.range_excluded_paths),
     shift_key: Boolean(record.shift_key),
     additive_key: Boolean(record.additive_key),
   };
@@ -216,6 +217,13 @@ function parse_toggle_star_selection_payload(
 export function register_folder_actions(input: ActionRegistrationInput) {
   const { registry, stores, services } = input;
   const loading_more = new Map<string, Promise<void>>();
+  // The folder service moves the open files together with their tabs. A second
+  // follow would take a file that the user opened at the old path meanwhile.
+  const input_after_folder_service: ActionRegistrationInput = { ...input };
+  delete input_after_folder_service.on_files_moved;
+  if (input.repair_boards_after_moves) {
+    input_after_folder_service.on_files_moved = input.repair_boards_after_moves;
+  }
   let latest_reveal = 0;
 
   function close_move_conflict_dialog() {
@@ -351,7 +359,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
     }
 
     follow_moved_paths(
-      input,
+      input_after_folder_service,
       vault_id,
       result.results
         .filter((move_result) => move_result.success)
@@ -674,7 +682,7 @@ export function register_folder_actions(input: ActionRegistrationInput) {
         };
       }
 
-      follow_moved_paths(input, vault_id, [
+      follow_moved_paths(input_after_folder_service, vault_id, [
         { from: folder_path, to: new_path },
       ]);
       stores.vault.bump_generation();
@@ -764,7 +772,11 @@ export function register_folder_actions(input: ActionRegistrationInput) {
           return;
         }
         if (parsed.shift_key) {
-          stores.ui.select_item_range(parsed.ordered_paths, parsed.path);
+          stores.ui.select_item_range(
+            parsed.ordered_paths,
+            parsed.path,
+            parsed.range_excluded_paths,
+          );
           return;
         }
         if (parsed.additive_key) {

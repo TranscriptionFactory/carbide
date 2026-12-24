@@ -225,7 +225,7 @@ fn purge_removes_only_entries_past_the_grace_period() {
     )
     .expect("fresh");
 
-    let purged = purge_expired(&trash_root, NOW_MS + TRASH_GRACE_MS + 1).expect("purge");
+    let purged = purge_expired(&trash_root, &root, NOW_MS + TRASH_GRACE_MS + 1).expect("purge");
 
     assert_eq!(purged, 1);
     assert_eq!(entry_count(&trash_root), 2);
@@ -236,9 +236,9 @@ fn purge_removes_only_entries_past_the_grace_period() {
 
 #[test]
 fn purge_of_a_missing_trash_is_a_no_op() {
-    let (_dir, _root, trash_root) = vault();
+    let (_dir, root, trash_root) = vault();
 
-    assert_eq!(purge_expired(&trash_root, NOW_MS).expect("purge"), 0);
+    assert_eq!(purge_expired(&trash_root, &root, NOW_MS).expect("purge"), 0);
 }
 
 #[test]

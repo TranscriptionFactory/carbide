@@ -160,12 +160,12 @@ function setup(options: {
   );
   const registry = new ActionRegistry();
   const on_paths_moved = vi.fn();
-  const on_files_moved = vi.fn();
+  const repair_boards_after_moves = vi.fn();
   register_folder_actions({
     registry,
     stores,
     on_paths_moved,
-    on_files_moved,
+    repair_boards_after_moves,
     services: {
       folder,
       note: {
@@ -185,7 +185,7 @@ function setup(options: {
     index_port,
     index,
     on_paths_moved,
-    on_files_moved,
+    repair_boards_after_moves,
     move_items,
     repairs: () =>
       repair_links.mock.calls.map(([, path_map]) =>
@@ -506,14 +506,14 @@ describe("the open files and the boards after a move", () => {
     ctx.stores.tab.open_document_tab("top/sub/p.pdf", "p.pdf", "pdf");
 
     await ctx.move(["top/sub"], "dest");
-    expect(ctx.on_files_moved.mock.calls).toEqual([
+    expect(ctx.repair_boards_after_moves.mock.calls).toEqual([
       [[{ from: "top/sub", to: "dest/sub" }]],
     ]);
     expect(ctx.stores.tab.active_tab_id).toBe("dest/sub/p.pdf");
 
     run_undo();
     await vi.waitFor(() => {
-      expect(ctx.on_files_moved.mock.calls[1]).toEqual([
+      expect(ctx.repair_boards_after_moves.mock.calls[1]).toEqual([
         [{ from: "dest/sub", to: "top/sub" }],
       ]);
     });
@@ -528,7 +528,7 @@ describe("the open files and the boards after a move", () => {
 
     await ctx.move(["a", "b"], "dest");
 
-    expect(ctx.on_files_moved.mock.calls).toEqual([
+    expect(ctx.repair_boards_after_moves.mock.calls).toEqual([
       [
         [
           { from: "a", to: "dest/a" },

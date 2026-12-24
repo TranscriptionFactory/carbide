@@ -390,7 +390,7 @@ export function register_canvas_actions(
     label: "Repair Canvas References",
     execute: async (moves: unknown) => {
       try {
-        await canvas_service.follow_moves(moves as PathMove[]);
+        await canvas_service.repair_refs(moves as PathMove[]);
       } catch (error) {
         toast_error("Couldn't update the links in some boards", error);
       }

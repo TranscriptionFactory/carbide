@@ -942,8 +942,22 @@ export class NoteService {
     return this.track(this.moves, paths, running);
   }
 
-  private find_move_of(note: OpenEditorNote | null | undefined) {
-    const path = note?.meta.path;
+  // For a file that is not a note. After a wait the caller has an old path, so
+  // nothing is written and the result is false.
+  async write_outside_move(
+    path: string,
+    write: () => Promise<void>,
+  ): Promise<boolean> {
+    const move = this.find_move_of(path);
+    if (move) {
+      await move.finished;
+      return false;
+    }
+    await this.track(this.writes, [path], write());
+    return true;
+  }
+
+  private find_move_of(path: string | undefined) {
     if (!path) return undefined;
     return [...this.moves].find(({ paths }) =>
       paths.some((moved) => is_under(path, moved)),
@@ -954,13 +968,13 @@ export class NoteService {
     const shown_note = () =>
       this.resolve_save_session(target)?.editor_store.open_note;
     const buffer_id = shown_note()?.buffer_id;
-    let move = this.find_move_of(shown_note());
+    let move = this.find_move_of(shown_note()?.meta.path);
     while (move) {
       await move.finished;
       if (shown_note()?.buffer_id !== buffer_id) {
         throw new Error("The note left the editor before it was saved");
       }
-      move = this.find_move_of(shown_note());
+      move = this.find_move_of(shown_note()?.meta.path);
     }
   }
 
@@ -1034,16 +1048,11 @@ export class NoteService {
 
   private show_new_note_path(note: NoteMeta, new_path: NotePath): void {
     this.notes_store.rename_note(note.path, new_path);
-    const updated_note = this.notes_store.notes.find(
-      (entry) => entry.id === new_path,
-    );
-    if (updated_note) {
-      this.notes_store.rename_recent_note(note.id, updated_note);
-    } else {
-      this.notes_store.remove_recent_note(note.id);
-    }
+    this.notes_store.repath_recent_note(note.path, new_path);
     this.repath_open_notes({ old_path: note.path, new_path });
-    this.tab_store?.update_tab_path(note.path, new_path);
+    this.tab_store?.update_tab_path(note.path, new_path, undefined, (path) =>
+      this.notes_store.holds_path(path),
+    );
   }
 
   // The file has its new name already, so an index error is no failure of the
