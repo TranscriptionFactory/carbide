@@ -56,7 +56,7 @@ export type BlockSuggestion = {
 
 export type EditorSession = {
   destroy: () => void;
-  set_markdown: (markdown: string) => void;
+  set_markdown: (markdown: string, options?: { undoable?: boolean }) => void;
   apply_markdown_diff?: (new_markdown: string) => boolean;
   replace_doc_undoable?: (markdown: string) => void;
   get_markdown: () => string;

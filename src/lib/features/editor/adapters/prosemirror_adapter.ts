@@ -1082,7 +1082,7 @@ export function create_prosemirror_editor_port(args?: {
             dying_view.dom.remove();
           }
         },
-        set_markdown(markdown: string) {
+        set_markdown(markdown: string, options?: { undoable?: boolean }) {
           if (!view) return;
           if (pending_doc === null && markdown === current_markdown) return;
           is_large_note = is_large_markdown(markdown);
@@ -1096,7 +1096,18 @@ export function create_prosemirror_editor_port(args?: {
           }
 
           const { doc } = view.state;
-          if (!with_trailing_paragraph_of(doc, new_doc).eq(doc)) {
+          const target = with_trailing_paragraph_of(doc, new_doc);
+          if (options?.undoable && !target.eq(doc)) {
+            const tr = replace_changed_range(view.state.tr, target);
+            tr.setMeta(SKIP_FRONTMATTER_GUARD, true);
+            suppress_change_echo = true;
+            try {
+              view.dispatch(closeHistory(tr));
+              view.dispatch(closeHistory(view.state.tr));
+            } finally {
+              suppress_change_echo = false;
+            }
+          } else if (!target.eq(doc)) {
             suppress_change_echo = true;
             try {
               const tr = view.state.tr.replaceWith(

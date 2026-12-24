@@ -535,6 +535,13 @@ export class EditorService {
     this.session.set_markdown(markdown);
   }
 
+  // All edits of one stay in source mode are one undo step of the visual
+  // document, in time order with the steps before and after it.
+  take_source_edit(markdown: string) {
+    if (!this.session || this.session.get_markdown() === markdown) return;
+    this.session.set_markdown(markdown, { undoable: true });
+  }
+
   sync_visual_from_markdown_undoable(markdown: string) {
     // In source mode the visual doc is behind the note, so an undoable step
     // from it would hold the source edits and Ctrl+Z would take them back.
