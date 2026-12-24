@@ -604,3 +604,6 @@ mod block_search_window;
 
 #[path = "../../tests/trash_links.rs"]
 mod trash_links;
+
+#[path = "../../tests/tag_prefix_scope.rs"]
+mod tag_prefix_scope;

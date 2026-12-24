@@ -5,3 +5,7 @@ export const KEYWORD_ONLY_CAUSES: Record<KeywordOnlyReason, string> = {
   embeddings_disabled: "Embeddings are off.",
   model_failed: "The search model did not load.",
 };
+
+export function keyword_only_notice(reason: KeywordOnlyReason): string {
+  return `Answered from keyword matches. ${KEYWORD_ONLY_CAUSES[reason]}`;
+}

@@ -20,7 +20,7 @@ import type {
   AssistantChatStreamEvent,
 } from "$lib/features/assistant";
 
-const tag = { get_notes_for_tag: vi.fn().mockResolvedValue([]) };
+const tag = { get_notes_for_tag_prefix: vi.fn().mockResolvedValue([]) };
 const bases = {
   load_view: vi.fn(),
   query: vi.fn().mockResolvedValue({ rows: [], total: 0 }),
@@ -474,7 +474,7 @@ describe("AssistantChatService.query", () => {
     expect(search.suggest_wiki_links).toHaveBeenCalledWith(
       expect.anything(),
       "spec",
-      1,
+      50,
     );
     expect(result.citations.map((c) => c.note_path)).toContain("notes/spec.md");
 
@@ -652,7 +652,9 @@ describe("AssistantChatService.query", () => {
       read_note: vi.fn().mockResolvedValue({ markdown: "Body." }),
     };
     const tag_port = {
-      get_notes_for_tag: vi.fn().mockRejectedValue(new Error("index down")),
+      get_notes_for_tag_prefix: vi
+        .fn()
+        .mockRejectedValue(new Error("index down")),
     };
     const service = create_chat_seam({
       search: search,

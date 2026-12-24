@@ -67,6 +67,7 @@ import {
   UnattendedRunService,
   build_unattended_prompt,
   create_proposal_mutation_tauri_adapter,
+  build_chat_query_input,
   create_assistant_transport_tauri_adapter,
   register_assistant_actions,
   register_assistant_edit_actions,
@@ -1846,7 +1847,13 @@ export function create_app_context(input: {
   flush_lsp_sync = reactor_handles.flush_lsp_sync;
 
   const omnibar_ask = new OmnibarAskController({
-    query: (ask_input) => assistant_chat_service.query(ask_input),
+    query: (ask_input) =>
+      assistant_chat_service.query(
+        build_chat_query_input({
+          ...ask_input,
+          settings: stores.ui.editor_settings,
+        }),
+      ),
     sessions: stores.assistant_sessions,
     resolve_provider: () => assistant_kernel.resolve_provider(),
     insert_at_cursor: (text) => {

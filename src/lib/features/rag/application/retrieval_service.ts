@@ -7,6 +7,7 @@ import type { TagPort } from "$lib/features/tags";
 import type { BaseFilter, BasesPort } from "$lib/features/bases";
 import type { NoteId, VaultId } from "$lib/shared/types/ids";
 import { is_linked_note_path, type NoteMeta } from "$lib/shared/types/note";
+import { find_mentioned_note } from "$lib/features/rag/domain/mentioned_note";
 import { analyze_query } from "$lib/features/rag/domain/rag_query_analysis";
 import { derive_rag_readiness } from "$lib/features/rag/domain/rag_readiness";
 import type { RagReadiness } from "$lib/features/rag/types/rag_readiness";
@@ -31,6 +32,8 @@ const DEFAULT_RETRIEVE_LIMIT = 15;
 // A scope cannot be part of the listing query, so it filters the listed rows.
 const SCOPED_LISTING_LIMIT = 10000;
 const CITED_NOTE_BOOST = 1.25;
+// The index ranks by similar words, so the named note is not always the first.
+const MENTION_CANDIDATE_LIMIT = 50;
 // The note leg already fuses FTS and note-level embeddings by Reciprocal Rank
 // Fusion with this K (hybrid.rs:78). Reusing it makes a block-derived term
 // commensurate with the score a note carries out of hybrid search, so the two
@@ -53,6 +56,7 @@ type RetrievalHit = {
   score: number;
   source: HitSource;
   matched_section?: LineRange | undefined;
+  matched_lines: LineRange[];
   sections?: LineRange[];
 };
 
@@ -73,6 +77,10 @@ function note_to_hit(hit: HybridSearchHit): RetrievalHit {
     score: hit.score,
     source: hit.source,
     matched_section: hit.matched_section,
+    matched_lines:
+      hit.line === undefined
+        ? []
+        : [{ start_line: hit.line, end_line: hit.line }],
   };
 }
 
@@ -83,6 +91,7 @@ function listed_to_hit(note: NoteMeta, rank: number): RetrievalHit {
     title: note.title,
     score: 1 / (RRF_K + rank + 1),
     source: "both",
+    matched_lines: [],
   };
 }
 
@@ -124,6 +133,7 @@ function fuse_block_ranking(
       title: block.note.title,
       score: 0,
       source: "vector" as HitSource,
+      matched_lines: [],
     };
     if (!ranked_paths.has(block.note.path)) {
       ranked_paths.add(block.note.path);
@@ -133,6 +143,7 @@ function fuse_block_ranking(
       start_line: block.start_line,
       end_line: block.end_line,
     });
+    if (block.matched_lines) hit.matched_lines.push(block.matched_lines);
     by_path.set(block.note.path, hit);
   }
 
@@ -360,16 +371,20 @@ export class RetrievalService {
           const suggestions = await this.search_port.suggest_wiki_links(
             vault_id,
             name,
-            1,
+            MENTION_CANDIDATE_LIMIT,
           );
-          const existing = suggestions.find((s) => s.kind === "existing");
-          if (!existing) return null;
+          const note = find_mentioned_note(
+            name,
+            suggestions.flatMap((s) => (s.kind === "existing" ? s.note : [])),
+          );
+          if (!note) return null;
           return {
-            note_path: existing.note.path,
-            note_id: existing.note.id,
-            title: existing.note.title,
+            note_path: note.path,
+            note_id: note.id,
+            title: note.title,
             score: 0,
             source: "both",
+            matched_lines: [],
           };
         } catch (err) {
           log.warn("RAG mention resolution failed", {
@@ -406,8 +421,8 @@ export class RetrievalService {
   }
 
   // The window is removed only after each search that can fill it. The section
-  // search waits for a model that loads, so a second try can have the model that
-  // the first one did not. A question with no topic has no words to match: the
+  // search waits for a model that loads, also for a new load after a failure, so a
+  // second try can have the model that the first one did not. A question with no topic has no words to match: the
   // window itself is the answer.
   private async search_window(
     search_dates: (range: DateRange | null) => Promise<SearchResult>,
@@ -415,7 +430,11 @@ export class RetrievalService {
     list_window: (() => Promise<RetrievalHit[]>) | null,
   ): Promise<WindowSearchResult> {
     let found = await search_dates(date_range);
-    if (found.hits.length === 0 && found.keyword_only === "model_loading") {
+    if (
+      found.hits.length === 0 &&
+      (found.keyword_only === "model_loading" ||
+        found.keyword_only === "model_failed")
+    ) {
       found = await search_dates(date_range);
     }
 
@@ -489,7 +508,14 @@ export class RetrievalService {
         true,
       ),
       this.search_port
-        .search_blocks(vault_id, query, limit, date_range, scope)
+        .search_blocks(
+          vault_id,
+          query,
+          limit,
+          date_range,
+          scope,
+          include_linked,
+        )
         .catch((err) => {
           log.warn("RAG block retrieval failed; using whole-note context", {
             error: error_message(err),
@@ -498,18 +524,11 @@ export class RetrievalService {
         }),
     ]);
 
-    // The note leg takes `include_linked` as an argument; the block leg has no
-    // such filter, so chat applies the setting to it here.
-    const ranked_blocks = include_linked
-      ? blocks
-      : blocks.filter((block) => !is_linked_note_path(block.note.path));
-
     // Sections match by vector only, so one of them means the model took part
     // even when it was not ready for the note leg.
     return {
-      hits: fuse_block_ranking(notes.map(note_to_hit), ranked_blocks),
-      keyword_only:
-        ranked_blocks.length > 0 ? undefined : (keyword_only ?? undefined),
+      hits: fuse_block_ranking(notes.map(note_to_hit), blocks),
+      keyword_only: blocks.length > 0 ? undefined : (keyword_only ?? undefined),
     };
   }
 
@@ -532,7 +551,7 @@ export class RetrievalService {
     candidate = await this.intersect_candidate(
       candidate,
       scope?.tags ?? [],
-      (tag) => this.tag_port.get_notes_for_tag(vault_id, tag),
+      (tag) => this.tag_port.get_notes_for_tag_prefix(vault_id, tag),
       "tag",
     );
     candidate = await this.intersect_candidate(
@@ -636,6 +655,7 @@ export class RetrievalService {
             score: hit.score,
             source_tag: hit.source,
             sections: hit.sections ?? [],
+            matched_lines: hit.matched_lines,
           };
         } catch (err) {
           log.warn("Failed to read retrieved note", {

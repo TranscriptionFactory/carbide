@@ -9,7 +9,7 @@ import type {
   HybridSearchHit,
 } from "$lib/shared/types/search";
 
-const tag = { get_notes_for_tag: vi.fn().mockResolvedValue([]) };
+const tag = { get_notes_for_tag_prefix: vi.fn().mockResolvedValue([]) };
 const bases = {
   load_view: vi.fn(),
   query: vi.fn().mockResolvedValue({ rows: [], total: 0 }),
@@ -355,7 +355,7 @@ describe("RetrievalService.retrieve", () => {
       hybrid_search: vi.fn(),
     };
     const tag_port = {
-      get_notes_for_tag: vi.fn().mockResolvedValue(["other/b.md"]),
+      get_notes_for_tag_prefix: vi.fn().mockResolvedValue(["other/b.md"]),
     };
     const service = make_service({ search, tag: tag_port });
 
@@ -387,7 +387,9 @@ describe("RetrievalService.retrieve", () => {
     const service = make_service({
       search,
       notes,
-      tag: { get_notes_for_tag: vi.fn().mockResolvedValue(["other/b.md"]) },
+      tag: {
+        get_notes_for_tag_prefix: vi.fn().mockResolvedValue(["other/b.md"]),
+      },
     });
 
     const outcome = await service.retrieve(
@@ -416,7 +418,7 @@ describe("RetrievalService.retrieve", () => {
     expect(search.suggest_wiki_links).toHaveBeenCalledExactlyOnceWith(
       expect.any(String),
       "Pinned",
-      1,
+      50,
     );
     expect(search.hybrid_search).not.toHaveBeenCalled();
     expect(search.search_blocks).not.toHaveBeenCalled();
@@ -634,18 +636,14 @@ describe("RetrievalService.retrieve", () => {
     expect(found?.sections).toEqual([{ start_line: 12, end_line: 20 }]);
   });
 
-  it("drops linked hits from both legs when sources are excluded from search", async () => {
-    const linked_path = "@linked/papers/clustering.pdf";
+  it("asks both legs to leave out linked sources that are excluded from search", async () => {
     const search = {
       hybrid_search: vi
         .fn()
         .mockResolvedValue({ hits: [], keyword_only: null }),
       search_blocks: vi
         .fn()
-        .mockResolvedValue([
-          block_hit(linked_path, "Clustering", "linked-1", 0, 4, 0.05),
-          block_hit("notes/a.md", "A", "1", 0, 4, 0.1),
-        ]),
+        .mockResolvedValue([block_hit("notes/a.md", "A", "1", 0, 4, 0.1)]),
       get_indexed_body: vi.fn().mockResolvedValue("Linked body."),
     };
     const service = make_service({
@@ -657,6 +655,7 @@ describe("RetrievalService.retrieve", () => {
     const outcome = await service.retrieve(request({ query: "clustering" }));
 
     expect(search.hybrid_search.mock.calls[0]?.[4]).toBe(false);
+    expect(search.search_blocks.mock.calls[0]?.[5]).toBe(false);
     expect(search.get_indexed_body).not.toHaveBeenCalled();
     if (outcome.status !== "hits") throw new Error("expected hits");
     expect(outcome.retrieved.map((n) => n.note_path)).toEqual(["notes/a.md"]);
@@ -786,13 +785,13 @@ describe("RetrievalService.retrieve", () => {
       read_note: vi.fn().mockResolvedValue({ markdown: "Body." }),
     };
     const tag_port = {
-      get_notes_for_tag: vi.fn().mockResolvedValue(["projects/a.md"]),
+      get_notes_for_tag_prefix: vi.fn().mockResolvedValue(["projects/a.md"]),
     };
     const service = make_service({ search, notes, tag: tag_port });
 
     await service.retrieve(request({ scope: { tags: ["#active"] } }));
 
-    expect(tag_port.get_notes_for_tag).toHaveBeenCalledWith(
+    expect(tag_port.get_notes_for_tag_prefix).toHaveBeenCalledWith(
       expect.anything(),
       "active",
     );
@@ -917,7 +916,7 @@ describe("RetrievalService.retrieve", () => {
       read_note: vi.fn().mockResolvedValue({ markdown: "Body." }),
     };
     const tag_port = {
-      get_notes_for_tag: vi
+      get_notes_for_tag_prefix: vi
         .fn()
         .mockResolvedValue(["projects/b.md", "archive/c.md"]),
     };
@@ -941,7 +940,7 @@ describe("RetrievalService.retrieve", () => {
         keyword_only: null,
       }),
     };
-    const tag_port = { get_notes_for_tag: vi.fn() };
+    const tag_port = { get_notes_for_tag_prefix: vi.fn() };
     const bases_port = { load_view: vi.fn(), query: vi.fn() };
     const service = make_service({
       search,
@@ -954,7 +953,7 @@ describe("RetrievalService.retrieve", () => {
       request({ scope: { folders: [], tags: [], bases: [] } }),
     );
 
-    expect(tag_port.get_notes_for_tag).not.toHaveBeenCalled();
+    expect(tag_port.get_notes_for_tag_prefix).not.toHaveBeenCalled();
     expect(bases_port.load_view).not.toHaveBeenCalled();
     expect(bases_port.query).not.toHaveBeenCalled();
   });
@@ -992,7 +991,9 @@ describe("RetrievalService.retrieve", () => {
     };
     const notes = { read_note: vi.fn() };
     const tag_port = {
-      get_notes_for_tag: vi.fn().mockRejectedValue(new Error("index down")),
+      get_notes_for_tag_prefix: vi
+        .fn()
+        .mockRejectedValue(new Error("index down")),
     };
     const service = make_service({ search, notes, tag: tag_port });
 

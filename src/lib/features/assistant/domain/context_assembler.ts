@@ -2,6 +2,15 @@ import type {
   ContextBlock,
   ContextSource,
 } from "$lib/features/assistant/domain/context_source";
+import { cut_around_focus } from "$lib/features/assistant/domain/focus_cut";
+import {
+  DEFAULT_CHARS_PER_TOKEN,
+  take_end,
+  take_start,
+  text_cost,
+} from "$lib/features/assistant/domain/text_cost";
+
+export { DEFAULT_CHARS_PER_TOKEN, text_cost };
 
 export type ContextBudget = {
   token_budget: number;
@@ -52,20 +61,8 @@ export const DEFAULT_CONTEXT_BUDGET: ContextBudget = {
   min_block_chars: 200,
 };
 
-export const DEFAULT_CHARS_PER_TOKEN = 4;
 const TRUNCATION_MARKER = "\n…[middle truncated]\n";
 const TRUNCATION_HEAD_RATIO = 0.75;
-const CJK =
-  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303F\uFF00-\uFFEF]/gu;
-
-// The size of a text in budget characters. A tokenizer spends about one token
-// on a CJK character, which is the price of four Latin ones.
-export function text_cost(text: string): number {
-  return (text.match(CJK) ?? []).reduce(
-    (cost, char) => cost + DEFAULT_CHARS_PER_TOKEN - char.length,
-    text.length,
-  );
-}
 
 export function available_chars(budget: ContextBudget): number {
   return Math.max(
@@ -150,35 +147,22 @@ function truncate_middle(text: string, keep: number): string {
   );
 }
 
-// Both walk whole code points, so a cut never leaves half of an emoji.
-function take_start(text: string, max_cost: number): string {
-  let cost = 0;
-  let end = 0;
-  for (const char of text) {
-    cost += text_cost(char);
-    if (cost > max_cost) break;
-    end += char.length;
-  }
-  return text.slice(0, end);
-}
-
-function take_end(text: string, max_cost: number): string {
-  const chars = Array.from(text.slice(Math.max(0, text.length - max_cost - 1)));
-  let cost = 0;
-  let start = text.length;
-  for (const char of chars.reverse()) {
-    cost += text_cost(char);
-    if (cost > max_cost) break;
-    start -= char.length;
-  }
-  return text.slice(start);
-}
-
 export function shorten_to(text: string, max_chars: number): string {
   return truncate_middle(
     text,
     Math.max(0, max_chars - TRUNCATION_MARKER.length),
   );
+}
+
+// A block can be cut two times, for its cap and for the budget. Each cut starts
+// from the full text, because the focus gives positions in that text.
+function cut_block(candidate: Candidate, max_cost: number): void {
+  const { text, focus = [] } = candidate.block;
+  candidate.text =
+    focus.length > 0
+      ? cut_around_focus(text, focus, max_cost)
+      : shorten_to(text, max_cost);
+  candidate.truncated = true;
 }
 
 // A capped block is shortened, never dropped: it still says what it matched
@@ -192,8 +176,7 @@ function cap_blocks(candidates: Candidate[], max_block_chars: number): void {
     ) {
       continue;
     }
-    candidate.text = shorten_to(candidate.text, max_block_chars);
-    candidate.truncated = true;
+    cut_block(candidate, max_block_chars);
   }
 }
 
@@ -224,14 +207,12 @@ function fill(
       spent += cost;
       continue;
     }
-    const keep = remaining - TRUNCATION_MARKER.length;
-    if (keep < budget.min_block_chars) {
+    if (remaining - TRUNCATION_MARKER.length < budget.min_block_chars) {
       candidate.drop_reason = "budget_exhausted";
       exhausted = true;
       continue;
     }
-    candidate.text = truncate_middle(candidate.text, keep);
-    candidate.truncated = true;
+    cut_block(candidate, remaining);
     spent = available;
     exhausted = true;
   }
@@ -273,8 +254,7 @@ function share_between_pinned(
       continue;
     }
     for (const candidate of oversized) {
-      candidate.text = shorten_to(candidate.text, limit);
-      candidate.truncated = true;
+      cut_block(candidate, limit);
     }
     break;
   }

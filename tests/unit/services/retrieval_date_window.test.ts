@@ -164,6 +164,35 @@ describe("date window while the search model loads", () => {
     expect(outcome.keyword_only).toBeUndefined();
   });
 
+  it("searches the window again when a new load follows a failed one", async () => {
+    const { retrieve } = setup({
+      in_window: [
+        { hits: [], keyword_only: "model_failed" },
+        { hits: ["new.md"], keyword_only: null },
+      ],
+      all_dates: { hits: ["old.md"], keyword_only: null },
+    });
+
+    const outcome = await retrieve(WITH_TOPIC);
+
+    expect(outcome.paths).toEqual(["new.md"]);
+    expect(outcome.date_window?.applied).toBe(true);
+    expect(outcome.keyword_only).toBeUndefined();
+  });
+
+  it("searches the window one time when embeddings are off", async () => {
+    const off = { hits: [], keyword_only: "embeddings_disabled" as const };
+    const { retrieve, search } = setup({
+      in_window: [off],
+      all_dates: { ...off, hits: ["old.md"] },
+    });
+
+    await retrieve(WITH_TOPIC);
+
+    const ranges = search.hybrid_search.mock.calls.map((call) => call[3]);
+    expect(ranges.filter((range) => range !== null)).toHaveLength(1);
+  });
+
   it("does not say that nothing matched when only keywords were searched", async () => {
     const { system_prompt_for } = setup({
       in_window: [loading],

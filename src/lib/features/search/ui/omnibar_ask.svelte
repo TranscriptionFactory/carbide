@@ -1,7 +1,11 @@
 <script lang="ts">
   import { Input } from "$lib/components/ui/input";
   import AskIcon from "@lucide/svelte/icons/message-circle-question-mark";
-  import { AssistantMarkdown } from "$lib/features/assistant";
+  import {
+    AssistantMarkdown,
+    dropped_mentions_notice,
+    keyword_only_notice,
+  } from "$lib/features/assistant";
   import { is_mac } from "$lib/features/window";
   import OmnibarModeSegment from "$lib/features/search/ui/omnibar_mode_segment.svelte";
   import type { OmnibarAskView } from "$lib/features/search/types/omnibar_ask";
@@ -36,6 +40,10 @@
   );
   const has_answer = $derived((answer?.content ?? "") !== "");
   const citations = $derived(answer?.citations ?? []);
+  const dropped_mentions = $derived(
+    answer?.context_stats?.dropped_mentions ?? [],
+  );
+  const keyword_only = $derived(answer?.context_stats?.keyword_only);
   const citation_map = $derived(
     new Map(citations.map((citation) => [citation.index, citation])),
   );
@@ -144,6 +152,22 @@
             </li>
           {/each}
         </ul>
+      {/if}
+      {#if dropped_mentions.length > 0}
+        <p
+          class="mt-2 text-xs text-muted-foreground"
+          data-testid="omnibar-ask-dropped-mentions"
+        >
+          {dropped_mentions_notice(dropped_mentions)}
+        </p>
+      {/if}
+      {#if keyword_only}
+        <p
+          class="mt-2 text-xs text-muted-foreground"
+          data-testid="omnibar-ask-keyword-only"
+        >
+          {keyword_only_notice(keyword_only)}
+        </p>
       {/if}
     </div>
   {:else if status === "running"}

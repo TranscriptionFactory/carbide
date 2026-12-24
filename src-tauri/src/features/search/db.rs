@@ -7771,11 +7771,11 @@ pub fn get_notes_for_tag(conn: &Connection, tag: &str) -> Result<Vec<String>, St
 pub fn get_notes_for_tag_prefix(conn: &Connection, tag: &str) -> Result<Vec<String>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT DISTINCT path FROM note_inline_tags WHERE (tag = ?1 OR tag LIKE ?2) ORDER BY path ASC",
+            "SELECT DISTINCT path FROM note_inline_tags WHERE (tag = ?1 OR tag LIKE ?2 ESCAPE '\\') ORDER BY path ASC",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
-        .query_map(params![tag, format!("{tag}/%")], |row| row.get(0))
+        .query_map(params![tag, like_prefix_pattern(&format!("{tag}/"))], |row| row.get(0))
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())

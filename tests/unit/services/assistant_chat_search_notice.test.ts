@@ -90,7 +90,9 @@ function chat_over(vault: Vault) {
     },
     notes: { read_note: vi.fn().mockResolvedValue({ markdown: "Body." }) },
     run_starter: starter as never,
-    tag: { get_notes_for_tag: vi.fn().mockResolvedValue(["notes/a.md"]) },
+    tag: {
+      get_notes_for_tag_prefix: vi.fn().mockResolvedValue(["notes/a.md"]),
+    },
     bases: { load_view: vi.fn(), query: vi.fn() },
   });
   return chat;

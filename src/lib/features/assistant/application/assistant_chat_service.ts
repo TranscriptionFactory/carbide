@@ -30,7 +30,7 @@ import {
   type ContextBudget,
 } from "$lib/features/assistant/domain/context_assembler";
 import type { ContextBlock } from "$lib/features/assistant/domain/context_source";
-import { extract_line_range } from "$lib/features/assistant/domain/context_window";
+import { matched_note_text } from "$lib/features/assistant/domain/matched_note_text";
 import { build_chat_prompt } from "$lib/features/assistant/domain/chat_prompt_builder";
 import { build_citation_map } from "$lib/features/assistant/domain/chat_citations";
 import { ChatStreamParser } from "$lib/features/assistant/domain/chat_stream_parser";
@@ -40,6 +40,7 @@ import {
   scope_phrase,
   to_retrieval_scope,
 } from "$lib/features/assistant/domain/chat_scope";
+import { dropped_mentions_notice } from "$lib/features/assistant/domain/dropped_mentions_notice";
 import { KEYWORD_ONLY_CAUSES } from "$lib/features/assistant/domain/keyword_only_causes";
 import type { AssistantCitation } from "$lib/features/assistant/types/session";
 
@@ -47,7 +48,6 @@ const log = create_logger("assistant_chat_service");
 
 const DEFAULT_RETRIEVE_LIMIT = 15;
 const MEMORY_RETRIEVE_LIMIT = 5;
-const MIN_SECTION_SLICE_CHARS = 20;
 const PINNED_SOURCE = "pinned";
 const MEMORY_SOURCE = "memory";
 const RETRIEVED_SOURCE = "retrieved";
@@ -116,7 +116,7 @@ function with_keyword_only_cause(
 function with_dropped_mentions(text: string, titles: string[] = []): string {
   return titles.length === 0
     ? text
-    : `${text}\n\nMentioned but not sent: ${titles.join(", ")}.`;
+    : `${text}\n\n${dropped_mentions_notice(titles)}`;
 }
 
 function to_citation(context: AssistantRetrievedContext): AssistantCitation {
@@ -128,20 +128,8 @@ function to_citation(context: AssistantRetrievedContext): AssistantCitation {
 }
 
 // Slicing is a budget decision, so it happens here rather than behind the port.
-// Tiny slices fall back to the whole note so a heading-only match still carries
-// useful context when the assembler has room for it.
 function to_block(note: RetrievedNote, pinned: boolean): ContextBlock | null {
-  const section_text = note.sections
-    .map((section) =>
-      extract_line_range(note.markdown, section.start_line, section.end_line),
-    )
-    .filter((text) => text.trim().length > 0)
-    .join("\n\n");
-  const text =
-    note.sections.length === 0 ||
-    section_text.trim().length < MIN_SECTION_SLICE_CHARS
-      ? note.markdown
-      : section_text;
+  const { text, focus } = matched_note_text(note);
   if (text.trim().length === 0) return null;
   return {
     id: note.id,
@@ -151,6 +139,7 @@ function to_block(note: RetrievedNote, pinned: boolean): ContextBlock | null {
     score: note.score,
     source_tag: note.source_tag,
     pinned,
+    focus,
   };
 }
 
