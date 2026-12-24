@@ -75,16 +75,34 @@ fn a_lint_config_link_in_the_vault_stays_a_link() {
 }
 
 #[test]
-fn a_linked_app_folder_still_gets_the_lint_config() {
+fn a_lint_config_with_overrides_does_not_replace_a_file_in_a_linked_app_folder() {
+    for foreign in [Some("foreign"), None] {
+        let setup = Setup::new();
+        let target = setup.outside.path().join(".rumdl.toml");
+        if let Some(text) = foreign {
+            fs::write(&target, text).unwrap();
+        }
+        fs::remove_dir(setup.in_vault(".carbide")).unwrap();
+        symlink(setup.outside.path(), setup.in_vault(".carbide")).unwrap();
+
+        let error = write_merged_config(setup.vault.path(), "[MD001]").unwrap_err().to_string();
+
+        assert!(error.contains(setup.in_vault(".carbide").to_str().unwrap()), "{error}");
+        assert_eq!(fs::read_to_string(&target).ok().as_deref(), foreign);
+    }
+}
+
+#[test]
+fn the_default_lint_config_does_not_replace_a_file_in_a_linked_app_folder() {
     let setup = Setup::new();
+    let target = setup.outside.path().join(".rumdl.toml");
+    fs::write(&target, "foreign").unwrap();
     fs::remove_dir(setup.in_vault(".carbide")).unwrap();
     symlink(setup.outside.path(), setup.in_vault(".carbide")).unwrap();
 
     write_default_config(setup.vault.path()).unwrap();
-    write_merged_config(setup.vault.path(), "[MD001]").unwrap();
 
-    let content = fs::read_to_string(setup.outside.path().join(".rumdl.toml")).unwrap();
-    assert!(content.contains("[MD001]"), "{content}");
+    assert_eq!(fs::read_to_string(target).unwrap(), "foreign");
 }
 
 #[test]

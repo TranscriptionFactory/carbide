@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
+use crate::features::markdown_lsp::vault_write::real_file_in_vault;
 use crate::shared::constants::APP_DIR;
-use crate::shared::io_utils::{link_target_in_vault, write_missing_file};
+use crate::shared::io_utils::write_missing_file;
 
 const DEFAULT_CONFIG: &str = r#"# Carbide default rumdl configuration
 # Rules tuned for GFM/Obsidian conventions
@@ -43,7 +44,7 @@ pub fn write_merged_config(vault_path: &Path, user_overrides: &str) -> Result<()
     } else {
         format!("{DEFAULT_CONFIG}\n# User overrides\n{user_overrides}\n")
     };
-    let target = link_target_in_vault(vault_path, &path).map_err(anyhow::Error::msg)?;
+    let target = real_file_in_vault(vault_path, &path).map_err(anyhow::Error::msg)?;
     std::fs::write(target, content)?;
     Ok(())
 }
