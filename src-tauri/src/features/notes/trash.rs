@@ -3,7 +3,9 @@ use crate::shared::io_utils::write_missing_file;
 use crate::shared::storage::{self, VaultMode};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use walkdir::WalkDir;
 
 const TRASH_DIR: &str = "trash";
@@ -11,6 +13,16 @@ pub const TRASH_GRACE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const META_FILE: &str = "meta.json";
 const PAYLOAD_NAME: &str = "payload";
 const GIT_IGNORE_FILE: &str = ".gitignore";
+
+/// The entries that this run of the app made, each with the real path of its
+/// file. The disk cannot hold this list: a vault from another person can have a
+/// planted one.
+static ENTRIES_OF_THIS_RUN: LazyLock<Mutex<HashMap<PathBuf, PathBuf>>> =
+    LazyLock::new(Mutex::default);
+
+fn entries_of_this_run() -> MutexGuard<'static, HashMap<PathBuf, PathBuf>> {
+    ENTRIES_OF_THIS_RUN.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 struct TrashMeta {
@@ -71,7 +83,7 @@ pub fn move_to_trash(
         deleted_at_ms: now_ms,
         is_copy: false,
     };
-    let moved = add_entry(trash_root, &meta, |payload| {
+    let moved = add_entry(trash_root, &meta, source_abs, |payload| {
         move_path(source_abs, payload).map_err(|error| PlaceError {
             is_source_complete: holds_all_of(source_abs, payload),
             error,
@@ -100,7 +112,7 @@ pub fn copy_to_trash(
         deleted_at_ms: now_ms,
         is_copy: true,
     };
-    add_entry(trash_root, &meta, |payload| {
+    add_entry(trash_root, &meta, source_abs, |payload| {
         std::fs::copy(source_abs, payload)
             .map(|_| ())
             .map_err(|e| PlaceError::from(e.to_string()))
@@ -127,15 +139,19 @@ impl From<String> for PlaceError {
 fn add_entry(
     trash_root: &Path,
     meta: &TrashMeta,
+    source_abs: &Path,
     place_payload: impl FnOnce(&Path) -> Result<(), PlaceError>,
 ) -> Result<TrashedEntry, PlaceError> {
     ensure_trash_root(trash_root)?;
+    let real_source = real_path_of(source_abs)?;
     let (trash_id, entry_dir) = create_entry_dir(trash_root, meta.deleted_at_ms)?;
+    entries_of_this_run().insert(entry_dir.clone(), real_source);
     let placed = write_meta(&entry_dir, meta)
         .map_err(PlaceError::from)
         .and_then(|()| place_payload(&entry_dir.join(PAYLOAD_NAME)));
     if let Err(failure) = placed {
         if failure.is_source_complete {
+            entries_of_this_run().remove(&entry_dir);
             let _ = std::fs::remove_dir_all(&entry_dir);
         }
         return Err(failure);
@@ -168,17 +184,23 @@ pub fn restore_from_trash(
     let entry_dir = entry_dir_for(trash_root, trash_id)?;
     let meta = read_meta(&entry_dir)
         .map_err(|e| format!("cannot restore trash entry {trash_id}: {e}"))?;
-    let original = super::service::safe_vault_abs(vault_root, &meta.original_path)?;
-    check_restore_target(vault_root, &original)
-        .map_err(|e| format!("cannot restore {}: {e}", meta.original_path))?;
+    let payload = entry_dir.join(PAYLOAD_NAME);
+    let original = accepted_restore_target(vault_root, &entry_dir, &meta).map_err(|e| {
+        format!(
+            "cannot restore {}: {e}. The copy is in {}",
+            meta.original_path,
+            payload.display()
+        )
+    })?;
     if let Some(parent) = original.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot restore {}: {e}", meta.original_path))?;
     }
     let restored_path = free_restore_path(vault_root, &meta)?;
     let target = super::service::safe_vault_abs(vault_root, &restored_path)?;
-    move_path(&entry_dir.join(PAYLOAD_NAME), &target)
+    move_path(&payload, &target)
         .map_err(|e| format!("cannot restore {}: {e}", meta.original_path))?;
+    entries_of_this_run().remove(&entry_dir);
     let _ = std::fs::remove_dir_all(&entry_dir);
     Ok(RestoredEntry {
         note_paths: restored_note_paths(&target, &restored_path, meta.is_dir),
@@ -187,11 +209,34 @@ pub fn restore_from_trash(
     })
 }
 
-/// A vault from another person can hold a planted entry. Git puts no file below
-/// `.git` on a clone, so a restore must not do it either.
-fn check_restore_target(vault_root: &Path, target: &Path) -> Result<(), String> {
-    let vault = super::service::canonical_vault_root(vault_root)?;
-    let present = target
+fn accepted_restore_target(
+    vault_root: &Path,
+    entry_dir: &Path,
+    meta: &TrashMeta,
+) -> Result<PathBuf, String> {
+    let target = super::service::safe_vault_abs(vault_root, &meta.original_path)?;
+    if !returns_to_its_place(entry_dir, &target) {
+        check_restore_target(vault_root, &target)?;
+    }
+    Ok(target)
+}
+
+/// A folder link can lead to a different folder since the delete.
+fn returns_to_its_place(entry_dir: &Path, target: &Path) -> bool {
+    let real_source = entries_of_this_run().get(entry_dir).cloned();
+    real_source.is_some() && real_source == real_path_of(target).ok()
+}
+
+/// Follows the links of the folders, not a link at the path itself. The folders
+/// at the end of the path can be missing.
+fn real_path_of(path: &Path) -> Result<PathBuf, String> {
+    let (present, real) = real_present_folder(path)?;
+    let rest = path.strip_prefix(present).map_err(|e| e.to_string())?;
+    Ok(real.join(rest))
+}
+
+fn real_present_folder(path: &Path) -> Result<(&Path, PathBuf), String> {
+    let present = path
         .ancestors()
         .skip(1)
         .find(|folder| std::fs::symlink_metadata(folder).is_ok())
@@ -199,6 +244,14 @@ fn check_restore_target(vault_root: &Path, target: &Path) -> Result<(), String> 
     let real = present
         .canonicalize()
         .map_err(|e| format!("{}: {e}", present.display()))?;
+    Ok((present, real))
+}
+
+/// A vault from another person can hold a planted entry. Git puts no file below
+/// `.git` on a clone, so a restore must not do it either.
+fn check_restore_target(vault_root: &Path, target: &Path) -> Result<(), String> {
+    let vault = super::service::canonical_vault_root(vault_root)?;
+    let (_, real) = real_present_folder(target)?;
     let real_folder = real
         .strip_prefix(&vault)
         .map_err(|_| format!("its folder leads to {}, which is not in the vault", real.display()))?;
@@ -306,15 +359,16 @@ pub fn delete_entries(trash_root: &Path, trash_ids: &[String]) -> Result<(), Str
 }
 
 /// Runs at each open of a vault with no question, so it deletes only what
-/// Carbide made, and nothing if the trash is refused.
-pub fn purge_expired(trash_root: &Path, now_ms: i64) -> Result<usize, String> {
+/// Carbide made, and nothing if the trash is refused. An entry that a restore
+/// refuses can be the only copy of a file, so it stays.
+pub fn purge_expired(trash_root: &Path, vault_root: &Path, now_ms: i64) -> Result<usize, String> {
     if let Err(error) = check_trash_root(trash_root) {
         log::warn!("The trash is not purged: {error}");
         return Ok(0);
     }
     let mut purged = 0;
     for entry_dir in entry_dirs(trash_root)? {
-        if !has_entry_name(&entry_dir) || !is_expired(&entry_dir, now_ms) {
+        if !has_entry_name(&entry_dir) || !is_purgeable(&entry_dir, vault_root, now_ms) {
             continue;
         }
         match std::fs::remove_dir_all(&entry_dir) {
@@ -422,9 +476,11 @@ fn read_meta(entry_dir: &Path) -> Result<TrashMeta, String> {
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 
-fn is_expired(entry_dir: &Path, now_ms: i64) -> bool {
-    read_meta(entry_dir)
-        .is_ok_and(|meta| now_ms.saturating_sub(meta.deleted_at_ms) > TRASH_GRACE_MS)
+fn is_purgeable(entry_dir: &Path, vault_root: &Path, now_ms: i64) -> bool {
+    read_meta(entry_dir).is_ok_and(|meta| {
+        now_ms.saturating_sub(meta.deleted_at_ms) > TRASH_GRACE_MS
+            && accepted_restore_target(vault_root, entry_dir, &meta).is_ok()
+    })
 }
 
 // A browse-mode trash lives outside the browsed folder and can sit on another

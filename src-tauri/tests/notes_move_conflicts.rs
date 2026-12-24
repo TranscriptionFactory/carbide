@@ -233,6 +233,29 @@ fn a_replace_whose_move_fails_puts_the_target_back() {
     assert_eq!(vault.trash_entry_count(), 0);
 }
 
+#[cfg(unix)]
+#[test]
+fn a_replace_in_a_linked_folder_whose_move_fails_puts_the_target_back() {
+    let vault = Vault::with_files(&[("locked/Projects/new.md", "new")]);
+    let linked = TempDir::new().expect("temp dir");
+    fs::create_dir_all(linked.path().join("Projects")).expect("folder");
+    fs::write(linked.path().join("Projects/old.md"), "old").expect("file");
+    link_to(&vault, &linked.path().to_string_lossy(), "Archive");
+    set_mode(&vault.root.join("locked"), 0o555);
+
+    let results = vault.move_into(
+        "Archive",
+        &[("locked/Projects", true)],
+        MoveConflictPolicy::Replace,
+    );
+    set_mode(&vault.root.join("locked"), 0o755);
+
+    let result = only(results);
+    assert!(!result.success);
+    assert_eq!(vault.read("Archive/Projects/old.md"), "old", "{:?}", result.error);
+    assert_eq!(vault.trash_entry_count(), 0);
+}
+
 #[test]
 fn keeping_both_uses_the_next_free_suffix_for_a_note() {
     let vault = Vault::with_files(&[

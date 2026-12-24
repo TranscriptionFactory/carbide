@@ -2201,7 +2201,7 @@ pub async fn purge_expired_trash(app: AppHandle, vault_id: String) -> Result<usi
         if storage::vault_mode_for_id(&app, &vault_id)? == storage::VaultMode::Vault {
             io_utils::remove_old_staging_files(&root, std::time::SystemTime::now());
         }
-        trash::purge_expired(&trash_root, storage::now_ms())
+        trash::purge_expired(&trash_root, &root, storage::now_ms())
     })
     .await
 }

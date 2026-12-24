@@ -80,6 +80,10 @@ fn after_the_grace_period() -> i64 {
     now_ms() + 2 * TRASH_GRACE_MS
 }
 
+fn purge(trash: &Path, vault: &Path) -> Result<usize, String> {
+    purge_expired(trash, vault, after_the_grace_period())
+}
+
 fn assert_every_operation_refuses(fixture: &Fixture) {
     let trash = fixture.trash();
     let note = fixture.vault.join("note.md");
@@ -107,7 +111,7 @@ fn a_purge_through_a_trash_link_to_a_folder_deletes_nothing() {
     let fixture = Fixture::new();
     fixture.link_trash(&fixture.area);
 
-    assert_eq!(purge_expired(&fixture.trash(), after_the_grace_period()), Ok(0));
+    assert_eq!(purge(&fixture.trash(), &fixture.vault), Ok(0));
 
     fixture.assert_nothing_outside_changed();
 }
@@ -117,7 +121,7 @@ fn a_purge_through_a_relative_trash_link_deletes_nothing() {
     let fixture = Fixture::new();
     fixture.link_trash("../..");
 
-    assert_eq!(purge_expired(&fixture.trash(), after_the_grace_period()), Ok(0));
+    assert_eq!(purge(&fixture.trash(), &fixture.vault), Ok(0));
 
     fixture.assert_nothing_outside_changed();
 }
@@ -129,7 +133,7 @@ fn a_purge_through_a_state_folder_link_deletes_nothing() {
     write_entry(&outside.path().join(format!("trash/{OLD_MS}-0")), "note.md");
     symlink(outside.path(), fixture.vault.join(".carbide")).expect("link");
 
-    assert_eq!(purge_expired(&fixture.trash(), after_the_grace_period()), Ok(0));
+    assert_eq!(purge(&fixture.trash(), &fixture.vault), Ok(0));
 
     assert_eq!(read(&outside.path().join(format!("trash/{OLD_MS}-0/payload"))), "old text");
 }
@@ -140,7 +144,7 @@ fn a_purge_through_a_trash_link_in_the_vault_deletes_nothing() {
     write_entry(&fixture.vault.join(format!("kept/{OLD_MS}-0")), "note.md");
     fixture.link_trash("../kept");
 
-    assert_eq!(purge_expired(&fixture.trash(), after_the_grace_period()), Ok(0));
+    assert_eq!(purge(&fixture.trash(), &fixture.vault), Ok(0));
 
     assert!(fixture.vault.join(format!("kept/{OLD_MS}-0/payload")).is_file());
 }
@@ -183,7 +187,7 @@ fn a_purge_deletes_only_entries_that_carbide_made() {
     let bad_meta = trash.join(format!("{OLD_MS}-2"));
     write(&bad_meta.join("meta.json"), "{");
 
-    assert_eq!(purge_expired(&trash, after_the_grace_period()), Ok(1));
+    assert_eq!(purge(&trash, &fixture.vault), Ok(1));
 
     assert!(!expired.exists());
     for name in kept {
@@ -201,7 +205,7 @@ fn an_entry_that_is_a_link_is_not_an_entry() {
     let id = format!("{OLD_MS}-1");
     symlink(fixture.area.join(&id), trash.join(&id)).expect("link");
 
-    assert_eq!(purge_expired(&trash, after_the_grace_period()), Ok(0));
+    assert_eq!(purge(&trash, &fixture.vault), Ok(0));
     assert!(list_trash(&trash).expect("list").is_empty());
     assert!(restore_from_trash(&trash, &fixture.vault, &id).is_err());
     assert!(delete_entries(&trash, &[id.clone()]).is_err());
@@ -218,7 +222,7 @@ fn a_link_inside_an_expired_entry_does_not_lead_the_purge_outside() {
     write_entry(&entry, "note.md");
     symlink(&fixture.area, entry.join("out")).expect("link");
 
-    assert_eq!(purge_expired(&trash, after_the_grace_period()), Ok(1));
+    assert_eq!(purge(&trash, &fixture.vault), Ok(1));
 
     assert!(!entry.exists());
     fixture.assert_nothing_outside_changed();
@@ -236,7 +240,7 @@ fn a_vault_that_is_opened_through_a_link_keeps_its_trash() {
     move_to_trash(&trash, &vault.join("note.md"), "note.md", OLD_MS).expect("delete");
 
     assert_eq!(list_trash(&trash).expect("list").len(), 1);
-    assert_eq!(purge_expired(&trash, after_the_grace_period()), Ok(1));
+    assert_eq!(purge(&trash, &fixture.vault), Ok(1));
 }
 
 #[test]
@@ -258,7 +262,7 @@ fn a_browsed_folder_keeps_its_trash_in_the_home_folder_also_behind_a_state_folde
 
         let second = move_to_trash(&trash, &note, "note.md", OLD_MS).expect("delete again");
         assert_eq!(list_trash(&trash).expect("list")[0].trash_id, second.trash_id);
-        assert_eq!(purge_expired(&trash, after_the_grace_period()), Ok(1));
+        assert_eq!(purge(&trash, &fixture.vault), Ok(1));
         assert!(!fixture.vault.join(".carbide").exists());
     }
 }
@@ -350,4 +354,97 @@ fn a_restore_of_a_hidden_file_replaces_no_file() {
     assert_eq!(read(&fixture.vault.join(".envrc")), "present");
     assert_ne!(restored.path, ".envrc");
     assert_eq!(read(&fixture.vault.join(&restored.path)), "old text");
+}
+
+fn link_folder(fixture: &Fixture) -> TempDir {
+    let linked = TempDir::new().expect("temp dir");
+    write(&linked.path().join("plan.md"), "plan");
+    symlink(linked.path(), fixture.vault.join("work")).expect("link");
+    linked
+}
+
+fn delete(fixture: &Fixture, path: &str) -> String {
+    move_to_trash(&fixture.trash(), &fixture.vault.join(path), path, OLD_MS)
+        .expect("delete")
+        .trash_id
+}
+
+#[test]
+fn a_delete_of_this_run_in_a_linked_folder_can_be_undone() {
+    let fixture = Fixture::new();
+    let linked = link_folder(&fixture);
+    let id = delete(&fixture, "work/plan.md");
+    assert!(!linked.path().join("plan.md").exists());
+
+    let restored = restore_from_trash(&fixture.trash(), &fixture.vault, &id).expect("restore");
+
+    assert_eq!(restored.path, "work/plan.md");
+    assert_eq!(read(&linked.path().join("plan.md")), "plan");
+}
+
+#[test]
+fn a_restore_in_a_linked_folder_makes_the_deleted_folder_again_and_replaces_nothing() {
+    let fixture = Fixture::new();
+    let linked = link_folder(&fixture);
+    write(&linked.path().join("sub/deep.md"), "deep");
+    let deep = delete(&fixture, "work/sub/deep.md");
+    fs::remove_dir(linked.path().join("sub")).expect("remove folder");
+    let plan = delete(&fixture, "work/plan.md");
+    write(&linked.path().join("plan.md"), "newer");
+
+    restore_from_trash(&fixture.trash(), &fixture.vault, &deep).expect("restore folder");
+    let restored = restore_from_trash(&fixture.trash(), &fixture.vault, &plan).expect("restore");
+
+    assert_eq!(read(&linked.path().join("sub/deep.md")), "deep");
+    assert_eq!(read(&linked.path().join("plan.md")), "newer");
+    assert_eq!(read(&fixture.vault.join(&restored.path)), "plan");
+}
+
+#[test]
+fn a_delete_of_this_run_does_not_follow_a_link_that_changed_later() {
+    let fixture = Fixture::new();
+    let _linked = link_folder(&fixture);
+    let id = delete(&fixture, "work/plan.md");
+    fs::remove_file(fixture.vault.join("work")).expect("remove link");
+    symlink(&fixture.area, fixture.vault.join("work")).expect("other link");
+
+    let error = restore_from_trash(&fixture.trash(), &fixture.vault, &id)
+        .map(|restored| restored.path)
+        .expect_err("other folder");
+
+    assert!(error.contains("not in the vault"), "{error}");
+    fixture.assert_nothing_outside_changed();
+}
+
+#[test]
+fn a_refused_restore_names_the_copy_in_the_trash() {
+    let fixture = Fixture::new();
+    symlink(&fixture.area, fixture.vault.join("docs")).expect("link");
+    let id = plant_entry(&fixture, "docs/x.md");
+
+    let error = restore_from_trash(&fixture.trash(), &fixture.vault, &id)
+        .map(|restored| restored.path)
+        .expect_err("planted");
+
+    let copy = fixture.trash().join(&id).join("payload");
+    assert!(error.contains(&copy.to_string_lossy().into_owned()), "{error}");
+}
+
+#[test]
+fn a_purge_keeps_an_entry_that_a_restore_refuses() {
+    let fixture = Fixture::new();
+    symlink(&fixture.area, fixture.vault.join("docs")).expect("link");
+    let trash = fixture.trash();
+    let refused = ["docs/x.md", ".git/config", "../x.md"];
+    for (index, path) in refused.iter().enumerate() {
+        write_entry(&trash.join(format!("{OLD_MS}-{index}")), path);
+    }
+    write_entry(&trash.join(format!("{OLD_MS}-9")), "note.md");
+
+    assert_eq!(purge(&trash, &fixture.vault), Ok(1));
+
+    for (index, path) in refused.iter().enumerate() {
+        let copy = trash.join(format!("{OLD_MS}-{index}/payload"));
+        assert!(copy.is_file(), "{path} was deleted");
+    }
 }
