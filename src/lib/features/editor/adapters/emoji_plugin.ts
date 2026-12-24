@@ -1,5 +1,6 @@
 import { Plugin, PluginKey } from "prosemirror-state";
 import { get } from "node-emoji";
+import { inline_text } from "./inline_text";
 
 const SHORTCODE_REGEX = /^[a-zA-Z0-9_+-]+$/;
 
@@ -42,12 +43,7 @@ export function create_emoji_prose_plugin(): Plugin {
         )
           return false;
 
-        const text_before = $from.parent.textBetween(
-          0,
-          $from.parentOffset,
-          undefined,
-          "\ufffc",
-        );
+        const text_before = inline_text($from.parent, $from.parentOffset);
 
         const match = extract_emoji_shortcode(
           text_before + ":",

@@ -1743,6 +1743,18 @@ export class EditorService {
       };
     }
 
+    if (this.search_service) {
+      const { search_service } = this;
+      events.get_available_command_ids = () =>
+        new Set(
+          search_service
+            .search_commands("")
+            .flatMap((item) =>
+              item.kind === "command" ? item.command.id : [],
+            ),
+        );
+    }
+
     if (this.notes_store) {
       events.on_at_palette_recents_query = (query: string) => {
         this.handle_at_palette_recents_query(query);

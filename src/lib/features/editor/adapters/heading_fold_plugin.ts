@@ -4,7 +4,7 @@ import { Decoration, DecorationSet } from "prosemirror-view";
 import type { EditorView } from "prosemirror-view";
 import type { Node as ProseNode } from "prosemirror-model";
 
-type HeadingRange = {
+export type HeadingRange = {
   heading_pos: number;
   heading_end: number;
   body_start: number;

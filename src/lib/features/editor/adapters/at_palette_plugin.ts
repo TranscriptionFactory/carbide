@@ -21,6 +21,7 @@ import {
 } from "../domain/parse_natural_date";
 import { local_date_key } from "$lib/shared/utils/local_date";
 import { format_wiki_display } from "../domain/wiki_link";
+import { INLINE_NODE_PLACEHOLDER, inline_text } from "./inline_text";
 
 type AtPaletteState = {
   active: boolean;
@@ -62,17 +63,18 @@ export function extract_at_trigger(
   if ($from.parent.type.name === "code_block") return null;
   if ($from.parent.type.name === "math_block") return null;
 
-  const text = $from.parent.textBetween(0, $from.parentOffset);
+  const text = inline_text($from.parent, $from.parentOffset);
   const at_idx = text.lastIndexOf("@");
   if (at_idx === -1) return null;
 
   if (at_idx > 0) {
     const char_before = text[at_idx - 1];
-    if (char_before && !/\s/.test(char_before)) return null;
+    if (char_before && !/[\s\ufffc]/.test(char_before)) return null;
   }
 
   const after_at = text.slice(at_idx + 1);
   if (after_at.includes("@") || after_at.includes("\n")) return null;
+  if (after_at.includes(INLINE_NODE_PLACEHOLDER)) return null;
   if (after_at.length > MAX_QUERY_LENGTH) return null;
 
   return {

@@ -74,6 +74,7 @@ function contains_protected_mark(
       node.marks.some(
         ({ type }) =>
           type === link_type ||
+          type.name === "md_source" ||
           type.name === "code_inline" ||
           type.name === "code",
       )
@@ -117,6 +118,19 @@ export function create_wiki_link_converter_prose_plugin(input: {
       decorations.push(...build(node, pos));
     });
     return DecorationSet.create(doc, decorations);
+  };
+
+  const link_nodes = (
+    doc: ProseNode,
+    start: number,
+    { display, href }: { display: string; href: string },
+  ) => {
+    const marks = doc.nodeAt(start)?.marks ?? [];
+    const link = input.link_type.create({ href, link_source: "wiki" });
+    return [
+      doc.type.schema.text(display, link.addToSet(marks)),
+      doc.type.schema.text(ZERO_WIDTH_SPACE, marks),
+    ];
   };
 
   return new Plugin<DecorationSet>({
@@ -210,15 +224,11 @@ export function create_wiki_link_converter_prose_plugin(input: {
             });
             if (!replacement) continue;
 
-            tr.replaceWith(start_pos, start_pos + m.full_match.length, [
-              new_state.schema.text(replacement.display, [
-                input.link_type.create({
-                  href: replacement.href,
-                  link_source: "wiki",
-                }),
-              ]),
-              new_state.schema.text(ZERO_WIDTH_SPACE),
-            ]);
+            tr.replaceWith(
+              start_pos,
+              start_pos + m.full_match.length,
+              link_nodes(new_state.doc, start_pos, replacement),
+            );
           }
 
           return;
@@ -260,20 +270,19 @@ export function create_wiki_link_converter_prose_plugin(input: {
         });
         if (!replacement) return;
 
-        tr.replaceWith(start, start + full_match.length, [
-          new_state.schema.text(replacement.display, [
-            input.link_type.create({
-              href: replacement.href,
-              link_source: "wiki",
-            }),
-          ]),
-          new_state.schema.text(ZERO_WIDTH_SPACE),
-        ]);
-
-        tr.setSelection(
-          TextSelection.create(tr.doc, start + replacement.display.length + 1),
+        tr.replaceWith(
+          start,
+          start + full_match.length,
+          link_nodes(new_state.doc, start, replacement),
         );
-        tr.setStoredMarks([]);
+
+        const text_after_link = anchor - match_end_index;
+        tr.setSelection(
+          TextSelection.create(
+            tr.doc,
+            start + replacement.display.length + 1 + text_after_link,
+          ),
+        );
       };
 
       if (force_full_scan) {

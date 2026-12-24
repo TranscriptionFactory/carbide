@@ -183,9 +183,17 @@ describe("a paste into a paragraph with a soft line break", () => {
     [
       "a copy from the editor",
       {
-        "text/html": '<p data-pm-slice="1 1 []">alpha\n  beta</p><p>gamma</p>',
+        "text/html": '<p data-pm-slice="1 1 []">alpha\nbeta</p><p>gamma</p>',
       },
-      "one\nalpha   beta\n\ngammatwo\n",
+      "one\nalpha\nbeta\n\ngammatwo\n",
+    ],
+    [
+      "a copy from the editor with the wrapper of the Windows clipboard",
+      {
+        "text/html":
+          '<html>\r\n<body>\r\n<!--StartFragment--><p data-pm-slice="1 1 []">alpha\r\nbeta</p><p>gamma</p><!--EndFragment-->\r\n</body>\r\n</html>',
+      },
+      "one\nalpha\nbeta\n\ngammatwo\n",
     ],
     [
       "one line of plain text",

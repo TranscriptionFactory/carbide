@@ -59,7 +59,7 @@ function block_markdown(block: PmNode): string {
   );
 }
 
-function inline_source_text(content: Fragment): string {
+export function inline_source_text(content: Fragment): string {
   if (!has_markdown(content)) {
     let text = "";
     content.forEach((node) => {
