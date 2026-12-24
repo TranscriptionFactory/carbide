@@ -5069,7 +5069,7 @@ pub async fn rewrite_note_links(
 ) -> Result<RewriteLinksResult, String> {
     crate::shared::blocking::blocking("rewrite_note_links", move || {
         let note_paths = with_read_conn(&app, &vault_id, link_rewrite::list_note_paths)?;
-        let links = LinkMoves::new(note_paths, &target_map);
+        let links = LinkMoves::for_text(note_paths, &target_map, &markdown);
         Ok(link_rewrite::rewrite_links(
             markdown,
             &old_source_path,
@@ -5151,8 +5151,12 @@ mod tests {
         target_map: HashMap<String, String>,
         note_paths: Vec<String>,
     ) -> RewriteLinksResult {
-        let links = LinkMoves::new(note_paths, &target_map);
-        link_rewrite::rewrite_links(markdown, &old_source_path, &new_source_path, &links)
+        let rewrite = |links: LinkMoves| {
+            link_rewrite::rewrite_links(markdown.clone(), &old_source_path, &new_source_path, &links)
+        };
+        let result = rewrite(LinkMoves::for_text(note_paths.clone(), &target_map, &markdown));
+        assert_eq!(result.markdown, rewrite(LinkMoves::new(note_paths, &target_map)).markdown);
+        result
     }
 
     fn make_target_map(entries: &[(&str, &str)]) -> HashMap<String, String> {

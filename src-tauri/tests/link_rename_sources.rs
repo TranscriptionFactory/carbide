@@ -7,7 +7,9 @@ use tempfile::TempDir;
 use crate::features::mcp::shared_ops::{repair_links_in, LinkRepair};
 use crate::features::mcp::tools::git::rename_reply;
 use crate::features::search::db::{open_search_db_at_path, rebuild_index, rename_note_path};
-use crate::features::search::link_rewrite::{find_link_sources, list_note_paths, LinkMoves};
+use crate::features::search::link_rewrite::{
+    find_link_sources, list_note_paths, rewrite_links, LinkMoves,
+};
 
 fn vault(files: &[(&str, &str)]) -> TempDir {
     let dir = TempDir::new().unwrap();
@@ -129,4 +131,62 @@ fn the_index_gives_the_notes_with_a_table_link_a_title_or_a_reference_definition
 
     rename_note_path(&conn, "notes/target.md", "notes/renamed.md").unwrap();
     assert_eq!(find_link_sources(&conn, &moves()).unwrap(), expected);
+}
+
+#[test]
+fn the_index_gives_the_notes_whose_only_link_has_a_hash_a_short_title_or_an_image() {
+    let dir = vault(&[
+        ("notes/C# notes.md", "body"),
+        ("hash.md", "[x](notes/C%23%20notes.md)"),
+        ("hash_heading.md", "[x](notes/C%23%20notes#Part)"),
+        ("image.md", "[![alt](a.png)](notes/C%23%20notes.md)"),
+        ("title.md", "[t](notes/C%23%20notes \"title\")"),
+        ("unrelated.md", "[x](notes/C.md) [![C# notes](C%23%20notes.png)](other.md)"),
+    ]);
+    let (_db, conn) = index_of(dir.path());
+    let moves = HashMap::from([("notes/C# notes.md".into(), "notes/D# notes.md".into())]);
+    let expected = ["hash.md", "hash_heading.md", "image.md", "title.md"];
+
+    assert_eq!(find_link_sources(&conn, &moves).unwrap(), expected);
+
+    let sources = expected.map(String::from);
+    let links = LinkMoves::new(list_note_paths(&conn).unwrap(), &moves);
+    std::fs::rename(dir.path().join("notes/C# notes.md"), dir.path().join("notes/D# notes.md")).unwrap();
+    let mut repair = LinkRepair::default();
+    repair_links_in(dir.path(), &sources, &moves, &links, &mut repair);
+
+    assert_eq!((repair.updated, repair.problems.len()), (4, 0));
+    let read = |path: &str| std::fs::read_to_string(dir.path().join(path)).unwrap();
+    assert_eq!(read("hash.md"), "[x](notes/D%23%20notes.md)");
+    assert_eq!(read("hash_heading.md"), "[x](notes/D%23%20notes#Part)");
+    assert_eq!(read("image.md"), "[![alt](a.png)](notes/D%23%20notes.md)");
+    assert_eq!(read("title.md"), "[t](notes/D%23%20notes \"title\")");
+}
+
+#[test]
+fn a_rewrite_with_the_names_of_the_text_follows_each_link_as_with_all_notes() {
+    let texts = [
+        "[[target]] [[Target#a|b]] [[other]] [[./target]] [[../notes/target.md]]",
+        "[x](notes/target.md) [x](t%61rget) [x](../notes/target.md \"t\") [[/notes/target]]",
+        "[r]: <notes/target.md#x> \"t\"",
+        "`[[target` [[target]] ``[x](target.md)``",
+        "[x](other.md) [x](deep/other.md)",
+        "no link",
+    ];
+    let vaults: [&[&str]; 4] = [
+        &["index.md", "notes/target.md", "notes/other.md", "notes/deep/other.md"],
+        &["target.md", "notes/target.md", "a/renamed.md"],
+        &["notes/renamed.md", "x/target.md"],
+        &[],
+    ];
+    let moves = moves();
+    for (text, vault) in texts.iter().flat_map(|text| vaults.iter().map(move |vault| (text, vault))) {
+        for source in ["index.md", "notes/a.md", "notes/deep/a.md"] {
+            let paths = || vault.iter().map(|path| path.to_string());
+            let with_all = LinkMoves::new(paths(), &moves);
+            let with_names = LinkMoves::for_text(paths(), &moves, text);
+            let rewrite = |links| rewrite_links(text.to_string(), source, "x/a.md", links).markdown;
+            assert_eq!(rewrite(&with_names), rewrite(&with_all), "{source}: {text} in {vault:?}");
+        }
+    }
 }

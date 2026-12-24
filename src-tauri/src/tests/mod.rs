@@ -529,5 +529,8 @@ mod mcp_note_paged_reads;
 #[path = "../../tests/iwe_vault_writes.rs"]
 mod iwe_vault_writes;
 
+#[path = "../../tests/link_repair_boards.rs"]
+mod link_repair_boards;
+
 #[path = "../../tests/index_rename_after_upsert.rs"]
 mod index_rename_after_upsert;
