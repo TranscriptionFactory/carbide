@@ -1,6 +1,9 @@
 import type { ActionRegistrationInput } from "$lib/app/action_registry/action_registration_input";
 import {
   follow_moves,
+  is_replaced_by,
+  lose_note,
+  return_with_note,
   type PathMove,
 } from "$lib/features/assistant/domain/follow_moves";
 import type { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
@@ -14,10 +17,24 @@ export function follow_moves_in_review(
   moves: readonly PathMove[],
   only_ids?: readonly ProposalId[],
 ): void {
+  proposals.update_reviewable((proposal) => {
+    if (only_ids) {
+      return only_ids.includes(proposal.id)
+        ? return_with_note(proposal, moves)
+        : proposal;
+    }
+    return is_replaced_by(proposal, moves)
+      ? lose_note(proposal)
+      : follow_moves(proposal, moves);
+  });
+}
+
+export function lose_deleted_notes(
+  proposals: Pick<AssistantProposalStore, "update_reviewable">,
+  ids: readonly ProposalId[],
+): void {
   proposals.update_reviewable((proposal) =>
-    only_ids && !only_ids.includes(proposal.id)
-      ? proposal
-      : follow_moves(proposal, moves),
+    ids.includes(proposal.id) ? lose_note(proposal) : proposal,
   );
 }
 

@@ -431,5 +431,8 @@ describe("pending proposals of the notes in a moved closed folder", () => {
     expect(ctx.stores.notes.deleted_items[0]?.proposal_ids).toEqual([
       "dest/docs/new.md",
     ]);
+    expect(
+      ctx.stores.assistant_proposals.proposals.map((p) => p.stale_reason),
+    ).toEqual([undefined, "missing"]);
   });
 });

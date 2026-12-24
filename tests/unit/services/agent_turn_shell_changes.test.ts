@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { run_turn, shell, update } from "../helpers/agent_turn_harness";
+import { compute_note_revision } from "$lib/features/assistant/domain/note_revision";
+import type { Proposal } from "$lib/features/assistant/types/proposal";
+import type { NativeProposal } from "$lib/generated/bindings";
+import {
+  rename,
+  run_turn,
+  shell,
+  update,
+  type Step,
+} from "../helpers/agent_turn_harness";
+import { make_proposal } from "../helpers/assistant_proposal_fixtures";
+import { create_test_vault } from "../helpers/test_fixtures";
 
 const FILES = { "a.md": "one\n", "b.md": "two\n", "c.md": "three\n" };
 
@@ -127,5 +138,66 @@ describe("a turn in which no shell command ran", () => {
     ]);
     expect(files["a.md"]).toBe("typed by the user\n");
     expect(notice).toBe("");
+  });
+});
+
+describe("a turn whose changes git cannot read", () => {
+  const no_diff = () => Promise.reject(new Error("no repository"));
+  const typed: Step = {
+    tool: "mcp__carbide__edit_note",
+    paths: [],
+    mutating: false,
+    proposals: [
+      {
+        vault_id: String(create_test_vault().id),
+        path: "a.md",
+        base_content: "one\n",
+        operations: [
+          {
+            kind: "replace_span",
+            base_revision: compute_note_revision("one\n"),
+            hunk_id: "h",
+            start: 0,
+            end: 3,
+            text: "ONE",
+          },
+        ],
+      } as NativeProposal,
+    ],
+  };
+  const run = (steps: Step[], queued: Proposal[] = []) =>
+    run_turn(FILES, steps, false, "acp", undefined, true, queued, no_diff);
+
+  it("keeps the typed proposals next to a shell command and says what was not read", async () => {
+    const { proposals, notice } = await run([typed, shell(() => {})]);
+
+    expect(proposals.pending.map((p) => p.target)).toEqual([
+      { kind: "note", note_path: "a.md" },
+    ]);
+    expect(notice).toContain("shell command");
+    expect(notice).toContain("could not be read");
+  });
+
+  it("names the notes that the turn wrote, which stay on disk", async () => {
+    const { files, proposals, notice } = await run([
+      typed,
+      update("b.md", "TWO\n"),
+    ]);
+
+    expect(files["b.md"]).toBe("TWO\n");
+    expect(proposals.pending).toHaveLength(1);
+    expect(notice).toContain("b.md");
+    expect(notice).not.toContain("shell command");
+  });
+
+  it("still moves the earlier proposals of a renamed note", async () => {
+    const { proposals } = await run(
+      [rename("b.md", "z.md"), shell(() => {})],
+      [make_proposal({ id: "p", target: { kind: "note", note_path: "b.md" } })],
+    );
+    expect(proposals.get("p")?.target).toEqual({
+      kind: "note",
+      note_path: "z.md",
+    });
   });
 });

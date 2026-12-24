@@ -440,11 +440,12 @@ export function apply_edit_operations(
     previous = span;
   }
   let content = apply_spans(current, spans);
+  const is_other_note = !shares_text(base, current);
   for (const operation of frontmatter) {
     const { key, value } = operation;
     const current_value = frontmatter_value(current, key);
     if (current_value === JSON.stringify(value)) continue;
-    if (current_value !== frontmatter_value(base, key)) {
+    if (is_other_note || current_value !== frontmatter_value(base, key)) {
       const { start, end, hunk_id } = operation_span(base, operation);
       return {
         content: current,
@@ -452,13 +453,28 @@ export function apply_edit_operations(
           hunk_id,
           start,
           end,
-          reason: `The property "${key}" changed in the note.`,
+          reason: is_other_note
+            ? "The note has no line of the text that the draft was made for."
+            : `The property "${key}" changed in the note.`,
         },
       };
     }
     content = apply_spans(content, [operation_span(content, operation)]);
   }
   return { content, conflict: null };
+}
+
+// A property has no anchor in the text, so this is what tells an edited note from
+// a different note at the same path.
+function shares_text(base: string, current: string): boolean {
+  const text_lines = (content: string) =>
+    content
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line !== "" && line !== "---");
+  const lines = text_lines(base);
+  const current_lines = new Set(text_lines(current));
+  return lines.length === 0 || lines.some((line) => current_lines.has(line));
 }
 
 function rebase_span(base: string, current: string, span: Span): number | null {

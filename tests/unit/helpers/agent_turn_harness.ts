@@ -15,6 +15,7 @@ import type {
   GitDiffLine,
 } from "$lib/features/assistant/domain/agent_turn_proposals";
 import type { GitDiff } from "$lib/features/git";
+import type { NativeProposal } from "$lib/generated/bindings";
 import { VaultStore } from "$lib/features/vault";
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
 import { create_test_run_starter } from "../../adapters/test_run_starter";
@@ -86,6 +87,7 @@ export type Step = {
   consent?: "answered" | "flipped" | "unasked" | "denied";
   kind?: ToolKind;
   mutating?: boolean;
+  proposals?: NativeProposal[];
 };
 
 function text_lines(text: string): string[] {
@@ -177,6 +179,8 @@ export async function run_turn(
     Promise.resolve(rewrite_bare_links(text, target_map)),
   has_repo = true,
   queued: readonly Proposal[] = [],
+  read_diff: (disk: Disk) => Promise<GitDiff> = (now) =>
+    Promise.resolve(diff_against(files, now.files())),
 ) {
   const disk = new Disk(files);
   const chat = new AssistantChatStore(new AssistantSessionStore());
@@ -237,6 +241,7 @@ export async function run_turn(
         ok: step.ok !== false,
         paths: step.paths,
         mutating: step.mutating ?? true,
+        ...(step.proposals ? { proposals: step.proposals } : {}),
       };
     }
     yield { type: "done", stats: {} };
@@ -244,8 +249,7 @@ export async function run_turn(
 
   const producer = new AgentProposalService(
     {
-      get_working_diff: () =>
-        Promise.resolve(diff_against(files, disk.files())),
+      get_working_diff: () => read_diff(disk),
       get_file_at_commit: (path) =>
         files[path] === undefined
           ? Promise.reject(new Error("file not found at commit"))

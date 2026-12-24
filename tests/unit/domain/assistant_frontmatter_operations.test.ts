@@ -103,6 +103,36 @@ describe("set_frontmatter over a note that changed", () => {
   });
 });
 
+describe("set_frontmatter on a different note at the same path", () => {
+  it.each([
+    ["a new property", NOTE, "status", "Other text\n"],
+    [
+      "a property with an equal value",
+      "---\ndraft: true\n---\nbody\n",
+      "draft",
+      "---\ndraft: true\n---\n",
+    ],
+    ["a new property in an emptied note", NOTE, "status", ""],
+  ])("conflicts for %s", (_case, base, key, text) => {
+    const current = text.replace("draft: true", "draft:  true");
+    const p = proposal(base, [set_property(base, key, "open")]);
+
+    const result = apply_edit_operations(p, current);
+
+    expect(result.content).toBe(current);
+    expect(result.conflict).toMatchObject({ hunk_id: key });
+  });
+
+  it("applies when the draft was made for a note with no text", () => {
+    const p = proposal("", [set_property("", "status", "open")]);
+
+    expect(apply_edit_operations(p, "first words\n")).toEqual({
+      content: "---\nstatus: open\n---\nfirst words\n",
+      conflict: null,
+    });
+  });
+});
+
 describe("several set_frontmatter operations in one proposal", () => {
   it.each([
     ["two hunks", "status", "owner"],

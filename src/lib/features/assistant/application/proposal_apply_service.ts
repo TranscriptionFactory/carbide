@@ -6,7 +6,10 @@ import type { ProposalMutation } from "$lib/features/assistant/types/edit_operat
 import { error_message } from "$lib/shared/utils/error_message";
 import { apply_proposal_hunks } from "$lib/features/assistant/domain/apply_proposal_hunks";
 import { follow_moves_in_review } from "$lib/features/assistant/application/follow_moved_proposals";
-import type { PathMove } from "$lib/features/assistant/domain/follow_moves";
+import {
+  is_note_missing,
+  type PathMove,
+} from "$lib/features/assistant/domain/follow_moves";
 import { is_stale } from "$lib/features/assistant/domain/note_revision";
 import type { AssistantProposalStore } from "$lib/features/assistant/state/assistant_proposal_store.svelte";
 import type {
@@ -146,6 +149,15 @@ export class ProposalApplyService {
 
       const path = proposal_path(proposal.target);
 
+      if (is_note_missing(proposal)) {
+        const found = await this.deps.notes.read_note(path);
+        if (found === null || is_stale(proposal.base_revision, found)) {
+          mark_stale(id, "missing");
+          continue;
+        }
+        this.deps.proposals.set_status(id, "pending");
+      }
+
       if (proposal.operations !== undefined) {
         try {
           validate_edit_operations(proposal);
@@ -160,7 +172,10 @@ export class ProposalApplyService {
                 : await this.deps.notes.read_note(path)
               : (this.deps.documents.read_document(path)?.content ?? null);
           if (current === null) {
-            mark_stale(id, "missing");
+            // A rename earlier in this batch moves the note, and the proposal
+            // follows it when that rename is written.
+            if (planned_content.has(path)) stale.push(id);
+            else mark_stale(id, "missing");
             continue;
           }
           const result = apply_edit_operations(proposal, current);

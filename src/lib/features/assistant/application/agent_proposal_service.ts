@@ -4,7 +4,10 @@ import { create_logger } from "$lib/shared/utils/logger";
 import { error_message } from "$lib/shared/utils/error_message";
 import type { GitDiff } from "$lib/features/git";
 import { follow_moves_in_review } from "$lib/features/assistant/application/follow_moved_proposals";
-import { follow_moves } from "$lib/features/assistant/domain/follow_moves";
+import {
+  follow_moves,
+  lose_note,
+} from "$lib/features/assistant/domain/follow_moves";
 import { proposal_path } from "$lib/features/assistant";
 import type { Proposal, ProposalOrigin } from "$lib/features/assistant";
 import {
@@ -113,6 +116,9 @@ export type AgentTurnProposalReport = {
   skipped_binary: string[];
   // Changed on disk during a turn that ran a shell command, by no edit tool.
   unattributed: string[];
+  // Present when git could not tell what the turn changed. Its writes stay on
+  // disk, and only its typed proposals are in the queue.
+  unread_changes?: { ran_shell_command: boolean; written: string[] };
   // The notes that hold their checkpoint text again, with that text.
   restored: { note_path: string; content: string }[];
   failed: { note_path: string; error: string }[];
@@ -203,15 +209,24 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     // the checkpoint was skipped because no commit exists yet.
     if (!request.anchor) {
       if (this.vault_changed(request)) return this.abandon(report);
-      follow_moves_in_review(this.queue, request.note_moves?.renames ?? []);
-      if (native.length > 0) this.queue.add_many(native);
+      this.queue_unread_turn(request, native);
       return names_no_path && request.ran_shell_command
         ? report
         : { ...report, status: "no_anchor" };
     }
 
-    const diff = await this.git.get_working_diff(null, request.anchor);
+    const diff = await this.read_turn_diff(request.anchor);
     if (this.vault_changed(request)) return this.abandon(report);
+    if (diff === null) {
+      this.queue_unread_turn(request, native);
+      return {
+        ...report,
+        unread_changes: {
+          ran_shell_command: request.ran_shell_command === true,
+          written: [...request.touched_paths],
+        },
+      };
+    }
     const triage = triage_turn_diff(
       diff.hunks,
       request.touched_paths,
@@ -332,7 +347,7 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     if (this.vault_changed(request)) return this.abandon(report);
     // One add_many for the whole turn — the store's contract is that a
     // half-arrived turn must never render.
-    follow_moves_in_review(this.queue, triage.renames);
+    this.follow_note_moves(triage.renames, triage.approved_deletions);
     // A proposal of this turn can name a new note at the old path of a rename,
     // unless that path holds no note after the turn.
     const queued = [
@@ -345,6 +360,46 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     report.proposed = queued.map((proposal) => proposal_path(proposal.target));
 
     return report;
+  }
+
+  private async read_turn_diff(anchor: string): Promise<GitDiff | null> {
+    try {
+      return await this.git.get_working_diff(null, anchor);
+    } catch (err) {
+      log.warn("Could not read the changes of the turn", {
+        error: error_message(err),
+      });
+      return null;
+    }
+  }
+
+  // With no diff, only the tool calls tell which notes moved or are gone.
+  private queue_unread_turn(
+    request: AgentTurnProposalRequest,
+    native: Proposal[],
+  ): void {
+    const {
+      renames = [],
+      approved_deletions = [],
+      edited = [],
+    }: Partial<AgentNoteMoves> = request.note_moves ?? {};
+    this.follow_note_moves(
+      renames,
+      approved_deletions.filter((path) => !edited.includes(path)),
+    );
+    if (native.length > 0) this.queue.add_many(native);
+  }
+
+  private follow_note_moves(
+    renames: readonly NoteRename[],
+    deleted: readonly string[],
+  ): void {
+    this.queue.update_reviewable((proposal) =>
+      deleted.includes(proposal_path(proposal.target))
+        ? lose_note(proposal)
+        : proposal,
+    );
+    follow_moves_in_review(this.queue, renames);
   }
 
   private vault_changed(request: AgentTurnProposalRequest): boolean {

@@ -90,6 +90,43 @@ describe("a pending proposal of an earlier turn when the agent renames its note"
     ).toEqual(["a.md"]);
   });
 
+  it.each([
+    ["with a checkpoint", true],
+    ["with no repository", false],
+  ])("stays with a note that the agent deleted %s", async (_case, has_repo) => {
+    const { proposals } = await run_turn(
+      { "a.md": "one\n", "x.md": "x\n" },
+      [remove("a.md"), rename("x.md", "a.md")],
+      false,
+      "acp",
+      undefined,
+      has_repo,
+      [earlier("deleted", "a.md"), earlier("mover", "x.md")],
+    );
+    expect(
+      proposals.proposals.map((p) => [p.id, proposal_path(p.target), p.status]),
+    ).toEqual([
+      ["deleted", "a.md", "stale"],
+      ["mover", "a.md", "pending"],
+    ]);
+  });
+
+  it.each([
+    ["with a checkpoint", true],
+    ["with no repository", false],
+  ])("is missing after an approved delete %s", async (_case, has_repo) => {
+    const { proposals } = await run_turn(
+      { "a.md": "one\n" },
+      [remove("a.md")],
+      false,
+      "acp",
+      undefined,
+      has_repo,
+      [earlier("p", "a.md")],
+    );
+    expect(proposals.get("p")?.stale_reason).toBe("missing");
+  });
+
   it("does not move the proposal that the same turn made for the new name", async () => {
     const { proposals } = await run_turn({ "a.md": "one\n", "b.md": "two\n" }, [
       rename("a.md", "t.md"),
