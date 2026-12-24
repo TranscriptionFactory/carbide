@@ -3,7 +3,7 @@ import type {
   AiExecutionResult,
   AiMode,
 } from "$lib/features/ai/domain/ai_types";
-import type { RunHandle } from "$lib/features/assistant";
+import { stop_on_abort, type RunHandle } from "$lib/features/assistant";
 import type { AiProviderHint } from "$lib/features/plugin";
 import type { AiProviderConfig } from "$lib/shared/types/ai_provider_config";
 import type { MarkdownText, NotePath } from "$lib/shared/types/ids";
@@ -50,11 +50,6 @@ export type PluginAiHost = {
 };
 
 const STOPPED_ERROR = "The AI run was stopped.";
-
-function stop_on_abort(handle: RunHandle, signal: AbortSignal): void {
-  if (signal.aborted) handle.stop();
-  else signal.addEventListener("abort", handle.stop, { once: true });
-}
 
 const UNKNOWN_HINT: AiProviderHint = {
   provider: "unknown",

@@ -84,12 +84,12 @@ function note_to_hit(hit: HybridSearchHit): RetrievalHit {
   };
 }
 
-function listed_to_hit(note: NoteMeta, rank: number): RetrievalHit {
+function to_unsearched_hit(note: NoteMeta, score: number): RetrievalHit {
   return {
     note_path: note.path,
     note_id: note.id,
     title: note.title,
-    score: 1 / (RRF_K + rank + 1),
+    score,
     source: "both",
     matched_lines: [],
   };
@@ -378,14 +378,7 @@ export class RetrievalService {
             suggestions.flatMap((s) => (s.kind === "existing" ? s.note : [])),
           );
           if (!note) return null;
-          return {
-            note_path: note.path,
-            note_id: note.id,
-            title: note.title,
-            score: 0,
-            source: "both",
-            matched_lines: [],
-          };
+          return to_unsearched_hit(note, 0);
         } catch (err) {
           log.warn("RAG mention resolution failed", {
             mention: name,
@@ -485,7 +478,9 @@ export class RetrievalService {
       limit: scope ? SCOPED_LISTING_LIMIT : limit,
       offset: 0,
     });
-    const listed = rows.map((row, rank) => listed_to_hit(row.note, rank));
+    const listed = rows.map((row, rank) =>
+      to_unsearched_hit(row.note, 1 / (RRF_K + rank + 1)),
+    );
     return this.apply_scope(listed, scope).slice(0, limit);
   }
 

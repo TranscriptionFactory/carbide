@@ -8,7 +8,10 @@ import type {
   ToolKind,
 } from "$lib/features/assistant/types/agent_events";
 
-import { MCP_TOOL_PREFIX } from "$lib/features/assistant/domain/agent_file_ops";
+import {
+  MCP_TOOL_PREFIX,
+  tool_base_name,
+} from "$lib/features/assistant/domain/agent_file_ops";
 
 export type ToolEventStatus = "running" | "completed" | "failed";
 
@@ -120,6 +123,21 @@ type ToolUpdatePatch = {
   name?: string | null;
 };
 
+function input_changes(
+  event: AssistantToolEvent,
+  { paths, input_summary, name }: ToolUpdatePatch,
+): Partial<AssistantToolEvent> {
+  return {
+    ...(paths && paths.length > 0
+      ? { paths: merge_paths(event.paths, paths) }
+      : {}),
+    ...(input_summary && !is_placeholder_summary(input_summary)
+      ? { input_summary }
+      : {}),
+    ...(name ? { name } : {}),
+  };
+}
+
 // Mid-call update: replace content with the latest capped snapshot (ACP
 // updates carry the full content list, not deltas), merge paths as a union,
 // and adopt the refined input summary and title the update carries.
@@ -136,19 +154,7 @@ export function apply_tool_update(
         ...(update.content && update.content.length > 0
           ? { content: cap_tool_content(update.content, event.kind) }
           : {}),
-        ...(update.paths &&
-        update.paths.length > 0 &&
-        !is_waiting_for_answer(event)
-          ? { paths: merge_paths(event.paths, update.paths) }
-          : {}),
-        ...(update.input_summary &&
-        !is_waiting_for_answer(event) &&
-        !is_placeholder_summary(update.input_summary)
-          ? { input_summary: update.input_summary }
-          : {}),
-        ...(update.name && !is_waiting_for_answer(event)
-          ? { name: update.name }
-          : {}),
+        ...(is_waiting_for_answer(event) ? {} : input_changes(event, update)),
       }),
     ) ?? events
   );
@@ -197,7 +203,7 @@ function find_open_event(
 function is_other_carbide_tool(requested: string, shown: string): boolean {
   return (
     requested.startsWith(MCP_TOOL_PREFIX) &&
-    requested !== MCP_TOOL_PREFIX + shown.replace(MCP_TOOL_PREFIX, "")
+    requested !== MCP_TOOL_PREFIX + tool_base_name(shown)
   );
 }
 

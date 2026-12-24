@@ -2,6 +2,7 @@ import { build_native_proposal } from "$lib/features/assistant/domain/native_pro
 import type { NativeProposal } from "$lib/generated/bindings";
 import { create_logger } from "$lib/shared/utils/logger";
 import { error_message } from "$lib/shared/utils/error_message";
+import type { PathMove } from "$lib/shared/utils/path";
 import type { GitDiff } from "$lib/features/git";
 import type { OnPathsMoved } from "$lib/features/assistant/application/follow_moved_proposals";
 import {
@@ -24,7 +25,6 @@ import {
   type AgentNoteMoves,
   type AgentTurnDiffTriage,
   type AgentTurnProposalInput,
-  type NoteRename,
   type RenamedNoteEdit,
 } from "$lib/features/assistant/domain/agent_turn_proposals";
 
@@ -117,7 +117,7 @@ export type AgentTurnProposalReport = {
   status: "produced" | "no_anchor" | "vault_changed";
   proposed: string[];
   reverted_deletions: string[];
-  renamed: NoteRename[];
+  renamed: PathMove[];
   approved_deletions: string[];
   kept_creations: string[];
   skipped_non_note: string[];
@@ -262,7 +262,6 @@ export class AgentProposalService implements AgentTurnProposalProducer {
         request,
         note_path,
         request.anchor,
-        request.expected_mtimes[note_path],
         triage.renames,
         report,
       );
@@ -270,10 +269,10 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       if (restored.status !== "restored") {
         report.failed.push({
           note_path,
-          error:
-            restored.status === "stale"
-              ? STALE_ERROR
-              : "could not restore deleted note from the checkpoint",
+          error: restore_error(
+            restored.status,
+            "could not restore deleted note from the checkpoint",
+          ),
         });
         continue;
       }
@@ -305,7 +304,6 @@ export class AgentProposalService implements AgentTurnProposalProducer {
         request,
         file.note_path,
         request.anchor,
-        request.expected_mtimes[file.note_path],
         triage.renames,
         report,
       );
@@ -315,10 +313,10 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       if (restored.status !== "restored") {
         report.failed.push({
           note_path: file.note_path,
-          error:
-            restored.status === "stale"
-              ? STALE_ERROR
-              : "could not roll the note back to the checkpoint",
+          error: restore_error(
+            restored.status,
+            "could not roll the note back to the checkpoint",
+          ),
         });
         continue;
       }
@@ -338,10 +336,10 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       if (rolled_back.status !== "restored") {
         report.failed.push({
           note_path: edit.to,
-          error:
-            rolled_back.status === "stale"
-              ? STALE_ERROR
-              : "could not roll the note back to its checkpoint text",
+          error: restore_error(
+            rolled_back.status,
+            "could not roll the note back to its checkpoint text",
+          ),
         });
         continue;
       }
@@ -409,9 +407,9 @@ export class AgentProposalService implements AgentTurnProposalProducer {
 
   private follow_note_moves(
     request: AgentTurnProposalRequest,
-    renames: readonly NoteRename[],
+    renames: readonly PathMove[],
     deleted: readonly string[],
-    vacated: readonly NoteRename[],
+    vacated: readonly PathMove[],
   ): void {
     const standing = new Set(renames.map(({ to }) => to));
     const undone = new Set(
@@ -493,12 +491,9 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     const written = await this.write_restored(
       request,
       to,
-      content,
-      request.expected_mtimes[to],
+      { content, at_checkpoint },
+      report,
     );
-    if (written.status === "restored" && content === at_checkpoint) {
-      report.restored.push({ note_path: to, content });
-    }
     return written.status === "restored"
       ? { ...written, edited_content }
       : written;
@@ -507,8 +502,8 @@ export class AgentProposalService implements AgentTurnProposalProducer {
   private async follow_renames(
     request: AgentTurnProposalRequest,
     markdown: string,
-    source: NoteRename,
-    renames: readonly NoteRename[],
+    source: PathMove,
+    renames: readonly PathMove[],
   ): Promise<string | null> {
     if (renames.length === 0) return markdown;
     try {
@@ -538,8 +533,7 @@ export class AgentProposalService implements AgentTurnProposalProducer {
     request: AgentTurnProposalRequest,
     note_path: string,
     anchor: string,
-    expected_mtime: number | undefined,
-    renames: readonly NoteRename[],
+    renames: readonly PathMove[],
     report: AgentTurnProposalReport,
   ): Promise<RestoreOutcome> {
     if (this.vault_changed(request)) return { status: "vault_changed" };
@@ -553,16 +547,12 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       renames,
     );
     if (content === null) return { status: "failed" };
-    const written = await this.write_restored(
+    return this.write_restored(
       request,
       note_path,
-      content,
-      expected_mtime,
+      { content, at_checkpoint },
+      report,
     );
-    if (written.status === "restored" && content === at_checkpoint) {
-      report.restored.push({ note_path, content });
-    }
-    return written;
   }
 
   private async read_at_anchor(
@@ -583,15 +573,19 @@ export class AgentProposalService implements AgentTurnProposalProducer {
   private async write_restored(
     request: AgentTurnProposalRequest,
     note_path: string,
-    content: string,
-    expected_mtime: number | undefined,
+    { content, at_checkpoint }: { content: string; at_checkpoint: string },
+    report: AgentTurnProposalReport,
   ): Promise<RestoreOutcome> {
     // The checkpoint read is the last await before the write, and the write is
     // the point of no return: it lands on whichever vault is open now.
     if (this.vault_changed(request)) return { status: "vault_changed" };
 
     try {
-      await this.notes.write_note(note_path, content, expected_mtime);
+      await this.notes.write_note(
+        note_path,
+        content,
+        request.expected_mtimes[note_path],
+      );
     } catch (err) {
       const message = error_message(err);
       if (message.startsWith(CONFLICT_PREFIX)) {
@@ -606,6 +600,14 @@ export class AgentProposalService implements AgentTurnProposalProducer {
       });
       return { status: "failed" };
     }
+    if (content === at_checkpoint) report.restored.push({ note_path, content });
     return { status: "restored", content };
   }
+}
+
+function restore_error(
+  status: "stale" | "failed",
+  failed_error: string,
+): string {
+  return status === "stale" ? STALE_ERROR : failed_error;
 }

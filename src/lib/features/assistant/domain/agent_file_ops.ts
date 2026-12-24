@@ -50,6 +50,10 @@ const MUTATING_BUILTIN_TOOLS = new Set([
   "NotebookEdit",
 ]);
 
+export function tool_base_name(name: string): string {
+  return name.replace(MCP_TOOL_PREFIX, "");
+}
+
 export function is_mutating_tool(name: string): boolean {
   if (name.startsWith(MCP_TOOL_PREFIX)) {
     return MUTATING_MCP_TOOLS.has(name.slice(MCP_TOOL_PREFIX.length));
@@ -67,7 +71,7 @@ export function ran_shell_command(call: AgentToolCall): boolean {
   return (
     call.kind === "execute" &&
     call.refused !== true &&
-    call.name.replace(MCP_TOOL_PREFIX, "") !== "create_checkpoint"
+    tool_base_name(call.name) !== "create_checkpoint"
   );
 }
 
@@ -126,6 +130,15 @@ export function to_vault_relative_path(
     : normalized;
 }
 
+export function vault_paths_from_call(
+  call: AgentToolCall,
+  vault_path: string,
+): string[] {
+  return paths_from_call(call).map((path) =>
+    to_vault_relative_path(vault_path, path),
+  );
+}
+
 function files_from_tools(
   calls: AgentToolCall[],
   vault_path: string,
@@ -134,9 +147,8 @@ function files_from_tools(
   const paths: string[] = [];
   for (const call of calls) {
     if (!include(call)) continue;
-    for (const path of paths_from_call(call)) {
-      const relative = to_vault_relative_path(vault_path, path);
-      if (relative !== "" && !paths.includes(relative)) paths.push(relative);
+    for (const path of vault_paths_from_call(call, vault_path)) {
+      if (path !== "" && !paths.includes(path)) paths.push(path);
     }
   }
   return paths;
@@ -169,8 +181,7 @@ export function paths_changed_by(
   const named = new Set(
     calls
       .filter((call) => call.kind !== "read" && call.kind !== "search")
-      .flatMap(paths_from_call)
-      .map((path) => to_vault_relative_path(vault_path, path)),
+      .flatMap((call) => vault_paths_from_call(call, vault_path)),
   );
   return changed_files.filter((file) => named.has(file));
 }

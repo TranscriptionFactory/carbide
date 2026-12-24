@@ -104,10 +104,9 @@ function is_cjk_follow_up(tokens: string[]): boolean {
 // stands before it.
 function refers_back(tokens: string[]): boolean {
   const text = tokens.join(" ").replace(NOT_A_REFERENCE, "");
-  if (tokens.length <= MAX_DEPENDENT_WORDS && SELECTED_ONE.test(text)) {
-    return true;
+  if (tokens.length <= MAX_DEPENDENT_WORDS) {
+    return SELECTED_ONE.test(text) || PRONOUN.test(text);
   }
-  if (tokens.length <= MAX_DEPENDENT_WORDS) return PRONOUN.test(text);
   const pronoun = PERSONAL_PRONOUN.exec(text);
   return pronoun !== null && !has_subject(words(text.slice(0, pronoun.index)));
 }

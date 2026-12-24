@@ -1,15 +1,15 @@
 import { apply_proposal_hunks } from "$lib/features/assistant/domain/apply_proposal_hunks";
 import {
   is_successful_mutating_call,
-  MCP_TOOL_PREFIX,
-  paths_from_call,
-  to_vault_relative_path,
+  tool_base_name,
+  vault_paths_from_call,
   type AgentToolCall,
 } from "$lib/features/assistant/domain/agent_file_ops";
 import { operation_hunks } from "$lib/features/assistant/domain/edit_operations";
 import { build_proposal } from "$lib/features/ai";
 import type { GitDiff } from "$lib/features/git";
 import { is_excluded_folder } from "$lib/shared/constants/special_folders";
+import type { PathMove } from "$lib/shared/utils/path";
 import {
   compute_note_revision,
   type Proposal,
@@ -35,13 +35,13 @@ export type AgentTurnFileDiff = {
   hunks: GitDiffHunk[];
 };
 
-export type RenamedNoteEdit = NoteRename & { hunks: GitDiffHunk[] };
+export type RenamedNoteEdit = PathMove & { hunks: GitDiffHunk[] };
 
 export type AgentTurnDiffTriage = {
-  renames: NoteRename[];
+  renames: PathMove[];
   // The renames whose old path holds no note after the turn. A link to that path
   // in the text of the agent can only mean the renamed note.
-  vacated: NoteRename[];
+  vacated: PathMove[];
   renamed_edits: RenamedNoteEdit[];
   modified: AgentTurnFileDiff[];
   created_paths: string[];
@@ -51,10 +51,8 @@ export type AgentTurnDiffTriage = {
   skipped_binary: string[];
 };
 
-export type NoteRename = { from: string; to: string };
-
 export type AgentNoteMoves = {
-  renames: NoteRename[];
+  renames: PathMove[];
   approved_deletions: string[];
   unapproved_deletions: string[];
   // Paths at the checkpoint of the notes that a call other than a rename or a
@@ -91,10 +89,8 @@ export function note_moves_from_tools(
 
   for (const call of calls) {
     if (!is_successful_mutating_call(call)) continue;
-    const tool = call.name.replace(MCP_TOOL_PREFIX, "");
-    const [path, to] = paths_from_call(call).map((item) =>
-      to_vault_relative_path(vault_path, item),
-    );
+    const tool = tool_base_name(call.name);
+    const [path, to] = vault_paths_from_call(call, vault_path);
     if (!path) continue;
     const origin = origin_of(path);
     if (tool === "rename_note" && to) {
@@ -143,7 +139,7 @@ export function is_note_path(path: string): boolean {
 function standing_renames(
   files: ReadonlyMap<string, GitDiffHunk[]>,
   moves: AgentNoteMoves,
-): NoteRename[] {
+): PathMove[] {
   const deleted = new Set(moves.unapproved_deletions);
   return moves.renames.filter(
     ({ to }) => !deleted.has(to) || is_new_file(files.get(to) ?? []),
@@ -159,7 +155,7 @@ export function is_new_file(hunks: readonly GitDiffHunk[]): boolean {
 // a rename that text can hold an old link.
 function restated_notes(
   files: ReadonlyMap<string, GitDiffHunk[]>,
-  renames: readonly NoteRename[],
+  renames: readonly PathMove[],
   moves: AgentNoteMoves,
 ): AgentTurnFileDiff[] {
   if (renames.length === 0) return [];
@@ -184,7 +180,7 @@ function is_removed_file(hunks: readonly GitDiffHunk[] = []): boolean {
 // created, so there is no earlier text to propose its edits against.
 function renamed_edits(
   files: ReadonlyMap<string, GitDiffHunk[]>,
-  renames: readonly NoteRename[],
+  renames: readonly PathMove[],
   moves: AgentNoteMoves,
 ): RenamedNoteEdit[] {
   const edited = new Set(moves.edited);
@@ -238,15 +234,14 @@ export function triage_turn_diff(
       continue;
     }
 
-    const lines = file_hunks.flatMap(content_lines);
-    if (lines.length === 0) {
+    if (file_hunks.flatMap(content_lines).length === 0) {
       triage.skipped_binary.push(note_path);
       continue;
     }
 
-    if (lines.every((line) => line.old_line === null)) {
+    if (is_new_file(file_hunks)) {
       triage.created_paths.push(note_path);
-    } else if (lines.every((line) => line.new_line === null)) {
+    } else if (is_removed_file(file_hunks)) {
       if (renamed_from.has(note_path)) continue;
       if (approved_deletions.has(note_path)) {
         triage.approved_deletions.push(note_path);

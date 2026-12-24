@@ -19,6 +19,7 @@ export type {
 
 export {
   start_run_stream,
+  stop_on_abort,
   type RunStream,
   type RunStreamEnd,
   type RunStreamItem,

@@ -1,8 +1,7 @@
 import type { AssistantCitation } from "$lib/features/assistant/types/session";
 import {
   MCP_TOOL_PREFIX,
-  paths_from_call,
-  to_vault_relative_path,
+  vault_paths_from_call,
   type AgentToolCall,
 } from "$lib/features/assistant/domain/agent_file_ops";
 
@@ -60,8 +59,7 @@ export function citations_from_tools(
   const citations: AssistantCitation[] = [];
   for (const call of calls) {
     if (call.ok !== true || !is_citation_source_tool(call.name)) continue;
-    for (const path of paths_from_call(call)) {
-      const note_path = to_vault_relative_path(vault_path, path);
+    for (const note_path of vault_paths_from_call(call, vault_path)) {
       if (note_path === "" || seen.has(note_path)) continue;
       if (!is_inside_vault(note_path)) continue;
       seen.add(note_path);

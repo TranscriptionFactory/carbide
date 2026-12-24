@@ -47,3 +47,8 @@ export async function start_run_stream(
 
   return { handle, events: queue };
 }
+
+export function stop_on_abort(handle: RunHandle, signal: AbortSignal): void {
+  if (signal.aborted) handle.stop();
+  else signal.addEventListener("abort", handle.stop, { once: true });
+}

@@ -1,3 +1,5 @@
+import type { PathMove } from "$lib/shared/utils/path";
+
 const TITLE = String.raw`(?:[ \t]+(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\((?:[^()\\\n]|\\.)*\)))?[ \t]*`;
 const WIKI_TARGET = String.raw`(?<wiki>\[\[[^\S\n]*)([^\]|#\n]*?)(?=[^\S\n]*(?:(?:\\?\||#)[^\]\n]*)?]])`;
 const ANGLE_URL = String.raw`([^<>#?\n]*)(?=(?:[#?][^<>\n]*)?>`;
@@ -16,7 +18,6 @@ const LINK_TARGET = new RegExp(
   "gm",
 );
 
-type Rename = { from: string; to: string };
 type LinkKind = "wiki" | "markdown";
 type TextPart = { text: string; link: LinkKind | null };
 
@@ -76,7 +77,7 @@ function can_lead_to(target: string, path: string): boolean {
 function is_repaired(
   before: TextPart,
   after: TextPart,
-  rename: Rename,
+  rename: PathMove,
 ): boolean {
   if (before.text === after.text) return true;
   if (!before.link || before.link !== after.link) return false;
@@ -102,7 +103,7 @@ function is_repaired(
 export function is_link_repair(
   before: string,
   after: string,
-  rename: Rename,
+  rename: PathMove,
 ): boolean {
   if (before === after) return true;
   const old_parts = split_link_targets(before);
