@@ -14,11 +14,13 @@
     on_toggle_folder_node = undefined,
     on_select_folder = default_select_folder,
     manage_actions = true,
+    shows_reveal = true,
   }: {
     nodes: FlatTreeNode[];
     on_toggle_folder_node?: ((node: FlatTreeNode) => void) | undefined;
     on_select_folder?: (path: string) => void;
     manage_actions?: boolean;
+    shows_reveal?: boolean;
   } = $props();
 
   function default_select_folder(path: string) {
@@ -43,7 +45,7 @@
   blurb_position={stores.ui.editor_settings.file_tree_blurb_position}
   {nodes}
   selected_path={stores.ui.selected_folder_path}
-  revealed_note_path={stores.ui.filetree_revealed_note_path}
+  revealed_note_path={shows_reveal ? stores.ui.filetree_revealed_note_path : ""}
   open_note_path={stores.editor.open_note?.meta.path ?? ""}
   selected_items={Array.from(stores.ui.selected_items)}
   starred_paths={stores.notes.starred_paths}
