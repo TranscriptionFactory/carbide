@@ -8,6 +8,8 @@ vi.mock(
   async () => import("../../../helpers/mock_app_context"),
 );
 
+import { AssistantProposalStore } from "$lib/features/assistant";
+import { make_proposal } from "../../../helpers/assistant_proposal_fixtures";
 import { flushSync } from "../../../helpers/svelte_client_runtime";
 import {
   create_chat,
@@ -48,7 +50,8 @@ async function open_panel(content = 1000) {
   const session_id = chat.active_id ?? "";
   chat.begin_turn(session_id);
   const message_id = chat.start_streaming(session_id) ?? "";
-  const view = render_chat_panel(chat);
+  const proposals = new AssistantProposalStore();
+  const view = render_chat_panel(chat, {}, proposals);
   cleanups.push(view.cleanup);
   const transcript = view.get("chat-transcript");
   give_layout(transcript);
@@ -63,6 +66,7 @@ async function open_panel(content = 1000) {
     session_id,
     message_id,
     transcript,
+    proposals,
     async grow(by: number) {
       content_height += by;
       for (const callback of resize_callbacks) callback();
@@ -217,6 +221,99 @@ describe("the transcript follows the answer", () => {
     await settle_panel();
 
     expect(panel.at_bottom()).toBe(true);
+  });
+});
+
+describe("the proposal cards of the last reply", () => {
+  type Panel = Awaited<ReturnType<typeof open_panel>>;
+
+  async function end_turn(panel: Panel) {
+    const { chat, session_id, message_id } = panel;
+    chat.store.update_message(session_id, message_id, {
+      content: "done",
+      run_id: "run-1",
+    });
+    chat.finish_streaming(session_id);
+    await settle_panel();
+  }
+
+  async function add_card(panel: Panel, height = 500) {
+    panel.proposals.add(
+      make_proposal({ origin: { session_id: "any", run_id: "run-1" } }),
+    );
+    // A browser renders the card first, and then reports the new size.
+    content_height += height;
+    await settle_panel();
+    await panel.grow(0);
+  }
+
+  it("leave the end of the answer in view", async () => {
+    const panel = await open_panel();
+    await end_turn(panel);
+    const { scrollTop } = panel.transcript;
+
+    await add_card(panel);
+    await panel.grow(100);
+
+    expect(panel.find("assistant-proposal-card")).not.toBeNull();
+    expect(panel.transcript.scrollTop).toBe(scrollTop);
+    expect(panel.find("chat-jump-to-latest")).not.toBeNull();
+  });
+
+  it("follow again with the next message of the user, also a queued one", async () => {
+    const panel = await open_panel();
+    await end_turn(panel);
+    await add_card(panel);
+
+    panel.chat.add_user_message("queued question");
+    await panel.grow(80);
+
+    expect(panel.at_bottom()).toBe(true);
+  });
+
+  it("do not move a reader who reads back when a queued message starts", async () => {
+    const panel = await open_panel();
+    await end_turn(panel);
+    await add_card(panel);
+    panel.scroll_to(200);
+
+    panel.chat.add_user_message("queued question");
+    await panel.grow(80);
+
+    expect(panel.transcript.scrollTop).toBe(200);
+  });
+
+  it("do not offer the way to the end when all fits", async () => {
+    const panel = await open_panel(100);
+    await end_turn(panel);
+
+    await add_card(panel, 100);
+
+    expect(panel.find("chat-jump-to-latest")).toBeNull();
+  });
+
+  it("show the end of a reply that comes together with them", async () => {
+    const panel = await open_panel();
+    const { chat, session_id, transcript } = panel;
+    const before = transcript.scrollTop;
+    const rect = vi
+      .spyOn(Element.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: Element) {
+        const is_end =
+          this.getAttribute("data-testid") === "chat-message-turn-end";
+        return { bottom: is_end ? VIEWPORT + 60 : VIEWPORT } as DOMRect;
+      });
+
+    chat.finish_streaming(session_id);
+    chat.add_assistant_message("Proposed 1 change", [], session_id, {
+      duration_ms: 2000,
+      run_id: "run-1",
+    });
+    content_height += 600;
+    await add_card(panel, 0);
+    rect.mockRestore();
+
+    expect(transcript.scrollTop).toBe(before + 60);
   });
 });
 
