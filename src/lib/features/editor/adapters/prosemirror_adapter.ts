@@ -29,6 +29,7 @@ import {
   ensure_block_id_at as ensure_block_id_at_cmd,
 } from "$lib/features/editor/domain/block_id";
 import { compute_doc_diff_replacement } from "$lib/features/editor/domain/doc_diff";
+import { scroll_caret_into_view } from "$lib/features/editor/adapters/caret_scroll";
 import {
   prose_cursor_to_md_offset,
   md_offset_to_prose_pos,
@@ -1459,8 +1460,7 @@ export function create_prosemirror_editor_port(args?: {
         },
 
         scroll_cursor_into_view() {
-          if (!view) return;
-          view.dispatch(view.state.tr.scrollIntoView());
+          run_view_action(scroll_caret_into_view);
         },
         refresh_session_links() {
           if (!view) return;
