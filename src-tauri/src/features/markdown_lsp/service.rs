@@ -10,7 +10,7 @@ use crate::shared::lsp_client::restartable::StartCheck;
 use crate::shared::storage;
 use crate::shared::vault_path;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager};
@@ -1133,6 +1133,11 @@ pub(crate) async fn apply_workspace_edit(
         &edit.to_string()[..edit.to_string().len().min(500)]
     );
 
+    result.errors = refused_paths(vault_path, edit);
+    if !result.errors.is_empty() {
+        return Ok(result);
+    }
+
     let changes = edit.get("documentChanges").and_then(|c| c.as_array());
     if let Some(ops) = changes {
         for op in ops {
@@ -1193,6 +1198,84 @@ pub(crate) async fn apply_workspace_edit(
     }
 
     Ok(result)
+}
+
+/// One error for each step whose path is not in the vault, found before the first
+/// step runs, so that a refused step does not leave the edit half applied.
+fn refused_paths(vault_path: &Path, edit: &serde_json::Value) -> Vec<String> {
+    let mut renames = Vec::new();
+    let mut errors = Vec::new();
+    let operations = edit.get("documentChanges").and_then(|c| c.as_array());
+    for operation in operations.into_iter().flatten() {
+        errors.extend(check_operation(vault_path, operation, &mut renames).err());
+    }
+    let changes = edit.get("changes").and_then(|c| c.as_object());
+    for uri in changes.into_iter().flat_map(|changes| changes.keys()) {
+        errors.extend(check_file(vault_path, uri, &renames).err());
+    }
+    errors
+}
+
+struct PlannedRename {
+    old: PathBuf,
+    new: PathBuf,
+}
+
+fn check_operation(
+    vault_path: &Path,
+    operation: &serde_json::Value,
+    renames: &mut Vec<PlannedRename>,
+) -> Result<(), String> {
+    let uri = |key: &str| {
+        operation
+            .get(key)
+            .and_then(|uri| uri.as_str())
+            .ok_or_else(|| format!("missing {key} in a workspace edit"))
+    };
+    match operation.get("kind").and_then(|kind| kind.as_str()) {
+        Some("create") => check_file(vault_path, uri("uri")?, renames),
+        Some("delete") => check_entry(vault_path, uri("uri")?, renames),
+        Some("rename") => {
+            let (old, new) = (uri("oldUri")?, uri("newUri")?);
+            check_entry(vault_path, old, renames)?;
+            check_entry(vault_path, new, renames)?;
+            renames.push(PlannedRename {
+                old: uri_to_path(old)?,
+                new: uri_to_path(new)?,
+            });
+            Ok(())
+        }
+        Some(_) => Ok(()),
+        None => match operation.get("textDocument") {
+            Some(document) => {
+                let uri = document
+                    .get("uri")
+                    .and_then(|uri| uri.as_str())
+                    .ok_or("missing textDocument.uri")?;
+                check_file(vault_path, uri, renames)
+            }
+            None => Ok(()),
+        },
+    }
+}
+
+fn check_file(vault_path: &Path, uri: &str, renames: &[PlannedRename]) -> Result<(), String> {
+    real_file_in_vault(vault_path, &path_before(renames, uri_to_path(uri)?)).map(|_| ())
+}
+
+fn check_entry(vault_path: &Path, uri: &str, renames: &[PlannedRename]) -> Result<(), String> {
+    real_entry_in_vault(vault_path, &path_before(renames, uri_to_path(uri)?)).map(|_| ())
+}
+
+/// Where the file at `path` is now, before the renames of the edit move it there.
+fn path_before(renames: &[PlannedRename], path: PathBuf) -> PathBuf {
+    renames.iter().rev().fold(path, |path, rename| {
+        match path.strip_prefix(&rename.new) {
+            Ok(below) if below.as_os_str().is_empty() => rename.old.clone(),
+            Ok(below) => rename.old.join(below),
+            Err(_) => path,
+        }
+    })
 }
 
 async fn apply_create_file(vault_path: &Path, op: &serde_json::Value) -> Result<(), String> {
