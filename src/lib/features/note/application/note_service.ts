@@ -996,7 +996,21 @@ export class NoteService {
       return null;
     }
 
-    this.sync_flushed_markdown(session, open_note.meta.id);
+    const flushed = session.editor_service.flush();
+    const pane_note =
+      flushed && flushed.note_id !== open_note.meta.id
+        ? flushed.note_id
+        : this.find_other_tab_note(session, open_note);
+    if (pane_note) {
+      const message = `Save refused: the pane shows ${pane_note}, but the save would write ${open_note.meta.path}`;
+      log.error(message);
+      this.op_store.fail("note.save", message);
+      return null;
+    }
+
+    if (flushed) {
+      session.editor_store.set_markdown(flushed.note_id, flushed.markdown);
+    }
     const latest_open_note = session.editor_store.open_note;
     if (!latest_open_note) {
       return null;
@@ -1006,6 +1020,20 @@ export class NoteService {
       open_note: latest_open_note,
       session,
     };
+  }
+
+  // During a rename or the open of a note, the open note has no tab yet. Only a
+  // note that has its own, inactive tab is in the wrong pane.
+  private find_other_tab_note(
+    session: SaveSession,
+    open_note: OpenEditorNote,
+  ): NotePath | null {
+    const tabs = this.tab_store;
+    const shown =
+      session.target === "primary" ? tabs?.active_tab : tabs?.secondary_tab;
+    if (shown?.kind !== "note") return null;
+    const own = tabs?.find_tab_in_pane(session.target, open_note.meta.path);
+    return own && own.id !== shown.id ? shown.note_path : null;
   }
 
   private sync_flushed_markdown(session: SaveSession, note_id: NotePath) {
