@@ -541,3 +541,6 @@ mod link_repair_boards;
 
 #[path = "../../tests/index_rename_after_upsert.rs"]
 mod index_rename_after_upsert;
+
+#[path = "../../tests/context_search_errors.rs"]
+mod context_search_errors;

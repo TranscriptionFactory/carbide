@@ -333,6 +333,7 @@ fn fuse_legs(
     }
 
     let query_vec = embed_query()?;
+    let has_query_vec = query_vec.is_some();
     let folder_scope = allowed
         .as_ref()
         .filter(|_| query.path_filter.is_some())
@@ -362,14 +363,17 @@ fn fuse_legs(
             include_linked,
             folder_scope.as_ref().or(path_scope),
         )
-        .unwrap_or_default()
+        .or_else(|e| {
+            log::warn!("keyword search in {:?} failed: {e}", query.scope);
+            if has_query_vec { Ok(Vec::new()) } else { Err(e) }
+        })
     };
     let filenames = filename_hits(conn, query, allowed.as_ref(), include_linked)?;
     let mut rule = KeywordRule::EveryWord;
-    let mut fts_hits = keyword_leg(rule);
+    let mut fts_hits = keyword_leg(rule)?;
     if fall_back_to_content_words && fts_hits.is_empty() && !filenames.iter().any(names_the_query) {
         rule = KeywordRule::AnyContentWord;
-        fts_hits = keyword_leg(rule);
+        fts_hits = keyword_leg(rule)?;
     }
 
     let fts_paths: Vec<&str> = fts_hits.iter().map(|h| h.note.path.as_str()).collect();
@@ -381,7 +385,10 @@ fn fuse_legs(
     }
 
     let phrase_paths = search_db::paths_matching_phrase(conn, &query.text, query.scope, &fts_paths)
-        .unwrap_or_default();
+        .unwrap_or_else(|e| {
+            log::warn!("phrase search in {:?} failed: {e}", query.scope);
+            HashSet::new()
+        });
 
     let ranked_text = match rule {
         KeywordRule::EveryWord => query.text.clone(),
