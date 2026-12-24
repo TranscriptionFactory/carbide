@@ -3,10 +3,12 @@ import type { ActionRegistrationInput } from "$lib/app/action_registry/action_re
 import {
   capture_active_tab_snapshot,
   ensure_tab_capacity,
+  open_active_tab_note,
   open_existing_note_tab,
   open_note_in_secondary,
   try_open_tab,
 } from "$lib/features/tab";
+import type { NoteOpenResult } from "$lib/features/note/types/note_service_result";
 import {
   clear_folder_filetree_state,
   delete_with_undo,
@@ -220,7 +222,16 @@ export function register_note_actions(input: ActionRegistrationInput) {
         result.error,
       );
     }
+    await show_active_tab_after(result);
     return result;
+  }
+
+  // The open stopped the read of the active tab, so the editor can still show
+  // the note of the tab before it.
+  async function show_active_tab_after(result: NoteOpenResult) {
+    if (result.status !== "failed" && result.status !== "not_found") return;
+    if (stores.tab.active_tab?.kind !== "note") return;
+    await open_active_tab_note(input);
   }
 
   async function handle_resolved_internal_target(
@@ -791,6 +802,7 @@ export function register_note_actions(input: ActionRegistrationInput) {
         if (result.status === "failed") {
           toast_error("Couldn't open the linked note", result.error);
         }
+        await show_active_tab_after(result);
       },
     });
 
