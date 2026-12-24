@@ -2,6 +2,18 @@
  * @vitest-environment jsdom
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock(
+  "$lib/app/context/app_context.svelte",
+  async () => import("../../helpers/mock_app_context"),
+);
+
+import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
+import type { AppContext } from "$lib/app/di/create_app_context";
+import {
+  clear_mock_app_context,
+  set_mock_app_context,
+} from "../../helpers/mock_app_context";
 import type { Grant } from "$lib/generated/bindings";
 import type { SettingEntry } from "$lib/features/settings/domain/settings_schema";
 import AiPermissionGrantsSlot from "$lib/features/settings/ui/slots/ai_permission_grants_slot.svelte";
@@ -38,6 +50,10 @@ async function render_loaded(grants: Grant[]) {
     grants: vi.fn().mockResolvedValue(grants),
     revoke: vi.fn().mockResolvedValue(undefined),
   };
+  const execute = vi.fn((..._args: unknown[]) => Promise.resolve());
+  set_mock_app_context({
+    action_registry: { execute },
+  } as unknown as Partial<AppContext>);
   const target = document.createElement("div");
   document.body.appendChild(target);
   const app = mount(AiPermissionGrantsSlot, {
@@ -47,13 +63,14 @@ async function render_loaded(grants: Grant[]) {
   teardown = () => {
     void unmount(app);
     target.remove();
+    clear_mock_app_context();
   };
   flushSync();
   await vi.waitFor(() => {
     flushSync();
     expect(target.querySelectorAll("button").length).toBe(grants.length + 1);
   });
-  return { target, permissions };
+  return { target, permissions, execute };
 }
 
 afterEach(() => {
@@ -84,11 +101,17 @@ describe("ai_permission_grants_slot.svelte", () => {
     expect(target.querySelectorAll('[title="/home/u/Notes"]')).toHaveLength(2);
   });
 
-  it("revokes the grant of the row", async () => {
-    const { target, permissions } = await render_loaded(GRANTS);
+  it("revokes the grant of the row with the action of the chat, then reads the list", async () => {
+    const { target, permissions, execute } = await render_loaded(GRANTS);
 
     target.querySelectorAll("button")[2]?.click();
 
-    expect(permissions.revoke).toHaveBeenCalledWith("g2");
+    expect(execute).toHaveBeenCalledExactlyOnceWith(
+      ACTION_IDS.assistant_undo_always_allow,
+      GRANTS[1],
+    );
+    await vi.waitFor(() => {
+      expect(permissions.grants).toHaveBeenCalledTimes(2);
+    });
   });
 });

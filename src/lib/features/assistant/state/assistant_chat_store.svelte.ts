@@ -144,6 +144,14 @@ function new_message(
   return { id: crypto.randomUUID(), role, content, citations };
 }
 
+export function is_same_permission(a: Grant, b: Grant): boolean {
+  return (
+    a.agent_id === b.agent_id &&
+    a.vault_path === b.vault_path &&
+    a.description === b.description
+  );
+}
+
 // I4: sessions live in the assistant store, which is the single source for
 // every conversational surface. What stays here is the chat panel's own view
 // state — which session is open, the turn view of each session, and the working
@@ -454,6 +462,15 @@ export class AssistantChatStore {
         ? {}
         : { citations: [...m.citations, citation] },
     );
+  }
+
+  // Cards of the same permission can hold different grant ids.
+  forget_standing_grants(revoked: Grant) {
+    for (const [request_id, grant] of this.standing_grants) {
+      if (is_same_permission(grant, revoked)) {
+        this.standing_grants.delete(request_id);
+      }
+    }
   }
 
   finish_streaming(session_id: string | null = this.active_id) {

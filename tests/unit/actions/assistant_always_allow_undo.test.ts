@@ -95,6 +95,33 @@ it("removes the grant that replaced it under a new id", async () => {
   await t.end();
 });
 
+it("forgets each card of the grant, and no card of a different one", async () => {
+  const t = await answered("allow_always");
+  const { standing_grants } = t.h.chat;
+  standing_grants.set("perm-2", grant("made-before"));
+  standing_grants.set("perm-3", grant("x", { vault_path: "/other" }));
+  standing_grants.set("perm-4", grant("y", { agent_id: "codex" }));
+  standing_grants.set("perm-5", grant("z", { description: "web searches" }));
+
+  await t.undo();
+
+  expect([...standing_grants.keys()]).toEqual(["perm-3", "perm-4", "perm-5"]);
+  await t.end();
+});
+
+it("removes a grant that Settings names, with the cards of it", async () => {
+  const t = await answered("allow_always");
+
+  await t.h.registry.execute(
+    ACTION_IDS.assistant_undo_always_allow,
+    grant("made"),
+  );
+
+  expect(t.permissions.revoke).toHaveBeenCalledExactlyOnceWith("made");
+  expect(t.h.chat.standing_grants.size).toBe(0);
+  await t.end();
+});
+
 it("offers no Undo after a single Allow", async () => {
   const t = await answered("allow_once");
   expect(t.h.chat.standing_grants.size).toBe(0);

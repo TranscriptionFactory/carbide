@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { ACTION_IDS } from "$lib/app";
+  import { use_app_context } from "$lib/app/context/app_context.svelte";
   import { toast_error } from "$lib/shared/ui/error_toast";
   import { Button } from "$lib/components/ui/button";
   import type { AssistantPermissionPort } from "$lib/features/assistant";
@@ -12,6 +14,8 @@
   };
 
   let { setting, permissions }: Props = $props();
+
+  const { action_registry } = use_app_context();
 
   let permission_grants = $state<Grant[]>([]);
   let permission_grants_loaded = $state(false);
@@ -30,12 +34,10 @@
   });
 
   async function revoke_permission_grant(grant: Grant) {
-    try {
-      await permissions.revoke(grant.id);
-    } catch (e) {
-      toast_error("Could not revoke the permission grant", e);
-      return;
-    }
+    await action_registry.execute(
+      ACTION_IDS.assistant_undo_always_allow,
+      grant,
+    );
     await load_permission_grants();
   }
 </script>

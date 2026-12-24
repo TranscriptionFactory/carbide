@@ -47,7 +47,11 @@ import {
 } from "$lib/features/assistant/application/agent_proposal_service";
 import { sync_changed_notes as sync_notes } from "$lib/features/assistant/application/note_sync_actions";
 import type { AssistantProposalStore } from "$lib/features/assistant";
-import type { DeletedChat } from "$lib/features/assistant/state/assistant_chat_store.svelte";
+import {
+  is_same_permission,
+  type DeletedChat,
+} from "$lib/features/assistant/state/assistant_chat_store.svelte";
+import type { Grant } from "$lib/generated/bindings";
 import { as_markdown_text, as_note_path } from "$lib/shared/types/ids";
 import { create_logger } from "$lib/shared/utils/logger";
 
@@ -810,19 +814,20 @@ export function register_chat_actions(
     id: ACTION_IDS.assistant_undo_always_allow,
     label: "Undo Always Allow",
     execute: async (...args: unknown[]) => {
-      const request_id = typeof args[0] === "string" ? args[0] : "";
-      const made = chat_store.standing_grants.get(request_id);
+      // A card names its request, and Settings names the grant.
+      const target = args[0] as string | Grant | undefined;
+      const made =
+        typeof target === "string"
+          ? chat_store.standing_grants.get(target)
+          : target;
       if (!made) return;
       try {
         // A second answer with the same scope replaces the grant under a new id.
-        const grant = (await permissions.grants()).find(
-          ({ agent_id, vault_path, description }) =>
-            agent_id === made.agent_id &&
-            vault_path === made.vault_path &&
-            description === made.description,
+        const grant = (await permissions.grants()).find((stored) =>
+          is_same_permission(stored, made),
         );
         if (grant) await permissions.revoke(grant.id);
-        chat_store.standing_grants.delete(request_id);
+        chat_store.forget_standing_grants(made);
       } catch (e) {
         toast_error("Couldn't remove the standing permission", e);
       }
