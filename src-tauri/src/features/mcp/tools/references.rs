@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::AppHandle;
 
+use crate::features::mcp::shared_ops::VAULT_ID_OPTIONAL_DESC;
 use crate::features::mcp::tools::{parse_args, prop};
 use crate::features::mcp::types::{InputSchema, PropertySchema, ToolDefinition, ToolResult};
 use crate::features::reference::service as reference_service;
@@ -22,7 +23,7 @@ pub fn dispatch(app: &AppHandle, name: &str, arguments: Option<&Value>) -> Optio
 
 fn list_references_def() -> ToolDefinition {
     let mut properties = HashMap::new();
-    properties.insert("vault_id".into(), prop("string", "Vault identifier (use list_vaults to discover IDs)"));
+    properties.insert("vault_id".into(), prop("string", VAULT_ID_OPTIONAL_DESC));
     properties.insert(
         "limit".into(),
         PropertySchema {
@@ -41,14 +42,14 @@ fn list_references_def() -> ToolDefinition {
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
-            required: vec!["vault_id".into()],
+            required: vec![],
         },
     }
 }
 
 fn search_references_def() -> ToolDefinition {
     let mut properties = HashMap::new();
-    properties.insert("vault_id".into(), prop("string", "Vault identifier (use list_vaults to discover IDs)"));
+    properties.insert("vault_id".into(), prop("string", VAULT_ID_OPTIONAL_DESC));
     properties.insert(
         "query".into(),
         prop(
@@ -64,7 +65,7 @@ fn search_references_def() -> ToolDefinition {
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
-            required: vec!["vault_id".into(), "query".into()],
+            required: vec!["query".into()],
         },
     }
 }

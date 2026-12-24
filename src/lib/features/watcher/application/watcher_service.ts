@@ -55,6 +55,7 @@ export class WatcherService {
   // each entry. One rename gives several note_removed events, and they arrive
   // before the tabs have the new path.
   private moved_away = new Map<string, number>();
+  private watched_vault_id: VaultId | null = null;
   private lifecycle = Promise.resolve();
   private _tree_refresh_suppressed = false;
 
@@ -198,6 +199,9 @@ export class WatcherService {
   }
 
   async start(vault_id: VaultId): Promise<void> {
+    // The end of a move in the last vault does not arrive here.
+    if (vault_id !== this.watched_vault_id) this.moved_away.clear();
+    this.watched_vault_id = vault_id;
     await this.run_lifecycle(async () => {
       await this.teardown_port();
       this.port_unsubscribe = this.port.subscribe_fs_events((event) => {

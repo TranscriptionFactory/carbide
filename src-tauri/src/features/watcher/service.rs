@@ -40,7 +40,7 @@ struct WatcherRuntime {
 
 #[derive(Debug, Serialize, Clone, Type)]
 #[serde(tag = "type", rename_all = "snake_case")]
-enum VaultFsEvent {
+pub(crate) enum VaultFsEvent {
     // mtime_ms lets the frontend recognise the echo of Carbide's own write by
     // content identity instead of by counting events: one write can surface as
     // several Modify deliveries, but they all report the mtime Carbide wrote.
@@ -71,6 +71,19 @@ enum VaultFsEvent {
         vault_id: String,
         folder_path: String,
     },
+    // A tool of an agent moves a note or a folder. The two events are on this
+    // channel because they must arrive before and after the removals of the old
+    // path. new_path is None when the move failed.
+    MoveStarted {
+        vault_id: String,
+        path: String,
+    },
+    MoveEnded {
+        vault_id: String,
+        path: String,
+        new_path: Option<String>,
+        is_folder: bool,
+    },
 }
 
 fn rel_path(root: &Path, abs: &Path) -> Option<String> {
@@ -90,7 +103,7 @@ fn rel_path(root: &Path, abs: &Path) -> Option<String> {
     Some(rel)
 }
 
-fn emit(app: &AppHandle, event: VaultFsEvent) {
+pub(crate) fn emit(app: &AppHandle, event: VaultFsEvent) {
     let _ = app.emit("vault_fs_event", event);
 }
 

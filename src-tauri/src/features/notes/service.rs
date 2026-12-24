@@ -82,7 +82,7 @@ fn parse_safe_relative_path(path: &str) -> Result<PathBuf, String> {
     Ok(rel)
 }
 
-fn canonical_vault_root(vault_root: &Path) -> Result<PathBuf, String> {
+pub(crate) fn canonical_vault_root(vault_root: &Path) -> Result<PathBuf, String> {
     vault_root.canonicalize().map_err(|e| e.to_string())
 }
 
@@ -492,16 +492,30 @@ pub fn list_notes_inner(app: AppHandle, vault_id: String) -> Result<Vec<NoteMeta
         e
     })?;
     let ignore_matcher = vault_ignore::load_vault_ignore_matcher(&app, &vault_id, &root)?;
-    let mut out = Vec::new();
+    list_note_paths(&root, &ignore_matcher, |_| true)?
+        .iter()
+        .map(|path| build_note_meta(&root, path, None))
+        .collect()
+}
 
-    for entry in WalkDir::new(&root)
+/// The sorted paths of the notes, from the folder entries only. `follows` tells
+/// if the walk goes to the target of a link.
+pub(crate) fn list_note_paths(
+    root: &Path,
+    ignore_matcher: &vault_ignore::VaultIgnoreMatcher,
+    follows: impl Fn(&Path) -> bool,
+) -> Result<Vec<String>, String> {
+    let mut paths = Vec::new();
+
+    for entry in WalkDir::new(root)
         .follow_links(true)
         .max_depth(constants::MAX_VAULT_WALK_DEPTH)
         .into_iter()
         .filter_entry(|e| {
             let name = e.file_name().to_string_lossy();
             !constants::is_excluded_folder(&name)
-                && !ignore_matcher.is_ignored(&root, e.path(), e.file_type().is_dir())
+                && !ignore_matcher.is_ignored(root, e.path(), e.file_type().is_dir())
+                && (!e.path_is_symlink() || follows(e.path()))
         })
         .filter_map(|e| e.ok())
     {
@@ -513,13 +527,12 @@ pub fn list_notes_inner(app: AppHandle, vault_id: String) -> Result<Vec<NoteMeta
             continue;
         }
 
-        let rel = p.strip_prefix(&root).map_err(|e| e.to_string())?;
-        let rel = storage::normalize_relative_path(rel);
-        out.push(build_note_meta(&root, &rel, None)?);
+        let rel = p.strip_prefix(root).map_err(|e| e.to_string())?;
+        paths.push(storage::normalize_relative_path(rel));
     }
 
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(out)
+    paths.sort();
+    Ok(paths)
 }
 
 #[tauri::command]

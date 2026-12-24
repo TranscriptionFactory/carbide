@@ -10,7 +10,7 @@ use crate::features::mcp::shared_ops;
 use crate::features::mcp::tools;
 use crate::features::mcp::types::{
     method, InitializeParams, InitializeResult, JsonRpcError, JsonRpcRequest, JsonRpcResponse,
-    ResourcesCapability, ResourcesReadParams, ServerCapabilities, ServerInfo, ToolCallParams,
+    ListedTool, ResourcesCapability, ResourcesReadParams, ServerCapabilities, ServerInfo, ToolCallParams,
     ToolDefinition, ToolResult, ToolsCapability, INTERNAL_ERROR, INVALID_PARAMS, METHOD_NOT_FOUND,
     PROTOCOL_VERSIONS,
 };
@@ -149,7 +149,7 @@ impl McpRouter {
     }
 
     fn handle_tools_list(&self) -> Result<Value, JsonRpcError> {
-        let tools = tools::notes::without_typed_operation(self.get_tool_definitions());
+        let tools = listed_tools(self.get_tool_definitions());
         serde_json::to_value(serde_json::json!({ "tools": tools })).map_err(|e| JsonRpcError {
             code: INTERNAL_ERROR,
             message: format!("Serialization error: {}", e),
@@ -182,7 +182,10 @@ impl McpRouter {
 
         let arguments = call_params.arguments.as_ref();
         let result = tools::notes::refuse_typed_operation(&call_params.name, arguments)
-            .unwrap_or_else(|| self.dispatch_tool(&call_params.name, arguments));
+            .unwrap_or_else(|| {
+                let arguments = tools::notes::with_default_page(&call_params.name, arguments);
+                self.dispatch_tool(&call_params.name, arguments.as_ref())
+            });
 
         serde_json::to_value(result).map_err(|e| JsonRpcError {
             code: INTERNAL_ERROR,
@@ -255,6 +258,9 @@ impl McpRouter {
             shared_ops::get_active_vault_id(app).ok().flatten()
         });
         let arguments_ref = arguments.as_ref();
+        if let Some(refusal) = self.refuse_missing_vault(name, arguments_ref) {
+            return refusal;
+        }
 
         if let Some(result) = tools::notes::dispatch(app, name, arguments_ref) {
             return result;
@@ -302,6 +308,20 @@ turn off Auto-approve."
         })
     }
 
+    pub(crate) fn refuse_missing_vault(
+        &self,
+        name: &str,
+        arguments: Option<&Value>,
+    ) -> Option<ToolResult> {
+        let needs_vault = self
+            .get_tool_definitions()
+            .iter()
+            .any(|tool| tool.name == name && tool.input_schema.properties.contains_key("vault_id"));
+        let vault_id = arguments.and_then(|arguments| arguments.get("vault_id"));
+        (needs_vault && names_no_vault(vault_id))
+            .then(|| ToolResult::error(shared_ops::NO_VAULT.into()))
+    }
+
     /// A blank `vault_id` counts as absent, as it does for the tool handlers.
     pub(crate) fn arguments_with_vault(
         &self,
@@ -313,12 +333,7 @@ turn off Auto-approve."
             Some(Value::Object(fields)) => fields.clone(),
             Some(other) => return Some(other.clone()),
         };
-        let names_no_vault = match fields.get("vault_id") {
-            None | Some(Value::Null) => true,
-            Some(Value::String(id)) => id.trim().is_empty(),
-            Some(_) => false,
-        };
-        if !names_no_vault {
+        if !names_no_vault(fields.get("vault_id")) {
             return arguments.cloned();
         }
         let Some(vault_id) = self.session_vault.clone().or_else(open_vault) else {
@@ -341,6 +356,18 @@ impl Default for McpRouter {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn names_no_vault(vault_id: Option<&Value>) -> bool {
+    match vault_id {
+        None | Some(Value::Null) => true,
+        Some(Value::String(id)) => id.trim().is_empty(),
+        Some(_) => false,
+    }
+}
+
+fn listed_tools(defs: Vec<ToolDefinition>) -> Vec<ListedTool> {
+    tools::notes::without_typed_operation(defs).into_iter().map(ListedTool::from).collect()
 }
 
 fn negotiate_version(requested: &str) -> &'static str {
@@ -388,8 +415,7 @@ pub async fn mcp_list_tool_definitions() -> Result<Value, String> {
 
 pub fn mcp_list_tool_definitions_inner() -> Result<Value, String> {
     let router = McpRouter::new();
-    let defs = tools::notes::without_typed_operation(router.tool_definitions_public());
-    serde_json::to_value(defs).map_err(|e| format!("Serialization error: {}", e))
+    serde_json::to_value(listed_tools(router.tool_definitions_public())).map_err(|e| format!("Serialization error: {}", e))
 }
 
 #[tauri::command]

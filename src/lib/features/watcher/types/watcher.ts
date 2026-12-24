@@ -37,4 +37,19 @@ export type VaultFsEvent =
       type: "folder_removed";
       vault_id: string;
       folder_path: string;
+    }
+  // A tool of an agent moves a note or a folder. These two come before and
+  // after the note_removed events of the old path.
+  | {
+      type: "move_started";
+      vault_id: string;
+      path: string;
+    }
+  | {
+      type: "move_ended";
+      vault_id: string;
+      path: string;
+      // null when the move failed.
+      new_path: string | null;
+      is_folder: boolean;
     };

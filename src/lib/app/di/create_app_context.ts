@@ -1801,6 +1801,7 @@ export function create_app_context(input: {
     daily_notes_service,
     bases_service,
     types_service,
+    folder_service,
     watcher_service,
     action_registry,
     workspace_reconcile,

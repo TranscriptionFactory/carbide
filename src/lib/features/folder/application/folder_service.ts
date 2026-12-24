@@ -243,7 +243,10 @@ export class FolderService {
     );
   }
 
-  private apply_move_result_sync(item: MoveItem, result: MoveItemResult): void {
+  private apply_move_result_sync(
+    item: MoveItem,
+    result: Pick<MoveItemResult, "path" | "new_path">,
+  ): void {
     if (item.is_folder) {
       this.apply_folder_rename(result.path, result.new_path);
       this.tab_store.update_tab_path_prefix(
@@ -269,6 +272,12 @@ export class FolderService {
     }
 
     this.tab_store.update_tab_path(old_note_path, new_note_path);
+  }
+
+  // For a move that a tool of an agent made. The tool also repairs the links and
+  // the index.
+  follow_move(item: MoveItem, new_path: string): void {
+    this.apply_move_result_sync(item, { path: item.path, new_path });
   }
 
   private async apply_move_result_index(

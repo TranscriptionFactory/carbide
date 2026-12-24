@@ -82,7 +82,49 @@ export async function connect_watcher(ws: NoteWorkspace) {
     return results;
   };
 
+  // What the tools of an agent do (with_announced_move in
+  // src-tauri/src/features/mcp/shared_ops.rs): the files move in Rust, with no
+  // call of a port, and the watcher reports it between the two move events.
+  const agent_moves = async (
+    { from, to }: Move,
+    { is_folder = false, fails = false, vault_id = vault.id as string } = {},
+  ) => {
+    emit([{ type: "move_started", vault_id, path: from }]);
+    if (!fails) {
+      const moved = (await notes.list_notes(vault.id))
+        .map((note) => note.path as string)
+        .filter((path) => path === from || path.startsWith(`${from}/`));
+      for (const path of moved) {
+        const { markdown } = await notes.read_note(
+          vault.id,
+          as_note_path(path),
+        );
+        const new_path = `${to}${path.slice(from.length)}`;
+        deleted.add(path);
+        deleted.delete(new_path);
+        await notes.write_note(
+          vault.id,
+          as_note_path(new_path),
+          as_markdown_text(markdown),
+        );
+        emit(rename_events(vault_id, { from: path, to: new_path }));
+      }
+    }
+    emit([
+      {
+        type: "move_ended",
+        vault_id,
+        path: from,
+        new_path: fails ? null : to,
+        is_folder,
+      },
+    ]);
+    // The watcher runs in its own thread, so its last event can come later.
+    if (!fails && !is_folder) report_delete(from);
+  };
+
   return {
+    agent_moves,
     report_rename,
     report_delete,
     async report_new_note(path: string, markdown: string) {

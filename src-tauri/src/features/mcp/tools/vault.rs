@@ -21,7 +21,7 @@ fn list_vaults_def() -> ToolDefinition {
     ToolDefinition {
         name: "list_vaults".into(),
         mutating: false,
-        description: "List all registered vaults. Returns tab-separated lines of vault_id, name, path, and status (available/unavailable with note count). Call this first to discover vault IDs needed by other tools.".into(),
+        description: "List all registered vaults. Returns tab-separated lines of vault_id, name, path, and status (available/unavailable with note count). The other tools use the vault of this session, or the vault that is open in the app, when they get no vault_id. Call this only to work in a different vault.".into(),
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties: HashMap::new(),

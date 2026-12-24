@@ -173,6 +173,43 @@ pub struct ToolDefinition {
     pub input_schema: InputSchema,
 }
 
+/// The hints of the MCP specification. They come from `mutating`, which is
+/// Carbide's own field for the consent checks.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolAnnotations {
+    pub read_only_hint: bool,
+    pub destructive_hint: bool,
+}
+
+/// The tools that write and never replace or remove text of the user.
+pub(crate) const ADDITIVE_TOOLS: [&str; 5] = [
+    "append_note",
+    "prepend_note",
+    "ensure_frontmatter",
+    "create_checkpoint",
+    "reindex",
+];
+
+/// A tool as a client gets it.
+#[derive(Debug, Clone, Serialize)]
+pub struct ListedTool {
+    #[serde(flatten)]
+    pub definition: ToolDefinition,
+    pub annotations: ToolAnnotations,
+}
+
+impl From<ToolDefinition> for ListedTool {
+    fn from(definition: ToolDefinition) -> Self {
+        let annotations = ToolAnnotations {
+            read_only_hint: !definition.mutating,
+            destructive_hint: definition.mutating
+                && !ADDITIVE_TOOLS.contains(&definition.name.as_str()),
+        };
+        Self { definition, annotations }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InputSchema {
     #[serde(rename = "type")]

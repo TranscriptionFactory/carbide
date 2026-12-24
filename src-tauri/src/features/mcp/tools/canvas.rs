@@ -37,7 +37,7 @@ fn catalog() -> Value {
     json!({"tools":[
         {"name":"canvas_read","description":"Read the watched JSON Canvas. The first text block is the full document; the second contains displayName, boardId and revision.","inputSchema":{
             "type":"object","properties":{},"additionalProperties":false
-        }},
+        },"annotations":{"readOnlyHint":true,"destructiveHint":false}},
         {"name":"canvas_apply","description":"Apply an ordered batch atomically. Use stable card and edge IDs. Omit coordinates for automatic placement. Success returns the resulting revision and ordered results (op, id, status: created/updated/removed/unchanged); card removal includes removedEdgeIds.","inputSchema":{
             "type":"object","additionalProperties":false,"required":["operations"],"properties":{
                 "expectedBoardId":{"type":"string","description":"Apply only to this share."},
@@ -48,7 +48,7 @@ fn catalog() -> Value {
                     operation_schema("disconnect", &[])
                 ]}}
             }
-        }}
+        },"annotations":{"readOnlyHint":false,"destructiveHint":true}}
     ]})
 }
 

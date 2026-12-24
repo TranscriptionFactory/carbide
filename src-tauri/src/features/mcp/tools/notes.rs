@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::AppHandle;
 
+use crate::features::ai::native_agent::READ_NOTE_MAX_CHARS;
 use crate::features::mcp::shared_ops::{
     self, yaml_quote, CreateResult, NoteText, OpError, VAULT_ID_OPTIONAL_DESC,
 };
@@ -104,7 +105,7 @@ fn expected_mtime_prop() -> PropertySchema {
 
 fn list_notes_def() -> ToolDefinition {
     let mut properties = HashMap::new();
-    properties.insert("vault_id".into(), prop("string", "Vault identifier (use list_vaults to discover IDs)"));
+    properties.insert("vault_id".into(), prop("string", VAULT_ID_OPTIONAL_DESC));
     properties.insert(
         "folder".into(),
         prop("string", "Optional. Vault-relative folder path to filter by (e.g. 'projects/active'). Omit to list all notes."),
@@ -133,18 +134,18 @@ fn list_notes_def() -> ToolDefinition {
     ToolDefinition {
         name: "list_notes".into(),
         mutating: false,
-        description: "List notes in a vault with pagination. Returns tab-separated lines of path and title, plus a count summary. Use folder to filter by directory. Use search_notes for full-text search, or query_notes_by_property to filter by frontmatter fields.".into(),
+        description: "List notes in a vault with pagination. Returns tab-separated lines of path and title, plus a count summary. The title is the file name when the search index does not have the present version of the note. Use folder to filter by directory. Use search_notes for full-text search, or query_notes_by_property to filter by frontmatter fields.".into(),
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
-            required: vec!["vault_id".into()],
+            required: vec![],
         },
     }
 }
 
 fn read_note_def() -> ToolDefinition {
     let mut properties = HashMap::new();
-    properties.insert("vault_id".into(), prop("string", "Vault identifier (use list_vaults to discover IDs)"));
+    properties.insert("vault_id".into(), prop("string", VAULT_ID_OPTIONAL_DESC));
     properties.insert(
         "path".into(),
         prop(
@@ -164,7 +165,7 @@ fn read_note_def() -> ToolDefinition {
     );
     properties.insert(
         "limit".into(),
-        prop("integer", "Optional. Maximum number of characters to return. Omit to read to the end of the note."),
+        prop("integer", &format!("Optional. Maximum number of characters to return (default for an agent: {READ_NOTE_MAX_CHARS}). A cut result ends with the offset for the next call.")),
     );
     properties.insert(
         "expected_mtime".into(),
@@ -178,14 +179,14 @@ fn read_note_def() -> ToolDefinition {
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
-            required: vec!["vault_id".into(), "path".into()],
+            required: vec!["path".into()],
         },
     }
 }
 
 fn create_note_def() -> ToolDefinition {
     let mut properties = HashMap::new();
-    properties.insert("vault_id".into(), prop("string", "Vault identifier (use list_vaults to discover IDs)"));
+    properties.insert("vault_id".into(), prop("string", VAULT_ID_OPTIONAL_DESC));
     properties.insert(
         "path".into(),
         prop(
@@ -214,14 +215,14 @@ fn create_note_def() -> ToolDefinition {
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
-            required: vec!["vault_id".into(), "path".into(), "content".into()],
+            required: vec!["path".into(), "content".into()],
         },
     }
 }
 
 fn update_note_def() -> ToolDefinition {
     let mut properties = HashMap::new();
-    properties.insert("vault_id".into(), prop("string", "Vault identifier (use list_vaults to discover IDs)"));
+    properties.insert("vault_id".into(), prop("string", VAULT_ID_OPTIONAL_DESC));
     properties.insert(
         "path".into(),
         prop("string", "Vault-relative path to the note (e.g. 'folder/note.md')"),
@@ -236,11 +237,11 @@ fn update_note_def() -> ToolDefinition {
     ToolDefinition {
         name: "update_note".into(),
         mutating: true,
-        description: "Replace the full content of an existing note. Fails if the note does not exist — use create_note for new notes. The old text stays in the trash of the app for 7 days. Returns the updated path and the new mtime.".into(),
+        description: "Replace the full content of an existing note. If read_note gave you only a part of the note, read the rest first or use edit_note: text that you do not send is removed. Fails if the note does not exist — use create_note for new notes. The old text stays in the trash of the app for 7 days. Returns the updated path and the new mtime.".into(),
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
-            required: vec!["vault_id".into(), "path".into(), "content".into()],
+            required: vec!["path".into(), "content".into()],
         },
     }
 }
@@ -298,6 +299,22 @@ pub(crate) fn without_typed_operation(mut defs: Vec<ToolDefinition>) -> Vec<Tool
     defs
 }
 
+const PAGED_READS: [&str; 2] = ["read_note", "read_note_version"];
+
+/// A long note must not fill the context of an agent that sets no limit. A
+/// plugin call does not come through here, because a plugin can write back the
+/// text that it read.
+pub(crate) fn with_default_page(name: &str, arguments: Option<&Value>) -> Option<Value> {
+    let mut arguments = arguments.cloned();
+    if let Some(Value::Object(fields)) = arguments.as_mut().filter(|_| PAGED_READS.contains(&name)) {
+        let limit = fields.entry("limit").or_insert(Value::Null);
+        if limit.is_null() || limit.as_u64() == Some(0) {
+            *limit = READ_NOTE_MAX_CHARS.into();
+        }
+    }
+    arguments
+}
+
 pub(crate) fn refuse_typed_operation(name: &str, arguments: Option<&Value>) -> Option<ToolResult> {
     let typed = arguments
         .and_then(|arguments| arguments.get("operation"))
@@ -311,7 +328,7 @@ pub(crate) fn refuse_typed_operation(name: &str, arguments: Option<&Value>) -> O
 
 fn delete_note_def() -> ToolDefinition {
     let mut properties = HashMap::new();
-    properties.insert("vault_id".into(), prop("string", "Vault identifier (use list_vaults to discover IDs)"));
+    properties.insert("vault_id".into(), prop("string", VAULT_ID_OPTIONAL_DESC));
     properties.insert(
         "path".into(),
         prop("string", "Vault-relative path to the note to delete (e.g. 'folder/note.md')"),
@@ -324,7 +341,7 @@ fn delete_note_def() -> ToolDefinition {
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
-            required: vec!["vault_id".into(), "path".into()],
+            required: vec!["path".into()],
         },
     }
 }
@@ -631,7 +648,7 @@ fn ensure_frontmatter_def() -> ToolDefinition {
     let mut properties = HashMap::new();
     properties.insert(
         "vault_id".into(),
-        prop("string", "Vault identifier (use list_vaults to discover IDs)"),
+        prop("string", VAULT_ID_OPTIONAL_DESC),
     );
     properties.insert(
         "path".into(),
@@ -645,7 +662,7 @@ fn ensure_frontmatter_def() -> ToolDefinition {
         input_schema: InputSchema {
             schema_type: "object".into(),
             properties,
-            required: vec!["vault_id".into(), "path".into()],
+            required: vec!["path".into()],
         },
     }
 }

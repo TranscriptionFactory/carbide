@@ -87,6 +87,7 @@ import type {
 } from "$lib/features/search";
 import type { LinksStore } from "$lib/features/links";
 import type { WatcherService } from "$lib/features/watcher";
+import type { FolderService } from "$lib/features/folder";
 import type { ActionRegistry } from "$lib/app/action_registry/action_registry";
 import { ACTION_IDS } from "$lib/app/action_registry/action_ids";
 import type { SecondaryEditorManager } from "$lib/features/tab";
@@ -165,6 +166,7 @@ export type ReactorContext = {
   bases_service: BasesService;
   types_service: TypesService;
   watcher_service: WatcherService;
+  folder_service: FolderService;
   action_registry: ActionRegistry;
   workspace_reconcile?: WorkspaceReconcile | undefined;
   secondary_editor_manager: SecondaryEditorManager;
@@ -399,6 +401,7 @@ export function mount_reactors(context: ReactorContext): ReactorHandles {
       context.graph_service,
       context.workspace_reconcile,
       context.document_service,
+      context.folder_service,
       context.canvas_service,
     ),
     create_document_cache_reactor(
