@@ -299,7 +299,8 @@ pub(crate) fn without_typed_operation(mut defs: Vec<ToolDefinition>) -> Vec<Tool
     defs
 }
 
-const PAGED_READS: [&str; 2] = ["read_note", "read_note_version"];
+/// The tools whose result is the text of a note.
+pub(crate) const PAGED_READS: [&str; 2] = ["read_note", "read_note_version"];
 
 /// A long note must not fill the context of an agent that sets no limit. A
 /// plugin call does not come through here, because a plugin can write back the
