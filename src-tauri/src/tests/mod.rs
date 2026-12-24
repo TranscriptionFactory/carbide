@@ -574,3 +574,9 @@ mod search_hit_line;
 
 #[path = "../../tests/model_load_reason.rs"]
 mod model_load_reason;
+
+#[path = "../../tests/fake_key_store.rs"]
+pub(crate) mod fake_key_store;
+
+#[path = "../../tests/key_store_failures.rs"]
+mod key_store_failures;

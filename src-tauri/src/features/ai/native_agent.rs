@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use futures_util::{Stream, StreamExt};
 use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, OnceCell};
 
 use crate::features::mcp::auth;
 use crate::features::mcp::router::McpRouter;
@@ -20,6 +20,7 @@ use super::agent_stream::{
     infer_tool_kind, summarize_chars, summarize_json, AgentEvent, AgentRunSpec, AgentRunState, AgentRunStats,
     PermissionOptionKind, PermissionOptionSpec, ToolSelector,
 };
+use super::key_store::{resolve_api_key, RunKey};
 use super::tool_paths::{extract_tool_paths, extract_tool_target, VaultRoot};
 use super::service::{AiProviderConfig, AiTransport};
 use super::stream::{AiContentPart, AiMessage, AiMessageContent, AiStreamEvent, AiToolCall};
@@ -923,11 +924,12 @@ pub async fn run_native_turn<C, D, E, A>(
 pub struct TransportModelClient {
     provider_config: AiProviderConfig,
     idle_limit: Option<Duration>,
+    key: Arc<OnceCell<RunKey>>,
 }
 
 impl TransportModelClient {
     pub fn new(provider_config: AiProviderConfig, idle_limit: Option<Duration>) -> Self {
-        Self { provider_config, idle_limit }
+        Self { provider_config, idle_limit, key: Arc::default() }
     }
 }
 
@@ -936,6 +938,7 @@ async fn request_completion(
     messages: Vec<AiMessage>,
     tools: Vec<ToolDefinition>,
     idle_limit: Option<Duration>,
+    key: &OnceCell<RunKey>,
     tx: tokio::sync::mpsc::UnboundedSender<AiStreamEvent>,
 ) -> Result<(), String> {
     let AiTransport::Api {
@@ -949,20 +952,16 @@ async fn request_completion(
     let url = super::stream::chat_completions_url(base_url);
     let model = config.model.clone().unwrap_or_default();
     let body = super::stream::build_chat_request_body("", &messages, &model, true, Some(&tools));
-    let auth_token = super::key_store::resolve_api_key(&config.id, api_key_env.as_deref());
+    let key = key
+        .get_or_init(|| resolve_api_key(&config.id, api_key_env.as_deref()))
+        .await;
 
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
-    let mut request = client.post(&url).json(&body);
-    if let Some(token) = auth_token {
-        request = request.bearer_auth(token);
-    }
-    let deadline = super::stream::deadline_after(idle_limit);
-    let response = super::stream::finish_by(deadline, request.send())
-        .await?
-        .map_err(|e| format!("Could not reach AI server: {e}"))?;
+    let request = client.post(&url).json(&body);
+    let response = super::stream::send_chat_request(request, key, idle_limit).await?;
 
     super::stream::consume_sse_within(response, idle_limit, &mut |event| {
         let _ = tx.send(event);
@@ -987,11 +986,12 @@ impl ModelClient for TransportModelClient {
     ) -> impl Stream<Item = AiStreamEvent> + Send {
         let config = self.provider_config.clone();
         let idle_limit = self.idle_limit;
+        let key = self.key.clone();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {
             // The turn drops the receiver when it stops, which closes the request.
             tokio::select! {
-                result = request_completion(config, messages, tools, idle_limit, tx.clone()) => {
+                result = request_completion(config, messages, tools, idle_limit, &key, tx.clone()) => {
                     if let Err(error) = result {
                         let _ = tx.send(AiStreamEvent::Error { error });
                     }

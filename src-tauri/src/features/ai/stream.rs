@@ -14,6 +14,7 @@ use tokio::task::spawn_blocking;
 use tokio::time::Instant;
 
 use super::cli_model::with_model_flag;
+use super::key_store::{resolve_api_key, RunKey};
 use super::run_registry::RunRegistry;
 use super::service::{substitute_args, AiProviderConfig, AiTransport};
 use super::text_run_lockdown::{restrict_text_run_args, restrict_text_run_env};
@@ -491,21 +492,11 @@ async fn run_stream<F: FnMut(AiStreamEvent)>(
         } => {
             let url = chat_completions_url(base_url);
             let body = build_chat_request_body(&system_prompt, &messages, &model, true, None);
-            let key = resolve_api_key(provider_config.id.clone(), api_key_env.clone());
-            let auth_token = pipeline::until_stopped(key, &mut abort_rx, timeout).await??;
-            run_streaming_api(emit, &url, body, auth_token, abort_rx, timeout).await
+            let key = resolve_api_key(&provider_config.id, api_key_env.as_deref());
+            let key = pipeline::until_stopped(key, &mut abort_rx, timeout).await?;
+            run_streaming_api(emit, &url, body, &key, abort_rx, timeout).await
         }
     }
-}
-
-// The key store of the system can block.
-async fn resolve_api_key(
-    provider_id: String,
-    api_key_env: Option<String>,
-) -> Result<Option<String>, String> {
-    spawn_blocking(move || super::key_store::resolve_api_key(&provider_id, api_key_env.as_deref()))
-        .await
-        .map_err(|e| e.to_string())
 }
 
 /// Gives the program and the PATH to start it with.
@@ -541,7 +532,7 @@ async fn run_streaming_api<F: FnMut(AiStreamEvent)>(
     mut emit: F,
     url: &str,
     body: serde_json::Value,
-    auth_token: Option<String>,
+    key: &RunKey,
     mut abort_rx: oneshot::Receiver<()>,
     timeout: Option<Duration>,
 ) -> Result<(), String> {
@@ -550,12 +541,8 @@ async fn run_streaming_api<F: FnMut(AiStreamEvent)>(
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
 
-    let mut request = client.post(url).json(&body);
-    if let Some(token) = auth_token {
-        request = request.bearer_auth(token);
-    }
-
-    let reply = stream_chat_completions(request, &mut emit);
+    let request = client.post(url).json(&body);
+    let reply = stream_chat_completions(request, key, &mut emit);
     match pipeline::until_stopped(reply, &mut abort_rx, timeout).await {
         Ok(result) => result,
         Err(stopped) => {
@@ -569,14 +556,39 @@ async fn run_streaming_api<F: FnMut(AiStreamEvent)>(
 
 async fn stream_chat_completions<F: FnMut(AiStreamEvent)>(
     request: reqwest::RequestBuilder,
+    key: &RunKey,
     emit: &mut F,
 ) -> Result<(), String> {
-    let response = request
-        .send()
-        .await
-        .map_err(|e| format!("Could not reach AI server: {e}"))?;
-
+    let response = send_chat_request(request, key, None).await?;
     consume_sse_response(response, emit).await
+}
+
+pub(crate) async fn send_chat_request(
+    request: reqwest::RequestBuilder,
+    key: &RunKey,
+    idle_limit: Option<Duration>,
+) -> Result<reqwest::Response, String> {
+    let response = finish_by(deadline_after(idle_limit), key.authorize(request).send())
+        .await?
+        .map_err(|e| key.explain(format!("Could not reach AI server: {e}")))?;
+    if response.status().is_success() {
+        return Ok(response);
+    }
+    Err(key.explain(refusal_of(response, deadline_after(idle_limit)).await?))
+}
+
+async fn refusal_of(
+    response: reqwest::Response,
+    deadline: Option<Instant>,
+) -> Result<String, String> {
+    let status = response.status();
+    let body = finish_by(deadline, response.text()).await?;
+    let detail = clamp_stderr(&body.unwrap_or_default());
+    Ok(if detail.is_empty() {
+        format!("AI server returned {status}")
+    } else {
+        format!("AI server returned {status}: {detail}")
+    })
 }
 
 pub(crate) async fn consume_sse_response<F: FnMut(AiStreamEvent)>(
@@ -612,14 +624,7 @@ pub(crate) async fn consume_sse_within<F: FnMut(AiStreamEvent)>(
 ) -> Result<(), String> {
     let mut deadline = deadline_after(idle_limit);
     if !response.status().is_success() {
-        let status = response.status();
-        let body = finish_by(deadline, response.text()).await?;
-        let detail = clamp_stderr(&body.unwrap_or_default());
-        let error = if detail.is_empty() {
-            format!("AI server returned {status}")
-        } else {
-            format!("AI server returned {status}: {detail}")
-        };
+        let error = refusal_of(response, deadline).await?;
         emit(AiStreamEvent::Error { error });
         return Ok(());
     }
@@ -1085,9 +1090,10 @@ pub async fn ai_test_provider(provider_config: AiProviderConfig) -> Result<Strin
                 tool_call_id: None,
             }];
             let body = build_chat_request_body("", &messages, &model, false, None);
-            let auth_token =
-                super::key_store::resolve_api_key(&provider_config.id, api_key_env.as_deref());
-            test_chat_model(&url, body, auth_token).await
+            let key = resolve_api_key(&provider_config.id, api_key_env.as_deref()).await;
+            test_chat_model(&url, body, key.token.clone())
+                .await
+                .map_err(|error| key.explain(error))
         }
     }
 }
@@ -1921,7 +1927,7 @@ mod tests {
             |e| events.push(e),
             &format!("http://{addr}/v1/chat/completions"),
             serde_json::json!({}),
-            None,
+            &super::RunKey::default(),
             abort_rx,
             Some(Duration::from_millis(200)),
         )
