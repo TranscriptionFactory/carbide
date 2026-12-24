@@ -4,6 +4,7 @@ use crate::features::search::model::{BlockSectionHit, LineRange};
 use crate::features::search::vector_db::{block_window_key, get_block_hashes};
 use rusqlite::Connection;
 use std::collections::HashMap;
+use std::ops::Range;
 
 struct EmbeddedWindow {
     index: usize,
@@ -36,7 +37,7 @@ impl BlockCandidates {
             .collect();
         let paths: Vec<&str> = hits
             .iter()
-            .filter(|(_, window)| window.is_some())
+            .filter(|(hit, window)| window.is_some() || is_full_text(hit))
             .map(|(hit, _)| hit.note.path.as_str())
             .collect();
         let bodies = search_db::get_fts_bodies(conn, &paths)?;
@@ -45,10 +46,16 @@ impl BlockCandidates {
 
     /// `split` must cut a section into the windows its vectors were made from, so
     /// that a window number gives the text it encodes.
-    pub(crate) fn into_hits(self, split: impl Fn(&str) -> Vec<String>) -> Vec<BlockSectionHit> {
+    pub(crate) fn into_hits(
+        self,
+        split: impl Fn(&str) -> Vec<Range<usize>>,
+    ) -> Vec<BlockSectionHit> {
         let Self { hits, bodies } = self;
         hits.into_iter()
             .map(|(mut hit, window)| {
+                if let Some(body) = bodies.get(&hit.note.path).filter(|_| is_full_text(&hit)) {
+                    hit.end_line = (body.lines().count() as u32).saturating_sub(1);
+                }
                 hit.matched_lines = window.and_then(|window| {
                     matched_lines(&hit, &window, bodies.get(&hit.note.path)?, &split)
                 });
@@ -56,6 +63,10 @@ impl BlockCandidates {
             })
             .collect()
     }
+}
+
+fn is_full_text(hit: &BlockSectionHit) -> bool {
+    hit.heading_id == search_db::FULL_TEXT_ID
 }
 
 fn has_more_than_one_window(idx: &VectorIndex, hit: &BlockSectionHit) -> bool {
@@ -68,12 +79,11 @@ fn matched_lines(
     hit: &BlockSectionHit,
     window: &EmbeddedWindow,
     body: &str,
-    split: impl Fn(&str) -> Vec<String>,
+    split: impl Fn(&str) -> Vec<Range<usize>>,
 ) -> Option<LineRange> {
-    let section = search_db::embeddable_sections(body, &hit.note.title)
-        .into_iter()
-        .find(|s| s.heading_id == hit.heading_id && s.hash == window.section_hash)?;
-    let (start, end) = window_span(&section.text, &split(&section.text), window.index)?;
+    let section = search_db::embeddable_section(body, &hit.note.title, &hit.heading_id)
+        .filter(|section| section.hash == window.section_hash)?;
+    let span = split(&section.text).get(window.index)?.clone();
 
     // Counted from the end, because the text starts with the title and the parent
     // headings, which are not lines of the section.
@@ -81,16 +91,5 @@ fn matched_lines(
         let lines_after = section.text[offset..].matches('\n').count() as u32;
         hit.end_line.saturating_sub(lines_after).max(hit.start_line)
     };
-    Some(LineRange { start_line: line_at(start), end_line: line_at(end) })
-}
-
-/// The windows are in text order, so each search starts after the last window. A
-/// log can hold the same text many times.
-fn window_span(text: &str, windows: &[String], index: usize) -> Option<(usize, usize)> {
-    let mut span = (0, 0);
-    for window in windows.get(..=index)? {
-        let start = span.1 + text[span.1..].find(window.as_str())?;
-        span = (start, start + window.len());
-    }
-    Some(span)
+    Some(LineRange { start_line: line_at(span.start), end_line: line_at(span.end) })
 }

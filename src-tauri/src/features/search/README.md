@@ -7,8 +7,10 @@ for keyword recall with BERT-based block embeddings for semantic retrieval.
 
 Two embedding tables serve distinct roles:
 
-- `block_embeddings`: one row per qualifying section (heading-bounded, >= 20
-  words OR >= 10 lines). Used for re-ranking and block-level search results.
+- `block_embeddings`: one row per window of each unit. A unit is a section of a
+  note that has text below its heading, or the full text of a file with no
+  sections (PDF, EPUB, HTML, text, code, linked source; heading ID `full-text`).
+  Used for re-ranking and block-level search results.
 - `note_embeddings`: one row per note. Derived by mean-pooling the note's
   block embeddings, then L2-normalizing. Used for note-level KNN candidate
   retrieval in hybrid search.
@@ -38,6 +40,24 @@ per-sample attention tensors are [B,12,256,256], keeping peak Metal buffer
 accumulation below 1 GB at batch_size=16 and preventing cold-start memory
 spikes on M-series hardware.
 
+**Windows of a long unit** (DL-008): a unit longer than 254 tokens is cut into
+windows. A window ends at the last paragraph break in its last quarter, or else
+at a line or word break, and starts about 38 tokens (15%) before the end of the
+window before it. A fact at a cut is then complete in one window. The first
+1 MiB of a unit has windows, about 1,200 of them. Keyword search finds the text
+after it. A window is a byte range, so a hit gives the lines of the window also
+when windows overlap or the text repeats.
+
+**Short sections have their own vector** (DL-009): the text is the section under
+the titles of the note and of the headings above it. The hit then has the lines
+and the heading of that section. A heading with no text has no vector. Link
+suggestions still start only from sections of 20 words or 10 lines.
+
+**A large save goes to the background pass** (DL-010): a save encodes at most
+about 32 windows on the writer thread. For more, the save removes the old
+vectors and asks for a background pass, which applies waiting saves after each
+batch. The pass does not store a unit whose text changed while it was encoded.
+
 **batch_size = 16 in release** (DL-002): `BatchLongest` padding means one long
 section pads the entire batch to max sequence length. At batch_size=16 and
 max_length=256, the worst-case Metal tensor is [16,12,256,256], well within
@@ -56,14 +76,13 @@ composition strategy invalidates stored embeddings. Bumping `MODEL_VERSION` in
 `vector_db.rs` causes `init_vector_schema` to detect the mismatch and call
 `clear_all_embeddings`, wiping both tables atomically on next startup.
 
-**Zero-block fallback to embed_one** (DL-005): Notes shorter than
-`BLOCK_EMBED_MIN_WORDS` (20) AND `BLOCK_EMBED_MIN_LINES` (10) produce no block
-embeddings. Mean-pooling an empty set is undefined, so these notes fall back to
-`embed_one` on the FTS body or filename, ensuring every note has a
-`note_embeddings` entry for KNN retrieval.
+**Zero-block fallback to embed_one** (DL-005): a note with only headings, or any
+note while block embedding is off, has no block embeddings. Mean-pooling an empty
+set is undefined, so such a note falls back to `embed_one` on the start of the FTS
+body. A blank body has no vector.
 
 **Block pass before note composition** (DL-006): Note composition reads block
-vectors from the DB. `handle_block_embed_batch` must complete before the
+vectors from the DB. `run_block_embed_pass` must complete before the
 composition pass begins; `handle_embed_batch` enforces this ordering
 unconditionally.
 
@@ -109,11 +128,12 @@ and search graph do not. Measured on the 60-query fixture (MRR; hybrid
 - `clear_all_embeddings` wipes both `note_embeddings` and `block_embeddings` in
   one transaction. Never clear one table without the other.
 - `block_embeddings` must be fully written before the note composition pass
-  reads them. The pipeline enforces this by calling `handle_block_embed_batch`
+  reads them. The pipeline enforces this by calling `run_block_embed_pass`
   first, unconditionally.
-- Notes with zero qualifying block sections still receive a note embedding via
-  `embed_one` fallback on FTS body or filename, ensuring `note_embeddings` is
-  populated for every note in the vault.
+- Notes with zero units still receive a note embedding via the `embed_one`
+  fallback on the FTS body, so each note with text has a `note_embeddings` row.
+- A new block vector deletes the note vector of its note, because that vector was
+  made without it. The composition pass makes it again.
 
 ## Rejected Alternatives
 

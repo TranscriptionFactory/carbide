@@ -113,7 +113,7 @@ pub fn encoding_inputs(model: &EmbeddingModel) -> EncodingInputs {
         pretruncate_bytes: embeddings::PRETRUNCATE_BYTES,
         embed_input_format: EMBED_INPUT_FORMAT_VERSION,
         epoch: ENCODING_VERSION,
-        section_windows: "nonoverlapping-content-budget;per-window-v1;note-flat-window-mean",
+        section_windows: "overlap-38;paragraph-cut;max-1mib;short-sections;full-text-files;per-window-v2;note-flat-window-mean",
     }
 }
 

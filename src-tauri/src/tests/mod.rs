@@ -617,3 +617,6 @@ mod cli_probe_processes;
 
 #[path = "../../tests/vault_link_approval.rs"]
 mod vault_link_approval;
+
+#[path = "../../tests/section_vectors.rs"]
+mod section_vectors;

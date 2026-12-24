@@ -113,7 +113,7 @@ fn sample_search_residency() {
         let graph = graphs.acquire(GraphKind::Blocks).unwrap();
         let hits = search_blocks_indexed(&read, &graph.read().unwrap(), &query_vec, 15, None, None, true)
             .unwrap()
-            .into_hits(|text| model.split_to_token_budget(text));
+            .into_hits(|text| model.window_spans(text));
         println!(
             "passage_ms={:.2} hits={}",
             start.elapsed().as_secs_f64() * 1000.,

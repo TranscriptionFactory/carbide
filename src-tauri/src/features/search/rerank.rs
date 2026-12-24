@@ -144,9 +144,7 @@ fn nearest_passage(
     split: impl Fn(&str) -> Vec<String>,
 ) -> Option<String> {
     let (heading_id, window_index) = source.window.as_ref()?;
-    let section = search_db::embeddable_sections(body, &source.title)
-        .into_iter()
-        .find(|s| s.heading_id == *heading_id)?;
+    let section = search_db::embeddable_section(body, &source.title, heading_id)?;
     split(&section.text).into_iter().nth(*window_index)
 }
 

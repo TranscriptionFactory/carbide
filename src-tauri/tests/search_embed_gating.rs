@@ -232,9 +232,9 @@ fn skip_path_save_drops_the_stale_note_key() {
 #[test]
 fn skip_path_clears_a_note_with_no_embeddable_sections() {
     let conn = conn_with_vector_schema();
-    // Too short to qualify as an embeddable section, so `current_hashes` is
-    // empty and matches the (also empty) stored set.
-    let markdown = "just a sentence\n";
+    // A heading with nothing below it is no embeddable section, so
+    // `current_hashes` is empty and matches the (also empty) stored set.
+    let markdown = "# Just a heading\n";
     assert!(
         search_db::embeddable_section_hashes(markdown, TITLE).is_empty(),
         "fixture must have no embeddable sections"
@@ -1086,7 +1086,7 @@ fn a_fully_embedded_vault_has_no_embed_work_before_the_model_load() {
         "an embedded note with no sections leaves the pass nothing to do"
     );
     assert!(
-        !block_embed_work_pending(&conn),
+        !block_embed_work_pending(&conn, &facts, EmbeddingScope::Markdown),
         "an empty section table must not keep the pass alive"
     );
 }
@@ -1193,7 +1193,7 @@ fn an_unreadable_section_table_counts_as_block_work() {
     let conn = conn_with_vector_schema();
 
     assert!(
-        block_embed_work_pending(&conn),
+        block_embed_work_pending(&conn, &BTreeMap::new(), EmbeddingScope::Markdown),
         "a failed section query must not read as an empty plan"
     );
 }

@@ -3,7 +3,7 @@ use crate::features::notes::service as notes_service;
 use crate::features::search::cjk_tokenizer::{self, is_cjk};
 use crate::features::search::link_rewrite::{LinkResolver, LinkTarget};
 use crate::features::search::model::{IndexNoteMeta, LineRange, ScopeFilter, SearchHit, SearchScope};
-use crate::features::search::embed_scope::NoteEmbedFacts;
+use crate::features::search::embed_scope::{note_embed_eligible, EmbeddingScope, NoteEmbedFacts};
 use crate::features::search::embedding_model;
 use crate::features::search::link_rewrite::FenceTracker;
 use crate::features::search::text_extractor::{classify_file, FileCategory};
@@ -1716,9 +1716,7 @@ fn upsert_plain_content(
     let content_hash = blake3::hash(body.as_bytes()).to_hex().to_string();
 
     if plain_content_changed(conn, &meta.path, &meta.title, body, &content_hash) {
-        if let Err(e) = vector_db::remove_embedding(conn, &meta.path) {
-            log::debug!("vector_db::remove_embedding skipped: {e}");
-        }
+        drop_note_vectors(conn, &meta.path);
     }
 
     conn.execute(
@@ -1740,7 +1738,7 @@ fn upsert_plain_content(
 }
 
 /// Plain-content rows have no sections, and the bulk embed pass only fills in
-/// missing keys, so a changed title or body has to evict its note vector here. Rows
+/// missing keys, so a changed title or body has to evict its vectors here. Rows
 /// indexed before `content_hash` existed fall back to the stored FTS body, so
 /// an upgrade neither re-embeds every document nor misses its first edit.
 fn plain_content_changed(
@@ -4403,16 +4401,14 @@ pub fn get_note_headings(
         .map_err(|e| e.to_string())
 }
 
-/// A section qualifies for its own block embedding when it is long enough to
-/// carry standalone meaning. These thresholds define "embeddable" everywhere:
-/// the section queries below, the embed passes, and the staleness check.
+/// A section this long can stand on its own as the source of a link suggestion.
+/// Shorter ones have a vector too, but their few words match too many notes.
 pub(crate) const BLOCK_EMBED_MIN_WORDS: i64 = 20;
 pub(crate) const BLOCK_EMBED_MIN_LINES: i64 = 10;
 
-/// Whether a section is substantial enough to warrant its own block embedding.
-pub(crate) fn is_embeddable_section(word_count: i64, line_span: i64) -> bool {
-    word_count >= BLOCK_EMBED_MIN_WORDS || line_span >= BLOCK_EMBED_MIN_LINES
-}
+/// The one unit of a file that has no sections: a PDF, a text file, a linked source.
+/// Heading IDs start with `h-`, so it cannot be one of them.
+pub(crate) const FULL_TEXT_ID: &str = "full-text";
 
 /// Slices a section's text out of `lines` the one way every embedding path must
 /// agree on, so the content hash is identical across indexing and embedding.
@@ -4437,6 +4433,13 @@ pub(crate) struct EmbeddableSection {
     pub hash: String,
 }
 
+impl EmbeddableSection {
+    fn new(heading_id: &str, text: String) -> Self {
+        let hash = blake3::hash(text.as_bytes()).to_hex().to_string();
+        Self { heading_id: heading_id.to_string(), text, hash }
+    }
+}
+
 /// A note's embeddable sections as the encoder sees them: each section's text
 /// wrapped by [`embedding_model::embed_input`], and the hash of that text. The
 /// save path, the bulk pass and the staleness check all go through here, so a
@@ -4447,18 +4450,124 @@ pub(crate) fn embeddable_sections(body: &str, title: &str) -> Vec<EmbeddableSect
     sections
         .iter()
         .zip(section_ancestors(&sections))
-        .filter(|(s, _)| is_embeddable_section(s.word_count, s.end_line - s.start_line))
         .filter_map(|(s, ancestors)| {
             let slice = slice_section_text(&lines, s.start_line, s.end_line)?;
+            if !has_text_below_heading(&slice, s.level) {
+                return None;
+            }
             let text = embedding_model::embed_input(title, &ancestors, &slice);
-            let hash = blake3::hash(text.as_bytes()).to_hex().to_string();
-            Some(EmbeddableSection {
-                heading_id: s.heading_id.clone(),
-                text,
-                hash,
-            })
+            Some(EmbeddableSection::new(&s.heading_id, text))
         })
         .collect()
+}
+
+fn has_text_below_heading(slice: &str, level: i32) -> bool {
+    let heading_lines = usize::from(level > 0);
+    slice.lines().skip(heading_lines).any(|line| line.chars().any(char::is_alphanumeric))
+}
+
+fn full_text_section(body: &str, title: &str) -> Option<EmbeddableSection> {
+    let lines: Vec<&str> = body.lines().collect();
+    let slice = slice_section_text(&lines, 0, lines.len() as i64)?;
+    Some(EmbeddableSection::new(FULL_TEXT_ID, embedding_model::embed_input(title, &[], &slice)))
+}
+
+pub(crate) fn embeddable_section(
+    body: &str,
+    title: &str,
+    heading_id: &str,
+) -> Option<EmbeddableSection> {
+    if heading_id == FULL_TEXT_ID {
+        return full_text_section(body, title);
+    }
+    embeddable_sections(body, title).into_iter().find(|s| s.heading_id == heading_id)
+}
+
+/// A linked file and each type but Markdown and canvas is indexed as plain text, with
+/// no rows in `note_sections`. A `# ` in one is a comment or a list, not a heading.
+fn is_plain_text(facts: &NoteEmbedFacts) -> bool {
+    facts.source.as_deref() == Some("linked")
+        || !matches!(facts.file_type.as_deref(), None | Some("markdown" | "canvas"))
+}
+
+fn is_plain_text_path(conn: &Connection, path: &str) -> bool {
+    conn.query_row(
+        "SELECT file_type, source FROM notes WHERE path = ?1",
+        params![path],
+        |row| Ok(NoteEmbedFacts { file_type: row.get(0)?, source: row.get(1)?, word_count: 0 }),
+    )
+    .is_ok_and(|facts| is_plain_text(&facts))
+}
+
+/// Everything in the file at `path` that gets vectors.
+pub(crate) fn embeddable_units(
+    conn: &Connection,
+    path: &str,
+    body: &str,
+    title: &str,
+) -> Vec<EmbeddableSection> {
+    if is_plain_text_path(conn, path) {
+        return full_text_section(body, title).into_iter().collect();
+    }
+    embeddable_sections(body, title)
+}
+
+pub(crate) fn indexed_units(conn: &Connection, path: &str) -> Vec<EmbeddableSection> {
+    let Some(body) = get_fts_body(conn, path) else {
+        return Vec::new();
+    };
+    let title = get_note_title(conn, path).unwrap_or_default();
+    embeddable_units(conn, path, &body, &title)
+}
+
+/// Units with no vector, by path. The section table gives the number of words and not
+/// the words, so a section with only a rule or a closed heading (`## A ##`) can be in
+/// the list: [`indexed_units`] decides.
+pub(crate) fn units_without_vectors(
+    conn: &Connection,
+    facts: &BTreeMap<String, NoteEmbedFacts>,
+    scope: EmbeddingScope,
+) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let embedded = vector_db::get_block_embedded_keys(conn);
+    let is_missing =
+        |path: &str, heading_id: &str| !embedded.contains(&format!("{path}\0{heading_id}"));
+    let mut missing: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    let mut stmt = conn
+        .prepare("SELECT path, heading_id, level, title, word_count FROM note_sections ORDER BY path, start_line")
+        .map_err(|e| e.to_string())?;
+    let sections = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })
+        .map_err(|e| e.to_string())?;
+    for section in sections {
+        let (path, heading_id, level, title, words) = section.map_err(|e| e.to_string())?;
+        let heading_words =
+            if level > 0 { 1 + title.split_whitespace().count() as i64 } else { 0 };
+        if words > heading_words
+            && is_missing(&path, &heading_id)
+            && !facts.get(&path).is_some_and(is_plain_text)
+        {
+            missing.entry(path).or_default().push(heading_id);
+        }
+    }
+
+    for (path, facts) in facts {
+        if is_plain_text(facts)
+            && note_embed_eligible(facts, scope)
+            && is_missing(path, FULL_TEXT_ID)
+        {
+            missing.insert(path.clone(), vec![FULL_TEXT_ID.to_string()]);
+        }
+    }
+    Ok(missing)
 }
 
 /// The section at `range` with the context the encoder sees, also when it is too
@@ -4508,27 +4617,6 @@ pub fn get_note_title(conn: &Connection, path: &str) -> Option<String> {
         |row| row.get(0),
     )
     .ok()
-}
-
-pub fn get_embeddable_sections(
-    conn: &Connection,
-    min_words: i64,
-    min_lines: i64,
-) -> Result<Vec<(String, String, i64, i64)>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT path, heading_id, start_line, end_line FROM note_sections
-             WHERE word_count >= ?1 OR (end_line - start_line) >= ?2
-             ORDER BY path, start_line",
-        )
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map(params![min_words, min_lines], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
-        })
-        .map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string())
 }
 
 pub fn get_embeddable_sections_for_note(
@@ -6914,7 +7002,7 @@ more text").expect("note");
     }
 
     #[test]
-    fn get_embeddable_sections_filters_by_threshold() {
+    fn get_embeddable_sections_for_note_filters_by_threshold() {
         let conn = Connection::open_in_memory().expect("in-memory db");
         init_schema(&conn).expect("schema");
 
@@ -6922,7 +7010,7 @@ more text").expect("note");
         let body = "# Short\n\nTwo words.\n\n## Long Section\n\nOne two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty-one words here.";
         upsert_note(&conn, &meta, body).expect("upsert");
 
-        let sections = get_embeddable_sections(&conn, 20, 10).expect("query");
+        let sections = get_embeddable_sections_for_note(&conn, "e.md", 20, 10).expect("query");
         assert_eq!(sections.len(), 1);
         assert_eq!(sections[0].0, "e.md");
         assert_eq!(sections[0].1, "h-2-long-section-0");
@@ -6937,7 +7025,7 @@ more text").expect("note");
         let body = "# Intro\n\nIntro words here.\n\n## Details\n\nThe answer lives in this section with plenty of words.";
         upsert_note(&conn, &meta, body).expect("upsert");
 
-        let sections = get_embeddable_sections(&conn, 0, 0).expect("sections");
+        let sections = get_embeddable_sections_for_note(&conn, "s.md", 0, 0).expect("sections");
         assert!(!sections.is_empty());
         for (path, heading_id, start, end) in &sections {
             let (title, s_start, s_end) = get_section(&conn, path, heading_id)
@@ -6953,7 +7041,7 @@ more text").expect("note");
     }
 
     #[test]
-    fn get_embeddable_sections_line_count_gate() {
+    fn get_embeddable_sections_for_note_line_count_gate() {
         let conn = Connection::open_in_memory().expect("in-memory db");
         init_schema(&conn).expect("schema");
 
@@ -6971,7 +7059,7 @@ more text").expect("note");
         let body = lines.join("\n");
         upsert_note(&conn, &meta, &body).expect("upsert");
 
-        let sections = get_embeddable_sections(&conn, 20, 10).expect("query");
+        let sections = get_embeddable_sections_for_note(&conn, "lines.md", 20, 10).expect("query");
         assert_eq!(
             sections.len(),
             1,

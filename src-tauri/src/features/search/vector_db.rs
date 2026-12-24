@@ -326,6 +326,17 @@ pub fn remove_block_embeddings(conn: &Connection, path: &str) -> Result<(), Stri
     Ok(())
 }
 
+pub(crate) fn get_paths_with_block(
+    conn: &Connection,
+    heading_id: &str,
+) -> Result<Vec<String>, String> {
+    let mut stmt = conn
+        .prepare("SELECT DISTINCT path FROM block_embeddings WHERE heading_id = ?1")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params![heading_id], |row| row.get(0)).map_err(|e| e.to_string())?;
+    rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+}
+
 pub fn get_block_hashes(conn: &Connection, path: &str) -> HashMap<String, String> {
     let mut stmt = match conn
         .prepare("SELECT DISTINCT heading_id, content_hash FROM block_embeddings WHERE path = ?1")
@@ -358,6 +369,10 @@ pub fn invalidate_changed_block_embeddings(
     path: &str,
     current_hashes: &HashMap<String, String>,
 ) -> Result<bool, String> {
+    // A text index with no vector tables has nothing to invalidate.
+    if !vector_schema_initialized(conn) {
+        return Ok(false);
+    }
     let stored = get_block_hashes(conn, path);
     if stored == *current_hashes {
         return Ok(false);

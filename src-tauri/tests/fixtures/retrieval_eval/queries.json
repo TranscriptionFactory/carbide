@@ -770,6 +770,146 @@
         }
       ],
       "k": 10
+    },
+    {
+      "id": "short-section-01",
+      "query": "how often does the dog get deworming medicine",
+      "type": "short-section",
+      "expected": [
+        {
+          "path": "reference/dog-care.md",
+          "heading_id": "h-2-worming-0"
+        }
+      ],
+      "k": 10
+    },
+    {
+      "id": "short-section-02",
+      "query": "which company covers the vet bills for the dog",
+      "type": "short-section",
+      "expected": [
+        {
+          "path": "reference/dog-care.md",
+          "heading_id": "h-2-insurance-0"
+        }
+      ],
+      "k": 10
+    },
+    {
+      "id": "short-section-03",
+      "query": "how long to isolate new fish before adding them to the tank",
+      "type": "short-section",
+      "expected": [
+        {
+          "path": "home/aquarium-setup.md",
+          "heading_id": "h-2-quarantine-0"
+        }
+      ],
+      "k": 10
+    },
+    {
+      "id": "short-section-04",
+      "query": "who looks after the fish while we are away",
+      "type": "short-section",
+      "expected": [
+        {
+          "path": "home/aquarium-setup.md",
+          "heading_id": "h-2-holiday-feeding-0"
+        }
+      ],
+      "k": 10
+    },
+    {
+      "id": "deep-section-01",
+      "query": "how slowly should the kiln cool to get a good celadon",
+      "type": "deep-section",
+      "expected": [
+        {
+          "path": "projects/pottery-kiln-log.md",
+          "heading_id": "h-2-building-and-first-firings-0"
+        }
+      ],
+      "k": 10
+    },
+    {
+      "id": "deep-section-02",
+      "query": "how much power does one full kiln load use",
+      "type": "deep-section",
+      "expected": [
+        {
+          "path": "projects/pottery-kiln-log.md",
+          "heading_id": "h-2-building-and-first-firings-0"
+        }
+      ],
+      "k": 10
+    },
+    {
+      "id": "deep-section-03",
+      "query": "what did we use to repair the leaking canoe",
+      "type": "deep-section",
+      "expected": [
+        {
+          "path": "travel/danube-canoe-trip.md",
+          "heading_id": "h-2-days-on-the-river-0"
+        }
+      ],
+      "k": 10
+    },
+    {
+      "id": "deep-section-04",
+      "query": "where did we return the rented canoe",
+      "type": "deep-section",
+      "expected": [
+        {
+          "path": "travel/danube-canoe-trip.md",
+          "heading_id": "h-2-days-on-the-river-0"
+        }
+      ],
+      "k": 10
+    },
+    {
+      "id": "document-01",
+      "query": "how to wash a telescope mirror",
+      "type": "document",
+      "expected": [
+        {
+          "path": "reference/telescope-manual.pdf"
+        }
+      ],
+      "k": 10
+    },
+    {
+      "id": "document-02",
+      "query": "warranty period for the telescope optics",
+      "type": "document",
+      "expected": [
+        {
+          "path": "reference/telescope-manual.pdf"
+        }
+      ],
+      "k": 10
+    },
+    {
+      "id": "document-03",
+      "query": "deadline to register a beehive with the authorities",
+      "type": "document",
+      "expected": [
+        {
+          "path": "reference/beekeeping-course.txt"
+        }
+      ],
+      "k": 10
+    },
+    {
+      "id": "document-04",
+      "query": "maximum water content for honey to keep",
+      "type": "document",
+      "expected": [
+        {
+          "path": "reference/beekeeping-course.txt"
+        }
+      ],
+      "k": 10
     }
   ]
 }

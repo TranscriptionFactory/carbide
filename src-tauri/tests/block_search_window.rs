@@ -1,5 +1,5 @@
 use crate::features::search::db::{self as search_db, open_search_db_at_path, upsert_note};
-use crate::features::search::embeddings::chunk_by_offsets;
+use crate::features::search::embeddings::window_spans;
 use crate::features::search::hnsw_index::{SharedVectorIndex, VectorIndex};
 use crate::features::search::model::{BlockSectionHit, IndexNoteMeta, LineRange, ScopeFilter};
 use crate::features::search::service::{
@@ -7,6 +7,7 @@ use crate::features::search::service::{
 };
 use crate::features::search::vector_db;
 use rusqlite::Connection;
+use std::ops::Range;
 use std::sync::{Arc, RwLock};
 use tempfile::TempDir;
 
@@ -14,6 +15,7 @@ const QUERY: [f32; 2] = [1.0, 0.0];
 const NEAR: [f32; 2] = [1.0, 0.0];
 const FAR: [f32; 2] = [0.0, 1.0];
 const WORDS_IN_A_WINDOW: usize = 40;
+const WORDS_IN_AN_OVERLAP: usize = 6;
 
 struct Vault {
     _tmp: TempDir,
@@ -22,7 +24,7 @@ struct Vault {
 }
 
 /// Cuts at word limits with the function that cuts at token limits in the app.
-fn split(text: &str) -> Vec<String> {
+fn split(text: &str) -> Vec<Range<usize>> {
     let offsets: Vec<(usize, usize)> = text
         .split_whitespace()
         .map(|word| {
@@ -30,7 +32,11 @@ fn split(text: &str) -> Vec<String> {
             (start, start + word.len())
         })
         .collect();
-    chunk_by_offsets(text, &offsets, WORDS_IN_A_WINDOW)
+    window_spans(text, &offsets, WORDS_IN_A_WINDOW, WORDS_IN_AN_OVERLAP)
+}
+
+fn windows_of(text: &str) -> Vec<String> {
+    split(text).into_iter().map(|span| text[span].to_string()).collect()
 }
 
 struct WindowEncoder<F>(F);
@@ -40,7 +46,7 @@ impl<F: Fn(usize, &str) -> [f32; 2]> SaveEncoder for WindowEncoder<F> {
         Ok(texts
             .iter()
             .map(|text| {
-                split(text).iter().enumerate().map(|(i, w)| (self.0)(i, w).to_vec()).collect()
+                windows_of(text).iter().enumerate().map(|(i, w)| (self.0)(i, w).to_vec()).collect()
             })
             .collect())
     }
@@ -148,7 +154,7 @@ fn a_match_in_the_middle_of_a_long_section_gives_the_lines_of_its_window() {
 #[test]
 fn each_window_gives_its_own_lines_when_the_text_repeats() {
     let body = format!("# Work\n\n{}", "the same six words each time\n".repeat(120));
-    let windows = split(&search_db::embeddable_sections(&body, "Log")[0].text);
+    let windows = windows_of(&search_db::embeddable_sections(&body, "Log")[0].text);
     assert!(windows.len() > 10);
 
     let mut next_line = 0;
