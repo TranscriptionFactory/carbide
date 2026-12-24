@@ -9,6 +9,7 @@
   import { IdleTaskScheduler } from "$lib/features/editor/domain/idle_task_scheduler";
   import {
     compute_text_change,
+    rebase_unpublished_edit,
     sync_source_editor_markdown,
   } from "$lib/features/editor/domain/source_editor_sync";
   import {
@@ -202,8 +203,16 @@
       return;
     }
 
+    const next_content =
+      store_timer !== null && last_applied_markdown !== null
+        ? rebase_unpublished_edit({
+            base: last_applied_markdown,
+            local: current_content,
+            next: next_state.content,
+          })
+        : next_state.content;
     last_applied_markdown = next_state.applied_markdown;
-    const change = compute_text_change(current_content, next_state.content);
+    const change = compute_text_change(current_content, next_content);
     if (change) {
       dispatching_from_store = true;
       view.dispatch({
@@ -219,7 +228,7 @@
 
     on_selection_change?.(compute_selection_snapshot());
     if (on_outline_change) {
-      on_outline_change(extract_headings_from_markdown(next_state.content));
+      on_outline_change(extract_headings_from_markdown(next_content));
     }
   });
 

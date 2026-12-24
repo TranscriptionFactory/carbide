@@ -555,6 +555,9 @@ export function create_prosemirror_editor_port(args?: {
       let emitted_outline_revision: number | null = null;
       const serialize_scheduler = new IdleTaskScheduler();
       let pending_doc: ProseNode | null = null;
+      // The document that the text of the source pane stands for. The serializer
+      // can write it differently: Markdown keeps no space at the end of a line.
+      let source_match: { doc: ProseNode; markdown: string } | null = null;
       let doc_at_save: ProseNode | null = null;
       let is_large_note = is_large_markdown(current_markdown);
       let current_note_path = note_path;
@@ -576,7 +579,7 @@ export function create_prosemirror_editor_port(args?: {
         const doc = pending_doc;
         pending_doc = null;
         if (!doc) return;
-        const new_md = serialize_markdown(doc);
+        const new_md = serialize_as_published(doc);
         // Serialization ran, with or without a change: the snapshot is no
         // longer behind the live document either way.
         on_doc_ahead_of_snapshot_change?.(false);
@@ -588,6 +591,17 @@ export function create_prosemirror_editor_port(args?: {
         is_large_note = is_large_markdown(new_md);
         reconcile_dirty();
         on_markdown_change(new_md);
+      }
+
+      function serialize_as_published(doc: ProseNode): string {
+        const match =
+          source_match?.markdown === current_markdown ? source_match : null;
+        if (match?.doc === doc) return current_markdown;
+        const markdown = serialize_markdown(doc);
+        if (!match || markdown === current_markdown) return markdown;
+        return markdown === serialize_markdown(match.doc)
+          ? current_markdown
+          : markdown;
       }
 
       function reconcile_dirty() {
@@ -1156,6 +1170,7 @@ export function create_prosemirror_editor_port(args?: {
               dispatch_full_scan(v);
             });
           }
+          source_match = { doc: view.state.doc, markdown: new_markdown };
           save_current_buffer();
           return true;
         },
