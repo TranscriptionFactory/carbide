@@ -1,4 +1,9 @@
-import { Plugin, PluginKey, TextSelection } from "prosemirror-state";
+import {
+  AllSelection,
+  Plugin,
+  PluginKey,
+  TextSelection,
+} from "prosemirror-state";
 import { toggleMark } from "prosemirror-commands";
 import { Fragment } from "prosemirror-model";
 import type {
@@ -285,7 +290,19 @@ export function create_paired_delimiter_prose_plugin(): Plugin {
       },
     },
     props: {
-      handleTextInput(view, from, to, text) {
+      handleTextInput(view, input_from, input_to, text) {
+        // Select All starts and ends outside the text blocks. A delimiter acts
+        // on the text in them.
+        const on_full_note =
+          view.state.selection instanceof AllSelection &&
+          (WRAPPING_DELIMITERS.has(text) || MARK_TOGGLE_DELIMITERS.has(text));
+        const { from, to } = on_full_note
+          ? TextSelection.between(
+              view.state.doc.resolve(input_from),
+              view.state.doc.resolve(input_to),
+            )
+          : { from: input_from, to: input_to };
+
         if (text === "`" && from !== to) {
           const $from = view.state.doc.resolve(from);
           const $to = view.state.doc.resolve(to);
@@ -298,7 +315,7 @@ export function create_paired_delimiter_prose_plugin(): Plugin {
           return handle_cross_block_input(view, text);
         }
 
-        if (!can_handle_text_input(view, from, to)) return false;
+        if (!can_handle_text_input(view, from, to)) return on_full_note;
 
         const mark_type = MARK_TOGGLE_DELIMITERS.get(text);
         if (mark_type && from !== to) {
