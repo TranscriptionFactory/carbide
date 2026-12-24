@@ -1,4 +1,5 @@
 import { SvelteMap } from "svelte/reactivity";
+import type { Grant } from "$lib/generated/bindings";
 import { derive_session_title } from "$lib/features/assistant/types/assistant_session_model";
 import {
   to_assistant_session_summary,
@@ -52,6 +53,7 @@ type TurnView = {
   is_stopping: boolean;
   is_loading: boolean;
   loading_stage: ChatLoadingStage;
+  started_at: number | null;
   streaming_id: string | null;
   error: string | null;
   error_detail: string | null;
@@ -67,6 +69,7 @@ const IDLE_TURN: TurnView = {
   is_stopping: false,
   is_loading: false,
   loading_stage: "searching",
+  started_at: null,
   streaming_id: null,
   error: null,
   error_detail: null,
@@ -77,6 +80,18 @@ const IDLE_TURN: TurnView = {
 function join_prompts(waiting: string | null, text: string): string {
   return waiting === null ? text : `${waiting}\n${text}`;
 }
+
+// What a delete took away, so that Undo can give it back.
+export type DeletedChat = {
+  session: AssistantSession;
+  was_open: boolean;
+  // Changes when the user opens another conversation after the delete.
+  revision: number;
+  draft: string | null;
+  queue: QueuedPrompt[];
+  // The new chat of the vault, whose draft took the unsent text.
+  heir: { key: string; before: string | undefined; after: string | undefined };
+};
 
 type PathMove = { from: string; to: string };
 
@@ -152,6 +167,10 @@ export class AssistantChatStore {
   // Composer state (pin 5): never enters the persisted session format.
   attached_document = $state<DocumentAttachment | null>(null);
   provider_check = $state<ProviderCheck | null>(null);
+  // The standing permission that an answer of this app session left, by request.
+  readonly standing_grants = new SvelteMap<string, Grant>();
+  // Opens each note that the agent changes. Off until the user turns it on.
+  follow_edits = $state(false);
   private drafts = new SvelteMap<string, string>();
   // Kept by chat like the drafts, so a queue outlives the turn views of its vault.
   private queues = new SvelteMap<string, QueuedPrompt[]>();
@@ -352,7 +371,7 @@ export class AssistantChatStore {
     content: string,
     citations: AssistantCitation[],
     session_id: string | null = this.active_id,
-    extra: Pick<AssistantMessage, "notice"> = {},
+    extra: Pick<AssistantMessage, "notice" | "run_id" | "duration_ms"> = {},
   ): AssistantMessage {
     const message = {
       ...new_message("assistant", content, citations),
@@ -425,6 +444,7 @@ export class AssistantChatStore {
   finish_streaming(session_id: string | null = this.active_id) {
     this.update_streaming(session_id, (m) => ({
       tool_events: dismiss_open_permissions(m.tool_events ?? []),
+      ...this.turn_duration(session_id),
     }));
     this.patch_turn(session_id, {
       streaming_id: null,
@@ -445,6 +465,7 @@ export class AssistantChatStore {
       this.store.close_partial_message(session_id, streaming_id, {
         error,
         ...(detail ? { error_detail: detail } : {}),
+        ...this.turn_duration(session_id),
       });
     }
     this.patch_turn(session_id, { streaming_id: null, pending_sources: null });
@@ -479,16 +500,31 @@ export class AssistantChatStore {
     this.patch_turn(session_id, {
       is_loading: true,
       loading_stage: "searching",
+      started_at: this.store.now(),
       error: null,
       error_detail: null,
     });
+  }
+
+  turn_duration(
+    session_id: string | null = this.active_id,
+  ): Pick<AssistantMessage, "duration_ms"> {
+    const { started_at } = this.turn_view(session_id);
+    return started_at === null
+      ? {}
+      : { duration_ms: this.store.now() - started_at };
   }
 
   set_loading_stage(
     stage: ChatLoadingStage,
     session_id: string | null = this.active_id,
   ) {
-    this.patch_turn(session_id, { loading_stage: stage });
+    // The wait for the agent of another chat is not a part of this turn.
+    const has_waited = this.turn_view(session_id).loading_stage === "waiting";
+    this.patch_turn(session_id, {
+      loading_stage: stage,
+      ...(has_waited ? { started_at: this.store.now() } : {}),
+    });
   }
 
   set_error(
@@ -590,18 +626,61 @@ export class AssistantChatStore {
   }
 
   // What the user typed into the chat and did not send moves to the new chat.
-  delete_session(id: string) {
+  delete_session(id: string): DeletedChat | null {
+    const session = this.store.get_loaded(id);
+    const was_open = this.active_id === id;
+    const heir_key = this.draft_key(null);
+    const before = this.drafts.get(heir_key);
+    const queue = this.queues.get(id) ?? [];
+    const { composer_restore } = this.turn_view(id);
+    const typed = this.drafts.get(id);
+    const draft =
+      composer_restore !== null && typed !== undefined
+        ? join_prompts(composer_restore, typed)
+        : (composer_restore ?? typed ?? null);
+
     this.move_queue_to_draft(id);
     this.move_to_draft(id);
     const unsent = this.drafts.get(id);
     this.store.delete_session(id);
     this.turns.delete(id);
     this.drafts.delete(id);
-    if (unsent !== undefined) this.add_to_draft(this.draft_key(null), unsent);
-    if (this.active_id !== id) return;
-    this.active_id = null;
-    this.start_with_defaults();
-    this.revision += 1;
+    if (unsent !== undefined) this.add_to_draft(heir_key, unsent);
+    if (was_open) {
+      this.active_id = null;
+      this.start_with_defaults();
+      this.revision += 1;
+    }
+    if (!session) return null;
+    const after = this.drafts.get(heir_key);
+    return {
+      session,
+      was_open,
+      revision: this.revision,
+      draft,
+      queue,
+      heir: { key: heir_key, before, after },
+    };
+  }
+
+  // The unsent text comes back only while the new chat still holds it as the
+  // delete left it: after an edit or a send there, it has one owner already.
+  restore_deleted(deleted: DeletedChat, is_in_vault: boolean) {
+    const { session, heir, draft, queue } = deleted;
+    if (is_in_vault) this.store.restore(session);
+    if (
+      heir.before !== heir.after &&
+      this.drafts.get(heir.key) === heir.after
+    ) {
+      if (heir.before === undefined) this.drafts.delete(heir.key);
+      else this.drafts.set(heir.key, heir.before);
+      if (draft !== null) this.drafts.set(session.id, draft);
+      if (queue.length > 0) this.queues.set(session.id, queue);
+    }
+    if (!is_in_vault || !deleted.was_open) return;
+    if (this.revision === deleted.revision && this.active_id === null) {
+      this.switch_session(session.id);
+    }
   }
 
   // Sessions arrive through the assistant store's own hydrate on a vault

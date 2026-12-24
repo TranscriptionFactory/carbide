@@ -448,3 +448,6 @@ export type {
   OnPathsMoved,
 } from "./application/follow_moved_proposals";
 export { default as AssistantMarkdown } from "./ui/assistant_markdown.svelte";
+
+export { EditFollower } from "$lib/features/assistant/application/edit_follower";
+export { last_edited_note } from "$lib/features/assistant/domain/last_edited_note";

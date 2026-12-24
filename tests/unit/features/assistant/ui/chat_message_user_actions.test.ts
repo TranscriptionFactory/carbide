@@ -72,7 +72,7 @@ describe("actions below a question", () => {
 describe("a stopped answer", () => {
   it("says that it was stopped", async () => {
     const panel = open_panel();
-    expect(panel.find("chat-message-stopped")).toBeNull();
+    expect(panel.find("chat-message-turn-end")).toBeNull();
 
     panel.chat.store.update_message(
       panel.chat.active_id ?? "",
@@ -81,7 +81,7 @@ describe("a stopped answer", () => {
     );
     await settle_panel();
 
-    expect(panel.get("chat-message-stopped").textContent).toContain("Stopped");
+    expect(panel.get("chat-message-turn-end").textContent).toContain("Stopped");
   });
 });
 

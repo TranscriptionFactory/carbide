@@ -47,7 +47,13 @@ import {
 } from "$lib/features/assistant/application/agent_proposal_service";
 import { sync_changed_notes as sync_notes } from "$lib/features/assistant/application/note_sync_actions";
 import type { AssistantProposalStore } from "$lib/features/assistant";
+import type { DeletedChat } from "$lib/features/assistant/state/assistant_chat_store.svelte";
 import { as_markdown_text, as_note_path } from "$lib/shared/types/ids";
+import { create_logger } from "$lib/shared/utils/logger";
+
+const log = create_logger("chat_actions");
+
+const DELETE_UNDO_DURATION_MS = 10_000;
 
 type ChatTurn = {
   readonly session_id: string;
@@ -291,6 +297,28 @@ export function register_chat_actions(
 
   function persist_open_session() {
     if (chat_store.active_id) persist_session(chat_store.active_id);
+  }
+
+  // The standing permission that the answer made, by the sentence that the user
+  // clicked. The newest one is last in the list.
+  async function record_standing_grant(request_id: string) {
+    const label = chat_store.messages
+      .flatMap((message) => message.tool_events ?? [])
+      .find((event) => event.permission?.request_id === request_id)
+      ?.permission?.options.find(
+        (option) => option.kind === "allow_always",
+      )?.label;
+    if (label === undefined) return;
+    try {
+      const grant = (await permissions.grants()).findLast(
+        ({ description }) => label === `Always allow ${description}`,
+      );
+      if (grant) chat_store.standing_grants.set(request_id, grant);
+    } catch (e) {
+      log.warn("Agent permission grants were not read", {
+        error: error_message(e),
+      });
+    }
   }
 
   // Sessions hydrate as summary stubs; anything that reads or saves a body
@@ -603,6 +631,8 @@ export function register_chat_actions(
       });
     if (!is_live()) {
       stores.op.reset(op_key);
+      // Undo can bring a deleted chat back while its run still ends.
+      persist_session(session_id, vault_id);
       return null;
     }
     if (result.status === "done") {
@@ -768,6 +798,33 @@ export function register_chat_actions(
       } catch (e) {
         toast_error("Couldn't send the permission answer to the agent", e);
         call_if_function(on_failed);
+        return;
+      }
+      if ((response as PermissionResponse).kind === "allow_always") {
+        await record_standing_grant(request_id);
+      }
+    },
+  });
+
+  registry.register({
+    id: ACTION_IDS.assistant_undo_always_allow,
+    label: "Undo Always Allow",
+    execute: async (...args: unknown[]) => {
+      const request_id = typeof args[0] === "string" ? args[0] : "";
+      const made = chat_store.standing_grants.get(request_id);
+      if (!made) return;
+      try {
+        // A second answer with the same scope replaces the grant under a new id.
+        const grant = (await permissions.grants()).find(
+          ({ agent_id, vault_path, description }) =>
+            agent_id === made.agent_id &&
+            vault_path === made.vault_path &&
+            description === made.description,
+        );
+        if (grant) await permissions.revoke(grant.id);
+        chat_store.standing_grants.delete(request_id);
+      } catch (e) {
+        toast_error("Couldn't remove the standing permission", e);
       }
     },
   });
@@ -926,17 +983,51 @@ export function register_chat_actions(
     },
   });
 
+  function undo_delete(deleted: DeletedChat, vault_id: string | null) {
+    const open_vault_id =
+      assistant_sessions.vault_id ?? stores.vault.active_vault_id;
+    chat_store.restore_deleted(deleted, open_vault_id === vault_id);
+    if (vault_id) void session_service.save_session(vault_id, deleted.session);
+  }
+
   registry.register({
     id: ACTION_IDS.rag_delete_session,
     label: "Delete Vault Chat Session",
-    execute: (...args: unknown[]) => {
+    execute: async (...args: unknown[]) => {
       const id = typeof args[0] === "string" ? args[0] : "";
       if (!id) return;
-      const vault_id =
-        assistant_sessions.vault_id ?? stores.vault.active_vault_id;
+      const sessions_vault_id = assistant_sessions.vault_id;
+      const vault_id = sessions_vault_id ?? stores.vault.active_vault_id;
       stop_turn(id);
-      chat_store.delete_session(id);
+      // Undo needs the text of a chat that the list knows only by its title.
+      if (!assistant_sessions.is_loaded(id)) {
+        await ensure_assistant_session_loaded(
+          assistant_sessions,
+          session_service,
+          id,
+        );
+        if (assistant_sessions.vault_id !== sessions_vault_id) return;
+      }
+      const title = assistant_sessions.get(id)?.title;
+      if (title === undefined) return;
+      chat_store.stop_streaming(id);
+      const deleted = chat_store.delete_session(id);
       if (vault_id) void session_service.delete_session(vault_id, id);
+      if (!deleted) {
+        toast.info(`Deleted "${title}"`, {
+          description: "The chat could not be read, so there is no Undo.",
+        });
+        return;
+      }
+      toast.info(`Deleted "${title}"`, {
+        duration: DELETE_UNDO_DURATION_MS,
+        action: {
+          label: "Undo",
+          onClick: () => {
+            undo_delete(deleted, vault_id);
+          },
+        },
+      });
     },
   });
 

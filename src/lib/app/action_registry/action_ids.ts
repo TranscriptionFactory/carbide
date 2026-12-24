@@ -373,6 +373,7 @@ export const ACTION_IDS = {
   assistant_open_panel: "assistant.open_panel",
   assistant_stop_run: "assistant.stop_run",
   assistant_permission_respond: "assistant.permission_respond",
+  assistant_undo_always_allow: "assistant.undo_always_allow",
   assistant_stop_all_runs: "assistant.stop_all_runs",
   assistant_clear_runs: "assistant.clear_runs",
   assistant_run_unattended_now: "assistant.run_unattended_now",

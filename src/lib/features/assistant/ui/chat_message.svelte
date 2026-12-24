@@ -23,6 +23,9 @@
     AssistantMessage,
     AssistantToolEvent,
   } from "$lib/features/assistant/types/session";
+  import ChatMessageProposals from "$lib/features/assistant/ui/chat_message_proposals.svelte";
+  import type { Proposal } from "$lib/features/assistant/types/proposal";
+  import { turn_end_line } from "$lib/features/assistant/domain/turn_end_line";
   import type { PermissionResponse } from "$lib/features/assistant/domain/permission_outcome";
   import { citations_from_tools } from "$lib/features/assistant/domain/agent_citations";
   import {
@@ -36,7 +39,9 @@
     message: AssistantMessage;
     is_streaming?: boolean;
     changed_files?: string[] | undefined;
-    has_open_proposals?: boolean;
+    proposals?: Proposal[];
+    // The requests whose "Always allow" still stands.
+    standing_grants?: Pick<ReadonlyMap<string, unknown>, "has">;
     transcript?: HTMLElement | undefined;
     on_edit?: ((message_id: string) => void) | undefined;
   };
@@ -44,7 +49,8 @@
     message,
     is_streaming = false,
     changed_files,
-    has_open_proposals = false,
+    proposals = [],
+    standing_grants = new Map(),
     transcript = undefined,
     on_edit = undefined,
   }: Props = $props();
@@ -160,6 +166,27 @@
     failed_answers.set(request_id, (failed_answers.get(request_id) ?? 0) + 1);
   }
 
+  function manage_permissions() {
+    void action_registry.execute(
+      ACTION_IDS.settings_open,
+      "ai_permission_grants",
+    );
+  }
+
+  function undo_always_allow(event: AssistantToolEvent) {
+    const request_id = event.permission?.request_id ?? "";
+    if (!standing_grants.has(request_id)) {
+      return undefined;
+    }
+    return () =>
+      void action_registry.execute(
+        ACTION_IDS.assistant_undo_always_allow,
+        request_id,
+      );
+  }
+
+  const end_line = $derived(is_streaming ? null : turn_end_line(message));
+
   function open_note(note_path: string) {
     void action_registry.execute(ACTION_IDS.rag_open_citation, note_path);
   }
@@ -274,6 +301,8 @@
                   live={is_streaming}
                   on_permission_respond={respond_permission}
                   on_allow_everything={() => allow_everything(event)}
+                  on_manage_permissions={manage_permissions}
+                  on_undo_always_allow={undo_always_allow(event)}
                 />
               {/key}
             {/each}
@@ -292,13 +321,6 @@
         open_note(to_vault_relative_path(vault_path, path))}
     />
 
-    {#if message.stopped}
-      <span
-        class="text-xs text-muted-foreground"
-        data-testid="chat-message-stopped">Stopped before the end</span
-      >
-    {/if}
-
     {#if message.error}
       <div class="flex select-text items-start gap-2 text-xs text-destructive">
         <AlertCircle class="mt-px size-3.5 shrink-0" aria-hidden="true" />
@@ -307,6 +329,13 @@
       {#if message.error_detail}
         <ChatErrorDetail detail={message.error_detail} />
       {/if}
+    {/if}
+
+    {#if end_line}
+      <span
+        class="text-xs text-muted-foreground"
+        data-testid="chat-message-turn-end">{end_line}</span
+      >
     {/if}
 
     {#if !is_streaming}
@@ -430,18 +459,11 @@
             <span class="truncate">{path}</span>
           </button>
         {/each}
-        {#if has_open_proposals}
-          <button
-            type="button"
-            class="self-start rounded px-1 py-1 text-xs text-primary hover:bg-accent"
-            data-testid="chat-message-review-proposals"
-            onclick={() =>
-              void action_registry.execute(ACTION_IDS.assistant_open_proposals)}
-          >
-            Review proposals →
-          </button>
-        {/if}
       </div>
+    {/if}
+
+    {#if proposals.length > 0}
+      <ChatMessageProposals {proposals} on_open_path={open_note} />
     {/if}
   </div>
 {/if}

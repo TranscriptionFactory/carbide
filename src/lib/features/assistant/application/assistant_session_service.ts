@@ -17,6 +17,7 @@ import {
   migrate_stored_session,
   sanitize_generated_title,
 } from "$lib/features/assistant/types/assistant_session_model";
+import { searchable_text } from "$lib/features/assistant/domain/session_search";
 
 const log = create_logger("assistant_session_service");
 
@@ -65,6 +66,12 @@ export class AssistantSessionService {
       log.warn("Assistant load_session failed", { error: error_message(err) });
       return null;
     }
+  }
+
+  // The text that a search looks in, or null when the chat cannot be read.
+  async read_text(vault_id: string, id: string): Promise<string | null> {
+    const session = await this.load_session(vault_id, id);
+    return session ? searchable_text(session.messages) : null;
   }
 
   async save_session(

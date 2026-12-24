@@ -202,7 +202,10 @@ export function register_assistant_edit_actions(
     let completed = false;
     const complete = (reply: string) => {
       completed = true;
-      chat_store.add_assistant_message(reply, [], session_id);
+      chat_store.add_assistant_message(reply, [], session_id, {
+        ...chat_store.turn_duration(session_id),
+        ...(run_id === null ? {} : { run_id }),
+      });
       chat_store.finish_streaming(session_id);
       stores.op.succeed(op_key);
     };
@@ -280,7 +283,7 @@ export function register_assistant_edit_actions(
     const changes = changed_hunk_count(proposal);
     if (changes === 0) return `No changes to ${target.title} were proposed.`;
     assistant_proposals.add(proposal);
-    return `Proposed ${String(changes)} change${changes === 1 ? "" : "s"} to ${target.title}. Open the review centre to apply them.`;
+    return `Proposed ${String(changes)} change${changes === 1 ? "" : "s"} to ${target.title}.`;
   }
 
   registry.register({

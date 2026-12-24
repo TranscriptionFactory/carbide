@@ -48,6 +48,7 @@ export function create_assistant_run_harness(
     probe_gate?: Promise<void>;
     probe_status?: "present" | "missing";
     services?: Record<string, unknown>;
+    permissions?: Record<string, unknown>;
   } = {},
 ) {
   const registry = new ActionRegistry();
@@ -136,7 +137,9 @@ export function create_assistant_run_harness(
   const session_service = {
     save_session,
     delete_session: vi.fn(() => Promise.resolve()),
-    load_session: vi.fn(() => Promise.resolve(null)),
+    load_session: vi.fn(
+      (): Promise<AssistantSession | null> => Promise.resolve(null),
+    ),
     list_sessions: vi.fn(() => Promise.resolve([])),
     generate_title: vi.fn(() => Promise.resolve(null)),
   };
@@ -167,7 +170,7 @@ export function create_assistant_run_harness(
     assistant_sessions: sessions,
     chat_service,
     session_service: session_service as never,
-    permissions: { set_auto_approve } as never,
+    permissions: { set_auto_approve, ...options.permissions } as never,
   });
   register_assistant_edit_actions({
     ...common,

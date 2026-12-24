@@ -43,6 +43,7 @@ function render_list(options: {
       on_open,
       on_rename,
       on_delete,
+      read_text: () => Promise.resolve(null),
       now: () => NOW_MS,
     },
   });
