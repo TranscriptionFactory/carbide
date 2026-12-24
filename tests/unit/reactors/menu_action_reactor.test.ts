@@ -1,3 +1,4 @@
+/** @vitest-environment jsdom */
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("$lib/shared/utils/detect_platform", () => ({
@@ -14,13 +15,16 @@ vi.mock("$lib/shared/utils/logger", () => ({
   create_logger: () => ({ info: vi.fn() }),
 }));
 
+import { UIStore } from "$lib/app/orchestration/ui_store.svelte";
 import { create_menu_action_reactor } from "$lib/reactors/menu_action.reactor.svelte";
 import * as detect_platform from "$lib/shared/utils/detect_platform";
 
 describe("menu_action.reactor", () => {
+  const ui_store = new UIStore();
+
   it("returns a no-op cleanup when not in tauri", () => {
     const on_menu_action = vi.fn();
-    const unmount = create_menu_action_reactor(on_menu_action);
+    const unmount = create_menu_action_reactor(on_menu_action, ui_store);
     expect(typeof unmount).toBe("function");
     unmount();
     expect(on_menu_action).not.toHaveBeenCalled();
@@ -30,7 +34,7 @@ describe("menu_action.reactor", () => {
     vi.mocked(detect_platform).is_tauri = true;
     listen.mockImplementation(() => Promise.resolve(vi.fn()));
 
-    create_menu_action_reactor(vi.fn());
+    create_menu_action_reactor(vi.fn(), ui_store);
 
     expect(listen).toHaveBeenCalledWith("menu-action", expect.any(Function));
 
@@ -49,7 +53,7 @@ describe("menu_action.reactor", () => {
     });
 
     const on_menu_action = vi.fn();
-    create_menu_action_reactor(on_menu_action);
+    create_menu_action_reactor(on_menu_action, ui_store);
 
     await Promise.resolve();
     await Promise.resolve();
@@ -74,7 +78,7 @@ describe("menu_action.reactor", () => {
     });
 
     const on_menu_action = vi.fn();
-    const unmount = create_menu_action_reactor(on_menu_action);
+    const unmount = create_menu_action_reactor(on_menu_action, ui_store);
 
     await Promise.resolve();
     await Promise.resolve();
