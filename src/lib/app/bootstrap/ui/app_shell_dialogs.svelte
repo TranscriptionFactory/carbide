@@ -110,6 +110,43 @@
     is_vault_mode && stores.ui.vault_dashboard.open,
   );
 
+  // Equal z-index lets the page order decide, so the welcome dialog would cover
+  // what its steps open. Each condition is the `open` of a mounted dialog: a
+  // flag with no dialog on the screen would hide the welcome dialog for good.
+  const is_other_dialog_open = $derived(
+    vault_dashboard_open ||
+      (has_vault &&
+        (stores.ui.change_vault.open || stores.ui.sidebar_switcher.open)) ||
+      stores.ui.change_vault.confirm_discard_open ||
+      stores.ui.folder_open_choice !== null ||
+      stores.ui.omnibar.open ||
+      stores.ui.cross_vault_open_confirm.open ||
+      stores.ui.help_dialog.open ||
+      stores.ui.file_dialog.mode !== null ||
+      stores.ui.rename_note_dialog.open ||
+      stores.ui.save_note_dialog.open ||
+      stores.ui.rename_folder_dialog.open ||
+      stores.ui.create_folder_dialog.open ||
+      stores.ui.create_canvas_dialog.open ||
+      stores.ui.filetree_move_conflict_dialog.open ||
+      stores.ui.clip_web_page_dialog.open ||
+      stores.ui.pdf_export_dialog.open ||
+      stores.ui.board_connect_dialog.open ||
+      stores.ui.image_paste_dialog.open ||
+      stores.ui.tab_close_confirm.open ||
+      stores.ui.checkpoint_dialog.open ||
+      stores.ui.add_remote_dialog.open ||
+      stores.ui.diff_viewer_dialog.open ||
+      stores.ui.discard_changes_dialog.open ||
+      stores.ui.quick_capture_open ||
+      stores.ui.query_builder_open ||
+      stores.ui.hotkey_recorder.open ||
+      stores.vim_nav.cheatsheet_open ||
+      stores.reference.missing_linked_sources.length > 0 ||
+      stores.document.pending_trust_request !== null ||
+      stores.markdown_lsp.iwe_config_review !== null,
+  );
+
   const sidebar_switcher_views = $derived(
     combined_sidebar_view_registry(stores.plugin.sidebar_views).filter(
       (meta) => !meta.vault_only || is_vault_mode,
@@ -629,7 +666,7 @@
 <OmniQueryDialog />
 
 <WelcomeDialog
-  open={stores.ui.welcome_dialog.open}
+  open={stores.ui.welcome_dialog.open && !is_other_dialog_open}
   hotkeys_config={stores.ui.hotkeys_config}
   {has_vault}
   {ai_configured}
