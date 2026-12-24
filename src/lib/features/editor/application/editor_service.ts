@@ -550,6 +550,10 @@ export class EditorService {
     this.session?.flush_shared_document?.();
   }
 
+  publish_visual_edit() {
+    if (this.editor_store.split_view) this.session?.get_markdown();
+  }
+
   private has_source_surface(): boolean {
     return (
       (this.editor_store.editor_mode === "source" ||

@@ -289,6 +289,7 @@
       ];
       const flush_shared_on_focus = EV.domEventHandlers({
         focus: () => {
+          services.editor.publish_visual_edit();
           void action_registry.execute(ACTION_IDS.editor_flush_shared_document);
           return false;
         },

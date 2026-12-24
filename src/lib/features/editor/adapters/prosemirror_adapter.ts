@@ -730,6 +730,7 @@ export function create_prosemirror_editor_port(args?: {
           props: {
             handleDOMEvents: {
               focus: () => {
+                config.source_surface?.flush_pending();
                 flush_shared_document();
                 return false;
               },
@@ -1118,7 +1119,12 @@ export function create_prosemirror_editor_port(args?: {
         },
         apply_markdown_diff(new_markdown: string): boolean {
           if (!view) return false;
-          if (new_markdown === get_current_markdown()) return false;
+          // A caller with the text from before a pending edit brings nothing
+          // new: the edit is published and stays in the document.
+          const published_markdown = current_markdown;
+          const live_markdown = get_current_markdown();
+          if (new_markdown === published_markdown) return false;
+          if (new_markdown === live_markdown) return false;
 
           let new_doc: ProseNode;
           try {
